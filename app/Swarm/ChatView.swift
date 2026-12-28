@@ -926,9 +926,13 @@ struct ChatView: View {
             _ = host.composer?.addAnnotation(annotation, focus: false, unique: false)
 
         case .unfocusedEnter:
-            guard nav.canAcceptUnfocusedEnter(model: model),
-                  !(!inPane && nav.isRightPaneVisible && (!nav.split || nav.paneCoversMain)) else { break }
-            _ = host.composer?.handleUnfocusedEnter()
+            guard !host.isHidden else { break }
+            if inPane {
+                guard nav.isRightPaneVisible, nav.paneMember == sessionID else { break }
+            } else {
+                guard nav.active == sessionID else { break }
+            }
+            _ = nav.handleUnfocusedEnter(model: model, from: host.webView)
 
         case .retryLoad:
             model.failed[sessionID] = nil

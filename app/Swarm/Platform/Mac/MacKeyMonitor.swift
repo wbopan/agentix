@@ -59,23 +59,14 @@ final class MacKeyMonitor {
         if (responder as? any NSTextInputClient)?.hasMarkedText() == true {
             return .textOrControl
         }
-        if responder is NSText { return .textOrControl }
-        if let tf = responder as? NSTextField, tf.isEditable { return .textOrControl }
-        if responder is NSSearchField || responder is NSComboBox || responder is NSDatePicker
-            || responder is NSPopUpButton || responder is NSSegmentedControl {
-            return .textOrControl
-        }
-        if let button = responder as? NSButton, button.keyEquivalent == "\r" {
+        if isInteractiveTextOrControl(responder) {
             return .textOrControl
         }
         if let view = responder as? NSView {
             var cursor: NSView? = view
             while let current = cursor {
                 if current is WKWebView { return .webView }
-                if current is NSText || current is NSSearchField || current is NSComboBox {
-                    return .textOrControl
-                }
-                if let tf = current as? NSTextField, tf.isEditable {
+                if isInteractiveTextOrControl(current) {
                     return .textOrControl
                 }
                 cursor = current.superview
@@ -89,6 +80,27 @@ final class MacKeyMonitor {
             }
         }
         return .passive
+    }
+
+    private static func isInteractiveTextOrControl(_ responder: NSResponder) -> Bool {
+        if responder is NSText { return true }
+        if let tf = responder as? NSTextField, tf.isEditable { return true }
+        if responder is NSSearchField
+            || responder is NSComboBox
+            || responder is NSDatePicker
+            || responder is NSButton
+            || responder is NSPopUpButton
+            || responder is NSSegmentedControl
+            || responder is NSSwitch
+            || responder is NSSlider
+            || responder is NSStepper
+            || responder is NSColorWell
+            || responder is NSOutlineView
+            || responder is NSTableView
+            || responder is NSCollectionView {
+            return true
+        }
+        return false
     }
 }
 

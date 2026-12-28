@@ -534,9 +534,9 @@ final class Nav {
     /// Tells every loaded `ChatWebHost` whether it is currently visible so hidden WebViews pause animations/RAF.
     func syncPaneHostVisibility() {
         guard sceneActive else {
-            rootHost.setHidden(true)
-            _paneHost?.setHidden(true)
-            _artifactHost?.inner.setHidden(true)
+            rootHost.setHidden(true, resignFocus: false)
+            _paneHost?.setHidden(true, resignFocus: false)
+            _artifactHost?.inner.setHidden(true, resignFocus: false)
             return
         }
         rootHost.setHidden(page != nil)

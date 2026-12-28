@@ -465,6 +465,7 @@ struct FloatingRegionNoteBar: View {
     @State private var note = ""
     @State private var voice = InlineVoiceSession()
     @State private var focusToken = UUID().uuidString
+    @State private var registeredInlineReply = false
 
     private var isTouch: Bool {
 #if os(iOS)
@@ -502,9 +503,17 @@ struct FloatingRegionNoteBar: View {
         )
         .transition(.opacity.combined(with: .scale(scale: 0.94)))
         .onAppear {
+            if !registeredInlineReply, let nav {
+                registeredInlineReply = true
+                nav.keys.inlineReplyOpenCount += 1
+            }
             wireVoice()
         }
         .onDisappear {
+            if registeredInlineReply, let nav {
+                registeredInlineReply = false
+                nav.keys.inlineReplyOpenCount = max(0, nav.keys.inlineReplyOpenCount - 1)
+            }
             voice.cancel()
         }
     }

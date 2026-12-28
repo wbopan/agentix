@@ -509,7 +509,7 @@ final class Keys {
     /// Active `MediaPreviewSheet` viewport tracker so `⌘+`/`⌘-`/`⌘0` zoom the open image instead of changing `Prefs.textScale`.
     @ObservationIgnored weak var previewViewport: ImageViewportTracker?
     @ObservationIgnored var previewCapturingRegion = false
-    /// Non-zero while any SwiftUI `InlineReplyAnchor` or `RegionCaptureOverlay` is mounted in this window.
+    /// Non-zero while any SwiftUI `InlineReplyAnchor`, `RegionCaptureOverlay`, or `FloatingRegionNoteBar` is mounted in this window.
     @ObservationIgnored var inlineReplyOpenCount = 0
     var searchFocus = 0
     /// Incremented by `⌘L` when a web tab is active in the right pane to focus its inline URL field.
@@ -616,17 +616,6 @@ extension Nav {
         return open
     }
 
-    /// Cross-platform check shared by WebView `composerKey: enter` and native unfocused Return handling.
-    func canAcceptUnfocusedEnter(model: AppModel) -> Bool {
-        page == nil
-            && active != nil
-            && !isVoiceRecording
-            && keys.palette == nil
-            && keys.dismissPreview == nil
-            && !hasOverlayOpen(model: model)
-            && !hasActiveInlineReply
-    }
-
     /// Submits the active visible composer when it holds sendable draft content (text, inline Reply
     /// annotations, or attachments) and no other input, modal, or interactive surface owns Return.
     @discardableResult
@@ -636,11 +625,12 @@ extension Nav {
         guard let window else { return false }
         return handleMacUnfocusedEnter(model: model, window: window, checkResponder: checkResponder)
 #else
+        let hasModalOrSheet = keys.dismissPreview != nil || Self.activeIOSPresentedViewController() != nil
         let target = SwarmRouting.unfocusedEnterTarget(
             hasActiveChat: active != nil,
             hasPage: page != nil,
             isWindowKey: true,
-            hasModalOrSheet: keys.dismissPreview != nil,
+            hasModalOrSheet: hasModalOrSheet,
             hasPalette: keys.palette != nil,
             hasOverlay: hasOverlayOpen(model: model),
             hasInlineReply: hasActiveInlineReply,
@@ -661,6 +651,22 @@ extension Nav {
         }
 #endif
     }
+
+#if !os(macOS)
+    static func activeIOSPresentedViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let keyWindow = scenes
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.first { $0.activationState == .foregroundActive }?.windows.first
+        var top = keyWindow?.rootViewController
+        guard top?.presentedViewController != nil else { return nil }
+        while let next = top?.presentedViewController { top = next }
+        return top
+    }
+#endif
 
 #if os(macOS)
     @discardableResult
@@ -696,7 +702,7 @@ extension Nav {
             responder: responder,
             isPaneActive: isPaneActive,
             paneVisible: isRightPaneVisible,
-            paneCoversMain: paneCoversMain,
+            paneCoversMain: !split || paneCoversMain,
             hasPaneMember: paneMember != nil,
             mainCanSend: rootHost.composer?.canHandleUnfocusedEnter == true,
             paneCanSend: loadedPaneHost?.composer?.canHandleUnfocusedEnter == true
@@ -997,17 +1003,7 @@ struct SwarmCommands: Commands {
     }
 #else
     private func activeIOSPresentedViewController() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let keyWindow = scenes
-            .filter { $0.activationState == .foregroundActive }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)
-            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
-            ?? scenes.first { $0.activationState == .foregroundActive }?.windows.first
-        var top = keyWindow?.rootViewController
-        guard top?.presentedViewController != nil else { return nil }
-        while let next = top?.presentedViewController { top = next }
-        return top
+        Nav.activeIOSPresentedViewController()
     }
 
     private func iosCloseDecision() -> IOSCloseAction? {

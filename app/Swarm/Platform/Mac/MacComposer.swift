@@ -751,7 +751,9 @@ final class ComposerView: NSView {
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         state.animateTransitions = true
         state.isDropTargeted = false
-        return importAttachments(from: sender.draggingPasteboard)
+        let accepted = importAttachments(from: sender.draggingPasteboard)
+        if accepted { onEvent?(.interaction) }
+        return accepted
     }
 
     // MARK: Internal actions & state wiring

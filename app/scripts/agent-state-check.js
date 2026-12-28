@@ -1413,10 +1413,14 @@ if (bad) process.exit(1);
 {
   const keyMonSrc = fs.readFileSync(swiftPath("Platform/Mac/MacKeyMonitor.swift"), "utf8");
   const shortcutsSrc = fs.readFileSync(swiftPath("Shortcuts.swift"), "utf8");
+  const chatViewSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  const chatWebHostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8");
+  const previewAnnotSrc = fs.readFileSync(swiftPath("PreviewAnnotator.swift"), "utf8");
   const macComposerSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposer.swift"), "utf8");
   const macHostSrc = fs.readFileSync(swiftPath("Platform/Mac/MacChatWebHost.swift"), "utf8");
   const replySrc = fs.readFileSync(swiftPath("InlineReplyCapsule.swift"), "utf8");
   const deliverySrc = fs.readFileSync(swiftPath("WebHost/ChatWebHostDelivery.swift"), "utf8");
+  const gesturesSrc = fs.readFileSync(path.join(dir, "../../frontend/src/chat/gestures.ts"), "utf8");
   const problems = [];
 
   if (!keyMonSrc.includes("func startUnfocusedEnter(")
@@ -1424,8 +1428,11 @@ if (bad) process.exit(1);
       || !keyMonSrc.includes("event.isReturn, !event.hasEditingModifiers, !event.isARepeat")
       || !keyMonSrc.includes("hasMarkedText()")
       || !keyMonSrc.includes("current is WKWebView")
-      || !keyMonSrc.includes("responder is NSText")) {
-    problems.push("MacKeyMonitor.swift: must expose startUnfocusedEnter and classifyUnfocusedEnterResponder guarding modifiers, repeats, IME, NSText, and WKWebView");
+      || !keyMonSrc.includes("responder is NSText")
+      || !keyMonSrc.includes("responder is NSOutlineView")
+      || !keyMonSrc.includes("responder is NSTableView")
+      || !keyMonSrc.includes("responder is NSButton")) {
+    problems.push("MacKeyMonitor.swift: must expose startUnfocusedEnter and classifyUnfocusedEnterResponder guarding modifiers, repeats, IME, NSText, NSButton, NSOutlineView/NSTableView, and WKWebView");
   }
   if (!shortcutsSrc.includes("SwarmRouting.unfocusedEnterTarget(")
       || !shortcutsSrc.includes("unfocusedEnterKeys.startUnfocusedEnter")
@@ -1433,6 +1440,21 @@ if (bad) process.exit(1);
       || !shortcutsSrc.includes("RunLoop.current.currentMode == .default")
       || !shortcutsSrc.includes("hasActiveInlineReply")) {
     problems.push("Shortcuts.swift: KeyboardHost/Nav must route unfocused Return through SwarmRouting.unfocusedEnterTarget with modal/popover/run-loop/inline-reply guards");
+  }
+  const unfocusedCase = chatViewSrc.split("case .unfocusedEnter:")[1]?.split("case .")[0] || "";
+  if (!unfocusedCase.includes("!host.isHidden")
+      || !unfocusedCase.includes("nav.isRightPaneVisible")
+      || !unfocusedCase.includes("nav.paneMember == sessionID")
+      || !unfocusedCase.includes("nav.handleUnfocusedEnter(")) {
+    problems.push("ChatView.swift: case .unfocusedEnter must guard !host.isHidden, pane visibility/member match, and route through nav.handleUnfocusedEnter");
+  }
+  const setHiddenSlice = chatWebHostSrc.split("func setHidden(")[1]?.split("private func reloadIfNeededOnAttach")[0] || "";
+  if (!setHiddenSlice.includes("webView.containsFirstResponder") || !setHiddenSlice.includes("makeFirstResponder(nil)")) {
+    problems.push("ChatWebHost.swift: setHidden(true) on macOS must resign first responder when hiding a focused host");
+  }
+  const floatingRegionSlice = previewAnnotSrc.split("struct FloatingRegionNoteBar:")[1]?.split("struct OptionKeyMonitorView:")[0] || "";
+  if (!floatingRegionSlice.includes("inlineReplyOpenCount")) {
+    problems.push("PreviewAnnotator.swift: FloatingRegionNoteBar must track nav.keys.inlineReplyOpenCount");
   }
   if (!macComposerSrc.includes("var canHandleUnfocusedEnter: Bool")
       || !macComposerSrc.includes("state.inspectedAnnotationID == nil")
@@ -1447,6 +1469,9 @@ if (bad) process.exit(1);
   const enterCase = deliverySrc.split('case "enter":')[1]?.split('case "escape":')[0] || "";
   if (!enterCase.includes("selectionAnchor.current == nil") || !enterCase.includes(".unfocusedEnter")) {
     problems.push("ChatWebHostDelivery.swift: composerKey enter must guard selectionAnchor.current == nil and route through .unfocusedEnter");
+  }
+  if (!gesturesSrc.includes('[role="button"]') || !gesturesSrc.includes("!e.repeat && !e.defaultPrevented && !pageOwnsKey()")) {
+    problems.push("frontend/src/chat/gestures.ts: pageOwnsKey must cover ARIA [role=\"button\"] and Enter handler must guard !e.repeat && !e.defaultPrevented");
   }
   if (problems.length) {
     console.error("unfocused Return-to-send guard FAILED:\n  " + problems.join("\n  "));

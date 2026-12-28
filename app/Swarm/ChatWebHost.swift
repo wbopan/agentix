@@ -758,10 +758,17 @@ final class ChatWebHost {
         if hide { setHidden(true) }
     }
 
-    func setHidden(_ hidden: Bool) {
+    func setHidden(_ hidden: Bool, resignFocus: Bool = true) {
         guard isHidden != hidden else { return }
         isHidden = hidden
-        if hidden { selectionAnchor.clear() }
+        if hidden {
+            selectionAnchor.clear()
+#if os(macOS)
+            if resignFocus, webView.containsFirstResponder {
+                webView.window?.makeFirstResponder(nil)
+            }
+#endif
+        }
         if !hidden { reloadIfNeededOnAttach() }
         guard ready else { return }
         deliver(["type": "setHidden", "hidden": hidden])

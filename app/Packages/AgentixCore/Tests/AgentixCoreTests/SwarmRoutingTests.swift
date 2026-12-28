@@ -245,6 +245,10 @@ struct SwarmRoutingTests {
                 "active empty main chat never silently sends dimmed member pane")
         #expect(eval(paneVisible: true, paneCoversMain: true, hasPaneMember: false, mainCanSend: true) == nil,
                 "full-width non-member overlay pane never silently sends covered main composer")
+        #expect(eval(paneVisible: true, paneCoversMain: true, hasPaneMember: true, mainCanSend: true, paneCanSend: false) == nil,
+                "full-width empty member overlay pane never silently sends covered main composer")
+        #expect(eval(paneVisible: false, paneCoversMain: true, hasPaneMember: true, mainCanSend: true, paneCanSend: true) == .main,
+                "closed narrow overlay pane routes to visible main composer, never off-screen pane")
         #expect(eval(isPaneActive: true, paneVisible: false, hasPaneMember: true, mainCanSend: false, paneCanSend: true) == nil,
                 "hidden member pane never sends")
 
