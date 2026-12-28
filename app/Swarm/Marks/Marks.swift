@@ -168,12 +168,11 @@ enum Badge {
     /// vector glyph directly on the host surface (no opaque pastel disc) so icons stay sharp and
     /// low-noise across compact lists, headers, and inline mentions.
     /// `hollow` (a subagent): a dashed ring and the bare line art, no interior fill.
-    /// `monochrome`: pure white glyph and translucent fill for high contrast over accent selection pills.
     /// `working`: tightens glyph scale (`0.68` / `0.72`) so all 63 glyphs clear the spinning `BadgeRing`.
-    static func draw(_ g: inout GraphicsContext, look: Look, side: CGFloat, dark: Bool, monochrome: Bool = false, working: Bool = false) {
+    static func draw(_ g: inout GraphicsContext, look: Look, side: CGFloat, dark: Bool, working: Bool = false) {
         let c = colors(look.hex, dark: dark)
-        let strokeColor = monochrome ? Color.white : c.ink
-        let fillColor = monochrome ? Color.white.opacity(0.22) : c.fill
+        let strokeColor = c.ink
+        let fillColor = c.fill
         let small = side <= 20
         let gs: CGFloat = look.hollow
             ? (small ? 0.80 : 0.74)

@@ -509,6 +509,8 @@ final class Keys {
     /// Active `MediaPreviewSheet` viewport tracker so `⌘+`/`⌘-`/`⌘0` zoom the open image instead of changing `Prefs.textScale`.
     @ObservationIgnored weak var previewViewport: ImageViewportTracker?
     @ObservationIgnored var previewCapturingRegion = false
+    /// Non-zero while any SwiftUI `InlineReplyAnchor`, `RegionCaptureOverlay`, or `FloatingRegionNoteBar` is mounted in this window.
+    @ObservationIgnored var inlineReplyOpenCount = 0
     var searchFocus = 0
     /// Incremented by `⌘L` when a web tab is active in the right pane to focus its inline URL field.
     var focusWebAddress = 0
@@ -590,6 +592,128 @@ extension Nav {
     var focusedSessionID: String? {
         isPaneActive ? paneMember : active
     }
+
+    /// True while any floating selection Reply capsule or region-capture overlay is active in this window.
+    var hasActiveInlineReply: Bool {
+        keys.inlineReplyOpenCount > 0
+            || keys.previewCapturingRegion
+            || rootHost.selectionAnchor.current != nil
+            || loadedPaneHost?.selectionAnchor.current != nil
+            || loadedArtifactHost?.inner.selectionAnchor.current != nil
+    }
+
+    /// True while a sheet, prompt, alert, or top-level modal overlay managed by `KeyboardHost` is open.
+    func hasOverlayOpen(model: AppModel) -> Bool {
+        var open = keys.picking != nil
+            || keys.renaming != nil
+            || keys.archiveError != nil
+            || model.actionError != nil
+            || model.showSettings
+            || model.bugDraft != nil
+#if os(macOS)
+        open = open || step != nil
+#endif
+        return open
+    }
+
+    /// Submits the active visible composer when it holds sendable draft content (text, inline Reply
+    /// annotations, or attachments) and no other input, modal, or interactive surface owns Return.
+    @discardableResult
+    func handleUnfocusedEnter(model: AppModel, from sourceView: PlatformView? = nil, checkResponder: Bool = false) -> Bool {
+#if os(macOS)
+        let window = sourceView?.window ?? rootHost.webView.window ?? loadedPaneHost?.webView.window
+        guard let window else { return false }
+        return handleMacUnfocusedEnter(model: model, window: window, checkResponder: checkResponder)
+#else
+        let hasModalOrSheet = keys.dismissPreview != nil || Self.activeIOSPresentedViewController() != nil
+        let target = SwarmRouting.unfocusedEnterTarget(
+            hasActiveChat: active != nil,
+            hasPage: page != nil,
+            isWindowKey: true,
+            hasModalOrSheet: hasModalOrSheet,
+            hasPalette: keys.palette != nil,
+            hasOverlay: hasOverlayOpen(model: model),
+            hasInlineReply: hasActiveInlineReply,
+            isVoiceRecording: isVoiceRecording,
+            inDefaultRunLoopMode: true,
+            responder: .passive,
+            isPaneActive: isPaneActive,
+            paneVisible: isRightPaneVisible,
+            paneCoversMain: !split || paneCoversMain,
+            hasPaneMember: paneMember != nil,
+            mainCanSend: rootHost.composer?.canHandleUnfocusedEnter == true,
+            paneCanSend: loadedPaneHost?.composer?.canHandleUnfocusedEnter == true
+        )
+        switch target {
+        case .main: return rootHost.composer?.handleUnfocusedEnter() ?? false
+        case .pane: return loadedPaneHost?.composer?.handleUnfocusedEnter() ?? false
+        case nil: return false
+        }
+#endif
+    }
+
+#if !os(macOS)
+    static func activeIOSPresentedViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let keyWindow = scenes
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.first { $0.activationState == .foregroundActive }?.windows.first
+        var top = keyWindow?.rootViewController
+        guard top?.presentedViewController != nil else { return nil }
+        while let next = top?.presentedViewController { top = next }
+        return top
+    }
+#endif
+
+#if os(macOS)
+    @discardableResult
+    func handleMacUnfocusedEnter(model: AppModel, window: NSWindow, checkResponder: Bool) -> Bool {
+        let hasModalOrSheet = window.attachedSheet != nil
+            || NSApp.modalWindow != nil
+            || MacWindows.frontmostModal(for: window) != nil
+            || ModelPickerPresenter.hasShownPopover(in: window)
+            || keys.dismissPreview != nil
+        let paneIsDesktop: Bool = {
+            guard isRightPaneVisible else { return false }
+            if case .desktop = pane { return true }
+            return false
+        }()
+        let responder: UnfocusedEnterResponder = checkResponder
+            ? MacKeyMonitor.classifyUnfocusedEnterResponder(
+                in: window,
+                paneIsDesktop: paneIsDesktop,
+                rootWebView: rootHost.webView,
+                rootComposer: rootHost.composer
+            )
+            : .passive
+        let target = SwarmRouting.unfocusedEnterTarget(
+            hasActiveChat: active != nil,
+            hasPage: page != nil,
+            isWindowKey: window.isKeyWindow,
+            hasModalOrSheet: hasModalOrSheet,
+            hasPalette: keys.palette != nil,
+            hasOverlay: hasOverlayOpen(model: model),
+            hasInlineReply: hasActiveInlineReply,
+            isVoiceRecording: isVoiceRecording,
+            inDefaultRunLoopMode: RunLoop.current.currentMode == .default,
+            responder: responder,
+            isPaneActive: isPaneActive,
+            paneVisible: isRightPaneVisible,
+            paneCoversMain: !split || paneCoversMain,
+            hasPaneMember: paneMember != nil,
+            mainCanSend: rootHost.composer?.canHandleUnfocusedEnter == true,
+            paneCanSend: loadedPaneHost?.composer?.canHandleUnfocusedEnter == true
+        )
+        switch target {
+        case .main: return rootHost.composer?.handleUnfocusedEnter() ?? false
+        case .pane: return loadedPaneHost?.composer?.handleUnfocusedEnter() ?? false
+        case nil: return false
+        }
+    }
+#endif
 
     /// Capture the target at invocation and navigate away immediately so archiving an open chat
     /// responds with zero wait; `archiveAgent` rolls back the sidebar row and reports an error on failure.
@@ -879,17 +1003,7 @@ struct SwarmCommands: Commands {
     }
 #else
     private func activeIOSPresentedViewController() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let keyWindow = scenes
-            .filter { $0.activationState == .foregroundActive }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)
-            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
-            ?? scenes.first { $0.activationState == .foregroundActive }?.windows.first
-        var top = keyWindow?.rootViewController
-        guard top?.presentedViewController != nil else { return nil }
-        while let next = top?.presentedViewController { top = next }
-        return top
+        Nav.activeIOSPresentedViewController()
     }
 
     private func iosCloseDecision() -> IOSCloseAction? {
@@ -1031,6 +1145,7 @@ struct PreviewShortcut: ViewModifier {
 struct KeyboardHost: ViewModifier {
 #if os(macOS)
     @State private var voiceKeys = MacKeyMonitor()
+    @State private var unfocusedEnterKeys = MacKeyMonitor()
 #endif
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
@@ -1082,7 +1197,14 @@ struct KeyboardHost: ViewModifier {
                 }
             }
 #if os(macOS)
-            .macWindow { voiceKeys.window = $0 }
+            .macWindow { win in
+                voiceKeys.window = win
+                unfocusedEnterKeys.window = win
+                startUnfocusedEnterMonitorIfNeeded()
+            }
+            .onAppear {
+                startUnfocusedEnterMonitorIfNeeded()
+            }
             .onChange(of: voiceKeysActive, initial: true) { _, active in
                 if active {
                     voiceKeys.startVoice(
@@ -1095,6 +1217,7 @@ struct KeyboardHost: ViewModifier {
             }
             .onDisappear {
                 voiceKeys.stop()
+                unfocusedEnterKeys.stop()
             }
 #endif
             .onChange(of: undo, initial: true) { _, u in keys.undo = u }
@@ -1166,14 +1289,18 @@ struct KeyboardHost: ViewModifier {
 
     /// A sheet or prompt over the window (the command center is watched by itself).
     private var overlayOpen: Bool {
-        let keys = nav.keys
-        var open = keys.picking != nil || keys.renaming != nil || activeActionError != nil
-            || model.showSettings || model.bugDraft != nil
-#if os(macOS)
-        open = open || nav.step != nil
-#endif
-        return open
+        nav.hasOverlayOpen(model: model)
     }
+
+#if os(macOS)
+    private func startUnfocusedEnterMonitorIfNeeded() {
+        guard unfocusedEnterKeys.window != nil, !unfocusedEnterKeys.isRunning else { return }
+        unfocusedEnterKeys.startUnfocusedEnter { [weak nav, weak model] window in
+            guard let nav, let model else { return false }
+            return nav.handleMacUnfocusedEnter(model: model, window: window, checkResponder: true)
+        }
+    }
+#endif
 
     private var voiceKeysActive: Bool {
         nav.isVoiceRecording && nav.keys.palette == nil && !overlayOpen

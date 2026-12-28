@@ -469,6 +469,15 @@ private final class InlineReplyNSTextView: NSTextView {
         attemptFocusNow()
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, let win = window, win.firstResponder === self {
+            // Release first responder to the window instead of letting AppKit advance the key-view
+            // loop into an unrelated input (e.g. sidebar search) as the capsule unmounts.
+            win.makeFirstResponder(nil)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         attemptFocusNow()

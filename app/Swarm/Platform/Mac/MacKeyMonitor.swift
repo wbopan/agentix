@@ -1,5 +1,7 @@
 #if os(macOS)
+import AgentixCore
 import AppKit
+import WebKit
 
 /// A local key-down monitor (`NSEvent.addLocalMonitorForEvents`) that a feature starts while it
 /// needs keys before the focused view sees them, and stops after.
@@ -31,6 +33,74 @@ final class MacKeyMonitor {
     func stop() {
         if let token { NSEvent.removeMonitor(token) }
         token = nil
+    }
+
+    /// Watches unmodified, non-repeat Return / numpad Enter keyDown events for this window so a
+    /// composer with sendable content can submit even when focus is outside the text field.
+    func startUnfocusedEnter(_ onReturn: @escaping @MainActor (NSWindow) -> Bool) {
+        start { [weak self] event in
+            guard event.isReturn, !event.hasEditingModifiers, !event.isARepeat,
+                  let window = self?.window else { return false }
+            return onReturn(window)
+        }
+    }
+
+    /// Classifies `window.firstResponder` so unfocused Return-to-send never steals Enter from text
+    /// fields, IME composition, editing controls, WebViews (which check DOM `pageOwnsKey()` or own
+    /// website forms), or a focused Remote Desktop surface.
+    static func classifyUnfocusedEnterResponder(
+        in window: NSWindow,
+        paneIsDesktop: Bool,
+        rootWebView: NSView?,
+        rootComposer: NSView?
+    ) -> UnfocusedEnterResponder {
+        guard let responder = window.firstResponder else { return .passive }
+        if responder === window { return .passive }
+        if (responder as? any NSTextInputClient)?.hasMarkedText() == true {
+            return .textOrControl
+        }
+        if isInteractiveTextOrControl(responder) {
+            return .textOrControl
+        }
+        if let view = responder as? NSView {
+            var cursor: NSView? = view
+            while let current = cursor {
+                if current is WKWebView { return .webView }
+                if isInteractiveTextOrControl(current) {
+                    return .textOrControl
+                }
+                cursor = current.superview
+            }
+            if paneIsDesktop {
+                let inMainChat = (rootWebView.map { view.isDescendant(of: $0) } ?? false)
+                    || (rootComposer.map { view.isDescendant(of: $0) } ?? false)
+                if !inMainChat {
+                    return .remoteDesktop
+                }
+            }
+        }
+        return .passive
+    }
+
+    private static func isInteractiveTextOrControl(_ responder: NSResponder) -> Bool {
+        if responder is NSText { return true }
+        if let tf = responder as? NSTextField, tf.isEditable { return true }
+        if responder is NSSearchField
+            || responder is NSComboBox
+            || responder is NSDatePicker
+            || responder is NSButton
+            || responder is NSPopUpButton
+            || responder is NSSegmentedControl
+            || responder is NSSwitch
+            || responder is NSSlider
+            || responder is NSStepper
+            || responder is NSColorWell
+            || responder is NSOutlineView
+            || responder is NSTableView
+            || responder is NSCollectionView {
+            return true
+        }
+        return false
     }
 }
 

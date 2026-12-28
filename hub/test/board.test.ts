@@ -323,6 +323,34 @@ describe("board", () => {
     expect(t.call("a", "spawn", { id: "x", name: "x", channel: "bees", brief_title: "B", brief: "hum too" , repo: "none" }).text).toContain("Its brief is bees#4.");
   });
 
+  it("pages the union of direct mentions and overlapping subscriptions in post order on reconnect", () => {
+    startAgent(t.board, { name: "reader", text: "go", model: "claude-code" });
+    startAgent(t.board, { name: "peer", text: "go", model: "claude-code" });
+    t.board.post("peer", "work", "", "before subscription", []);
+    t.end("peer");
+    t.call("reader", "subscribe", { channel: "*", from: "peer" });
+    t.call("reader", "subscribe", { channel: "work" });
+    expect(t.board.subsOf("reader")).toHaveLength(2);
+    t.end("reader");
+    t.online.delete("mac");
+    for (let i = 1; i <= 35; i++) {
+      const direct = i % 3 === 0;
+      t.board.post(direct ? "other" : "peer", direct ? "elsewhere" : "work", "", `item-${i}`, direct || i === 1 ? ["reader"] : []);
+    }
+    t.online.add("mac");
+    t.board.receive("mac", { type: "hello", engines: t.engines, busy: [] });
+    const items = Array.from({ length: 35 }, (_, i) => `item-${i + 1}`);
+    expect(t.sent.at(-1).text.match(/item-\d+/g)).toEqual(items.slice(0, 30));
+    expect(t.sent.at(-1).text).toContain("More posts");
+    expect(JSON.parse(t.board.agent("reader")!.turn_targets)).toEqual([
+      { channel: "work", sender: "peer" }, { channel: "elsewhere", sender: "other" },
+    ]);
+    t.end("reader");
+    expect(t.sent.at(-1).text.match(/item-\d+/g)).toEqual(items.slice(30));
+    t.end("reader");
+    expect(t.board.agent("reader")!.working).toBe(0);
+  });
+
   it("offline agents get their posts when the machine returns; a failed turn tells the spawner", () => {
     startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.call("lead", "spawn", { id: "w", name: "w", channel: "work", brief_title: "T w", brief: "do it" , repo: "none" });

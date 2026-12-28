@@ -146,7 +146,9 @@ Use these; do not draw another version. Names are where the one implementation l
     children), `1 pt` vertical row inset (`2 pt` inter-row gap), `20 pt` / `18 pt` badges (`14 pt`
     medium SF Symbols for fixed pages), `13 pt` row labels, `11 pt` semibold search section headers,
     `8 pt` leading/gap/trailing pill padding, `28 pt` child leading indent (`lead + icon`), `24 pt`
-    fold hit width, `Capsule()` accent selection pills (dropping to neutral fill when inactive), and `12 pt` bottom foot inset.
+    fold hit width, continuous `RoundedRectangle` (`Corner.row`, `8 pt`) neutral gray selection
+    highlights (`systemFill` active, `tertiarySystemFill` when the window is inactive) keeping
+    primary text and full-color jewel badges, and `12 pt` bottom foot inset.
   - **iOS / iPadOS (touch-friendly sidebar & drawer ergonomics):** `46 pt` top-level rows and `44 pt`
     children (`>= 44 pt` minimum touch target, with a `44 pt` fold hit width), `1.5 pt` vertical row
     inset (`3 pt` inter-row gap), `28 pt` / `24 pt` badges (`19 pt` regular SF Symbols for fixed pages),
@@ -269,9 +271,7 @@ Use these; do not draw another version. Names are where the one implementation l
   The glyph is drawn with a subtle translucent interior tint (16% light / 22% dark) under round-capped
   Xcode-calibrated jewel strokes on a 24 grid. Ten swatches (rose, peach, amber, olive,
   green, teal, sky, indigo, violet, slate); a look stores the legacy swatch ink hex, and any other hex
-  lands on the swatch nearest in hue, gray ones on slate. Selected macOS sidebar rows render the badge
-  monochrome white over the system accent selection capsule so blue/violet/teal agents keep full
-  contrast. The glyph scales cleanly to 0.84 (0.88 at 20 pt and under) when idle, and tightens to
+  lands on the swatch nearest in hue, gray ones on slate. The glyph scales cleanly to 0.84 (0.88 at 20 pt and under) when idle, and tightens to
   0.72 (0.68 at 20 pt and under) while working so all 63 glyphs clear the spinning rim arc without
   overlap. The glyph never moves: working (and speaking) has a short arc running
   round the rim (in the badge's jewel stroke, one even turn per 2.4 s while its length breathes
@@ -846,8 +846,8 @@ How to build it (use these, do not write another):
 - **Standard hierarchical right pane & Overview (Proposal A, 2026-12-27)** replaces the retired
   Safari multi-tab bar (`PaneTabBar`) and iPhone numbered tab switcher (`PhoneTabSwitcher`) with a
   calm, standard hierarchical navigation model (`Overview` root + `<` Back):
-  - **Overview (`PaneOverviewView`)**: Coordinators show a frameless white paper stream with top
-    pills `Threads | Files | Scheduled` (`Scheduled` omitted when empty). `Threads` partitions
+  - **Overview (`PaneOverviewView`)**: Coordinators show a frameless white paper stream with a top
+    native segmented control (`Threads | Files | Scheduled`, `Scheduled` omitted when empty). `Threads` partitions
     owned tracks into 4 deterministic sections (`Needs Attention` from hard protocol signals only:
     blocking question, fresh `<24h` action card/approval, or fresh `<24h` unread reply; `Working`
     for live running tracks + idle tracks with an upcoming scheduled wake so active workers never

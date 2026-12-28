@@ -199,6 +199,7 @@ enum PreviewSpotlightRenderer {
 /// Drag to draw a selection box (live spotlight cutout) and release to open the floating Liquid Glass
 /// note input right at the box's top-left edge (or deliver immediately if `onCommitNote` is nil).
 struct RegionCaptureOverlay: View {
+    @Environment(Nav.self) private var envNav: Nav?
     var handlesEscape: Bool = true
     /// Top inset reserved for an overlapping translucent macOS header bar (`MacChatHeaderBar`).
     var topInset: CGFloat = 0
@@ -211,6 +212,7 @@ struct RegionCaptureOverlay: View {
     @State private var currentPoint: CGPoint?
     @State private var pendingRect: CGRect?
     @State private var pendingSize: CGSize = .zero
+    @State private var registeredInlineReply = false
 
     private var activeRect: CGRect? {
         if let pendingRect { return pendingRect }
@@ -318,6 +320,18 @@ struct RegionCaptureOverlay: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 .hidden()
+            }
+        }
+        .onAppear {
+            if !registeredInlineReply, let envNav {
+                registeredInlineReply = true
+                envNav.keys.inlineReplyOpenCount += 1
+            }
+        }
+        .onDisappear {
+            if registeredInlineReply, let envNav {
+                registeredInlineReply = false
+                envNav.keys.inlineReplyOpenCount = max(0, envNav.keys.inlineReplyOpenCount - 1)
             }
         }
     }
@@ -451,6 +465,7 @@ struct FloatingRegionNoteBar: View {
     @State private var note = ""
     @State private var voice = InlineVoiceSession()
     @State private var focusToken = UUID().uuidString
+    @State private var registeredInlineReply = false
 
     private var isTouch: Bool {
 #if os(iOS)
@@ -488,9 +503,17 @@ struct FloatingRegionNoteBar: View {
         )
         .transition(.opacity.combined(with: .scale(scale: 0.94)))
         .onAppear {
+            if !registeredInlineReply, let nav {
+                registeredInlineReply = true
+                nav.keys.inlineReplyOpenCount += 1
+            }
             wireVoice()
         }
         .onDisappear {
+            if registeredInlineReply, let nav {
+                registeredInlineReply = false
+                nav.keys.inlineReplyOpenCount = max(0, nav.keys.inlineReplyOpenCount - 1)
+            }
             voice.cancel()
         }
     }
@@ -1028,6 +1051,7 @@ struct InlineReplyAnchor: View {
     @State private var note = ""
     @State private var voice = InlineVoiceSession()
     @State private var isInputFocused = false
+    @State private var registeredInlineReply = false
 
     private var hasNote: Bool {
         !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1057,7 +1081,17 @@ struct InlineReplyAnchor: View {
             }
         }
         .transition(.opacity.combined(with: .scale(scale: 0.94)))
+        .onAppear {
+            if !registeredInlineReply, let envNav {
+                registeredInlineReply = true
+                envNav.keys.inlineReplyOpenCount += 1
+            }
+        }
         .onDisappear {
+            if registeredInlineReply, let envNav {
+                registeredInlineReply = false
+                envNav.keys.inlineReplyOpenCount = max(0, envNav.keys.inlineReplyOpenCount - 1)
+            }
             isInputFocused = false
             voice.cancel()
             onHighlightChanged?(false)

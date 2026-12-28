@@ -284,7 +284,14 @@ struct SplitDetail<Content: View>: View {
                 if active { nav.paneCoversMain = coversMain }
             }
             .onChange(of: over && visible) { _, overlayOpen in
-                if overlayOpen { dismissKeyboard() }
+                if overlayOpen {
+                    dismissKeyboard()
+#if os(macOS)
+                    if nav.rootHost.webView.containsFirstResponder {
+                        nav.rootHost.webView.window?.makeFirstResponder(nil)
+                    }
+#endif
+                }
             }
 
             .drawerPan(

@@ -221,6 +221,18 @@ if (bad) process.exit(1);
   }
   const api = fs.readFileSync(swiftPath("API.swift"), "utf8");
   if (!api.includes('["pin_default": true]')) foldProblems.push("Pin must request the current creator group from the hub");
+  const fillSlice = tv.split("static func fill(")[1]?.split("private struct RowSelectionBackground")[0] || "";
+  const selBgSlice = tv.split("private struct RowSelectionBackground:")[1]?.split("private struct FoldChevron:")[0] || "";
+  const dropHighlightSlice = tv.split("case .highlight(let id) where id == surface.id:")[1]?.split("case .before(")[0] || "";
+  if (fillSlice.includes("Color.accentColor") || !fillSlice.includes("Color(.systemFill)") || !fillSlice.includes("Color(.tertiarySystemFill)")) {
+    foldProblems.push("ThreadsView.swift: RowMetrics.fill must use neutral gray selection fills (systemFill active, tertiarySystemFill inactive), not Color.accentColor");
+  }
+  if (selBgSlice.includes("Capsule(") || !selBgSlice.includes("RoundedRectangle(cornerRadius: RowMetrics.radius, style: .continuous)")) {
+    foldProblems.push("ThreadsView.swift: RowSelectionBackground must use continuous RoundedRectangle(cornerRadius: RowMetrics.radius) instead of Capsule()");
+  }
+  if (dropHighlightSlice.includes("Capsule(")) {
+    foldProblems.push("ThreadsView.swift: PinRowChrome drop highlight must match RoundedRectangle row shape instead of Capsule()");
+  }
   if (foldProblems.length) {
     console.error("sidebar fold check FAILED:\n  " + foldProblems.join("\n  "));
     process.exit(1);
@@ -321,6 +333,22 @@ if (bad) process.exit(1);
   }
   if (/\bOverviewDeliverableCard\b/.test(overviewSrc)) {
     drawerProblems.push("PaneOverviewView.swift: thread rows and Overview must not render retired inline image cards (OverviewDeliverableCard)");
+  }
+  const themeSrc = stripComments(fs.readFileSync(swiftPath("Theme.swift"), "utf8"));
+  const filterStripStart = overviewSrc.indexOf("private func filterStrip(");
+  const filterStripEnd = filterStripStart >= 0 ? overviewSrc.indexOf("private var allContent:", filterStripStart) : -1;
+  const filterStripSlice = filterStripStart >= 0 && filterStripEnd > filterStripStart
+    ? overviewSrc.slice(filterStripStart, filterStripEnd)
+    : "";
+  if (
+    !filterStripSlice.includes("Picker(") ||
+    !filterStripSlice.includes(".pickerStyle(.segmented)") ||
+    !filterStripSlice.includes("filterSyncNonce &+= 1") ||
+    !filterStripSlice.includes(".id(filterSyncNonce)") ||
+    filterStripSlice.includes(".glassControl(") ||
+    /\bsegThumb(?:Fill|Border)\b/.test(overviewSrc + "\n" + themeSrc)
+  ) {
+    drawerProblems.push("PaneOverviewView.swift: filterStrip must use native SwiftUI Picker(.segmented) with drawer-tap resync instead of a custom glass capsule");
   }
   if (/\bpoppingPage\b/.test(appSrcForTabs) || /\bdropsPage\b/.test(appSrcForTabs)) {
     drawerProblems.push("SwarmApp.swift: iPhone right-drawer swipe must slide directly back to main chat while preserving the active subpage (never pop subpage-to-Overview or reset pane on swipe-close)");
@@ -1402,4 +1430,80 @@ if (bad) process.exit(1);
     process.exit(1);
   }
   console.log("selection annotator safe-area parity lint: PASSED");
+}
+
+// Unfocused Return-to-send guard:
+// Submitting sendable composer content on unmodified Return when focus is outside the composer
+// must route through SwarmRouting.unfocusedEnterTarget, classify native responders safely
+// (never stealing Return from text inputs, IME, controls, WKWebView, or Remote Desktop),
+// release inline Reply first responder cleanly to the window on dismiss, and gate WebView
+// `composerKey: enter` on `selectionAnchor.current == nil`.
+{
+  const keyMonSrc = fs.readFileSync(swiftPath("Platform/Mac/MacKeyMonitor.swift"), "utf8");
+  const shortcutsSrc = fs.readFileSync(swiftPath("Shortcuts.swift"), "utf8");
+  const chatViewSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  const chatWebHostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8");
+  const previewAnnotSrc = fs.readFileSync(swiftPath("PreviewAnnotator.swift"), "utf8");
+  const macComposerSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposer.swift"), "utf8");
+  const macHostSrc = fs.readFileSync(swiftPath("Platform/Mac/MacChatWebHost.swift"), "utf8");
+  const replySrc = fs.readFileSync(swiftPath("InlineReplyCapsule.swift"), "utf8");
+  const deliverySrc = fs.readFileSync(swiftPath("WebHost/ChatWebHostDelivery.swift"), "utf8");
+  const gesturesSrc = fs.readFileSync(path.join(dir, "../../frontend/src/chat/gestures.ts"), "utf8");
+  const problems = [];
+
+  if (!keyMonSrc.includes("func startUnfocusedEnter(")
+      || !keyMonSrc.includes("func classifyUnfocusedEnterResponder(")
+      || !keyMonSrc.includes("event.isReturn, !event.hasEditingModifiers, !event.isARepeat")
+      || !keyMonSrc.includes("hasMarkedText()")
+      || !keyMonSrc.includes("current is WKWebView")
+      || !keyMonSrc.includes("responder is NSText")
+      || !keyMonSrc.includes("responder is NSOutlineView")
+      || !keyMonSrc.includes("responder is NSTableView")
+      || !keyMonSrc.includes("responder is NSButton")) {
+    problems.push("MacKeyMonitor.swift: must expose startUnfocusedEnter and classifyUnfocusedEnterResponder guarding modifiers, repeats, IME, NSText, NSButton, NSOutlineView/NSTableView, and WKWebView");
+  }
+  if (!shortcutsSrc.includes("SwarmRouting.unfocusedEnterTarget(")
+      || !shortcutsSrc.includes("unfocusedEnterKeys.startUnfocusedEnter")
+      || !shortcutsSrc.includes("ModelPickerPresenter.hasShownPopover(in: window)")
+      || !shortcutsSrc.includes("RunLoop.current.currentMode == .default")
+      || !shortcutsSrc.includes("hasActiveInlineReply")) {
+    problems.push("Shortcuts.swift: KeyboardHost/Nav must route unfocused Return through SwarmRouting.unfocusedEnterTarget with modal/popover/run-loop/inline-reply guards");
+  }
+  const unfocusedCase = chatViewSrc.split("case .unfocusedEnter:")[1]?.split("case .")[0] || "";
+  if (!unfocusedCase.includes("!host.isHidden")
+      || !unfocusedCase.includes("nav.isRightPaneVisible")
+      || !unfocusedCase.includes("nav.paneMember == sessionID")
+      || !unfocusedCase.includes("nav.handleUnfocusedEnter(")) {
+    problems.push("ChatView.swift: case .unfocusedEnter must guard !host.isHidden, pane visibility/member match, and route through nav.handleUnfocusedEnter");
+  }
+  const setHiddenSlice = chatWebHostSrc.split("func setHidden(")[1]?.split("private func reloadIfNeededOnAttach")[0] || "";
+  if (!setHiddenSlice.includes("webView.containsFirstResponder") || !setHiddenSlice.includes("makeFirstResponder(nil)")) {
+    problems.push("ChatWebHost.swift: setHidden(true) on macOS must resign first responder when hiding a focused host");
+  }
+  const floatingRegionSlice = previewAnnotSrc.split("struct FloatingRegionNoteBar:")[1]?.split("struct OptionKeyMonitorView:")[0] || "";
+  if (!floatingRegionSlice.includes("inlineReplyOpenCount")) {
+    problems.push("PreviewAnnotator.swift: FloatingRegionNoteBar must track nav.keys.inlineReplyOpenCount");
+  }
+  if (!macComposerSrc.includes("var canHandleUnfocusedEnter: Bool")
+      || !macComposerSrc.includes("state.inspectedAnnotationID == nil")
+      || !macComposerSrc.includes("state.completion == nil")) {
+    problems.push("MacComposer.swift: canHandleUnfocusedEnter must guard inspectedAnnotationID, completion, modals, and canSendNow");
+  }
+  if (!macHostSrc.includes("win.makeFirstResponder(nil)")
+      || !replySrc.includes("override func viewWillMove(toWindow newWindow: NSWindow?)")
+      || !replySrc.includes("win.makeFirstResponder(nil)")) {
+    problems.push("MacChatWebHost.swift / InlineReplyCapsule.swift: inline Reply dismissal must resign first responder cleanly via makeFirstResponder(nil)");
+  }
+  const enterCase = deliverySrc.split('case "enter":')[1]?.split('case "escape":')[0] || "";
+  if (!enterCase.includes("selectionAnchor.current == nil") || !enterCase.includes(".unfocusedEnter")) {
+    problems.push("ChatWebHostDelivery.swift: composerKey enter must guard selectionAnchor.current == nil and route through .unfocusedEnter");
+  }
+  if (!gesturesSrc.includes('[role="button"]') || !gesturesSrc.includes("!e.repeat && !e.defaultPrevented && !pageOwnsKey()")) {
+    problems.push("frontend/src/chat/gestures.ts: pageOwnsKey must cover ARIA [role=\"button\"] and Enter handler must guard !e.repeat && !e.defaultPrevented");
+  }
+  if (problems.length) {
+    console.error("unfocused Return-to-send guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("unfocused Return-to-send lint: PASSED");
 }

@@ -18,6 +18,25 @@ public enum IOSCloseAction: Equatable, Sendable {
     case closePane
 }
 
+/// Which chat composer an unmodified unfocused Return / numpad Enter keyDown should submit.
+public enum UnfocusedEnterTarget: Equatable, Sendable {
+    case main
+    case pane
+}
+
+/// Classification of the active window's AppKit first responder for unfocused Return handling.
+public enum UnfocusedEnterResponder: Equatable, Sendable {
+    /// Window itself, nil, or non-editing chrome / read-only container (e.g. NSHostingView, PDFView).
+    case passive
+    /// Native text input, field editor, editing control, default button, or IME-composing view.
+    case textOrControl
+    /// Any `WKWebView` (chat/file/artifact `SwarmWebView` handles Enter in JS after checking
+    /// `pageOwnsKey()`, while external Web tabs keep Return for page inputs and buttons).
+    case webView
+    /// Focused view inside the right pane when a Remote Desktop tab is displayed.
+    case remoteDesktop
+}
+
 /// Pure step/clamp rules for app-wide `Prefs.textScale` (`⌘+` / `⌘-` / `⌘0` and Settings slider).
 public enum TextScalePolicy {
     public static let defaultScale: Double = 1.0
@@ -184,5 +203,44 @@ public enum SwarmRouting {
         if hasSubpage { return .closeSubpage }
         if hasOpenPane { return .closePane }
         return nil
+    }
+
+    /// Decides whether an unmodified Return / numpad Enter press while unfocused should submit
+    /// the main or right-pane composer, enforcing all modal/input/visibility safety boundaries.
+    public static func unfocusedEnterTarget(
+        hasActiveChat: Bool,
+        hasPage: Bool,
+        isWindowKey: Bool,
+        hasModalOrSheet: Bool,
+        hasPalette: Bool,
+        hasOverlay: Bool,
+        hasInlineReply: Bool,
+        isVoiceRecording: Bool,
+        inDefaultRunLoopMode: Bool,
+        responder: UnfocusedEnterResponder,
+        isPaneActive: Bool,
+        paneVisible: Bool,
+        paneCoversMain: Bool,
+        hasPaneMember: Bool,
+        mainCanSend: Bool,
+        paneCanSend: Bool
+    ) -> UnfocusedEnterTarget? {
+        guard hasActiveChat, !hasPage else { return nil }
+        guard isWindowKey,
+              !hasModalOrSheet,
+              !hasPalette,
+              !hasOverlay,
+              !hasInlineReply,
+              !isVoiceRecording,
+              inDefaultRunLoopMode,
+              responder == .passive else { return nil }
+
+        if isPaneActive || (paneVisible && paneCoversMain && hasPaneMember) {
+            return (paneVisible && hasPaneMember && paneCanSend) ? .pane : nil
+        }
+        if paneVisible && paneCoversMain {
+            return nil
+        }
+        return mainCanSend ? .main : nil
     }
 }

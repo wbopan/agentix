@@ -864,7 +864,13 @@ extension ChatWebHost {
         case "composerKey":
             // A key pressed while the page has the keyboard focus (the transcript was clicked).
             switch body["key"] as? String {
-            case "enter": _ = composer?.handleUnfocusedEnter()
+            case "enter":
+                guard selectionAnchor.current == nil else { break }
+                if let onAction {
+                    onAction(.unfocusedEnter)
+                } else {
+                    _ = composer?.handleUnfocusedEnter()
+                }
             case "escape": _ = composer?.handleEscape()
             case "queue": composer?.submit("queue")
             default: break

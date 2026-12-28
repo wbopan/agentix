@@ -786,10 +786,13 @@ export function createGestureController(deps: GestureDeps) {
   window.addEventListener("swarm:dock", repositionOnLayout);
   dock?.addEventListener("transitionend", repositionOnLayout);
 
+  const INTERACTIVE_KEY_SELECTOR =
+    'input, textarea, select, button, a, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"], .live-card[tabindex="0"]';
+
   function pageOwnsKey(): boolean {
-    const el = document.activeElement;
-    return Boolean(el && el !== document.body && el !== document.documentElement &&
-      ((el as HTMLElement).isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(el.tagName)));
+    const el = document.activeElement as HTMLElement | null;
+    if (!el || el === document.body || el === document.documentElement) return false;
+    return Boolean(el.isContentEditable || el.closest?.(INTERACTIVE_KEY_SELECTOR));
   }
 
   document.addEventListener("keydown", (e) => {
@@ -805,7 +808,7 @@ export function createGestureController(deps: GestureDeps) {
     if (!pageOwnsKey() && nativeAnchor.handleKeydown(e, clearSelection)) return;
     if (annotator?.handleGlobalKeydown(e)) return;
     if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
-      if (!pageOwnsKey()) {
+      if (!e.repeat && !e.defaultPrevented && !pageOwnsKey()) {
         e.preventDefault();
         postToSwift({ action: "composerKey", key: "enter" });
       }

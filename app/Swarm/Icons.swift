@@ -182,23 +182,21 @@ struct AgentIcon: View {
     var state: AgentState? = nil
     /// Unread: a blue dot at the top right; a question waiting on you (orange) wins.
     var unread = false
-    /// Pure white monochrome rendering over accent-colored sidebar selection pills on macOS.
-    var monochrome = false
 
     var body: some View {
         let _ = Perf.count("body.AgentIcon")
         let isWorking = (state == .working || state == .speaking) && !look.hollow
-        BadgeMark(look: look, size: size, monochrome: monochrome, working: isWorking)
+        BadgeMark(look: look, size: size, working: isWorking)
             .overlay {
                 if isWorking {
-                    BadgeRing(hex: look.hex, size: size, monochrome: monochrome)
+                    BadgeRing(hex: look.hex, size: size)
                 }
             }
             .overlay(alignment: .topTrailing) {
                 if state == .asking || unread {
-                    Circle().fill(state == .asking ? Color.orange : (monochrome ? Color.white : Color.accentColor))
+                    Circle().fill(state == .asking ? Color.orange : Color.accentColor)
                         .frame(width: max(8, size * 0.32), height: max(8, size * 0.32))
-                        .overlay(Circle().stroke(monochrome ? Color.accentColor : Color.paper, lineWidth: 2))
+                        .overlay(Circle().stroke(Color.paper, lineWidth: 2))
                         .offset(x: size * 0.06, y: -size * 0.06)
                 }
             }
@@ -215,13 +213,12 @@ struct BadgeRing: View {
     @Environment(\.scenePhase) private var scenePhase
     let hex: String
     let size: CGFloat
-    var monochrome = false
     static let turn = 2.4
     static let breath = 1.8
 
     var body: some View {
         let width = max(1.3, size * (size <= 20 ? 2.0 : 1.55) / 24)
-        let ink = monochrome ? Color.white : Badge.colors(hex, dark: colorScheme == .dark).ink
+        let ink = Badge.colors(hex, dark: colorScheme == .dark).ink
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: scenePhase != .active)) { ctx in
             let now = ctx.date.timeIntervalSince1970
             let spin = now.truncatingRemainder(dividingBy: Self.turn) / Self.turn
