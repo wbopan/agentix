@@ -236,7 +236,7 @@ export function buildRouter(deps: RouteDeps): Router {
     if (ct.startsWith("text/") || ct === "application/javascript" || ct === "application/json") {
       ct += "; charset=utf-8";
     }
-    return serveFile(target, statNs(target), ct, req.headers, { cache: "no-cache", thumb: truthy(query.get("thumb")) }, makeThumbnail);
+    return serveFile(target, statNs(target), ct, req.headers, { cache: "no-cache", signal: req.signal, thumb: truthy(query.get("thumb")) }, makeThumbnail);
   });
 
   // ---- Notifications & Board --------------------------------------------------------------
@@ -332,7 +332,7 @@ export function buildRouter(deps: RouteDeps): Router {
       statNs(resolved.safePath),
       resolved.contentType,
       req.headers,
-      { thumb, cache: "private, max-age=3600", htmlScripts: true, attachHtml: false, attachSvg: true },
+      { thumb, signal: req.signal, cache: "private, max-age=3600", htmlScripts: true, attachHtml: false, attachSvg: true },
       makeThumbnail,
     );
   });

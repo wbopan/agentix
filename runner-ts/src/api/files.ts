@@ -29,7 +29,7 @@ const INLINE_SAFE = new Set([
   "text/markdown", "text/csv", "text/tab-separated-values", "text/yaml", "application/toml", "application/x-ndjson",
 ]);
 
-export interface ServeOptions { thumb?: boolean; cache?: string | null; htmlScripts?: boolean; attachHtml?: boolean; attachSvg?: boolean }
+export interface ServeOptions { thumb?: boolean; signal?: AbortSignal; cache?: string | null; htmlScripts?: boolean; attachHtml?: boolean; attachSvg?: boolean }
 
 export function securityHeaders(contentType: string, o: ServeOptions = {}): Record<string, string> {
   const h: Record<string, string> = { "X-Content-Type-Options": "nosniff" };
@@ -55,7 +55,7 @@ function readRange(path: string, start: number, length: number): Buffer {
   } finally { closeSync(fd); }
 }
 
-export type Thumbnailer = (path: string, st: BigIntStats, data: Buffer, mime: string) => Promise<[Buffer, string]>;
+export type Thumbnailer = (path: string, st: BigIntStats, signal?: AbortSignal) => Promise<Buffer | null>;
 
 export async function serveFile(path: string, st: BigIntStats, contentType: string, headers: Record<string, string | undefined>,
   o: ServeOptions = {}, thumbnail?: Thumbnailer): Promise<ApiResponse> {
@@ -86,8 +86,9 @@ export async function serveFile(path: string, st: BigIntStats, contentType: stri
       };
     }
   }
-  let data: Buffer = readFileSync(path);
-  let type = contentType;
-  if (o.thumb && thumbnail) [data, type] = await thumbnail(path, st, data, contentType);
+  const preview = o.thumb && thumbnail ? await thumbnail(path, st, o.signal) : null;
+  o.signal?.throwIfAborted();
+  const data = preview ?? readFileSync(path);
+  const type = preview ? "image/jpeg" : contentType;
   return { status: 200, headers: { "Content-Type": type, ...securityHeaders(type, o), "Accept-Ranges": "bytes", ...common({}) }, body: data };
 }

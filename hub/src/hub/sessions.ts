@@ -743,10 +743,10 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
   // reads/organize/read, or fast retryable 503 for writes; app-bugs#505).
   if (isSession && hint && hint !== "external" && !h.live(hint)) return mirrorFallback();
   if (!sockets.length) return mirrorFallback();
-
+  const fileHeaders = isSession && request.method === "GET" && parts[3] === "brain" ? request.headers : undefined;
   let response: Response | undefined;
   for (const [i, socket] of sockets.entries()) {
-    response = await relay.carry(h, socket, request.method, url.pathname + url.search, request.headers.get("Content-Type"), forwardSent, copied, parts[2] === "brain" ? request.headers : undefined);
+    response = await relay.carry(h, socket, request.method, url.pathname + url.search, request.headers.get("Content-Type"), forwardSent, copied, fileHeaders);
     if (response.status !== 404) {
       const machine = h.ctx.getTags(socket)[0];
       h.found.set(id, machine);

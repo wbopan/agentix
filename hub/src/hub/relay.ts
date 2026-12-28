@@ -58,9 +58,13 @@ export function carry(h: Hub, socket: WebSocket, method: string, path: string, c
       tunnel.answered = true;
       clearTimeout(deadline);
       if (traced) h.trace("v1", { machine, method, path: tunnelLogPath(path), status: response.status, ms: Date.now() - started });
+      if (response.status === 204 || response.status === 304) {
+        tunnel.body = null;
+        return resolve(response);
+      }
       // A runner that was asked to (`z` on the request) sends the answer deflated: it is inflated here.
       const body = z ? stream.pipeThrough(new DecompressionStream("deflate-raw")) : stream;
-      resolve(new Response(response.status === 204 || response.status === 304 ? null : body, response));
+      resolve(new Response(body, response));
     };
     h.tunnels.set(id, tunnel);
   });
@@ -117,12 +121,19 @@ export function followed(h: Hub, ws: WebSocket, m: TunnelMessage): void {
   }
 }
 
+function enqueue(body: ReadableStreamDefaultController<Uint8Array> | null, data: Uint8Array): void {
+  try { body?.enqueue(data); } catch { /* the reader closed before this frame arrived */ }
+}
+
 export function binaryBody(h: Hub, ws: WebSocket, data: ArrayBuffer): void {
   const frame = decodeHttpBody(data);
   if (!frame) return;
-  if (frame.ack) ws.send('{"type":"http_ack"}');
+  if (frame.ack) {
+    try { ws.send('{"type":"http_ack"}'); }
+    catch { return h.webSocketClose(ws); }
+  }
   const tunnel = h.tunnels.get(frame.id);
-  if (tunnel?.socket === ws && tunnel.answered) tunnel.body?.enqueue(frame.bytes);
+  if (tunnel?.socket === ws && tunnel.answered) enqueue(tunnel.body, frame.bytes);
 }
 
 export function tunneled(h: Hub, ws: WebSocket, m: TunnelMessage): void {
@@ -133,7 +144,7 @@ export function tunneled(h: Hub, ws: WebSocket, m: TunnelMessage): void {
   }
   if (tunnel.socket !== ws) return;
   if (m.type === "http_head") tunnel.head(new Response(null, { status: m.status, headers: m.headers }), !!m.z);
-  else if (m.type === "http_body") tunnel.body?.enqueue(Uint8Array.from(atob(m.data!), (c) => c.charCodeAt(0)));
+  else if (m.type === "http_body") enqueue(tunnel.body, Uint8Array.from(atob(m.data!), (c) => c.charCodeAt(0)));
   else if (m.type === "http_end") {
     h.tunnels.delete(m.id);
     if (m.error) fail(h, tunnel, m.error, 502);

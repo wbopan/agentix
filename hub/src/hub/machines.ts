@@ -161,8 +161,8 @@ export async function pluginsApi(h: Hub, request: Request, parts: string[], url:
     let response: Response | undefined;
     for (const [, ws] of liveRunners(h)) {
       if (response) await response.body?.cancel();
-      response = await relay.carry(h, ws, "GET", path, null, new Uint8Array(), offline);
-      if (response.ok) return response;
+      response = await relay.carry(h, ws, "GET", path, null, new Uint8Array(), offline, request.headers);
+      if (response.ok || response.status === 304) return response;
     }
     return response ?? offline();
   }

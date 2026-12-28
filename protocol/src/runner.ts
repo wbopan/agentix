@@ -207,6 +207,7 @@ export type HubMessage = z.infer<typeof HubMessage>;
  * consumes one socket-wide credit until http_ack, even if its GET was canceled. */
 export function encodeHttpBody(id: number, bytes: Uint8Array, ack: boolean): Uint8Array<ArrayBuffer> {
   if (!Number.isSafeInteger(id) || id < 0) throw new RangeError("invalid tunnel id");
+  if (!bytes.length) throw new RangeError("empty tunnel frame");
   const frame = new Uint8Array(9 + bytes.length);
   frame[0] = ack ? 0x11 : 0x10;
   new DataView(frame.buffer).setBigUint64(1, BigInt(id));

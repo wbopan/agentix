@@ -97,6 +97,7 @@ describe("binary response body", () => {
   });
 
   it("rejects short frames, unknown versions or flags, and imprecise ids", () => {
+    expect(() => encodeHttpBody(1, new Uint8Array(), true)).toThrow();
     expect(decodeHttpBody(new ArrayBuffer(8))).toBeNull();
     const frame = encodeHttpBody(1, new Uint8Array([5]), false);
     for (const invalid of [0, 0x12, 0x20]) {

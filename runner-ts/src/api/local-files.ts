@@ -97,7 +97,10 @@ export function extractBrainRel(pathStr: unknown, sid?: string | null): string |
   return segs.join("/");
 }
 
-const thumbCache = new Map<string, [Buffer, string]>();
+const thumbCache = new Map<string, Buffer>();
+const thumbJobs = new Map<string, { controller: AbortController; users: number; result: Promise<Buffer | null> }>();
+const thumbQueue: Array<() => void> = [];
+let available = 2;
 
 const runTool = promisify(execFile);
 // Pillow is optional. Use isolated mode, raster decoders only and the first frame.
@@ -113,17 +116,17 @@ with Image.open(sys.argv[1], formats=["PNG", "JPEG", "GIF", "WEBP"]) as im:
     bg.save(sys.stdout.buffer, "JPEG", quality=78)
 `;
 
-async function resize(realPath: string): Promise<Buffer> {
+async function resize(realPath: string, signal: AbortSignal): Promise<Buffer> {
   if (!isMac) {
     const { stdout } = await runTool("/usr/bin/python3", ["-I", "-c", PILLOW_THUMB, realPath], {
-      encoding: "buffer", timeout: 8000,
+      encoding: "buffer", timeout: 8000, signal,
     });
     return stdout;
   }
   const tmpPath = join(tmpdir(), `runner-thumb-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.jpg`);
   try {
     await runTool("/usr/bin/sips", ["-Z", "480", "-s", "format", "jpeg", "-s", "formatOptions", "78", realPath, "--out", tmpPath], {
-      timeout: 8000,
+      timeout: 8000, signal,
     });
     return readFileSync(tmpPath);
   } finally {
@@ -131,9 +134,30 @@ async function resize(realPath: string): Promise<Buffer> {
   }
 }
 
-export async function makeThumbnail(realPath: string, st: BigIntStats, rawBytes: Buffer, mime: string): Promise<[Buffer, string]> {
-  const ext = extname(realPath).toLowerCase();
-  if (!BRAIN_RASTER_EXT.has(ext) || rawBytes.length <= THUMB_MIN_BYTES) return [rawBytes, mime];
+// Only the last departing reader cancels a shared conversion. Wait for a
+// converter slot before reading the image, including on a cold gallery load.
+async function convertThumbnail(path: string, size: bigint, key: string, signal: AbortSignal): Promise<Buffer | null> {
+  if (available) available--;
+  else await new Promise<void>(resolve => thumbQueue.push(resolve));
+  try {
+    if (signal.aborted) return null;
+    const data = await resize(path, signal);
+    if (signal.aborted || !data.length || data.length >= size) return null;
+    thumbCache.set(key, data);
+    if (thumbCache.size > THUMB_CACHE_MAX) thumbCache.delete(thumbCache.keys().next().value!);
+    return data;
+  } catch {
+    return null; // Optional tool missing or invalid image. Serve the original.
+  } finally {
+    const next = thumbQueue.shift();
+    if (next) next();
+    else available++;
+  }
+}
+
+export async function makeThumbnail(realPath: string, st: BigIntStats, signal?: AbortSignal): Promise<Buffer | null> {
+  if (!BRAIN_RASTER_EXT.has(extname(realPath).toLowerCase()) || st.size <= THUMB_MIN_BYTES) return null;
+  signal?.throwIfAborted();
   const key = `${realPath}\0${st.mtimeNs}\0${st.size}`;
   const hit = thumbCache.get(key);
   if (hit) {
@@ -141,19 +165,26 @@ export async function makeThumbnail(realPath: string, st: BigIntStats, rawBytes:
     thumbCache.set(key, hit);
     return hit;
   }
-  try {
-    const tdata = await resize(realPath);
-    if (tdata.length && tdata.length < rawBytes.length) {
-      const res: [Buffer, string] = [tdata, "image/jpeg"];
-      thumbCache.set(key, res);
-      if (thumbCache.size > THUMB_CACHE_MAX) {
-        const oldest = thumbCache.keys().next().value;
-        if (oldest) thumbCache.delete(oldest);
-      }
-      return res;
+  let job = thumbJobs.get(key);
+  if (!job) {
+    const controller = new AbortController();
+    job = { controller, users: 0, result: convertThumbnail(realPath, st.size, key, controller.signal) };
+    thumbJobs.set(key, job);
+  }
+  job.users++;
+  const release = () => {
+    if (--job.users === 0) {
+      thumbJobs.delete(key);
+      job.controller.abort();
     }
-  } catch { /* fallback to raw */ }
-  return [rawBytes, mime];
+  };
+  signal?.addEventListener("abort", release, { once: true });
+  try {
+    return await job.result;
+  } finally {
+    signal?.removeEventListener("abort", release);
+    if (!signal?.aborted) release();
+  }
 }
 
 export function isArchivePath(p: string): boolean {

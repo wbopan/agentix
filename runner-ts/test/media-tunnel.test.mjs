@@ -1,16 +1,21 @@
 // Exercise the two hosts together without mixing the Worker's and runner's ambient TS types.
 import { once } from "node:events";
-import { spawnSync } from "node:child_process";
+import { ChildProcess, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { expect, it, vi } from "vitest";
-import { decodeHttpBody } from "@agentix/protocol";
-import { compressible } from "../src/link/tunnel";
+import { setImmediate } from "node:timers/promises";
+import WebSocket, { WebSocketServer } from "ws";
+import { carry } from "../../hub/src/hub/relay";
+import { decodeHttpBody, encodeHttpBody } from "@agentix/protocol";
+import { compressible, TunnelWindow } from "../src/link/tunnel";
 import { start } from "../../hub/src/node";
+import { makeThumbnail } from "../src/api/local-files";
+import { statNs } from "../src/api/files";
 import { buildRouter } from "../src/api/routes";
 import { Link } from "../src/link/index";
-import { PluginStats } from "../src/plugins/pluginstats";
+import { pluginPlaces, PluginStats } from "../src/plugins/pluginstats";
 import { Store } from "../src/store/index";
 import { AgentUse } from "../src/usage/agentuse";
 
@@ -36,6 +41,60 @@ it.each(["application/json", "text/plain", "image/svg+xml; charset=utf-8"])(
   "keeps deflate for %s", mime => expect(compressible(mime)).toBe(true),
 );
 
+it("passes released credits on when woken transfers are canceled in the same tick", async () => {
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(server, "listening");
+  const ws = new WebSocket("ws://127.0.0.1:" + server.address().port);
+  const [peer] = await once(server, "connection");
+  await once(ws, "open");
+  const received = [];
+  peer.binaryType = "arraybuffer";
+  peer.on("message", data => received.push(decodeHttpBody(data).id));
+  const window = new TunnelWindow();
+  const send = (id, signal) => window.send(ws, id, Buffer.from("x"), true, false, true, signal);
+  const live = new AbortController();
+  try {
+    for (let i = 0; i < 8; i++) await send(1, live.signal);
+    const canceled = Array.from({ length: 8 }, () => new AbortController());
+    const waiting = canceled.map(ac => send(2, ac.signal));
+    const last = send(3, live.signal);
+    await setImmediate();
+    for (const ac of canceled) {
+      window.ack();
+      ac.abort();
+    }
+    await Promise.all(waiting);
+    await vi.waitFor(() => expect(received).toEqual([...Array(8).fill(1), 3]));
+    await last;
+  } finally {
+    live.abort();
+    ws.terminate();
+    server.close();
+  }
+});
+
+it("shares conversions, bounds cold starts and skips canceled previews", async () => {
+  const root = mkdtempSync(join(process.env.HOME, "gallery-"));
+  const paths = ["a.png", "b.png", "c.png", "d.png"].map(name => join(root, name));
+  for (const path of paths) writeFileSync(path, png());
+  const preview = (i, signal) => makeThumbnail(paths[i], statNs(paths[i]), signal);
+  const spawn = vi.spyOn(ChildProcess.prototype, "spawn");
+  const started = () => spawn.mock.calls.flatMap(([opts]) => opts.args.filter(arg => paths.includes(arg)));
+  const duplicate = new AbortController(), queued = new AbortController();
+  try {
+    const work = [preview(0, duplicate.signal), preview(0), preview(1), preview(2, queued.signal), preview(3)];
+    expect(started()).toEqual(paths.slice(0, 2));
+    duplicate.abort();
+    queued.abort();
+    const [first, shared, , canceled] = await Promise.all(work);
+    expect(first).toBe(shared);
+    expect(canceled).toBeNull();
+    expect(started()).toEqual([paths[0], paths[1], paths[3]]);
+  } finally {
+    spawn.mockRestore();
+  }
+});
+
 it("serves files through the real Node Hub and Link", async () => {
   const root = mkdtempSync(join(process.env.HOME, "media-"));
   const state = join(root, "state"), agyDir = join(root, "agy");
@@ -52,9 +111,10 @@ it("serves files through the real Node Hub and Link", async () => {
   const router = buildRouter({ store, pluginStats, agentUse, startedAt: Date.now() / 1000, readOnly: true });
   const link = new Link(store, router, { machine: "test-box", key: "test", hubUrl,
     enableServices: false, enableR2: false, enableMirror: false, stateDir: state });
-  const get = (name, headers = {}) => fetch(hubUrl + "/v1/fs" + root + "/" + name, {
+  const request = (path, headers = {}) => fetch(hubUrl + path, {
     headers: { Authorization: "Bearer test", ...headers }, signal: AbortSignal.timeout(5000),
   });
+  const get = (name, headers) => request("/v1/fs" + root + "/" + name, headers);
   // Only advance the heartbeat interval. Network IO and deadlines use real time.
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   void link.run();
@@ -110,10 +170,14 @@ it("serves files through the real Node Hub and Link", async () => {
     expect.soft(cached.status).toBe(304);
     expect(cached.headers.get("etag")).toBe(tag);
     expect.soft((await cached.arrayBuffer()).byteLength).toBe(0);
-    const thumb = await get("test.png?thumb=1", { "If-None-Match": tag });
+    const [thumb, duplicate] = await Promise.all([
+      get("test.png?thumb=1", { "If-None-Match": tag }),
+      get("test.png?thumb=1"),
+    ]);
     expect(thumb.status).toBe(200);
     expect.soft(thumb.headers.get("etag")).not.toBe(tag);
     const small = Buffer.from(await thumb.arrayBuffer());
+    expect(Buffer.from(await duplicate.arrayBuffer()).equals(small)).toBe(true);
     if (process.platform === "darwin" || spawnSync("/usr/bin/python3", ["-I", "-c", "from PIL import Image"]).status === 0) {
       expect.soft(thumb.headers.get("content-type")).toBe("image/jpeg");
       expect.soft(small.length).toBeLessThan(raw.length);
@@ -135,6 +199,47 @@ it("serves files through the real Node Hub and Link", async () => {
     expect(Buffer.from(await fallback.arrayBuffer()).equals(invalid)).toBe(true);
     const again = await get("test.png?thumb=1", { "If-None-Match": thumb.headers.get("etag") });
     expect(again.status).toBe(304);
+
+    const sid = "00000000-0000-4000-8000-000000000777";
+    const brain = join(agyDir, "brain", sid);
+    mkdirSync(brain, { recursive: true });
+    writeFileSync(join(brain, "test.png"), raw);
+    const path = "/v1/sessions/" + sid + "/brain/test.png";
+    const original = await request(path);
+    expect(original.status).toBe(200);
+    expect(Buffer.from(await original.arrayBuffer()).equals(raw)).toBe(true);
+    const validator = original.headers.get("etag");
+    expect(validator).toBeTruthy();
+    const unchanged = await request(path, { "If-None-Match": validator });
+    expect.soft(unchanged.status).toBe(304);
+    expect.soft((await unchanged.arrayBuffer()).byteLength).toBe(0);
+    const range = await request(path, { Range: "bytes=0-7" });
+    expect.soft(range.status).toBe(206);
+    expect.soft(Buffer.from(await range.arrayBuffer()).equals(raw.subarray(0, 8))).toBe(true);
+
+    const iconDir = join(pluginPlaces().pluginsDir, "demo");
+    mkdirSync(iconDir, { recursive: true });
+    writeFileSync(join(iconDir, "icon.png"), raw);
+    const icon = await request("/v1/plugins/demo/icon");
+    expect(icon.status).toBe(200);
+    await icon.arrayBuffer();
+    const iconCheck = await request("/v1/plugins/demo/icon", { "If-None-Match": icon.headers.get("etag") });
+    expect.soft(iconCheck.status).toBe(304);
+    await iconCheck.arrayBuffer();
+
+    // A late message can race a closed stream or a closing WebSocket.
+    const pending = carry(host.hub, socket, "GET", path, null, new Uint8Array(), () => new Response());
+    const id = host.hub.tunnelId;
+    const receive = data => host.hub.webSocketMessage(socket, data);
+    receive(JSON.stringify({ type: "http_head", id, status: 200 }));
+    host.hub.tunnels.get(id).body.close();
+    const frame = encodeHttpBody(id, raw.subarray(0, 8), true).buffer;
+    expect.soft(() => receive(frame)).not.toThrow();
+    expect.soft(() => receive(JSON.stringify({ type: "http_body", id, data: "AQ==" }))).not.toThrow();
+    receive(JSON.stringify({ type: "http_end", id }));
+    socket.close();
+    expect.soft(() => receive(frame)).not.toThrow();
+    await pending;
   } finally {
     link.halt();
     vi.useRealTimers();

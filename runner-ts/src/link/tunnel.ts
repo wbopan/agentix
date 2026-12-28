@@ -55,6 +55,7 @@ export function deflateFinish(d: DeflateRaw): Promise<Buffer> {
   });
 }
 
+const WINDOW_FRAMES = 8;
 const CHUNK = 64 * 1024;
 const SYNC_DEFLATE_LIMIT = 16 * 1024;
 
@@ -81,7 +82,7 @@ export class TunnelWindow {
       while (!signal.aborted && ws.readyState === ws.OPEN) {
         if (ws.bufferedAmount >= 4 * CHUNK) {
           await delay(5);
-        } else if (binary && this.outstanding >= 8) {
+        } else if (binary && this.outstanding >= WINDOW_FRAMES) {
           await new Promise<void>(resolve => {
             const wake = () => {
               this.waiters.delete(wake);
@@ -94,7 +95,13 @@ export class TunnelWindow {
         } else break;
       }
     }
-    if (signal.aborted || ws.readyState !== ws.OPEN) return;
+    if (ws.readyState !== ws.OPEN) return;
+    if (signal.aborted) {
+      // An ACK may have selected us just before an abort in the same tick.
+      // Pass unused credit on even when no more ACKs are in flight.
+      if (binary && bulk && this.outstanding < WINDOW_FRAMES) this.waiters.values().next().value?.();
+      return;
+    }
     if (binary) {
       ws.send(encodeHttpBody(id, data, bulk));
       if (bulk) this.outstanding++;
@@ -136,6 +143,7 @@ export async function runTunnelRequest(
   if (m.range) headers.range = String(m.range);
 
   if (m.if_none_match) headers["if-none-match"] = m.if_none_match;
+  const active = () => !ac.signal.aborted && !host.isHalted() && host.socket.readyState === host.socket.OPEN;
   let deflate: DeflateRaw | null = null;
   try {
     const res = await host.router.handle({
@@ -145,7 +153,7 @@ export async function runTunnelRequest(
       body,
       signal: ac.signal,
     });
-    if (ac.signal.aborted || host.isHalted()) return;
+    if (!active()) return;
 
     const filteredHeaders: Record<string, string> = {};
     for (const [k, v] of Object.entries(res.headers)) {
@@ -156,12 +164,12 @@ export async function runTunnelRequest(
     const useDeflate = Boolean(m.z) && res.status !== 204 && res.status !== 304 && compressible(contentType);
     const bulk = !isSse && (!Buffer.isBuffer(res.body) || res.body.length > CHUNK);
     const sendBody = async (data: Buffer) => {
-      for (let off = 0; off < data.length && !ac.signal.aborted && !host.isHalted(); off += CHUNK) {
+      for (let off = 0; off < data.length && active(); off += CHUNK) {
         await host.window.send(host.socket, m.id, data.subarray(off, off + CHUNK), !!m.binary, useDeflate, bulk, ac.signal);
       }
     };
     const sendCompressed = async (chunk: Buffer, syncFlush: boolean) => {
-      if (!chunk.length || ac.signal.aborted || host.isHalted()) return;
+      if (!chunk.length || !active()) return;
       if (!useDeflate) return sendBody(chunk);
       deflate ??= createDeflateRaw({ level: 6 });
       await sendBody(await deflateChunk(deflate, chunk, syncFlush));
@@ -182,27 +190,27 @@ export async function runTunnelRequest(
       if (useDeflate && res.body.length <= SYNC_DEFLATE_LIMIT) {
         await sendBody(deflateRawSync(res.body));
       } else {
-        for (let off = 0; off < res.body.length && !ac.signal.aborted && !host.isHalted(); off += CHUNK) {
+        for (let off = 0; off < res.body.length && active(); off += CHUNK) {
           await sendCompressed(res.body.subarray(off, Math.min(res.body.length, off + CHUNK)), false);
         }
       }
     } else if (isSse) {
-      await pourSse(res.body, ac.signal, () => host.isHalted(), (data) => sendCompressed(data, true));
+      await pourSse(res.body, ac.signal, () => !active(), (data) => sendCompressed(data, true));
     } else {
       for await (const chunk of res.body) {
-        if (ac.signal.aborted || host.isHalted()) break;
+        if (!active()) break;
         await sendCompressed(chunk, false);
       }
     }
 
-    if (deflate && !ac.signal.aborted && !host.isHalted()) {
+    if (deflate && active()) {
       const tail = await deflateFinish(deflate);
-      if (tail.length && !ac.signal.aborted && !host.isHalted()) {
+      if (tail.length && active()) {
         await sendBody(tail);
       }
     }
 
-    if (!ac.signal.aborted && !host.isHalted()) {
+    if (active()) {
       host.sendMessage({ type: "http_end", id: m.id });
       if (recycleRespBody) {
         try {
@@ -213,7 +221,7 @@ export async function runTunnelRequest(
       }
     }
   } catch (e: unknown) {
-    if (!ac.signal.aborted && !host.isHalted()) {
+    if (active()) {
       host.sendMessage({ type: "http_end", id: m.id, error: `runner: ${e instanceof Error ? e.message : String(e)}` });
     }
   } finally {
