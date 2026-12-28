@@ -746,7 +746,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
 
   let response: Response | undefined;
   for (const [i, socket] of sockets.entries()) {
-    response = await relay.carry(h, socket, request.method, url.pathname + url.search, request.headers.get("Content-Type"), forwardSent, copied);
+    response = await relay.carry(h, socket, request.method, url.pathname + url.search, request.headers.get("Content-Type"), forwardSent, copied, parts[2] === "brain" ? request.headers : undefined);
     if (response.status !== 404) {
       const machine = h.ctx.getTags(socket)[0];
       h.found.set(id, machine);

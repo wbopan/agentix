@@ -356,9 +356,9 @@ export class Hub implements DurableObject {
   }
 
   webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): void {
-    if (typeof data !== "string") return;
     const [machine] = this.ctx.getTags(ws);
     if (machine === FEED) return;
+    if (typeof data !== "string") return relay.binaryBody(this, ws, data);
     let message: RunnerMessage;
     try {
       const parsed = RunnerMessage.safeParse(JSON.parse(data));

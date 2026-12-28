@@ -269,7 +269,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     return machines.notificationState(h, url);
   }
   const sent = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array();
-  const carry = (to: WebSocket, path = url.pathname + url.search) => relay.carry(h, to, request.method, path, request.headers.get("Content-Type"), sent, copied);
+  const carry = (to: WebSocket, path = url.pathname + url.search) => relay.carry(h, to, request.method, path, request.headers.get("Content-Type"), sent, copied, request.method === "GET" ? request.headers : undefined);
   if (request.method === "GET" && parts.length === 1 && parts[0] === "meta") {
     // Meta comes solely from the default cloud machine; no folder list is offered for new conversations.
     const target = h.newSocket() ?? socket;

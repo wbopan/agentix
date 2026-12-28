@@ -68,14 +68,14 @@ it("keeps Hub requests responsive while syncing 835 titles over a compression-ca
   relay.on("connection", (runner, req) => {
     extensions = runner.extensions;
     const upstream = new WebSocket(url.replace("http:", "ws:") + req.url, { headers: { Authorization: "Bearer tok" } });
-    const pending: string[] = [];
-    runner.on("message", raw => {
-      const text = String(raw);
-      const { type } = JSON.parse(text);
+    const pending: (string | WebSocket.RawData)[] = [];
+    runner.on("message", (raw, binary) => {
+      const type = binary ? "http_body" : JSON.parse(String(raw)).type;
+      const frame = binary ? raw : String(raw);
       if (type === "hello") hello = performance.now();
       frames.push(type);
-      if (upstream.readyState === WebSocket.OPEN) upstream.send(text);
-      else pending.push(text);
+      if (upstream.readyState === WebSocket.OPEN) upstream.send(frame);
+      else pending.push(frame);
     });
     upstream.on("open", () => { for (const msg of pending) upstream.send(msg); });
     upstream.on("message", raw => {
@@ -107,6 +107,7 @@ it("keeps Hub requests responsive while syncing 835 titles over a compression-ca
   await vi.waitFor(() => expect(db.prepare("SELECT count(*) AS n FROM agents WHERE brief_title = 'Title ' || session_id").get()?.n).toBe(834), wait);
   expect(db.prepare("SELECT brief_title FROM agents WHERE session_id = 'thread'").get()?.brief_title).toBe("Original");
   console.log({ afterHello, timings, extensions, frames: frames.length });
+  expect(frames).toContain("http_body");
   expect(extensions).toBe("");
   expect(frames.length).toBeLessThan(24);
   for (const ms of timings) expect(ms).toBeLessThan(1500);

@@ -2,7 +2,9 @@
 // Extracted from link/index.ts to keep modules cohesive and under 1,000 LOC.
 
 import { createDeflateRaw, deflateRawSync, constants as zlibConstants, type DeflateRaw } from "node:zlib";
-import { type HubMessage, type RunnerMessage } from "@agentix/protocol";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
+import type WebSocket from "ws";
+import { encodeHttpBody, type HubMessage, type RunnerMessage } from "@agentix/protocol";
 import { type Router } from "../api/router";
 
 const SSE_BATCH_MS = 500;
@@ -53,7 +55,58 @@ export function deflateFinish(d: DeflateRaw): Promise<Buffer> {
   });
 }
 
+const CHUNK = 64 * 1024;
+const SYNC_DEFLATE_LIMIT = 16 * 1024;
+
+export function compressible(contentType: string): boolean {
+  const mime = contentType.split(";", 1)[0].trim().toLowerCase();
+  return mime === "image/svg+xml" || !/^(?:(?:image|video|audio)\/|application\/(?:pdf|zip|gzip|x-gzip|x-7z-compressed|x-rar-compressed|zstd|epub\+zip)$)/.test(mime);
+}
+
+// bufferedAmount can't see the kernel or proxy queues. Limit large binary
+// transfers together to eight outstanding frames on this connection. Small
+// responses and SSE can pass while file transfers wait for Hub receipts.
+export class TunnelWindow {
+  private outstanding = 0;
+  private waiters = new Set<() => void>();
+
+  ack(): void {
+    if (this.outstanding > 0) this.outstanding--;
+    this.waiters.values().next().value?.();
+  }
+
+  async send(ws: WebSocket, id: number, data: Buffer, binary: boolean, z: boolean, bulk: boolean, signal: AbortSignal) {
+    if (bulk) {
+      await setImmediate();
+      while (!signal.aborted && ws.readyState === ws.OPEN) {
+        if (ws.bufferedAmount >= 4 * CHUNK) {
+          await delay(5);
+        } else if (binary && this.outstanding >= 8) {
+          await new Promise<void>(resolve => {
+            const wake = () => {
+              this.waiters.delete(wake);
+              signal.removeEventListener("abort", wake);
+              resolve();
+            };
+            this.waiters.add(wake);
+            signal.addEventListener("abort", wake);
+          });
+        } else break;
+      }
+    }
+    if (signal.aborted || ws.readyState !== ws.OPEN) return;
+    if (binary) {
+      ws.send(encodeHttpBody(id, data, bulk));
+      if (bulk) this.outstanding++;
+    } else {
+      ws.send(JSON.stringify({ type: "http_body", id, data: data.toString("base64"), ...(z ? { z: 1 } : {}) }));
+    }
+  }
+}
+
 export interface TunnelHost {
+  readonly socket: WebSocket;
+  readonly window: TunnelWindow;
   readonly router: Router;
   readonly carrying: Map<number, AbortController>;
   isHalted(): boolean;
@@ -82,21 +135,8 @@ export async function runTunnelRequest(
   if (body.length) headers["content-type"] = m.content_type || "application/json";
   if (m.range) headers.range = String(m.range);
 
-  const useDeflate = Boolean(m.z);
+  if (m.if_none_match) headers["if-none-match"] = m.if_none_match;
   let deflate: DeflateRaw | null = null;
-  const sendCompressed = async (chunk: Buffer, syncFlush: boolean) => {
-    if (!chunk.length || ac.signal.aborted || host.isHalted()) return;
-    if (!useDeflate) {
-      host.sendMessage({ type: "http_body", id: m.id, data: chunk.toString("base64") });
-      return;
-    }
-    if (!deflate) deflate = createDeflateRaw({ level: 6 });
-    const out = await deflateChunk(deflate, chunk, syncFlush);
-    if (out.length && !ac.signal.aborted && !host.isHalted()) {
-      host.sendMessage({ type: "http_body", id: m.id, data: out.toString("base64"), z: 1 });
-    }
-  };
-
   try {
     const res = await host.router.handle({
       method: m.method,
@@ -111,6 +151,21 @@ export async function runTunnelRequest(
     for (const [k, v] of Object.entries(res.headers)) {
       if (KEEP_HEADERS.has(k.toLowerCase())) filteredHeaders[k] = v;
     }
+    const contentType = Object.entries(res.headers).find(([k]) => k.toLowerCase() === "content-type")?.[1] ?? "";
+    const isSse = contentType.startsWith("text/event-stream");
+    const useDeflate = Boolean(m.z) && res.status !== 204 && res.status !== 304 && compressible(contentType);
+    const bulk = !isSse && (!Buffer.isBuffer(res.body) || res.body.length > CHUNK);
+    const sendBody = async (data: Buffer) => {
+      for (let off = 0; off < data.length && !ac.signal.aborted && !host.isHalted(); off += CHUNK) {
+        await host.window.send(host.socket, m.id, data.subarray(off, off + CHUNK), !!m.binary, useDeflate, bulk, ac.signal);
+      }
+    };
+    const sendCompressed = async (chunk: Buffer, syncFlush: boolean) => {
+      if (!chunk.length || ac.signal.aborted || host.isHalted()) return;
+      if (!useDeflate) return sendBody(chunk);
+      deflate ??= createDeflateRaw({ level: 6 });
+      await sendBody(await deflateChunk(deflate, chunk, syncFlush));
+    };
     host.sendMessage({
       type: "http_head",
       id: m.id,
@@ -119,19 +174,14 @@ export async function runTunnelRequest(
       ...(useDeflate ? { z: 1 } : {}),
     });
 
-    const isSse = Object.entries(res.headers).some(
-      ([k, v]) => k.toLowerCase() === "content-type" && v.startsWith("text/event-stream"),
-    );
-
     let recycleRespBody: Buffer | null = null;
     if (Buffer.isBuffer(res.body)) {
       if (isUserRecycle && res.status === 200) recycleRespBody = res.body;
       // Finish small buffered replies in the same turn as their headers.
       // A streaming deflater needs several callbacks between history reads.
-      if (useDeflate && res.body.length <= 16 * 1024) {
-        host.sendMessage({ type: "http_body", id: m.id, data: deflateRawSync(res.body).toString("base64"), z: 1 });
+      if (useDeflate && res.body.length <= SYNC_DEFLATE_LIMIT) {
+        await sendBody(deflateRawSync(res.body));
       } else {
-        const CHUNK = 256 * 1024;
         for (let off = 0; off < res.body.length && !ac.signal.aborted && !host.isHalted(); off += CHUNK) {
           await sendCompressed(res.body.subarray(off, Math.min(res.body.length, off + CHUNK)), false);
         }
@@ -148,7 +198,7 @@ export async function runTunnelRequest(
     if (deflate && !ac.signal.aborted && !host.isHalted()) {
       const tail = await deflateFinish(deflate);
       if (tail.length && !ac.signal.aborted && !host.isHalted()) {
-        host.sendMessage({ type: "http_body", id: m.id, data: tail.toString("base64"), z: 1 });
+        await sendBody(tail);
       }
     }
 
@@ -169,7 +219,7 @@ export async function runTunnelRequest(
   } finally {
     const d = deflate as DeflateRaw | null;
     if (d) { try { d.destroy(); } catch { /* ignore */ } }
-    host.carrying.delete(m.id);
+    if (host.carrying.get(m.id) === ac) host.carrying.delete(m.id);
   }
 }
 

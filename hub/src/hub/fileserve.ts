@@ -25,7 +25,7 @@ export async function file(h: Hub, main: WebSocket | undefined, request: Request
     if (seen.has(machine)) continue;
     seen.add(machine);
     if (response) await response.body?.cancel();
-    response = await relay.carry(h, socket, "GET", url.pathname + url.search, null, new Uint8Array(), copied, range);
+    response = await relay.carry(h, socket, "GET", url.pathname + url.search, null, new Uint8Array(), copied, request.headers);
     if (response.status !== 404 && response.status !== 503 && response.status < 500) {
       const answer = withMachine(response, machine);
       if (url.pathname.startsWith("/v1/fs/") && answer.status >= 200 && answer.status < 300) {

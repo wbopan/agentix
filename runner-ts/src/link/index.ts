@@ -36,7 +36,7 @@ import {
   type TurnState,
 } from "./env-ops";
 import { connectViaProxy, proxyForUrl } from "../env/proxy";
-import { runTunnelRequest } from "./tunnel";
+import { runTunnelRequest, TunnelWindow } from "./tunnel";
 import { BoardTitles } from "./titles";
 import { acknowledgeHandoff } from "./handoff";
 import { runUplink } from "./uplink";
@@ -72,6 +72,7 @@ export class Link {
   readonly own = new Map<string, TurnState>();
   private lastEnded = new Map<string, number>();
   private pendingReqs = new Map<number, PendingTunnelReq>();
+  private tunnelWindow = new TunnelWindow();
   private carrying = new Map<number, AbortController>();
   private offered: Record<string, EngineInfo> = {};
 
@@ -346,6 +347,7 @@ export class Link {
           break;
         }
         this.ws = ws;
+        this.tunnelWindow = new TunnelWindow();
         this.heldSeen = new Set(helloMsg.held ?? []);
         ws.send(JSON.stringify(helloMsg));
         log("connected to", this.hubWsUrl);
@@ -481,6 +483,7 @@ export class Link {
   // ---- Hub → Runner message dispatch ------------------------------------------------------
 
   private handleHubMessage(m: HubMessage): void {
+    if (m.type === "http_ack") return this.tunnelWindow.ack();
     if (this.handingOff && m.type !== "cancel" && m.type !== "http_abort") {
       if (m.type === "send") this.sendMessage({ type: "turn_end", agent: m.agent, turn: m.turn,
         stop: "error", error: "Runner is handing off", undelivered: true });
@@ -599,8 +602,11 @@ export class Link {
   // ---- In-process HTTP Tunnel (zero loopback!) --------------------------------------------
 
   private carryTunnel(m: Extract<HubMessage, { type: "http" }>, body: Buffer): Promise<void> {
+    if (!this.ws) return Promise.resolve();
     return runTunnelRequest(
       {
+        socket: this.ws,
+        window: this.tunnelWindow,
         router: this.router,
         carrying: this.carrying,
         isHalted: () => this.halted,

@@ -1,8 +1,9 @@
 // Local filesystem browsing, chunked text reading, archive inspection, thumbnails, ETag, and artifact path helpers.
 // Port of runner/runner.py local_file, archive_info, _make_thumbnail, _extract_brain_rel, save_voice_recording.
 
-import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
+import { promisify } from "node:util";
+import { execFile, execFileSync } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, basename, dirname } from "node:path";
 import { inflateRawSync } from "node:zlib";
@@ -98,37 +99,60 @@ export function extractBrainRel(pathStr: unknown, sid?: string | null): string |
 
 const thumbCache = new Map<string, [Buffer, string]>();
 
-export function makeThumbnail(realPath: string, st: Stats, rawBytes: Buffer, mime: string): [Buffer, string] {
+const runTool = promisify(execFile);
+// Pillow is optional. Use isolated mode, raster decoders only and the first frame.
+const PILLOW_THUMB = `
+import sys, warnings
+from PIL import Image, ImageOps
+warnings.simplefilter("error", Image.DecompressionBombWarning)
+with Image.open(sys.argv[1], formats=["PNG", "JPEG", "GIF", "WEBP"]) as im:
+    im.thumbnail((480, 480))
+    im = ImageOps.exif_transpose(im).convert("RGBA")
+    bg = Image.new("RGB", im.size, "white")
+    bg.paste(im, mask=im.getchannel("A"))
+    bg.save(sys.stdout.buffer, "JPEG", quality=78)
+`;
+
+async function resize(realPath: string): Promise<Buffer> {
+  if (!isMac) {
+    const { stdout } = await runTool("/usr/bin/python3", ["-I", "-c", PILLOW_THUMB, realPath], {
+      encoding: "buffer", timeout: 8000,
+    });
+    return stdout;
+  }
+  const tmpPath = join(tmpdir(), `runner-thumb-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.jpg`);
+  try {
+    await runTool("/usr/bin/sips", ["-Z", "480", "-s", "format", "jpeg", "-s", "formatOptions", "78", realPath, "--out", tmpPath], {
+      timeout: 8000,
+    });
+    return readFileSync(tmpPath);
+  } finally {
+    rmSync(tmpPath, { force: true });
+  }
+}
+
+export async function makeThumbnail(realPath: string, st: BigIntStats, rawBytes: Buffer, mime: string): Promise<[Buffer, string]> {
   const ext = extname(realPath).toLowerCase();
-  if (!isMac || !BRAIN_RASTER_EXT.has(ext) || rawBytes.length <= THUMB_MIN_BYTES) return [rawBytes, mime];
-  const key = `${realPath}\0${st.mtimeMs}\0${st.size}`;
+  if (!BRAIN_RASTER_EXT.has(ext) || rawBytes.length <= THUMB_MIN_BYTES) return [rawBytes, mime];
+  const key = `${realPath}\0${st.mtimeNs}\0${st.size}`;
   const hit = thumbCache.get(key);
   if (hit) {
     thumbCache.delete(key);
     thumbCache.set(key, hit);
     return hit;
   }
-  const tmpPath = join(tmpdir(), `runner-thumb-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.jpg`);
   try {
-    execFileSync("/usr/bin/sips", ["-Z", "480", "-s", "format", "jpeg", "-s", "formatOptions", "78", realPath, "--out", tmpPath], {
-      stdio: "ignore",
-      timeout: 8000,
-    });
-    if (existsSync(tmpPath)) {
-      const tdata = readFileSync(tmpPath);
-      if (tdata.length && tdata.length < rawBytes.length) {
-        const res: [Buffer, string] = [tdata, "image/jpeg"];
-        thumbCache.set(key, res);
-        if (thumbCache.size > THUMB_CACHE_MAX) {
-          const oldest = thumbCache.keys().next().value;
-          if (oldest) thumbCache.delete(oldest);
-        }
-        return res;
+    const tdata = await resize(realPath);
+    if (tdata.length && tdata.length < rawBytes.length) {
+      const res: [Buffer, string] = [tdata, "image/jpeg"];
+      thumbCache.set(key, res);
+      if (thumbCache.size > THUMB_CACHE_MAX) {
+        const oldest = thumbCache.keys().next().value;
+        if (oldest) thumbCache.delete(oldest);
       }
+      return res;
     }
-  } catch { /* fallback to raw */ } finally {
-    rmSync(tmpPath, { force: true });
-  }
+  } catch { /* fallback to raw */ }
   return [rawBytes, mime];
 }
 
