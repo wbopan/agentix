@@ -321,15 +321,15 @@ export class Board {
     this.sql.exec("DELETE FROM posts WHERE seq = ?", reserved.seq);
   }
 
-  /** True if `channel#n` already exists in `posts` as a message authored by `person.id` (optionally scoped to a channel). */
-  hasUserPostRef(ref: string, expectedChannel?: string): boolean {
+  /** Several conversations can share a channel. Only the original addressee owns a user message. */
+  hasDirectUserPost(ref: string, agent: Row): boolean {
     const m = /^([a-z0-9][a-z0-9-]*)#(\d+)$/i.exec(ref.trim());
     if (!m || !Number.isSafeInteger(Number(m[2]))) return false;
     const channel = m[1].toLowerCase();
-    if (expectedChannel && channel !== expectedChannel.toLowerCase()) return false;
+    if (channel !== this.chatChannel(agent)) return false;
     return Boolean(this.one(
-      "SELECT 1 FROM posts WHERE channel = ? AND n = ? AND sender = ?",
-      channel, Number(m[2]), person.id,
+      "SELECT 1 FROM posts p JOIN mentions m ON m.seq = p.seq WHERE p.channel = ? AND p.n = ? AND p.sender = ? AND m.name = ?",
+      channel, Number(m[2]), person.id, agent.name,
     ));
   }
 
@@ -580,13 +580,8 @@ export class Board {
       const selfWake = batch.every((p) => p.sender === name);
       const personSubOnly = !selfWake && batch.every((p) => p.sender === person.id);
       const peerSubOnly = !selfWake && !personSubOnly && isSubOnly;
-      const latestCitation = !selfWake && batch.filter(p => p.is_direct && String(p.cite ?? "").trim()).at(-1);
-      const hasCitedHuman = Boolean(latestCitation);
-      // cite_ref contains only user IDs, even when the sender included adjacent replies.
-      if (latestCitation) {
-        const ref = String(latestCitation.cite_ref).split(",").at(-1)!.trim();
-        if (this.hasUserPostRef(ref)) triggerId = ref;
-      }
+      // A citation requires a user reply but cannot trigger another automatic citation.
+      const hasCitedHuman = !selfWake && batch.some(p => p.is_direct && String(p.cite ?? "").trim());
       turnSource = hasCitedHuman ? "person" : selfWake ? "self" : (personSubOnly || peerSubOnly) ? "sub" : "board";
       const isBackgroundWake = turnSource === "board" || turnSource === "self" || turnSource === "sub";
       const isUserWake = turnSource === "person";

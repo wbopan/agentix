@@ -344,7 +344,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       const explicitId = typeof m.message_id === "string" ? m.message_id.trim() : "";
       const existingId = explicitId || extractSentAtMessageId(text);
       const chatChannel = b.chatChannel(a);
-      const triggerId = existingId && b.hasUserPostRef(existingId, chatChannel)
+      const triggerId = existingId && b.hasDirectUserPost(existingId, a)
         ? existingId : b.recordChat(person.id, chatChannel, cleanUser, [a.name], a.name);
       // Slide any held-updates quiet timer forward to 1 min after this user message, capped by holding_max (10 min).
       const holdingDue = Number(a.holding_due) || 0;
