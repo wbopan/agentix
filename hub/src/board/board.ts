@@ -437,23 +437,33 @@ export class Board {
     for (const name of wake) this.pump(name);
   }
 
-  /** Starts a turn for an idle agent when something is due to it: the user's own messages first, then posts. */
-  /** The highest seq below every post that could be due to `name`, or null when none can be. */
-  private dueFloor(name: string, delivered: number): number | null {
-    const firsts: number[] = [];
-    const mention = this.one("SELECT min(seq) AS seq FROM mentions WHERE name = ? AND seq > ?", name, delivered)?.seq;
-    if (mention != null) firsts.push(Number(mention));
-    for (const s of this.all("SELECT channel, sender, since FROM subscriptions WHERE agent = ? AND chat_only = 0", name)) {
-      const where = ["seq > ?", "silent = 0", "chat_batch = 0"];
-      const args: unknown[] = [s.since];
-      if (s.channel !== "*") { where.push("channel = ?"); args.push(s.channel); }
-      if (s.sender) { where.push("sender = ?"); args.push(s.sender); }
-      const first = this.one(`SELECT min(seq) AS seq FROM posts WHERE ${where.join(" AND ")}`, ...args)?.seq;
-      if (first != null) firsts.push(Number(first));
+  /** Each source's first PAGE + 1 ids suffice for the merged page, even when sources overlap.
+   *  A user mention records input already delivered directly. Starting a global scan there would
+   *  reread every subsequent post for each idle agent on every reconnect. */
+  private duePosts(name: string, delivered: number, subs: Row[]): Row[] {
+    const direct = new Set<number>(this.all(
+      `SELECT m.seq FROM mentions m JOIN posts p ON p.seq = m.seq
+       WHERE m.name = ? AND m.seq > ? AND p.sender != ? ORDER BY m.seq LIMIT ?`,
+      name, delivered, person.id, PAGE + 1,
+    ).map(row => row.seq));
+    const ids = new Set(direct);
+    for (const s of subs) {
+      if (s.chat_only || s.sender === name) continue;
+      const where = ["p.seq > ?", "p.silent = 0", "p.chat_batch = 0", "p.sender != ?",
+        "NOT (p.sender = ? AND EXISTS (SELECT 1 FROM mentions m WHERE m.name = ? AND m.seq = p.seq))"];
+      const args: unknown[] = [s.since, name, person.id, name];
+      if (s.channel !== "*") { where.push("p.channel = ?"); args.push(s.channel); }
+      if (s.sender) { where.push("p.sender = ?"); args.push(s.sender); }
+      const rows = this.all(`SELECT p.seq FROM posts p WHERE ${where.join(" AND ")} ORDER BY p.seq LIMIT ?`, ...args, PAGE + 1);
+      for (const row of rows) ids.add(row.seq);
     }
-    return firsts.length ? Math.min(...firsts) - 1 : null;
+    if (!ids.size) return [];
+    const page = [...ids].sort((a, b) => a - b).slice(0, PAGE + 1);
+    return this.all("SELECT * FROM posts WHERE seq IN (SELECT value FROM json_each(?)) ORDER BY seq", JSON.stringify(page))
+      .map(p => ({ ...p, is_direct: direct.has(p.seq) }));
   }
 
+  /** Starts a turn for an idle agent when something is due to it: the user's own messages first, then posts. */
   pump(name: string, _retrying = false): void {
     const a = this.agent(name);
     if (!a || a.archived_at || a.working || this.userRecycling.has(name) || !this.link.connected(a.machine)) return;
@@ -515,35 +525,8 @@ export class Board {
         recycleSummary = `Recycled idle conversation ${a.session_id} (${Math.round(Number(a.context_used) / 1000)}k tokens, idle ${Math.round(idleMs / 60_000)}m) to keep context lean.`;
       }
     } else {
-      // The scan starts just before the first post that could be due: the first mention after `delivered`, or the
-      // first post in a subscribed channel after that subscription's `since`. Scanning every post for every agent
-      // took the Hub 20 s of CPU per runner hello (about 450 agents a machine, 19k posts), which overloaded it and
-      // dropped every runner into a reconnect loop (2026-12-15).
-      const floor = this.dueFloor(name, Number(a.delivered) || 0);
+      const due = this.duePosts(name, Number(a.delivered) || 0, prevSubs);
       const chat = nextChat(this, name, prevSubs);
-      const due = floor === null ? [] : this.all(
-        `SELECT p.*,
-           (p.seq > ? AND p.sender != ? AND EXISTS (SELECT 1 FROM mentions m WHERE m.name = ? AND m.seq = p.seq)) AS is_direct
-         FROM posts p
-         WHERE p.seq > ? AND (
-           (p.seq > ? AND p.sender != ? AND EXISTS (SELECT 1 FROM mentions m WHERE m.name = ? AND m.seq = p.seq))
-           OR (
-             p.silent = 0 AND p.chat_batch = 0
-             AND p.sender != ?
-             AND NOT (p.sender = ? AND EXISTS (SELECT 1 FROM mentions m WHERE m.name = ? AND m.seq = p.seq))
-             AND EXISTS (
-               SELECT 1 FROM subscriptions s
-               WHERE s.agent = ? AND s.chat_only = 0 AND (s.channel = p.channel OR s.channel = '*') AND (s.sender = '' OR s.sender = p.sender) AND p.seq > s.since
-             )
-           )
-         )
-         ORDER BY p.seq LIMIT ?`,
-        a.delivered, person.id, name,
-        floor,
-        a.delivered, person.id, name,
-        name, person.id, name, name,
-        PAGE + 1,
-      );
       if (!due.length && !chat.length) return;
       const batch = due.slice(0, PAGE);
       if (batch.length) delivered = Math.max(delivered, batch[batch.length - 1].seq);
