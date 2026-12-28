@@ -130,7 +130,8 @@ struct RemoteMediaCacheTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let store = RemoteMediaDiskStore(directory: dir, maxBytes: 200, maxEntryBytes: 150)
+        // Budget 220 -> trim target 165 (75%). Total 240 exceeds 220; evicting p2 (80) leaves 160 <= 165.
+        let store = RemoteMediaDiskStore(directory: dir, maxBytes: 220, maxEntryBytes: 150)
         let p1 = "/v1/fs/a.png"
         let p2 = "/v1/fs/b.png"
         let p3 = "/v1/fs/c.png"
