@@ -1507,3 +1507,27 @@ if (bad) process.exit(1);
   }
   console.log("unfocused Return-to-send lint: PASSED");
 }
+
+// Agent Detail TraceExplorerView must flatten turn headers, steps, and thinking rows directly into
+// its LazyVStack via TraceRowLayout so macOS LazyVStack never overshoots past a tall final turn
+// card into blank space when anchoring or scrolling to bottom.
+{
+  const explorerSrc = fs.readFileSync(swiftPath("AgentDetail/TraceExplorerView.swift"), "utf8");
+  const problems = [];
+  if (!explorerSrc.includes("TraceRowLayout.flatten(")
+      || !explorerSrc.includes("TraceRowLayout.bottomTargetID(")
+      || !explorerSrc.includes("TraceRowLayout.turnHeaderTargetID(")) {
+    problems.push("TraceExplorerView.swift: must flatten rows and resolve bottom/turn scroll targets via TraceRowLayout");
+  }
+  if (/ForEach\(\s*turn\.steps\s*\)/.test(explorerSrc)) {
+    problems.push("TraceExplorerView.swift: must not nest ForEach(turn.steps) inside a monolithic LazyVStack turn card");
+  }
+  if (explorerSrc.includes('"trace-bottom"')) {
+    problems.push("TraceExplorerView.swift: must scroll to TraceRowLayout.bottomTargetID instead of a trailing \"trace-bottom\" spacer");
+  }
+  if (problems.length) {
+    console.error("agent detail trace scroll guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("agent detail trace scroll lint: PASSED");
+}
