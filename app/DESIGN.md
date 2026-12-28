@@ -846,8 +846,8 @@ How to build it (use these, do not write another):
 - **Standard hierarchical right pane & Overview (Proposal A, 2026-12-27)** replaces the retired
   Safari multi-tab bar (`PaneTabBar`) and iPhone numbered tab switcher (`PhoneTabSwitcher`) with a
   calm, standard hierarchical navigation model (`Overview` root + `<` Back):
-  - **Overview (`PaneOverviewView`)**: Coordinators show a frameless white paper stream with top
-    pills `Threads | Files | Scheduled` (`Scheduled` omitted when empty). `Threads` partitions
+  - **Overview (`PaneOverviewView`)**: Coordinators show a frameless white paper stream with a top
+    native segmented control (`Threads | Files | Scheduled`, `Scheduled` omitted when empty). `Threads` partitions
     owned tracks into 4 deterministic sections (`Needs Attention` from hard protocol signals only:
     blocking question, fresh `<24h` action card/approval, or fresh `<24h` unread reply; `Working`
     for live running tracks + idle tracks with an upcoming scheduled wake so active workers never

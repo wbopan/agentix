@@ -36,7 +36,6 @@ struct PaneOverviewView: View {
     @State private var showOlderArtifacts = false
     @State private var picking: IconPickerTarget?
     @State private var now: Double = Date().timeIntervalSince1970
-    @Namespace private var filterNS
 
     /// The conversation this Overview is about.
     private var focusID: String { current.isEmpty ? scopeID : current }
@@ -206,61 +205,31 @@ struct PaneOverviewView: View {
         }
     }
 
+    private func filterLabel(for tab: OverviewFilter) -> String {
+        if let count = filterCount(for: tab) {
+            return "\(tab.title) \(count)"
+        }
+        return tab.title
+    }
+
     private func filterStrip(filters: [OverviewFilter], selected: OverviewFilter) -> some View {
-#if os(macOS)
-        let padH: CGFloat = 6
-        let padV: CGFloat = 5
-#else
-        let padH: CGFloat = 8
-        let padV: CGFloat = 7
-#endif
-        return HStack(spacing: 2) {
+        let selection = Binding<OverviewFilter>(
+            get: { selected },
+            set: { next in
+                guard !nav.isIgnoringDrawerTap else { return }
+                guard next != selected else { return }
+                Haptics.selection()
+                filter = next
+            }
+        )
+        return Picker("Filter", selection: selection) {
             ForEach(filters, id: \.self) { tab in
-                let isSelected = tab == selected
-                let count = filterCount(for: tab)
-                Button {
-                    guard !nav.isIgnoringDrawerTap else { return }
-                    if !isSelected { Haptics.selection() }
-                    withAnimation(reduceMotion ? nil : Motion.standard) {
-                        filter = tab
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(tab.title)
-                            .font(.ui(size: 13, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? Color.primary : Color.ink2)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.9)
-                        if let count {
-                            Text("\(count)")
-                                .font(.ui(size: 11, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(Color(.tertiaryLabel))
-                                .lineLimit(1)
-                                .fixedSize()
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, padH)
-                    .padding(.vertical, padV)
-                    .background {
-                        if isSelected {
-                            Capsule()
-                                .fill(Color.segThumbFill)
-                                .overlay(Capsule().strokeBorder(Color.segThumbBorder, lineWidth: 0.5))
-                                .matchedGeometryEffect(id: "overview-filter-thumb", in: filterNS)
-                        }
-                    }
-                    .hitArea(.capsule)
-                }
-                .buttonStyle(.plain)
-                .contentShape(.capsule)
-                .padHoverHighlight()
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                Text(filterLabel(for: tab)).tag(tab)
             }
         }
-        .padding(3)
-        .glassControl(.capsule)
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(maxWidth: .infinity)
         .padding(.top, 2)
     }
 
