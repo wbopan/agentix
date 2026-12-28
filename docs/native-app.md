@@ -24,7 +24,8 @@ Use ↑/↓ or Ctrl+P/Ctrl+N to move, Return or Tab to insert, and Escape to dis
 Ctrl+B also moves up while the menu is open. The message stays in the current conversation.
 
 Select text in chat, files, webpages, or PDFs to float a native Liquid Glass `Reply` capsule
-directly above the selection. It focuses immediately so you can start typing or dictate with the
+directly above the selection. On Mac, double-click a word to reply to it. The capsule follows the
+word as you scroll while it stays in view. You can start typing or dictate with the
 microphone button right away while `⌘C` still copies the selected text; press Return or click the
 up-arrow submit button to add the quote and note as a capsule above the message field without losing
 your place. Triple-click a paragraph or drag across messages to include replies, card text, and

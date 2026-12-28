@@ -789,6 +789,13 @@ extension ChatWebHost {
             let visible = (body["visible"] as? Bool) ?? false
             if visible {
                 if swapPending { break }
+#if os(macOS)
+                // A late WebKit update must not reopen Reply after another window
+                // or the composer took focus. An existing draft can still move.
+                if selectionAnchor.current == nil {
+                    guard webView.window?.isKeyWindow == true, composer?.isEditing != true else { break }
+                }
+#endif
                 if hostMode == nil,
                    let sid = body["sessionId"] as? String,
                    let active = presentedSession,

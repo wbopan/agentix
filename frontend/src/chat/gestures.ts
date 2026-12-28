@@ -392,6 +392,8 @@ export function createGestureController(deps: GestureDeps) {
 
   function syncSelectionUI() {
     selectionRaf = 0;
+    // A frame queued by the first click can run after the second mouseup.
+    if (doubleClickTimer) return;
     if (document.documentElement.classList.contains("host-hidden")) {
       hideSelectionPill();
       return;
@@ -833,11 +835,23 @@ export function createGestureController(deps: GestureDeps) {
     if (!pageOwnsKey()) postToSwift({ action: "composerKey", key: "escape" });
   });
 
+  function onNativeScroll() {
+    if (deps.getPlatform() === "mac" && nativeAnchor.mightBeOpen) {
+      // Measure at the scroll position WebKit reported. By the next frame the
+      // transcript may have re-pinned or the Reply field may have taken focus.
+      if (pillSuppressed || isPointerSelecting) return;
+      if (selectionRaf) cancelAnimationFrame(selectionRaf);
+      syncSelectionUI();
+      return;
+    }
+    nativeAnchor.handleScroll(() => !pillSuppressed && !isPointerSelecting, scheduleSelectionSync);
+  }
+
   window.addEventListener("scroll", () => {
     deps.syncTopFade();
     if (deps.isAutoScrolling()) return;
     if (deps.isNativeAnnotator?.()) {
-      nativeAnchor.handleScroll(() => !pillSuppressed && !isPointerSelecting, scheduleSelectionSync);
+      onNativeScroll();
     } else if (deps.isReaderScroll()) {
       if (!annotator?.hasNote && !annotator?.isVoiceActive) {
         pillSuppressed = true;
@@ -859,7 +873,7 @@ export function createGestureController(deps: GestureDeps) {
   root.addEventListener("scroll", (e) => {
     if (e.target === root) return;
     if (deps.isNativeAnnotator?.()) {
-      nativeAnchor.handleScroll(() => !pillSuppressed && !isPointerSelecting, scheduleSelectionSync);
+      onNativeScroll();
       return;
     }
     pillSuppressed = true;
@@ -867,6 +881,11 @@ export function createGestureController(deps: GestureDeps) {
   }, { capture: true, passive: true });
 
   window.addEventListener("blur", () => {
+    // Before the double-click settles there is no Reply field to take focus.
+    if (doubleClickTimer) {
+      cancelDoubleClickTimer();
+      pillSuppressed = true;
+    }
     if (selectionRaf) { cancelAnimationFrame(selectionRaf); selectionRaf = 0; }
     nativeAnchor.cancelPendingScroll();
     isPointerSelecting = false;
