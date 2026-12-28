@@ -25,6 +25,7 @@ struct FilePDFView: View {
     @State private var document: PDFDocument?
     @State private var rawBox = RawFileBox()
     @State private var hasRawData = false
+    @State private var loadedIdentity = ""
     @State private var error: String?
     @State private var retryCount = 0
     @State private var selection: PreviewTextSelection?
@@ -155,7 +156,7 @@ struct FilePDFView: View {
                             .buttonStyle(.glass)
                         if hasRawData {
                             Button("Share") {
-                                if let data = rawBox.data, let url = try? writeTempPDF(name: ref.name, data: data) {
+                                if let url = try? rawBox.prepareTempCopy(name: ref.name.isEmpty ? "document.pdf" : ref.name) {
                                     onShareURL(url)
                                 }
                             }
@@ -194,9 +195,10 @@ struct FilePDFView: View {
             optionHeld = false
             regionInteracting = false
             pinnedRegions = []
-            rawBox.data = nil
+            rawBox.clear()
             hasRawData = false
             document = nil
+            loadedIdentity = ""
             inlineReplyActive = false
             lastSeenSelectionKey = nil
             shouldAutoFocusSelection = false
@@ -204,14 +206,22 @@ struct FilePDFView: View {
             selection = nil
         }
         .task(id: "\(ref.path)|\(ref.machine ?? "")|\(reloadTrigger)|\(retryCount)") {
-            document = nil
-            rawBox.data = nil
-            hasRawData = false
-            selection = nil
-            optionHeld = false
-            regionInteracting = false
-            pinnedRegions = []
-            controller?.capturingRegion = false
+            let identity = "\(ref.path)|\(ref.machine ?? "")"
+            if loadedIdentity != identity {
+                loadedIdentity = identity
+                document = nil
+                rawBox.clear()
+                hasRawData = false
+                selection = nil
+                inlineReplyActive = false
+                lastSeenSelectionKey = nil
+                shouldAutoFocusSelection = false
+                bridge.clearSelection()
+                optionHeld = false
+                regionInteracting = false
+                pinnedRegions = []
+                controller?.capturingRegion = false
+            }
             await load()
         }
     }
@@ -219,34 +229,107 @@ struct FilePDFView: View {
     private func wireController() {
         controller?.viewKind = "pdf"
         controller?.canToggleMode = false
-        let name = ref.name
+        let name = ref.name.isEmpty ? "document.pdf" : ref.name
         let share = onShareURL
         controller?.onShare = { [weak rawBox] in
-            if let data = rawBox?.data, let url = try? writeTempPDF(name: name, data: data) {
+            if let url = try? rawBox?.prepareTempCopy(name: name) {
                 share(url)
             }
         }
         controller?.makeDragProvider = { [weak rawBox] in
+            if let url = try? rawBox?.prepareTempCopy(name: name) {
+                return FileDragProvider.provider(forLocalURL: url, name: name, fallbackType: .pdf)
+            }
             guard let data = rawBox?.data else { return nil }
             return FileDragProvider.provider(forData: data, name: name, fallbackType: .pdf)
         }
     }
 
+    private nonisolated static func openPDFDocument(at url: URL) async -> PDFDocumentBox? {
+        await Task.detached(priority: .userInitiated) {
+            PDFDocument(url: url).map(PDFDocumentBox.init)
+        }.value
+    }
+
+    private nonisolated static func openPDFDocument(data: Data) async -> PDFDocumentBox? {
+        await Task.detached(priority: .userInitiated) {
+            PDFDocument(data: data).map(PDFDocumentBox.init)
+        }.value
+    }
+
     private func load() async {
         error = nil
         wireController()
-        do {
-            let data = try await model.api.data(ref.rawPath, timeout: 180)
+        let apiPath = ref.rawPath
+
+        // Phase 1: open immediately from the persistent disk cache off @MainActor using PDFDocument(url:).
+        if document == nil, let cached = await ChatMediaCache.shared.cachedFileEntry(for: apiPath) {
             guard !Task.isCancelled else { return }
-            rawBox.data = data
-            hasRawData = true
-            guard let doc = PDFDocument(data: data) else {
-                throw CocoaError(.fileReadCorruptFile)
+            if let box = await Self.openPDFDocument(at: cached.fileURL) {
+                guard !Task.isCancelled else { return }
+                rawBox.fileURL = cached.fileURL
+                rawBox.data = nil
+                hasRawData = true
+                document = box.document
+            } else {
+                await ChatMediaCache.shared.removeCachedFile(for: apiPath)
             }
+        }
+
+        // Phase 2: conditional ETag revalidation (304 reuses local cache; 200 updates only when changed).
+        do {
+            let result = try await ChatMediaCache.shared.fetchValidatedFile(apiPath: apiPath, api: model.api, timeout: 180)
             guard !Task.isCancelled else { return }
-            document = doc
+            switch result {
+            case .notModified(let entry), .unchanged(let entry):
+                rawBox.fileURL = entry.fileURL
+                rawBox.data = nil
+                hasRawData = true
+                if document == nil {
+                    if let box = await Self.openPDFDocument(at: entry.fileURL) {
+                        guard !Task.isCancelled else { return }
+                        document = box.document
+                    } else {
+                        await ChatMediaCache.shared.removeCachedFile(for: apiPath)
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                }
+            case .updated(let entry, let data, _):
+                let box: PDFDocumentBox?
+                if let entry {
+                    box = await Self.openPDFDocument(at: entry.fileURL)
+                } else {
+                    box = await Self.openPDFDocument(data: data)
+                }
+                guard !Task.isCancelled else { return }
+                guard let box else {
+                    if entry != nil {
+                        await ChatMediaCache.shared.removeCachedFile(for: apiPath)
+                        guard !Task.isCancelled else { return }
+                    }
+                    if document == nil {
+                        rawBox.data = data
+                        rawBox.fileURL = nil
+                        hasRawData = true
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    return
+                }
+                if document != nil {
+                    inlineReplyActive = false
+                    lastSeenSelectionKey = nil
+                    shouldAutoFocusSelection = false
+                    bridge.clearSelection()
+                    selection = nil
+                    pinnedRegions = []
+                }
+                rawBox.fileURL = entry?.fileURL
+                rawBox.data = entry == nil ? data : nil
+                hasRawData = true
+                document = box.document
+            }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !isCancellation(error) else { return }
             if document == nil { self.error = error.localizedDescription }
         }
     }
@@ -312,15 +395,9 @@ struct FilePDFView: View {
     }
 }
 
-private func writeTempPDF(name: String, data: Data) throws -> URL {
-    let dir = FileManager.default.temporaryDirectory
-        .appendingPathComponent("files", isDirectory: true)
-        .appendingPathComponent(UUID().uuidString, isDirectory: true)
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let safeName = name.isEmpty ? "document.pdf" : name
-    let url = dir.appendingPathComponent(safeName)
-    try data.write(to: url, options: .atomic)
-    return url
+/// Transfers a freshly initialized `PDFDocument` from a background task to `@MainActor`.
+private struct PDFDocumentBox: @unchecked Sendable {
+    let document: PDFDocument
 }
 
 // MARK: - PDFView Bridge & Host

@@ -187,8 +187,9 @@ enum ImageCounter {
 
 // MARK: - Shared authenticated media & draft cache
 
-/// Shared 64 MB memory cache for `swarm://api/...` and staged `swarm://draft/...` attachments.
-/// Used by `ChatWebHost` (`WKURLSchemeHandler`), `AppModel.send`, and `MediaPreviewSheet`.
+/// Shared 64 MB memory cache and persistent disk cache for `swarm://api/...`, `/v1/fs/...` file previews,
+/// and staged `swarm://draft/...` attachments. Used by `ChatWebHost` (`WKURLSchemeHandler`), `FilePDFView`,
+/// `FileImageView`, `AppModel.send`, and `MediaPreviewSheet`.
 extension Notification.Name {
     static let agentixComposerAnnotationsChanged = Notification.Name("agentixComposerAnnotationsChanged")
 }
@@ -197,9 +198,15 @@ extension Notification.Name {
 final class ChatMediaCache {
     static let shared = ChatMediaCache()
 
-    struct CachedBytes {
+    struct CachedBytes: Sendable {
         let data: Data
         let mime: String
+    }
+
+    enum ValidatedFileResult: Sendable {
+        case notModified(entry: RemoteMediaEntry)
+        case unchanged(entry: RemoteMediaEntry)
+        case updated(entry: RemoteMediaEntry?, data: Data, mime: String)
     }
 
     private final class Box: NSObject {
@@ -220,7 +227,12 @@ final class ChatMediaCache {
     /// Currently active annotation IDs per session so open previews prune removed/sent pins immediately.
     private var liveAnnotationIDsBySession: [String: Set<String>] = [:]
     private let maxDraftBytes = 32 * 1024 * 1024
+    /// Cap single items stored in the 64 MB RAM cache so large PDFs stay on disk without evicting inline images.
+    private let maxMemoryEntryBytes = 16 * 1024 * 1024
+    /// Minimum age before a disk-cached mutable inline image triggers a gentle background ETag check.
+    private let inlineRevalidateAge: TimeInterval = 30
     private var inFlight: [String: Task<CachedBytes?, Never>] = [:]
+    private let inFlightValidated = CancellableInFlightMap<String, ValidatedFileResult>()
     private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
 
     private init() {
@@ -245,9 +257,21 @@ final class ChatMediaCache {
         trimDrafts(maxCount: 16, maxBytes: 4 * 1024 * 1024)
     }
 
-    func storeRemote(_ data: Data, mime: String, for apiPath: String) {
+    func storeRemote(_ data: Data, mime: String, for apiPath: String, etag: String? = nil, persistToDisk: Bool = true) {
         let key = Self.normalizeAPIPath(apiPath)
-        bytesCache.setObject(Box(data: data, mime: mime), forKey: key as NSString, cost: data.count)
+        if !data.isEmpty && data.count <= maxMemoryEntryBytes {
+            bytesCache.setObject(Box(data: data, mime: mime), forKey: key as NSString, cost: data.count)
+        } else {
+            bytesCache.removeObject(forKey: key as NSString)
+        }
+        if persistToDisk && MediaURLPolicy.isDiskCacheableAPIPath(key) {
+            Task.detached(priority: .utility) {
+                _ = Self.remoteDiskStore.store(data: data, mime: mime, etag: etag, for: key)
+                if Self.remoteDiskStore.consumeOpportunisticTrim() {
+                    Self.remoteDiskStore.trim()
+                }
+            }
+        }
     }
 
     /// Pictures in messages by the hash of their bytes (`MediaItem.key`), in memory and on disk, so a
@@ -259,6 +283,14 @@ final class ChatMediaCache {
         return dir
     }()
     nonisolated private static let diskMax = 300 * 1024 * 1024
+
+    /// Persistent disk cache for remote `/v1/fs/...` files (PDFs, images, thumbnails) and session media,
+    /// keyed by canonical API path (`machine` + `path` + query) with server `ETag` and SHA-256 metadata.
+    nonisolated private static let remoteDiskStore: RemoteMediaDiskStore = {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("remote-media", isDirectory: true)
+        return RemoteMediaDiskStore(directory: dir, maxBytes: 300 * 1024 * 1024, maxEntryBytes: 64 * 1024 * 1024)
+    }()
 
     nonisolated static func key(of data: Data) -> String {
         SHA256.hash(data: data).prefix(12).map { String(format: "%02x", $0) }.joined()
@@ -287,8 +319,9 @@ final class ChatMediaCache {
         }
     }
 
-    /// Keeps the disk cache under `diskMax`, oldest files out first; run once per launch.
+    /// Keeps both disk caches under their budgets, oldest files out first; run once per launch.
     nonisolated static func trimDisk() {
+        remoteDiskStore.trim()
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
         guard let files = try? fm.contentsOfDirectory(at: diskDir, includingPropertiesForKeys: keys) else { return }
@@ -385,17 +418,186 @@ final class ChatMediaCache {
         liveAnnotationIDsBySession.values.contains { $0.contains(annotationID) }
     }
 
+    /// Reads disk-cached metadata and file URL off the main actor (used by `FilePDFView` for zero-copy `PDFDocument(url:)`).
+    func cachedFileEntry(for apiPath: String) async -> RemoteMediaEntry? {
+        let key = Self.normalizeAPIPath(apiPath)
+        guard MediaURLPolicy.isDiskCacheableAPIPath(key) else { return nil }
+        let now = Date().timeIntervalSince1970
+        return await Task.detached(priority: .userInitiated) {
+            Self.remoteDiskStore.entry(for: key, touchAt: now)
+        }.value
+    }
+
+    /// Reads disk-cached bytes off the main actor and warms the memory cache when small enough.
+    func cachedFileData(for apiPath: String) async -> (entry: RemoteMediaEntry, data: Data)? {
+        let key = Self.normalizeAPIPath(apiPath)
+        guard MediaURLPolicy.isDiskCacheableAPIPath(key) else { return nil }
+        let now = Date().timeIntervalSince1970
+        let hit = await Task.detached(priority: .userInitiated) {
+            Self.remoteDiskStore.readData(for: key, touchAt: now)
+        }.value
+        if let hit, hit.data.count <= maxMemoryEntryBytes {
+            bytesCache.setObject(Box(data: hit.data, mime: hit.entry.mime), forKey: key as NSString, cost: hit.data.count)
+        }
+        return hit
+    }
+
+    /// Evicts a corrupt or stale cached entry from both memory and disk.
+    func removeCachedFile(for apiPath: String) async {
+        let key = Self.normalizeAPIPath(apiPath)
+        bytesCache.removeObject(forKey: key as NSString)
+        await Task.detached(priority: .utility) {
+            Self.remoteDiskStore.remove(for: key)
+        }.value
+    }
+
+    /// Fetches or revalidates a remote file using `If-None-Match` when an `ETag` is cached on disk.
+    /// Handles both upgraded servers (HTTP 304) and older servers that ignore `If-None-Match` (HTTP 200)
+    /// without flickering callers when the bytes are unchanged. Coalesces concurrent requests per key
+    /// while propagating task cancellation as soon as the last active caller cancels.
+    func fetchValidatedFile(apiPath: String, api: API, timeout: TimeInterval = 120) async throws -> ValidatedFileResult {
+        let key = Self.normalizeAPIPath(apiPath)
+        let cacheable = MediaURLPolicy.isDiskCacheableAPIPath(key)
+        let maxMem = maxMemoryEntryBytes
+
+        return try await inFlightValidated.run(for: key) { [self] in
+            let existing: RemoteMediaEntry? = cacheable
+                ? await Task.detached(priority: .userInitiated) { Self.remoteDiskStore.entry(for: key) }.value
+                : nil
+
+            let response = try await api.conditionalData(key, ifNoneMatch: existing?.etag, timeout: timeout)
+            switch response {
+            case .notModified(let newETag):
+                if existing != nil,
+                   let refreshed = await Task.detached(priority: .utility, operation: {
+                       Self.remoteDiskStore.markValidated(for: key, etag: newETag)
+                   }).value {
+                    return .notModified(entry: refreshed)
+                }
+                // Defensive fallback if the cached file vanished mid-flight: re-fetch unconditionally.
+                let fresh = try await api.conditionalData(key, ifNoneMatch: nil, timeout: timeout)
+                guard case .data(let data, let headerMime, let freshETag) = fresh else {
+                    throw APIError.status(304, "Missing cached file")
+                }
+                return await self.commitFetchedBytes(
+                    data, headerMime: headerMime, etag: freshETag, key: key,
+                    existing: nil, cacheable: cacheable, maxMem: maxMem
+                )
+
+            case .data(let data, let headerMime, let newETag):
+                return await self.commitFetchedBytes(
+                    data, headerMime: headerMime, etag: newETag, key: key,
+                    existing: existing, cacheable: cacheable, maxMem: maxMem
+                )
+            }
+        }
+    }
+
+    private func updateMemoryCache(_ data: Data, mime: String, for key: String, maxMem: Int) {
+        if !data.isEmpty && data.count <= maxMem {
+            bytesCache.setObject(Box(data: data, mime: mime), forKey: key as NSString, cost: data.count)
+        } else {
+            // Always evict any prior smaller version from RAM so memory and disk never diverge.
+            bytesCache.removeObject(forKey: key as NSString)
+        }
+    }
+
+    private func commitFetchedBytes(
+        _ data: Data,
+        headerMime: String?,
+        etag: String?,
+        key: String,
+        existing: RemoteMediaEntry?,
+        cacheable: Bool,
+        maxMem: Int
+    ) async -> ValidatedFileResult {
+        let headerMediaType = headerMime?
+            .split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let cleanedHeader = (headerMediaType == "application/octet-stream") ? nil : headerMime
+        let mime = ImagePrep.sniffMIME(data) ?? cleanedHeader ?? Self.mimeFromPath(key)
+
+        if let existing, cacheable {
+            let sameETag = existing.etag != nil && etag != nil && existing.etag == etag && existing.size == data.count
+            let isUnchanged: Bool
+            let newHash: String?
+            if sameETag {
+                isUnchanged = true
+                newHash = existing.contentHash
+            } else {
+                let computed = await Task.detached(priority: .userInitiated) {
+                    MediaURLPolicy.sha256Hex(data)
+                }.value
+                isUnchanged = (computed == existing.contentHash && existing.size == data.count)
+                newHash = computed
+            }
+
+            if isUnchanged {
+                let refreshed = await Task.detached(priority: .utility) {
+                    Self.remoteDiskStore.markValidated(for: key, etag: etag, mime: mime)
+                }.value ?? existing
+                updateMemoryCache(data, mime: mime, for: key, maxMem: maxMem)
+                return .unchanged(entry: refreshed)
+            }
+
+            let stored = await Task.detached(priority: .utility) {
+                let saved = Self.remoteDiskStore.store(data: data, mime: mime, etag: etag, for: key, contentHash: newHash)
+                if saved != nil, Self.remoteDiskStore.consumeOpportunisticTrim() {
+                    Self.remoteDiskStore.trim()
+                }
+                return saved
+            }.value
+            updateMemoryCache(data, mime: mime, for: key, maxMem: maxMem)
+            return .updated(entry: stored, data: data, mime: mime)
+        }
+
+        let stored: RemoteMediaEntry? = cacheable
+            ? await Task.detached(priority: .utility) {
+                let saved = Self.remoteDiskStore.store(data: data, mime: mime, etag: etag, for: key)
+                if saved != nil, Self.remoteDiskStore.consumeOpportunisticTrim() {
+                    Self.remoteDiskStore.trim()
+                }
+                return saved
+            }.value
+            : nil
+        updateMemoryCache(data, mime: mime, for: key, maxMem: maxMem)
+        return .updated(entry: stored, data: data, mime: mime)
+    }
+
     func fetchRemote(apiPath: String, api: API) async -> CachedBytes? {
         let key = Self.normalizeAPIPath(apiPath)
         if let hit = cachedRemote(for: key) { return hit }
         if let running = inFlight[key] { return await running.value }
 
+        let revalidateAge = inlineRevalidateAge
         let task = Task<CachedBytes?, Never> {
             defer { inFlight[key] = nil }
-            guard let data = try? await api.data(key) else { return nil }
-            let mime = ImagePrep.sniffMIME(data) ?? Self.mimeFromPath(key)
-            storeRemote(data, mime: mime, for: key)
-            return CachedBytes(data: data, mime: mime)
+            if let diskHit = await cachedFileData(for: key) {
+                let age = Date().timeIntervalSince1970 - diskHit.entry.validatedAt
+                if MediaURLPolicy.shouldRevalidateAPIPath(key), age >= revalidateAge {
+                    Task(priority: .utility) { [weak self] in
+                        _ = try? await self?.fetchValidatedFile(apiPath: key, api: api, timeout: 60)
+                    }
+                }
+                return CachedBytes(data: diskHit.data, mime: diskHit.entry.mime)
+            }
+            guard let result = try? await fetchValidatedFile(apiPath: key, api: api, timeout: 60) else {
+                return nil
+            }
+            switch result {
+            case .updated(_, let data, let mime):
+                return CachedBytes(data: data, mime: mime)
+            case .notModified(let entry), .unchanged(let entry):
+                if let mem = cachedRemote(for: key) { return mem }
+                if let diskHit = await cachedFileData(for: key) {
+                    return CachedBytes(data: diskHit.data, mime: diskHit.entry.mime)
+                }
+                if let bytes = await Task.detached(priority: .userInitiated, operation: { try? Data(contentsOf: entry.fileURL) }).value {
+                    return CachedBytes(data: bytes, mime: entry.mime)
+                }
+                return nil
+            }
         }
         inFlight[key] = task
         return await task.value
@@ -468,7 +670,7 @@ final class ChatMediaCache {
     }
 
     static func normalizeAPIPath(_ path: String) -> String {
-        path.hasPrefix("/") ? path : "/" + path
+        MediaURLPolicy.normalizeAPIPath(path)
     }
 
     static func mimeFromPath(_ path: String) -> String {

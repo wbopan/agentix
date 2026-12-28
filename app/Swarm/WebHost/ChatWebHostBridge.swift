@@ -101,7 +101,7 @@ final class Bridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, WKNavi
             serveMentions(url: url, task: task)
             return
         }
-        let cacheControl = (apiPath.contains("/brain/") || apiPath.contains("/frames/"))
+        let cacheControl = (apiPath.contains("/brain/") || apiPath.contains("/frames/") || apiPath.hasPrefix("/v1/fs/"))
             ? "private, max-age=3600"
             : "private, max-age=86400, immutable"
         if let hit = ChatMediaCache.shared.cachedRemote(for: apiPath) {

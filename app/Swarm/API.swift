@@ -268,10 +268,40 @@ struct API {
         Telemetry.log("decode_error", row)
     }
 
+    enum ConditionalDataResult: Sendable {
+        case notModified(etag: String?)
+        case data(Data, mime: String?, etag: String?)
+    }
+
     func data(_ path: String, timeout: TimeInterval = 60) async throws -> Data {
         let (data, response) = try await load(request(path, timeout: timeout))
         try Self.check(data, response)
         return data
+    }
+
+    /// Fetches raw bytes with optional `If-None-Match` validation. Returns `.notModified` on HTTP 304,
+    /// or `.data` with response `Content-Type` and `ETag` on HTTP 200 (also works cleanly when an older
+    /// server ignores `If-None-Match` and replies with 200).
+    func conditionalData(_ path: String, ifNoneMatch: String? = nil, timeout: TimeInterval = 60) async throws -> ConditionalDataResult {
+        var req = try request(path, timeout: timeout)
+        if let ifNoneMatch, !ifNoneMatch.isEmpty {
+            req.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match")
+        }
+        let (data, response) = try await load(req)
+        if let http = response as? HTTPURLResponse {
+            let rawETag = http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let etag = (rawETag?.isEmpty == false) ? rawETag : nil
+            if http.statusCode == 304 {
+                return .notModified(etag: etag)
+            }
+            try Self.check(data, response)
+            let rawMime = http.value(forHTTPHeaderField: "Content-Type")?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let mime = (rawMime?.isEmpty == false) ? rawMime : nil
+            return .data(data, mime: mime, etag: etag)
+        }
+        try Self.check(data, response)
+        return .data(data, mime: nil, etag: nil)
     }
 
     @discardableResult

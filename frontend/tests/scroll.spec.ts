@@ -1303,7 +1303,7 @@ async function runImageOpenStabilityTest(browser, baseUrl) {
   };
   await page.route("**/v1/fs/img-open/*", async (route) => {
     await imgGate;
-    const name = route.request().url().split("/").pop();
+    const name = new URL(route.request().url()).pathname.split("/").pop();
     if (name === "md-missing.png") {
       await route.fulfill({ status: 404, contentType: "text/plain", body: "Not found" });
       return;

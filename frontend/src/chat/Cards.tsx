@@ -414,15 +414,17 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
 export function AttachedOutputs({ block, ctx }: { block: ChatBlock; ctx: CardRenderCtx }) {
   const list = Array.isArray(block.outputs) ? block.outputs : [];
   if (!list.length) return null;
-  const imgs: { url: string; title: string; hasTitle: boolean; ref: string; w: number; h: number }[] = [];
+  const imgs: { url: string; thumbUrl: string; title: string; hasTitle: boolean; ref: string; w: number; h: number }[] = [];
   const others: AttachedOutput[] = [];
   for (const o of list) {
     const imgUrl = outputImageUrl(o, ctx.resolveMediaUrl);
     if (imgUrl) {
       const ref = String(o.ref || "").trim();
       const base = ref.split(/[?#]/)[0].split("/").filter(Boolean).pop() || "Image";
+      const thumbUrl = window.SwarmMarkdown?.fsThumbUrl ? window.SwarmMarkdown.fsThumbUrl(imgUrl) : imgUrl;
       imgs.push({
         url: imgUrl,
+        thumbUrl,
         title: String(o.title || "").trim() || base,
         hasTitle: Boolean(String(o.title || "").trim()),
         ref,
@@ -438,13 +440,13 @@ export function AttachedOutputs({ block, ctx }: { block: ChatBlock; ctx: CardRen
       {imgs.length ? (
         <div className={`att-media-group ${imgs.length === 1 ? "single" : "grid"}`} data-att-media-urls={JSON.stringify(imgs.map((x) => x.url))}>
           {imgs.map((im, idx) => {
-            const dims = imgs.length === 1 ? (im.w > 0 && im.h > 0 ? { w: im.w, h: im.h } : ctx.cachedImgDims(im.url)) : null;
+            const dims = imgs.length === 1 ? (im.w > 0 && im.h > 0 ? { w: im.w, h: im.h } : ctx.cachedImgDims(im.thumbUrl)) : null;
             const box = dims ? ctx.attSingleBox(dims.w, dims.h) : null;
             const tileStyle: CSSProperties | undefined = box ? { width: `min(${box.w}px, 100%)` } : undefined;
             const imgStyle: CSSProperties | undefined = box ? { aspectRatio: `${box.w} / ${box.h}` } : undefined;
             return (
               <button key={idx} className={`att-media-tile${box ? " sized" : ""}`} type="button" data-att-media-idx={idx} aria-label={im.title} style={tileStyle}>
-                <img src={im.url} alt={im.title} loading="lazy" data-att-img="1" style={imgStyle} />
+                <img src={im.thumbUrl} alt={im.title} loading="lazy" data-att-img="1" style={imgStyle} />
                 {im.hasTitle ? <span className="att-media-cap" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(im.title, { interactive: false }) }} /> : null}
               </button>
             );

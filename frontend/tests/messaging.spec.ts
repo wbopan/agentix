@@ -192,13 +192,13 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     `icard must carry two-layer elevation shadow: ${macMetrics.cardShadow}`);
   assert(macMetrics.chipShadow.includes("rgba(0, 0, 0, 0.06)") && macMetrics.attShadow.includes("rgba(0, 0, 0, 0.06)"),
     `chips/outputs must carry elevation shadow: ${JSON.stringify({ chip: macMetrics.chipShadow, att: macMetrics.attShadow })}`);
-  assert(macMetrics.attSub === "block" && macMetrics.attImgSrc.includes("/v1/fs/abs/artifacts/compare-mac.png") && macMetrics.hasHoverBar,
+  assert(macMetrics.attSub === "block" && macMetrics.attImgSrc.includes("/v1/fs/abs/artifacts/compare-mac.png?thumb=1") && macMetrics.hasHoverBar,
     `inline image / two-line doc card / hover bar mismatch: ${JSON.stringify(macMetrics)}`);
 
-  // Click inline image attached_output -> posts previewImage with resolved URL
+  // Click inline image attached_output -> posts previewImage with full-resolution URL (no thumb=1)
   await page.click(".att-media-tile[data-att-media-idx]");
   const imgAct = await page.evaluate(() => window.__posted.find((m) => m.action === "previewImage"));
-  assert(imgAct && imgAct.urls?.[0]?.includes("/v1/fs/abs/artifacts/compare-mac.png") && imgAct.index === 0,
+  assert(imgAct && imgAct.urls?.[0]?.includes("/v1/fs/abs/artifacts/compare-mac.png") && !imgAct.urls?.[0]?.includes("thumb=1") && imgAct.index === 0,
     `inline image click failed: ${JSON.stringify(imgAct)}`);
 
   if (outDir) {
@@ -1119,7 +1119,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   };
   await page.route("**/v1/fs/delayed-img/*", async (route) => {
     await imgGate;
-    const name = route.request().url().split("/").pop();
+    const name = new URL(route.request().url()).pathname.split("/").pop();
     const [w, h] = delayedShapes[name] || [800, 600];
     await route.fulfill({ status: 200, contentType: "image/png", body: solidPng(w, h) });
   });

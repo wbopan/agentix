@@ -159,6 +159,29 @@ function localFsUrl(absPath: string, machine: string): string {
   return `${apiBase()}/v1/fs${encoded}${machine ? `?machine=${encodeURIComponent(machine)}` : ""}`;
 }
 
+const FS_THUMB_EXT_RE = /\.(?:png|jpe?g|webp|heic|heif|bmp|tiff?|avif)$/i;
+
+// Appends ?thumb=1 (or &thumb=1) for raster /v1/fs/... inline previews. Servers that have not
+// upgraded ignore the query parameter and return the original bytes; upgraded servers return a
+// lightweight thumbnail while full-screen viewers request the original URL without thumb=1.
+export function fsThumbUrl(url: string): string {
+  const trimmed = String(url || "").trim();
+  if (!trimmed) return "";
+  const hashIdx = trimmed.indexOf("#");
+  const baseAndQuery = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+  const hash = hashIdx >= 0 ? trimmed.slice(hashIdx) : "";
+  const qIdx = baseAndQuery.indexOf("?");
+  const basePath = qIdx >= 0 ? baseAndQuery.slice(0, qIdx) : baseAndQuery;
+  const query = qIdx >= 0 ? baseAndQuery.slice(qIdx + 1) : "";
+  if (!/(?:^|\/)v1\/fs\//i.test(basePath)) return trimmed;
+  let decodedPath = basePath;
+  try { decodedPath = decodeURIComponent(basePath); } catch (_) { /* keep raw */ }
+  if (!FS_THUMB_EXT_RE.test(decodedPath)) return trimmed;
+  const params = new URLSearchParams(query);
+  if (params.has("thumb")) return trimmed;
+  return `${baseAndQuery}${query ? "&" : "?"}thumb=1${hash}`;
+}
+
 // The URL a link or image may load, or "" when it may not.
 export function safeUrl(raw: unknown, kind?: "img" | "link"): string {
   const trimmed = String(raw ?? "").trim();

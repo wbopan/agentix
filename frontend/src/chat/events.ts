@@ -151,7 +151,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
         if (urls[idx]) url = urls[idx];
       } catch { /* ignore */ }
     }
-    if (!url && img) url = img.getAttribute("src") || img.src || "";
+    if (!url && img) url = img.dataset.fullSrc || img.getAttribute("src") || img.src || "";
     if (!url) return;
     const rectEl = img || tile;
     const rect = rectEl.getBoundingClientRect();
@@ -305,7 +305,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     if (mdImg && !target.closest("a")) {
       const scope = mdImg.closest<HTMLElement>(".md-carousel") || mdImg.closest<HTMLElement>(".md") || mdImg.parentElement;
       const imgs = scope ? Array.from(scope.querySelectorAll<HTMLElement>("img[data-md-img], img[data-artifact-img]")) : [mdImg];
-      const urls = imgs.map((im) => im.getAttribute("src") || (im as HTMLImageElement).currentSrc || "").filter(Boolean);
+      const urls = imgs.map((im) => im.dataset.fullSrc || im.getAttribute("src") || (im as HTMLImageElement).currentSrc || "").filter(Boolean);
       const idx = Math.max(0, imgs.indexOf(mdImg));
       if (urls.length) postToSwift({ action: "previewImage", urls, index: idx });
       return;

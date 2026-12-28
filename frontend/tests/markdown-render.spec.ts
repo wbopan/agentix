@@ -12,6 +12,9 @@ test("mobile table", async ({ browser, baseURL }, testInfo) => {
 test("rich artifacts", async ({ browser, baseURL }, testInfo) => {
   await runRichArtifactsTest(browser, baseURL, testInfo.outputDir);
 });
+test("inline fs image thumb and full-res preview", async ({ browser, baseURL }) => {
+  await runFsImageThumbTest(browser, baseURL);
+});
 
 // TeX math: inline $...$ and displayed $$...$$ render with the bundled KaTeX (no network), a
 // displayed formula too wide for an iPhone scrolls inside its own box, a formula in a wide table's
@@ -779,5 +782,78 @@ async function runRichArtifactsTest(browser, baseUrl, outDir) {
 
   assert(errors.length === 0, `Rich artifacts test errors:\n${errors.join("\n")}`);
   console.log("rich markdown, embeds & artifact host: ALL PASSED");
+}
+
+async function runFsImageThumbTest(browser, baseUrl) {
+  const PNG_1X1 = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0ioAAAAASUVORK5CYII=",
+    "base64"
+  );
+  const page = await browser.newPage({ viewport: { width: 1024, height: 760 } });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  await page.route("**/v1/fs/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: PNG_1X1 }));
+  await page.addInitScript(() => {
+    window.__swarmSent = [];
+    window.webkit = {
+      messageHandlers: {
+        swarm: { postMessage(msg) { window.__swarmSent.push(msg); } },
+      },
+    };
+  });
+  await page.goto(`${baseUrl}/index.html?demo=chat&platform=mac`, { waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "conv-fs-thumb",
+      platform: "mac",
+      items: [
+        {
+          id: "i1",
+          kind: "agent",
+          ts: 1730000000,
+          text: [
+            "![chart](file://cloud/home/ada/plots/chart.png)",
+            "![diagram](file://cloud/home/ada/plots/diagram.svg)",
+          ].join("\n\n"),
+        },
+      ],
+    });
+  });
+
+  await page.waitForFunction(() => document.querySelectorAll("img[data-md-img]").length === 2, null, { timeout: 5000 });
+  const imgs = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("img[data-md-img]")).map((im) => ({
+      src: im.getAttribute("src") || "",
+      fullSrc: im.dataset.fullSrc || "",
+    }))
+  );
+  assert(
+    imgs[0].src === "swarm://api/v1/fs/home/ada/plots/chart.png?machine=cloud&thumb=1",
+    `expected raster /v1/fs image src to request thumb=1, got ${JSON.stringify(imgs[0])}`
+  );
+  assert(
+    imgs[0].fullSrc === "swarm://api/v1/fs/home/ada/plots/chart.png?machine=cloud",
+    `expected data-full-src without thumb=1, got ${JSON.stringify(imgs[0])}`
+  );
+  assert(
+    imgs[1].src === "swarm://api/v1/fs/home/ada/plots/diagram.svg?machine=cloud" && !imgs[1].fullSrc,
+    `expected svg to skip thumb=1, got ${JSON.stringify(imgs[1])}`
+  );
+
+  await page.evaluate(() => {
+    window.__swarmSent = [];
+    document.querySelector("img[data-md-img]").click();
+  });
+  const preview = await page.evaluate(() => window.__swarmSent.find((m) => m.action === "previewImage"));
+  assert(
+    preview &&
+    preview.urls?.[0] === "swarm://api/v1/fs/home/ada/plots/chart.png?machine=cloud" &&
+    preview.urls?.[1] === "swarm://api/v1/fs/home/ada/plots/diagram.svg?machine=cloud" &&
+    preview.index === 0,
+    `clicking inline markdown image must preview full-res URL without thumb=1: ${JSON.stringify(preview)}`
+  );
+  await page.close();
+  assert(errors.length === 0, `fs image thumb test errors:\n${errors.join("\n")}`);
 }
 
