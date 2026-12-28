@@ -91,20 +91,27 @@ public enum TraceRowLayout {
                 hasContentAbove = true
 
             case .turn(let turnID, let rawStepIDs, let showThinkingFrontier):
+                let headerID = turnHeaderTargetID(for: turnID)
+                guard !seenIDs.contains(headerID) else { continue }
+
                 var uniqueSteps: [String] = []
                 var seenStepIDs = Set<String>()
-                for sid in rawStepIDs where seenStepIDs.insert(sid).inserted {
+                for sid in rawStepIDs {
+                    let rowID = stepRowID(for: sid)
+                    guard !seenIDs.contains(rowID), seenStepIDs.insert(sid).inserted else { continue }
                     uniqueSteps.append(sid)
                 }
 
                 appendUnique(TraceFlatRow(
-                    id: turnHeaderTargetID(for: turnID),
+                    id: headerID,
                     kind: .turnHeader(turnID: turnID),
                     hasTopGap: hasContentAbove
                 ))
                 hasContentAbove = true
 
-                let totalCardRows = uniqueSteps.count + (showThinkingFrontier ? 1 : 0)
+                let thinkingID = thinkingFrontierRowID(for: turnID)
+                let includeThinking = showThinkingFrontier && !seenIDs.contains(thinkingID)
+                let totalCardRows = uniqueSteps.count + (includeThinking ? 1 : 0)
                 guard totalCardRows > 0 else { continue }
 
                 for (idx, stepID) in uniqueSteps.enumerated() {
@@ -116,10 +123,10 @@ public enum TraceRowLayout {
                     ))
                 }
 
-                if showThinkingFrontier {
+                if includeThinking {
                     let slice = cardSlice(index: totalCardRows - 1, count: totalCardRows)
                     appendUnique(TraceFlatRow(
-                        id: thinkingFrontierRowID(for: turnID),
+                        id: thinkingID,
                         kind: .thinkingFrontier(turnID: turnID, slice: slice),
                         hasTopGap: false
                     ))

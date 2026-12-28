@@ -1525,6 +1525,11 @@ if (bad) process.exit(1);
   if (explorerSrc.includes('"trace-bottom"')) {
     problems.push("TraceExplorerView.swift: must scroll to TraceRowLayout.bottomTargetID instead of a trailing \"trace-bottom\" spacer");
   }
+  if (!explorerSrc.includes("lastAutoScrolledBottomID")
+      || !explorerSrc.includes(".onChange(of: bottomRowID)")
+      || !explorerSrc.includes(".contentMargins(.vertical, 12, for: .scrollContent)")) {
+    problems.push("TraceExplorerView.swift: must gate live auto-follow in .onChange(of: bottomRowID) with lastAutoScrolledBottomID (avoiding iOS NavigationStack pop re-scroll) and keep .contentMargins(.vertical, 12, for: .scrollContent)");
+  }
   if (problems.length) {
     console.error("agent detail trace scroll guard FAILED:\n  " + problems.join("\n  "));
     process.exit(1);

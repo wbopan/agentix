@@ -21,6 +21,8 @@ struct TraceExplorerView: View {
     @State private var autoFollowLive = true
     @State private var loadingOlder = false
     @State private var didInitialScroll = false
+    @State private var lastAutoScrolledBottomID: String? = nil
+    @State private var liveFollowTask: Task<Void, Never>? = nil
     @State private var pendingTurnScrollID: String? = nil
     @State private var pendingTurnScrollAnchor: UnitPoint = .top
 
@@ -190,6 +192,14 @@ struct TraceExplorerView: View {
         }
         .onChange(of: id) { _, _ in
             didInitialScroll = false
+            lastAutoScrolledBottomID = nil
+            liveFollowTask?.cancel()
+            liveFollowTask = nil
+            selectedItemID = nil
+            activeTurnID = nil
+            autoFollowLive = true
+            pendingTurnScrollID = nil
+            pendingTurnScrollAnchor = .top
         }
         .onChange(of: items.last?.id) { _, newLast in
             guard working, autoFollowLive, let newLast else { return }
@@ -414,26 +424,35 @@ struct TraceExplorerView: View {
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 12)
             }
+            .contentMargins(.vertical, 12, for: .scrollContent)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .background(Color(.secondarySystemBackground).opacity(0.65))
             .task(id: "\(id)|\(bottomRowID ?? "")") {
-                guard let target = bottomRowID else { return }
-                if !didInitialScroll {
-                    didInitialScroll = true
-                    proxy.scrollTo(target, anchor: .bottom)
-                    await Task.yield()
-                    guard !Task.isCancelled else { return }
-                    proxy.scrollTo(target, anchor: .bottom)
-                    return
-                }
-                guard working, autoFollowLive else { return }
+                guard !didInitialScroll, let target = bottomRowID else { return }
+                didInitialScroll = true
+                lastAutoScrolledBottomID = target
+                proxy.scrollTo(target, anchor: .bottom)
                 await Task.yield()
-                guard !Task.isCancelled, working, autoFollowLive else { return }
-                withAnimation(Motion.quick) {
-                    proxy.scrollTo(target, anchor: .bottom)
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(target, anchor: .bottom)
+            }
+            .onChange(of: bottomRowID) { _, newBottom in
+                guard didInitialScroll, let newBottom, newBottom != lastAutoScrolledBottomID else { return }
+                lastAutoScrolledBottomID = newBottom
+                guard working, autoFollowLive else { return }
+                liveFollowTask?.cancel()
+                liveFollowTask = Task { @MainActor in
+                    await Task.yield()
+                    guard !Task.isCancelled, working, autoFollowLive else { return }
+                    withAnimation(Motion.quick) {
+                        proxy.scrollTo(newBottom, anchor: .bottom)
+                    }
                 }
+            }
+            .onDisappear {
+                liveFollowTask?.cancel()
+                liveFollowTask = nil
             }
             .onChange(of: pendingTurnScrollID) { _, scrollTarget in
                 guard let scrollTarget else { return }

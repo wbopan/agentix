@@ -101,6 +101,23 @@ struct TraceRowLayoutTests {
         ])
     }
 
+    @Test("Cross-turn duplicate step IDs and duplicate turn IDs preserve intact card slices")
+    func crossTurnDuplicateStepAndTurnIDs() {
+        let rows = TraceRowLayout.flatten([
+            .turn(id: "t1", stepIDs: ["s1", "s2"], showThinkingFrontier: false),
+            .turn(id: "t2", stepIDs: ["s2", "s3"], showThinkingFrontier: false),
+            .turn(id: "t2", stepIDs: ["s4"], showThinkingFrontier: false),
+        ])
+        #expect(rows.map(\.id) == ["turn-t1", "row-s1", "row-s2", "turn-t2", "row-s3"])
+        #expect(rows.map(\.kind) == [
+            .turnHeader(turnID: "t1"),
+            .step(turnID: "t1", itemID: "s1", slice: .first),
+            .step(turnID: "t1", itemID: "s2", slice: .last),
+            .turnHeader(turnID: "t2"),
+            .step(turnID: "t2", itemID: "s3", slice: .single),
+        ])
+    }
+
     @Test("Long session with huge final turn flattens every step to an independent row")
     func largeHeterogeneousSessionFlattening() {
         let entries: [TraceRowLayout.EntryDescriptor] = (1...94).map { n in
