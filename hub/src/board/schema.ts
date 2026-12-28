@@ -145,9 +145,14 @@ export function migrate(sql: Sql, now = Date.now()): void {
   addCol("subscriptions", "chat_after", "INTEGER NOT NULL DEFAULT 0");
   addCol("subscriptions", "chat_only", "INTEGER NOT NULL DEFAULT 0");
   addCol("subscriptions", "chat_since", "INTEGER NOT NULL DEFAULT 0");
+  // Ordinary subscriptions seek by channel, sender or both, then by seq (the implicit rowid suffix).
+  sql.exec("CREATE INDEX IF NOT EXISTS posts_due_channel ON posts (channel) WHERE silent = 0 AND chat_batch = 0");
+  sql.exec("CREATE INDEX IF NOT EXISTS posts_due_sender ON posts (sender) WHERE silent = 0 AND chat_batch = 0");
+  sql.exec("CREATE INDEX IF NOT EXISTS posts_due_pair ON posts (channel, sender) WHERE silent = 0 AND chat_batch = 0");
   sql.exec("CREATE INDEX IF NOT EXISTS posts_chat_batch ON posts (chat_batch, seq) WHERE chat_batch > 0");
   sql.exec("CREATE INDEX IF NOT EXISTS posts_chat_sender ON posts (sender, chat_batch) WHERE chat_batch > 0");
   sql.exec("CREATE INDEX IF NOT EXISTS posts_chat_channel ON posts (channel, chat_batch) WHERE chat_batch > 0");
+  sql.exec("CREATE INDEX IF NOT EXISTS posts_chat_pair ON posts (channel, sender, chat_batch) WHERE chat_batch > 0");
   sql.exec("CREATE INDEX IF NOT EXISTS posts_pending ON posts (sender) WHERE chat_batch = -1");
   addCol("steps", "tool_io", "TEXT");
   addCol("steps", "turn_start", "INTEGER NOT NULL DEFAULT 1");
