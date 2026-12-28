@@ -186,6 +186,54 @@ test("Claude Duet inline Reply capsule opens above selection, auto-focuses for i
   expect(pacedCommit?.text).toBe(agent);
 });
 
+test("double-click keeps Reply clickable for the selected word @gate", async ({ page }) => {
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 1000);
+  await page.locator(".agent-body p").first().dblclick({ position: { x: 44, y: 10 } });
+  // The first click can already have queued a selection frame before the second mouseup.
+  await page.clock.runFor(80);
+  await expect(page.locator("#selection-reply")).toBeHidden();
+  await page.clock.resume();
+  const pill = await expectReplyCapsuleReady(page);
+  await pill.locator(".sel-reply-input").click();
+  await page.keyboard.type("Why?");
+  await pill.locator('[data-sel-action="quote"]').click();
+  expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1)))
+    .toMatchObject({ text: "first", note: "Why?" });
+});
+
+test("Mac double-click keeps the native Reply anchor through scroll and focus transfer @gate", async ({ page }) => {
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "init", platform: "mac", hardwareKeyboard: true, lang: "en", nativeAnnotator: true });
+    window.SwarmChat.receive({ type: "patch", sessionId: "selection", upsert: Array.from({ length: 30 }, (_, i) =>
+      ({ id: "pad" + i, ord: 10 + i, kind: "agent", text: "Another paragraph " + i })) });
+  });
+  const target = page.locator(".agent-body p").first();
+  await expect(page.locator(".agent-body")).toHaveCount(31);
+  await page.evaluate(() => {
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: -20 }));
+    window.scrollTo(0, 0);
+  });
+  await target.dblclick({ position: { x: 44, y: 10 } });
+  const anchors = () => page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor"));
+  await expect.poll(async () => (await anchors()).at(-1)).toMatchObject({ visible: true, text: "first" });
+  const initialY = (await anchors()).at(-1).rect.y;
+  await page.evaluate(async () => {
+    const scrolled = new Promise(resolve => window.addEventListener("scroll", resolve, { once: true }));
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: 2 }));
+    window.scrollBy(0, 2);
+    await scrolled;
+    window.dispatchEvent(new Event("blur"));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  expect(await page.evaluate(() => String(getSelection()).trim())).toBe("first");
+  expect((await anchors()).filter(m => !m.visible && m.reason !== "blur")).toEqual([]);
+  expect((await anchors()).filter(m => m.visible).at(-1)).toMatchObject({ text: "first", rect: { y: initialY - 2 } });
+  await target.click();
+  await expect.poll(async () => (await anchors()).at(-1)).toEqual({ action: "selectionAnchor", visible: false });
+});
+
 test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing keys, blur, and clearSelection @gate", async ({ page }) => {
   await page.evaluate(() => {
     window.__swarmSent = [];

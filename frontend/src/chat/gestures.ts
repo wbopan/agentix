@@ -392,6 +392,8 @@ export function createGestureController(deps: GestureDeps) {
 
   function syncSelectionUI() {
     selectionRaf = 0;
+    // A frame queued by the first click can run after the second mouseup.
+    if (doubleClickTimer) return;
     if (document.documentElement.classList.contains("host-hidden")) {
       hideSelectionPill();
       return;
@@ -830,11 +832,21 @@ export function createGestureController(deps: GestureDeps) {
     if (!pageOwnsKey()) postToSwift({ action: "composerKey", key: "escape" });
   });
 
+  function onNativeScroll() {
+    if (deps.getPlatform() === "mac" && nativeAnchor.mightBeOpen) {
+      // Keep the same native field while the selection moves. Only an offscreen
+      // selection needs a scrolling hide, even during the focus handoff.
+      if (!pillSuppressed && !isPointerSelecting) scheduleSelectionSync();
+      return;
+    }
+    nativeAnchor.handleScroll(() => !pillSuppressed && !isPointerSelecting, scheduleSelectionSync);
+  }
+
   window.addEventListener("scroll", () => {
     deps.syncTopFade();
     if (deps.isAutoScrolling()) return;
     if (deps.isNativeAnnotator?.()) {
-      nativeAnchor.handleScroll(() => !pillSuppressed && !isPointerSelecting, scheduleSelectionSync);
+      onNativeScroll();
     } else if (deps.isReaderScroll()) {
       if (!annotator?.hasNote && !annotator?.isVoiceActive) {
         pillSuppressed = true;
@@ -856,7 +868,7 @@ export function createGestureController(deps: GestureDeps) {
   root.addEventListener("scroll", (e) => {
     if (e.target === root) return;
     if (deps.isNativeAnnotator?.()) {
-      nativeAnchor.handleScroll(() => !pillSuppressed && !isPointerSelecting, scheduleSelectionSync);
+      onNativeScroll();
       return;
     }
     pillSuppressed = true;
@@ -864,7 +876,10 @@ export function createGestureController(deps: GestureDeps) {
   }, { capture: true, passive: true });
 
   window.addEventListener("blur", () => {
-    if (selectionRaf) { cancelAnimationFrame(selectionRaf); selectionRaf = 0; }
+    if (selectionRaf && !(deps.getPlatform() === "mac" && nativeAnchor.mightBeOpen)) {
+      cancelAnimationFrame(selectionRaf);
+      selectionRaf = 0;
+    }
     nativeAnchor.cancelPendingScroll();
     isPointerSelecting = false;
     setIsSelecting(false);
