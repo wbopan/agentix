@@ -1044,3 +1044,104 @@ it("computeBoardState exposes active_steps only for currently working board sess
   expect(board.active_steps).toEqual({ [sidWork]: "Run end-to-end checks" });
   store.telemetry.close();
 });
+
+function pbVarint(n: number): number[] {
+  const out: number[] = [];
+  let v = BigInt(n);
+  do {
+    let b = Number(v & 0x7fn);
+    v >>= 7n;
+    if (v > 0n) b |= 0x80;
+    out.push(b);
+  } while (v > 0n);
+  return out;
+}
+function pbFieldVarint(fno: number, val: number): Buffer {
+  return Buffer.from([...pbVarint((fno << 3) | 0), ...pbVarint(val)]);
+}
+function pbFieldBytes(fno: number, body: Buffer): Buffer {
+  return Buffer.from([...pbVarint((fno << 3) | 2), ...pbVarint(body.length), ...body]);
+}
+function pbTimestamp(secs: number): Buffer {
+  return pbFieldVarint(1, secs);
+}
+function pbStepMetadata(created: number, completed = 0): Buffer {
+  const parts = [pbFieldBytes(1, pbTimestamp(created))];
+  if (completed > 0) parts.push(pbFieldBytes(8, pbTimestamp(completed)));
+  return Buffer.concat(parts);
+}
+function pbStepPayload(created: number, completed = 0): Buffer {
+  return pbFieldBytes(5, pbStepMetadata(created, completed));
+}
+function pbGenMetadata(stepIndices: number[], input: number, cacheRead: number, output: number): Buffer {
+  const usage = Buffer.concat([pbFieldVarint(2, input), pbFieldVarint(3, output), pbFieldVarint(5, cacheRead)]);
+  const chatModel = pbFieldBytes(4, usage);
+  const packed = Buffer.from(stepIndices.flatMap(pbVarint));
+  return Buffer.concat([pbFieldBytes(1, chatModel), pbFieldBytes(2, packed)]);
+}
+
+it("emits one compaction timestamp per Antigravity checkpoint even when compaction takes >60s", () => {
+  const root = makeTemp();
+  const state = join(root, "state");
+  const agyDir = join(root, "agy");
+  mkdirSync(state, { recursive: true });
+  mkdirSync(agyDir, { recursive: true });
+
+  const sid = "cccccccc-1111-2222-3333-444444444444";
+  mkdirSync(join(agyDir, "conversations"), { recursive: true });
+  const dbPath = join(agyDir, "conversations", `${sid}.db`);
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE steps (
+      idx INTEGER PRIMARY KEY,
+      step_type INTEGER NOT NULL DEFAULT 0,
+      status INTEGER NOT NULL DEFAULT 0,
+      metadata BLOB,
+      step_payload BLOB
+    );
+    CREATE TABLE gen_metadata (
+      idx INTEGER PRIMARY KEY,
+      data BLOB,
+      size INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+
+  const now = Math.floor(Date.now() / 1000);
+  const c1Start = now - 4200;
+  const c1End = c1Start + 102; // >60s dedup window
+  const c2Start = now - 900;
+  const c2End = c2Start + 80;  // >60s dedup window
+  const failedStart = now - 300;
+  const failedEnd = failedStart + 90;
+
+  const insertStep = db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)");
+  insertStep.run(1, 15, 3, pbStepMetadata(c1Start - 60, c1Start - 55), pbStepPayload(c1Start - 60, c1Start - 55));
+  insertStep.run(2, 23, 3, pbStepMetadata(c1Start, c1End), pbStepPayload(c1Start, c1End));
+  insertStep.run(3, 15, 3, pbStepMetadata(c1End, c1End + 5), pbStepPayload(c1End, c1End + 5));
+  insertStep.run(4, 23, 5, pbStepMetadata(c2Start, c2End), pbStepPayload(c2Start, c2End)); // CLEARED status
+  insertStep.run(5, 15, 3, pbStepMetadata(c2End, c2End + 5), pbStepPayload(c2End, c2End + 5));
+  insertStep.run(6, 23, 7, pbStepMetadata(failedStart, failedEnd), pbStepPayload(failedStart, failedEnd)); // FAILED checkpoint must not emit
+
+  const insertGen = db.prepare("INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)");
+  const g1 = pbGenMetadata([1], 12_000, 498_000, 400);
+  const g2 = pbGenMetadata([3], 80_000, 0, 300);
+  const g3 = pbGenMetadata([5], 82_000, 0, 300);
+  insertGen.run(0, g1, g1.length);
+  insertGen.run(1, g2, g2.length);
+  insertGen.run(2, g3, g3.length);
+  db.close();
+
+  const store = new Store({ agyDir, stateDir: state, readOnly: true });
+  const sess = store.catalogSession(sid, "cli");
+  sess.readDb();
+  expect(sess.stepTimes.get(2)).toBe(c1End);
+  expect(sess.stepTimes.get(4)).toBe(c2End);
+  const info = sessionInfo(sess) as {
+    activity48h: { compactions: number[] };
+    timeline72h: { compactions: number[] };
+  };
+
+  expect(info.activity48h.compactions).toEqual([c1Start, c2Start]);
+  expect(info.timeline72h.compactions).toEqual([c1Start, c2Start]);
+  store.telemetry.close();
+});

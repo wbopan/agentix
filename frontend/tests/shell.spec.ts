@@ -708,3 +708,95 @@ test("Overview archives and reopens a real thread without restoring its pin", as
     return (await response.json()).archived_sessions;
   }).not.toContain(id);
 });
+
+test("Agent Detail keeps live state on the active turn and renders queued messages separately below it", async ({ page }) => {
+  const id = await newConversation("Queued trace check");
+  const now = Math.floor(Date.now() / 1000);
+  const s = hub.sessions.get(id)!;
+  s.working = true;
+  s.items.push(
+    { id: `${id}-th1`, ord: 5, kind: "thought", text: "Inspecting active turn", ts: now - 5 },
+    { id: `${id}-q1`, ord: 2_050_000_001, kind: "user", text: "Queued follow-up", ts: now - 30, live: true, queued: true },
+    { id: `${id}-q2`, ord: 2_050_000_002, kind: "inbox", text: "Queued peer post", sender: "reviewer", ts: now - 20, live: true, queued: true },
+  );
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await signIn(page, `#/chat/${id}`);
+  await page.locator("#bar-mark").click();
+  const dialog = page.getByRole("dialog", { name: "Agent Detail" });
+  await expect(dialog).toBeVisible();
+
+  const liveTurns = dialog.locator(".ad-turn.live");
+  await expect(liveTurns).toHaveCount(1);
+  await expect(liveTurns.first()).toContainText("Queued trace check");
+  await expect(liveTurns.first()).toContainText("Inspecting active turn");
+  await expect(liveTurns.first()).not.toContainText("Queued follow-up");
+  await expect(liveTurns.first()).not.toContainText("Queued peer post");
+
+  const pendingCard = dialog.locator('.ad-turn.pending[data-ad-pending="1"]');
+  await expect(pendingCard).toHaveCount(1);
+  await expect(pendingCard).toContainText("Queued");
+  await expect(pendingCard).toContainText("Queued follow-up");
+  await expect(pendingCard).toContainText("@reviewer Queued peer post");
+
+  // Pending card must appear strictly after the running turn in DOM order and never carry .live.
+  const order = await dialog.evaluate((el) => {
+    const turns = [...el.querySelectorAll(".ad-turns > .ad-turn")];
+    return turns.map((t) => ({
+      live: t.classList.contains("live"),
+      pending: t.dataset.adPending === "1",
+    }));
+  });
+  expect(order).toEqual([
+    { live: true, pending: false },
+    { live: false, pending: true },
+  ]);
+});
+
+test("Agent Detail timeline drops out-of-window lifecycle markers and clamps near-edge badges", async ({ page }) => {
+  const id = await newConversation("Timeline window check");
+  const now = Math.floor(Date.now() / 1000);
+  const start6h = now - 6 * 3600;
+  const start72h = now - 72 * 3600;
+  await page.route(`**/v1/sessions/${id}/info`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        model: "test-model",
+        context: { used: 120_000, max: 500_000 },
+        timeline_72h: {
+          start: start72h,
+          end: now,
+          fine_start: now - 24 * 3600,
+          fine_bucket_seconds: 900,
+          spend_5m_start: start6h,
+          hourly_spend: Array.from({ length: 72 }, () => 0.1),
+          spend_15m: Array.from({ length: 96 }, () => 0.05),
+          spend_5m: Array.from({ length: 72 }, () => 0.02),
+          context_series: [[start6h, 100_000], [now - 60, 200_000]],
+          // Historical markers before the 6h window must not appear as ghost markers at x=0 in 5m view.
+          recycles: [now - 20 * 3600],
+          compactions: [now - 10 * 3600, start6h + 20],
+          call_dots: [],
+          spend_24h: 1.2,
+          working_seconds_24h: 600,
+        },
+      }),
+    });
+  });
+
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await signIn(page, `#/chat/${id}`);
+  await page.locator("#bar-mark").click();
+  const dialog = page.getByRole("dialog", { name: "Agent Detail" });
+  await expect(dialog).toBeVisible();
+
+  // Switch to 5m grain (6h window): out-of-window R and C must be dropped, leaving only the in-window C clamped >= 6px.
+  await dialog.getByRole("button", { name: "5m", exact: true }).click();
+  await expect.poll(async () => dialog.evaluate((el) => {
+    const texts = [...el.querySelectorAll(".ad-tl-band svg text")];
+    return texts
+      .filter((t) => t.textContent === "R" || t.textContent === "C")
+      .map((t) => ({ label: t.textContent, x: Number(t.getAttribute("x")) }));
+  })).toEqual([{ label: "C", x: 6 }]);
+});

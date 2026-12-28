@@ -41,6 +41,36 @@ public enum TimelineTickLayout {
         }
         return kept
     }
+
+    /// Returns the indices of lifecycle marker crown badges (`R` / `C`) whose clamped pill rects
+    /// do not collide horizontally with an earlier kept badge. Callers should still draw all vertical
+    /// cut lines at their exact timestamps, and only gate the crown badge pill on this set so
+    /// closely spaced genuine events on zoomed-out windows never overprint into smudged text.
+    public static func visibleBadgeIndices(
+        xs: [Double],
+        canvasWidth: Double,
+        badgeWidth: Double = 12,
+        edgeInset: Double = 1,
+        minGap: Double = 2,
+        reservedRects: [(left: Double, right: Double)] = []
+    ) -> Set<Int> {
+        guard canvasWidth.isFinite, canvasWidth > 0, badgeWidth.isFinite, badgeWidth > 0 else {
+            return []
+        }
+        let maxLeft = max(edgeInset, canvasWidth - edgeInset - badgeWidth)
+        var kept: Set<Int> = []
+        var occupied = reservedRects
+        for (index, x) in xs.enumerated() {
+            guard x.isFinite, x >= 0, x <= canvasWidth else { continue }
+            let left = max(edgeInset, min(maxLeft, x - badgeWidth / 2))
+            let right = left + badgeWidth
+            let collides = occupied.contains { left < $0.right + minGap && right + minGap > $0.left }
+            if collides { continue }
+            kept.insert(index)
+            occupied.append((left: left, right: right))
+        }
+        return kept
+    }
 }
 
 /// Shared vertical layout geometry and bounded context scaling for Agent Detail's two-track

@@ -280,4 +280,35 @@ final class TimelineTickLayoutTests: XCTestCase {
         XCTAssertEqual(TimelineTrackGeometry.spendScaleCeiling(windowPeak: 0, allPeak: 0), 0.05, accuracy: 0.0001)
         XCTAssertEqual(TimelineTrackGeometry.spendScaleCeiling(windowPeak: .nan, allPeak: .infinity), 0.05, accuracy: 0.0001)
     }
+
+    func testVisibleBadgeIndicesPreventsCrownBadgeCollisions() {
+        // Two genuine compactions 4pt apart on a zoomed-out chart must keep only the first badge pill
+        // while keeping a later well-separated compaction badge.
+        let kept = TimelineTickLayout.visibleBadgeIndices(
+            xs: [100, 104, 140],
+            canvasWidth: 400,
+            badgeWidth: 12,
+            minGap: 2
+        )
+        XCTAssertEqual(kept, [0, 2])
+
+        // Compaction badge colliding with an already-placed recycle badge is suppressed.
+        let compactKept = TimelineTickLayout.visibleBadgeIndices(
+            xs: [102, 160],
+            canvasWidth: 400,
+            badgeWidth: 12,
+            minGap: 2,
+            reservedRects: [(left: 94, right: 106)]
+        )
+        XCTAssertEqual(compactKept, [1])
+
+        // Edge-clamped markers near x = 0 or x = canvasWidth still avoid overlapping each other.
+        let edgeKept = TimelineTickLayout.visibleBadgeIndices(
+            xs: [2, 6, 395, 399],
+            canvasWidth: 400,
+            badgeWidth: 12,
+            minGap: 2
+        )
+        XCTAssertEqual(edgeKept, [0, 2])
+    }
 }

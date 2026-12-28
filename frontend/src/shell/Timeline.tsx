@@ -25,14 +25,18 @@ function TimelineSvg({ t72, ctxMax, liveItems }: { t72: Timeline72h; ctxMax: num
     .filter((p): p is [number, number] => Array.isArray(p) && p.length >= 2 && p[1] > 0)
     .sort((a, b) => a[0] - b[0]);
   const ceiling = Math.max(Number(ctxMax) || 0, ...pts.map((p) => p[1]), 1);
-  const recs: number[] = (Array.isArray(t72.recycles) ? t72.recycles : []).slice().sort((a: number, b: number) => a - b);
-  const comps: number[] = (Array.isArray(t72.compactions) ? t72.compactions : []).slice().sort((a: number, b: number) => a - b);
+  const allRecs: number[] = (Array.isArray(t72.recycles) ? t72.recycles : []).slice().sort((a: number, b: number) => a - b);
+  const recs: number[] = allRecs.filter((ts) => ts >= start && ts <= end);
+  const comps: number[] = (Array.isArray(t72.compactions) ? t72.compactions : [])
+    .filter((ts) => ts >= start && ts <= end)
+    .slice()
+    .sort((a: number, b: number) => a - b);
 
   // The context line, broken at each recycle.
   const chunks: [number, number][][] = [];
   let cur: [number, number][] = [];
   for (const p of pts) {
-    if (cur.length && recs.some((r) => cur[cur.length - 1][0] < r && p[0] >= r)) { chunks.push(cur); cur = []; }
+    if (cur.length && allRecs.some((r) => cur[cur.length - 1][0] < r && p[0] >= r)) { chunks.push(cur); cur = []; }
     cur.push(p);
   }
   if (cur.length) chunks.push(cur);
@@ -90,12 +94,22 @@ function TimelineSvg({ t72, ctxMax, liveItems }: { t72: Timeline72h; ctxMax: num
     );
   });
 
+  const badgeBoxes: [number, number][] = [];
+  const placeBadge = (x: number): number | null => {
+    const left = Math.max(1, Math.min(svgW - 11, x - 5));
+    const right = left + 10;
+    if (badgeBoxes.some(([l, r]) => left < r + 2 && right + 2 > l)) return null;
+    badgeBoxes.push([left, right]);
+    return left + 5;
+  };
   const cut = (ts: number, i: number, color: string, label: string, dash?: string) => {
-    const x = xOfTs(ts).toFixed(1);
+    const nx = xOfTs(ts);
+    const x = nx.toFixed(1);
+    const badgeX = placeBadge(nx);
     return (
       <g key={`${label}${i}`}>
         <line x1={x} y1={ctxTop - 2} x2={x} y2={spBot} stroke={color} strokeWidth={dash ? "1.15" : "1.3"} strokeDasharray={dash} />
-        <text x={x} y="11" textAnchor="middle" fontSize="8.5" fontWeight="700" fill={color}>{label}</text>
+        {badgeX !== null ? <text x={badgeX.toFixed(1)} y="11" textAnchor="middle" fontSize="8.5" fontWeight="700" fill={color}>{label}</text> : null}
       </g>
     );
   };

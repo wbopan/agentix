@@ -194,6 +194,7 @@ export function decodeGenMetadata(data: Uint8Array): GenMetadataRecord {
 
 export interface AgyTrajectoryStep {
   type?: string;
+  status?: number;
   metadata?: {
     createdAt?: string;
     viewableAt?: string;
@@ -240,9 +241,9 @@ export function agyTrajectorySteps(dbPath: string | null | undefined): AgyTrajec
       (db) =>
         db
           .prepare(
-            "SELECT idx, step_type, metadata, CASE WHEN step_type=15 THEN step_payload ELSE NULL END AS step_payload FROM steps ORDER BY idx",
+            "SELECT idx, step_type, status, metadata, CASE WHEN step_type=15 THEN step_payload ELSE NULL END AS step_payload FROM steps ORDER BY idx",
           )
-          .all() as Array<{ idx: number; step_type: number; metadata?: Uint8Array; step_payload?: Uint8Array }>,
+          .all() as Array<{ idx: number; step_type: number; status?: number | null; metadata?: Uint8Array; step_payload?: Uint8Array }>,
     );
     if (!rows.length) return [];
     const maxIdx = Math.max(0, rows[rows.length - 1].idx + 1);
@@ -266,7 +267,7 @@ export function agyTrajectorySteps(dbPath: string | null | undefined): AgyTrajec
       if (md.int(3) === STEP_SOURCE_MODEL) mdDict.source = "CORTEX_STEP_SOURCE_MODEL";
       const toolName = md.str(4, 2);
       if (toolName) mdDict.toolCall = { name: toolName };
-      const entry: Record<string, unknown> = { type: STEP_TYPE_NAMES[r.step_type] ?? "", metadata: mdDict };
+      const entry: AgyTrajectoryStep = { type: STEP_TYPE_NAMES[r.step_type] ?? "", status: r.status ?? undefined, metadata: mdDict };
       if (r.step_type === 15 && r.step_payload) {
         const think = pbDurationStr(new Msg(r.step_payload).msg(20, 11));
         if (think) entry.plannerResponse = { thinkingDuration: think };

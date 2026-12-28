@@ -750,28 +750,51 @@ struct TrajectoryTimelineView: View {
         let badgeY = CGFloat(metrics.crownBadgeY)
         let badgeH = CGFloat(metrics.crownBadgeHeight)
         let cutStartY = CGFloat(metrics.lifecycleCutTop)
+        let badgeW: CGFloat = 12
 
-        for r in visibleRecycles {
-            let rx = xOfTs(r)
+        let recycleXs = visibleRecycles.map { Double(xOfTs($0)) }
+        let keptRecycleBadges = TimelineTickLayout.visibleBadgeIndices(
+            xs: recycleXs,
+            canvasWidth: Double(w),
+            badgeWidth: Double(badgeW)
+        )
+        var reserved: [(left: Double, right: Double)] = []
+        for (idx, rxDouble) in recycleXs.enumerated() {
+            let rx = CGFloat(rxDouble)
             guard rx >= 0 && rx <= w else { continue }
             var cut = Path()
             cut.move(to: CGPoint(x: rx, y: cutStartY))
             cut.addLine(to: CGPoint(x: rx, y: spBot))
             g.stroke(cut, with: .color(Color.teal), style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
-            let badge = CGRect(x: max(1, min(w - 13, rx - 6)), y: badgeY, width: 12, height: badgeH)
-            g.fill(Path(roundedRect: badge, cornerRadius: 3), with: .color(Color.teal.opacity(dark ? 0.24 : 0.16)))
-            g.draw(g.resolve(Text("R").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.teal)), at: CGPoint(x: badge.midX, y: badge.midY), anchor: .center)
+            if keptRecycleBadges.contains(idx) {
+                let left = max(1, min(w - badgeW - 1, rx - badgeW / 2))
+                let badge = CGRect(x: left, y: badgeY, width: badgeW, height: badgeH)
+                reserved.append((left: Double(left), right: Double(left + badgeW)))
+                g.fill(Path(roundedRect: badge, cornerRadius: 3), with: .color(Color.teal.opacity(dark ? 0.24 : 0.16)))
+                g.draw(g.resolve(Text("R").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.teal)), at: CGPoint(x: badge.midX, y: badge.midY), anchor: .center)
+            }
         }
-        for c in visibleCompactions {
-            let cx = xOfTs(c)
+
+        let compactXs = visibleCompactions.map { Double(xOfTs($0)) }
+        let keptCompactBadges = TimelineTickLayout.visibleBadgeIndices(
+            xs: compactXs,
+            canvasWidth: Double(w),
+            badgeWidth: Double(badgeW),
+            reservedRects: reserved
+        )
+        for (idx, cxDouble) in compactXs.enumerated() {
+            let cx = CGFloat(cxDouble)
             guard cx >= 0 && cx <= w else { continue }
             var cut = Path()
             cut.move(to: CGPoint(x: cx, y: cutStartY))
             cut.addLine(to: CGPoint(x: cx, y: spBot))
             g.stroke(cut, with: .color(Color.orange), style: StrokeStyle(lineWidth: 1.0, dash: [2.5, 2]))
-            let badge = CGRect(x: max(1, min(w - 13, cx - 6)), y: badgeY, width: 12, height: badgeH)
-            g.fill(Path(roundedRect: badge, cornerRadius: 3), with: .color(Color.orange.opacity(dark ? 0.24 : 0.16)))
-            g.draw(g.resolve(Text("C").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.orange)), at: CGPoint(x: badge.midX, y: badge.midY), anchor: .center)
+            if keptCompactBadges.contains(idx) {
+                let left = max(1, min(w - badgeW - 1, cx - badgeW / 2))
+                let badge = CGRect(x: left, y: badgeY, width: badgeW, height: badgeH)
+                g.fill(Path(roundedRect: badge, cornerRadius: 3), with: .color(Color.orange.opacity(dark ? 0.24 : 0.16)))
+                g.draw(g.resolve(Text("C").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.orange)), at: CGPoint(x: badge.midX, y: badge.midY), anchor: .center)
+            }
         }
     }
 

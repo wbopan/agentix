@@ -52,13 +52,22 @@ const OPENERS = ["user", "inbox", "wake"];
 const STEPS = ["tool", "thought", "agent", "commentary", "error"];
 // Users' messages and wakes count together.
 const bucket = (it: ShellItem) => { const c = classify(it); return c === "wake" ? "user" : c; };
+const isUnstartedPending = (it: ShellItem) =>
+  (it.kind === "user" && (Boolean(it.queued) || it.local === "failed" || Boolean(it.behind) || Boolean(it.held))) ||
+  ((it.kind === "inbox" || it.kind === "wake") && (Boolean(it.queued) || Boolean(it.behind) || Boolean(it.held)));
 
 function Trace({ chat, st, wide }: { chat: Chat | null; st: Partial<ShellSession>; wide: boolean }) {
   const d = detail();
-  const items = chat ? [...chat.items.values()].sort((a, b) => (a.ord || 0) - (b.ord || 0)) : [];
+  const rawItems = chat ? [...chat.items.values()].sort((a, b) => (a.ord || 0) - (b.ord || 0)) : [];
+  const items: ShellItem[] = [];
+  const pendingItems: ShellItem[] = [];
+  for (const it of rawItems) {
+    if (isUnstartedPending(it)) pendingItems.push(it);
+    else items.push(it);
+  }
   const q = d.search.trim().toLowerCase();
   const totals: Record<string, number> = {};
-  for (const it of items) {
+  for (const it of rawItems) {
     if (![...OPENERS, ...STEPS].includes(it.kind)) continue;
     totals[bucket(it)] = (totals[bucket(it)] || 0) + 1;
   }
@@ -91,10 +100,13 @@ function Trace({ chat, st, wide }: { chat: Chat | null; st: Partial<ShellSession
     if (STEPS.includes(it.kind)) steps.push(it);
   }
   flush(true);
+  const visiblePending = pendingItems.filter(matches);
+  const selectableFlat = visibleFlat.concat(visiblePending);
 
-  // A wide window always reads one step: the latest one when none is picked.
-  if (wide && (!d.expandedId || !visibleFlat.some((x) => x.id === d.expandedId)) && visibleFlat.length) {
-    d.expandedId = visibleFlat[visibleFlat.length - 1].id;
+  // A wide window always reads one step: the latest active one when none is picked.
+  if (wide && (!d.expandedId || !selectableFlat.some((x) => x.id === d.expandedId))) {
+    const pick = visibleFlat[visibleFlat.length - 1] || visiblePending[visiblePending.length - 1];
+    if (pick) d.expandedId = pick.id;
   }
 
   const toggleFilter = (k: string) => {
@@ -176,13 +188,40 @@ function Trace({ chat, st, wide }: { chat: Chat | null; st: Partial<ShellSession
             </div>
           );
         })}
-        {!entries.length ? <div className="ad-empty">{q ? "No matching steps" : "No steps yet"}</div> : null}
+        {visiblePending.length ? (
+          <div className="ad-turn pending" data-ad-pending="1">
+            <div className="ad-turn-head ad-pending-head">
+              <span className="ad-tbadge">{visiblePending.every((it) => it.local === "failed") ? "Not sent" : "Queued"}</span>
+              <span className="ad-tprev">{`${visiblePending.length} pending ${visiblePending.length === 1 ? "message" : "messages"}`}</span>
+            </div>
+            <div className="ad-turn-steps">
+              {visiblePending.map((it) => {
+                const failed = it.local === "failed";
+                const selected = d.expandedId === it.id;
+                const isUserLike = it.kind === "user" || Boolean(it.cite && it.cite.trim());
+                const who = !isUserLike && it.sender ? `@${it.sender}` : !isUserLike && it.source === "timer" ? "Scheduled" : "";
+                const text = plain(bodyText(it)).slice(0, 160);
+                const line = [who, text].filter(Boolean).join(" ") || it.kind;
+                return (
+                  <div key={it.id} className={`ad-step${failed ? " err" : ""}${selected ? " selected" : ""}`} onClick={() => expandStep(it.id, wide)}>
+                    <div className="ad-step-line">
+                      <span className="ad-step-l"><i className="ad-dot" style={{ background: failed ? CAT_COLOR.error : isUserLike ? CAT_COLOR.user : CAT_COLOR.wake }} /><span className="ad-step-title">{line}</span></span>
+                      <span className="ad-step-meta">{failed ? "not sent" : `queued ${clockOf(it.ts)}`}</span>
+                    </div>
+                    {!wide && selected ? <pre className="ad-step-pre">{bodyText(d.fullItems.get(it.id) || it).slice(0, 8000)}</pre> : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+        {!entries.length && !visiblePending.length ? <div className="ad-empty">{q ? "No matching steps" : "No steps yet"}</div> : null}
       </div>
     </>
   );
 
   if (!wide) return <>{toolbar}<div className="ad-mobile-scroll">{list}</div></>;
-  const sel = visibleFlat.find((x) => x.id === d.expandedId);
+  const sel = selectableFlat.find((x) => x.id === d.expandedId);
   const full = sel ? d.fullItems.get(sel.id) || sel : null;
   let reader = <div className="ad-empty">Select a message or step</div>;
   if (full) {

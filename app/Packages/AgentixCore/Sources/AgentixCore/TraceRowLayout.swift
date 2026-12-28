@@ -23,6 +23,8 @@ public enum TraceFlatRowKind: Equatable, Hashable, Sendable {
     case turnHeader(turnID: String)
     case step(turnID: String, itemID: String, slice: TraceCardSlice)
     case thinkingFrontier(turnID: String, slice: TraceCardSlice)
+    case pendingHeader
+    case pendingItem(itemID: String, slice: TraceCardSlice)
 }
 
 /// One row rendered directly inside `TraceExplorerView`'s `LazyVStack`.
@@ -48,6 +50,7 @@ public enum TraceRowLayout {
     public enum EntryDescriptor: Equatable, Sendable {
         case event(id: String)
         case turn(id: String, stepIDs: [String], showThinkingFrontier: Bool)
+        case pending(itemIDs: [String])
     }
 
     public static func eventRowID(for eventID: String) -> String {
@@ -64,6 +67,14 @@ public enum TraceRowLayout {
 
     public static func thinkingFrontierRowID(for turnID: String) -> String {
         "thinking-\(turnID)"
+    }
+
+    public static func pendingHeaderRowID() -> String {
+        "pending-header"
+    }
+
+    public static func pendingItemRowID(for itemID: String) -> String {
+        "pending-\(itemID)"
     }
 
     /// Flattens grouped turn/event entries into direct `LazyVStack` rows with stable, unique IDs.
@@ -128,6 +139,35 @@ public enum TraceRowLayout {
                     appendUnique(TraceFlatRow(
                         id: thinkingID,
                         kind: .thinkingFrontier(turnID: turnID, slice: slice),
+                        hasTopGap: false
+                    ))
+                }
+
+            case .pending(let rawItemIDs):
+                let headerID = pendingHeaderRowID()
+                guard !seenIDs.contains(headerID) else { continue }
+
+                var uniquePending: [String] = []
+                var seenPendingIDs = Set<String>()
+                for itemID in rawItemIDs {
+                    let rowID = pendingItemRowID(for: itemID)
+                    guard !seenIDs.contains(rowID), seenPendingIDs.insert(itemID).inserted else { continue }
+                    uniquePending.append(itemID)
+                }
+                guard !uniquePending.isEmpty else { continue }
+
+                appendUnique(TraceFlatRow(
+                    id: headerID,
+                    kind: .pendingHeader,
+                    hasTopGap: hasContentAbove
+                ))
+                hasContentAbove = true
+
+                for (idx, itemID) in uniquePending.enumerated() {
+                    let slice = cardSlice(index: idx, count: uniquePending.count)
+                    appendUnique(TraceFlatRow(
+                        id: pendingItemRowID(for: itemID),
+                        kind: .pendingItem(itemID: itemID, slice: slice),
                         hasTopGap: false
                     ))
                 }

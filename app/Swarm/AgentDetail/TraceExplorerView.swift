@@ -29,111 +29,26 @@ struct TraceExplorerView: View {
     private var detail: SessionDetail? { model.details[id] }
     private var working: Bool { detail?.state.working ?? false }
 
-    private var orderedItems: [Item] {
-        let raw = detail?.items ?? []
-        let sorted = raw.sorted { $0.ord < $1.ord }
-        let committedIDs = Set(sorted.filter { $0.local == nil && $0.live != true }.map(\.id))
-        return sorted.filter { item in
-            if item.live == true && committedIDs.contains(item.id) { return false }
-            return true
-        }
-    }
-
-    private var activeRunningItem: Item? {
-        guard working else { return nil }
-        return orderedItems.last(where: { $0.kind == "tool" && $0.tool?.running == true && !StepText.waits($0) })
-            ?? orderedItems.last(where: { $0.live == true })
-    }
-
-    private func buildEntries(from items: [Item]) -> (
-        entries: [TraceEntry],
-        turns: [TraceTurn],
-        visibleItems: [Item],
-        turnsByItem: [String: TraceTurn],
-        turnsByID: [String: TraceTurn],
-        eventsByID: [String: Item],
-        itemsByID: [String: Item]
-    ) {
-        var out: [TraceEntry] = []
-        var turns: [TraceTurn] = []
-        var visibleFlat: [Item] = []
-        var turnLookup: [String: TraceTurn] = [:]
-        var turnsByID: [String: TraceTurn] = [:]
-        var eventsByID: [String: Item] = [:]
-        var itemsByID: [String: Item] = [:]
-        var curOpener: Item? = nil
-        var curSteps: [Item] = []
-        var turnNumber = 0
-
-        func flush(isLatest: Bool) {
-            var allInTurn: [Item] = []
-            if let op = curOpener { allInTurn.append(op) }
-            allInTurn.append(contentsOf: curSteps)
-            guard !allInTurn.isEmpty else {
-                curOpener = nil
-                curSteps = []
-                return
-            }
-            turnNumber += 1
-            let turnID = curOpener?.id ?? allInTurn.first?.id ?? "turn-\(turnNumber)"
-            let times = allInTurn.compactMap(\.ts).filter { $0 > 0 }
-            let turn = TraceTurn(
-                id: turnID,
-                number: turnNumber,
-                opener: curOpener,
-                steps: allInTurn,
-                allSteps: allInTurn,
-                startTs: times.min(),
-                endTs: times.max(),
-                isLatest: isLatest,
-                isRunning: isLatest && working
-            )
-            out.append(.turn(turn))
-            turns.append(turn)
-            turnsByID[turn.id] = turn
-            visibleFlat.append(contentsOf: allInTurn)
-            for it in allInTurn {
-                turnLookup[it.id] = turn
-                itemsByID[it.id] = it
-            }
-            curOpener = nil
-            curSteps = []
-        }
-
-        for item in items {
-            if item.kind == "event" && ["compacted", "recycled", "moved"].contains(item.event ?? "") {
-                flush(isLatest: false)
-                eventsByID[item.id] = item
-                out.append(.event(item))
-                continue
-            }
-            if ["user", "inbox", "wake"].contains(item.kind) {
-                if curOpener != nil || !curSteps.isEmpty { flush(isLatest: false) }
-                curOpener = item
-                continue
-            }
-            if ["tool", "thought", "agent", "commentary", "error"].contains(item.kind) {
-                curSteps.append(item)
-            }
-        }
-        flush(isLatest: true)
-        return (out, turns, visibleFlat, turnLookup, turnsByID, eventsByID, itemsByID)
-    }
-
     private func showsThinkingFrontier(for turn: TraceTurn) -> Bool {
         guard turn.isRunning else { return false }
         return !turn.steps.contains { $0.kind == "tool" && $0.tool?.running == true && !StepText.waits($0) }
     }
 
     var body: some View {
-        let items = orderedItems
-        let built = buildEntries(from: items)
+        let built = TraceLayout.build(from: detail?.items ?? [], working: working)
         let entries = built.entries
         let turns = built.turns
         let visibleItems = built.visibleItems
+        let pendingItems = built.pendingItems
+        let traceItems = built.traceItems
         let turnsByItem = built.turnsByItem
+        let activeRunning = TraceLayout.activeRunningItem(
+            in: traceItems,
+            working: working,
+            isWaitingTool: StepText.waits
+        )
         let hasOlder = detail?.hasOlder == true
-        let descriptors: [TraceRowLayout.EntryDescriptor] = entries.map { entry in
+        let entryDescriptors: [TraceRowLayout.EntryDescriptor] = entries.map { entry in
             switch entry {
             case .event(let ev):
                 return .event(id: ev.id)
@@ -145,12 +60,16 @@ struct TraceExplorerView: View {
                 )
             }
         }
+        let descriptors: [TraceRowLayout.EntryDescriptor] = entryDescriptors
+            + (pendingItems.isEmpty ? [] : [.pending(itemIDs: pendingItems.map(\.id))])
         let flatRows = TraceRowLayout.flatten(descriptors, hasLeadingHeader: hasOlder)
         let bottomRowID = TraceRowLayout.bottomTargetID(in: flatRows)
 
-        let selectedItem: Item? = visibleItems.first(where: { $0.id == selectedItemID })
-            ?? activeRunningItem
+        let allSelectable = visibleItems + pendingItems
+        let selectedItem: Item? = allSelectable.first(where: { $0.id == selectedItemID })
+            ?? activeRunning
             ?? visibleItems.last
+            ?? pendingItems.last
         let currentTurnIndex: Int = {
             guard !turns.isEmpty else { return 0 }
             if let tid = activeTurnID, let idx = turns.firstIndex(where: { $0.id == tid }) {
@@ -168,6 +87,7 @@ struct TraceExplorerView: View {
             bottomRowID: bottomRowID,
             hasOlder: hasOlder,
             turns: turns,
+            pendingItems: pendingItems,
             turnsByItem: turnsByItem,
             turnsByID: built.turnsByID,
             eventsByID: built.eventsByID,
@@ -201,7 +121,7 @@ struct TraceExplorerView: View {
             pendingTurnScrollID = nil
             pendingTurnScrollAnchor = .top
         }
-        .onChange(of: items.last?.id) { _, newLast in
+        .onChange(of: traceItems.last?.id) { _, newLast in
             guard working, autoFollowLive, let newLast else { return }
             if splitMode { selectedItemID = newLast }
             activeTurnID = turns.last?.id
@@ -213,7 +133,7 @@ struct TraceExplorerView: View {
             }
             pendingTurnScrollAnchor = .bottom
             pendingTurnScrollID = bottomRowID
-            if let live = activeRunningItem ?? visibleItems.last {
+            if let live = activeRunning ?? visibleItems.last {
                 selectedItemID = live.id
             }
         }
@@ -225,6 +145,7 @@ struct TraceExplorerView: View {
         bottomRowID: String?,
         hasOlder: Bool,
         turns: [TraceTurn],
+        pendingItems: [Item],
         turnsByItem: [String: TraceTurn],
         turnsByID: [String: TraceTurn],
         eventsByID: [String: Item],
@@ -243,6 +164,7 @@ struct TraceExplorerView: View {
                         bottomRowID: bottomRowID,
                         hasOlder: hasOlder,
                         turns: turns,
+                        pendingItems: pendingItems,
                         turnsByID: turnsByID,
                         eventsByID: eventsByID,
                         itemsByID: itemsByID,
@@ -280,6 +202,7 @@ struct TraceExplorerView: View {
                     bottomRowID: bottomRowID,
                     hasOlder: hasOlder,
                     turns: turns,
+                    pendingItems: pendingItems,
                     turnsByID: turnsByID,
                     eventsByID: eventsByID,
                     itemsByID: itemsByID,
@@ -392,6 +315,7 @@ struct TraceExplorerView: View {
         bottomRowID: String?,
         hasOlder: Bool,
         turns: [TraceTurn],
+        pendingItems: [Item],
         turnsByID: [String: TraceTurn],
         eventsByID: [String: Item],
         itemsByID: [String: Item],
@@ -413,6 +337,7 @@ struct TraceExplorerView: View {
                         ForEach(flatRows) { row in
                             flatRowView(
                                 row: row,
+                                pendingItems: pendingItems,
                                 turnsByID: turnsByID,
                                 eventsByID: eventsByID,
                                 itemsByID: itemsByID,
@@ -493,6 +418,7 @@ struct TraceExplorerView: View {
     @ViewBuilder
     private func flatRowView(
         row: TraceFlatRow,
+        pendingItems: [Item],
         turnsByID: [String: TraceTurn],
         eventsByID: [String: Item],
         itemsByID: [String: Item],
@@ -539,6 +465,32 @@ struct TraceExplorerView: View {
             if let turn = turnsByID[turnID] {
                 thinkingFrontierRow
                     .modifier(TurnCardSliceChrome(slice: slice, isCurrent: currentTurn?.id == turn.id))
+            }
+        case .pendingHeader:
+            pendingHeaderRow(items: pendingItems)
+                .padding(.top, row.hasTopGap ? 14 : 0)
+                .padding(.bottom, 5)
+        case .pendingItem(let itemID, let slice):
+            if let item = itemsByID[itemID] {
+                let isSelected = splitMode && item.id == activeSelectionID
+                let content = pendingRow(item, isSelected: isSelected)
+                Group {
+                    if splitMode {
+                        Button {
+                            selectedItemID = item.id
+                            autoFollowLive = false
+                        } label: {
+                            content
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        NavigationLink(value: item) {
+                            content
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .modifier(TurnCardSliceChrome(slice: slice, isCurrent: false))
             }
         }
     }
@@ -624,6 +576,94 @@ struct TraceExplorerView: View {
             .lineLimit(1)
         }
         .padding(.horizontal, 6)
+    }
+
+    private func pendingHeaderRow(items: [Item]) -> some View {
+        let allFailed = items.allSatisfy { $0.local == "failed" }
+        let headerLabel = allFailed ? "NOT SENT" : "QUEUED"
+        let countLabel = "\(items.count) \(items.count == 1 ? "message" : "messages")"
+
+        return HStack(spacing: 8) {
+            Text(headerLabel)
+                .font(.ui(size: 10.5, weight: .semibold))
+                .foregroundStyle(allFailed ? Color.red : Color(.tertiaryLabel))
+                .lineLimit(1)
+
+            Spacer(minLength: 6)
+
+            Text(countLabel)
+                .font(.ui(size: 10.5))
+                .monospacedDigit()
+                .foregroundStyle(Color(.tertiaryLabel))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+    }
+
+    private func pendingRow(_ item: Item, isSelected: Bool) -> some View {
+        let failed = item.local == "failed"
+        let badge = failed ? "Not sent" : "Queued"
+        let isUserLike = item.kind == "user" || !(item.cite?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let preview: String = {
+            if isUserLike {
+                let raw = (item.cite?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? item.body
+                return plainPreview(raw)
+            }
+            let who = literalPreview(item.sender.map { "@\($0)" } ?? (item.source == "timer" ? "Scheduled" : "Wake"), maxChars: 48)
+            let body = boundedInboxPreview(item.body)
+            return [who, body].filter { !$0.isEmpty }.joined(separator: " ")
+        }()
+        let rowHeight: CGFloat = splitMode ? 39 : 42
+        let rowFill: Color = isSelected
+            ? Color.pillFill
+            : (failed ? Color.red.opacity(0.09) : (isUserLike ? Color(platform: PlatformColor.userBubbleBg).opacity(0.55) : Color.bubble.opacity(0.45)))
+        let rowStroke: Color = isSelected
+            ? (failed ? Color.red.opacity(0.45) : (isUserLike ? Color.accentColor.opacity(0.45) : Color.line.opacity(0.7)))
+            : Color.clear
+
+        return HStack(spacing: 9) {
+            Sym(failed ? "error" : "schedule", size: 16)
+                .foregroundStyle(failed ? Color.red : Color.ink2)
+                .frame(width: 18, height: 18)
+
+            Text(badge)
+                .font(.ui(size: 10.5, weight: .medium))
+                .foregroundStyle(failed ? Color.red : Color.ink2)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(failed ? Color.red.opacity(0.12) : Color.bubble, in: .capsule)
+                .fixedSize()
+
+            model.agentText(preview, size: 12.5)
+                .agentSpans()
+                .font(.ui(size: 12.5, weight: .medium))
+                .foregroundStyle(isUserLike ? Color(platform: PlatformColor.userBubbleInk) : Color.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+            if let ts = item.ts, ts > 0 {
+                Text(clockHM(ts))
+                    .font(.ui(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(Color(.tertiaryLabel))
+                    .fixedSize()
+            }
+
+            if !splitMode {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Color(.tertiaryLabel))
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: rowHeight)
+        .background(rowFill, in: .rect(cornerRadius: Corner.tile))
+        .overlay(
+            RoundedRectangle(cornerRadius: Corner.tile, style: .continuous)
+                .strokeBorder(rowStroke, lineWidth: isSelected ? 0.8 : 0)
+        )
+        .contentShape(.rect)
     }
 
     private func stepRow(_ item: Item, turn: TraceTurn, isSelected: Bool) -> some View {

@@ -34,10 +34,12 @@ struct UnifiedTraceStudioView: View {
     private var working: Bool { model.details[id]?.state.working ?? false }
 
     private var activeRunningItem: Item? {
-        guard working else { return nil }
-        return liveItems.last(where: { $0.kind == "tool" && $0.tool?.running == true && !StepText.waits($0) })
-            ?? liveItems.last(where: { $0.live == true })
-            ?? liveItems.last(where: { $0.kind == "thought" || $0.kind == "commentary" })
+        TraceLayout.activeRunningItem(
+            in: liveItems,
+            working: working,
+            isWaitingTool: StepText.waits,
+            fallbackToThoughtOrCommentary: true
+        )
     }
 
     init(
@@ -254,7 +256,7 @@ struct UnifiedTraceStudioView: View {
             let label: String = {
                 guard let running else { return "Working" }
                 if running.kind == "thought" { return "Thinking" }
-                if running.kind == "commentary" { return "Responding" }
+                if running.kind == "commentary" || running.kind == "agent" { return "Responding" }
                 return StepText.line(running, running: true)
             }()
             let sec = running?.ts.map { max(0.1, ctx.date.timeIntervalSince1970 - $0) }
