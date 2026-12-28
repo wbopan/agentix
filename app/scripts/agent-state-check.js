@@ -221,6 +221,18 @@ if (bad) process.exit(1);
   }
   const api = fs.readFileSync(swiftPath("API.swift"), "utf8");
   if (!api.includes('["pin_default": true]')) foldProblems.push("Pin must request the current creator group from the hub");
+  const fillSlice = tv.split("static func fill(")[1]?.split("private struct RowSelectionBackground")[0] || "";
+  const selBgSlice = tv.split("private struct RowSelectionBackground:")[1]?.split("private struct FoldChevron:")[0] || "";
+  const dropHighlightSlice = tv.split("case .highlight(let id) where id == surface.id:")[1]?.split("case .before(")[0] || "";
+  if (fillSlice.includes("Color.accentColor") || !fillSlice.includes("Color(.systemFill)") || !fillSlice.includes("Color(.tertiarySystemFill)")) {
+    foldProblems.push("ThreadsView.swift: RowMetrics.fill must use neutral gray selection fills (systemFill active, tertiarySystemFill inactive), not Color.accentColor");
+  }
+  if (selBgSlice.includes("Capsule(") || !selBgSlice.includes("RoundedRectangle(cornerRadius: RowMetrics.radius, style: .continuous)")) {
+    foldProblems.push("ThreadsView.swift: RowSelectionBackground must use continuous RoundedRectangle(cornerRadius: RowMetrics.radius) instead of Capsule()");
+  }
+  if (dropHighlightSlice.includes("Capsule(")) {
+    foldProblems.push("ThreadsView.swift: PinRowChrome drop highlight must match RoundedRectangle row shape instead of Capsule()");
+  }
   if (foldProblems.length) {
     console.error("sidebar fold check FAILED:\n  " + foldProblems.join("\n  "));
     process.exit(1);

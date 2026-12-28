@@ -449,16 +449,10 @@ private struct PinRowChrome: ViewModifier {
             if let drop = surface.drag.preview {
                 switch drop.marker {
                 case .highlight(let id) where id == surface.id:
-#if os(macOS)
-                    Capsule().fill(Color.accentColor.opacity(0.16))
-                        .overlay { Capsule().strokeBorder(Color.accentColor, lineWidth: 2) }
-                        .allowsHitTesting(false)
-#else
                     let shape = RoundedRectangle(cornerRadius: RowMetrics.radius, style: .continuous)
                     shape.fill(Color.accentColor.opacity(0.16))
                         .overlay { shape.strokeBorder(Color.accentColor, lineWidth: 2) }
                         .allowsHitTesting(false)
-#endif
                 case .before(let id) where id == surface.id:
                     line(drop).frame(maxHeight: .infinity, alignment: .top)
                 case .after(let id) where id == surface.id:
@@ -607,22 +601,12 @@ private struct SidebarFoot: View {
 /// A pinned child chat, indented 1 level under its top-level host: picking it opens it in the main column.
 private struct PinnedChildRow: View {
     @Environment(AppModel.self) private var model
-#if os(macOS)
-    @Environment(\.controlActiveState) private var controlActiveState
-#endif
     let session: SessionSummary
     let selected: Bool
     var reordering = false
     let open: () -> Void
     @State private var hovering = false
 
-    private var emphasized: Bool {
-#if os(macOS)
-        selected && controlActiveState != .inactive
-#else
-        false
-#endif
-    }
     private var showingMore: Bool { !reordering && hovering }
 
     private var trailingClearance: CGFloat {
@@ -638,11 +622,10 @@ private struct PinnedChildRow: View {
         let rowLabel = HStack(spacing: 0) {
             AgentIcon(look: look, size: RowMetrics.workerIcon,
                       state: state,
-                      unread: unread,
-                      monochrome: emphasized)
+                      unread: unread)
             Text(name)
-                .font(.system(size: RowMetrics.childTitleFont, weight: (unread || emphasized) ? .semibold : .regular))
-                .foregroundStyle(RowMetrics.primaryInk(emphasized: emphasized))
+                .font(.system(size: RowMetrics.childTitleFont, weight: unread ? .semibold : .regular))
+                .foregroundStyle(Color.primary)
                 .lineLimit(1)
                 .padding(.leading, RowMetrics.gap)
             Spacer(minLength: 6)
@@ -668,7 +651,7 @@ private struct PinnedChildRow: View {
                 Menu { AgentMenu(id: session.id) } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: RowMetrics.actionIconSize, weight: .semibold))
-                        .foregroundStyle(RowMetrics.secondaryInk(emphasized: emphasized))
+                        .foregroundStyle(Color.ink2)
                         .frame(width: RowMetrics.workerActionButtonSize, height: RowMetrics.workerActionButtonSize)
                         .hitArea(.rect)
                 }
@@ -735,33 +718,22 @@ private struct RowChrome: ViewModifier {
 
 /// Wiki, Environment or Channels at the top of the chat list: a symbol where a chat has its avatar, and the name.
 private struct PageRow: View {
-#if os(macOS)
-    @Environment(\.controlActiveState) private var controlActiveState
-#endif
     let page: Page
     let selected: Bool
     var reordering = false
     let open: () -> Void
     @State private var hovering = false
 
-    private var emphasized: Bool {
-#if os(macOS)
-        selected && controlActiveState != .inactive
-#else
-        false
-#endif
-    }
-
     var body: some View {
         let rowLabel = HStack(spacing: 0) {
             Image(systemName: page.symbol)
                 .font(.system(size: RowMetrics.pageSymbolSize, weight: RowMetrics.pageSymbolWeight))
-                .foregroundStyle(emphasized ? Color.white : Color.ink2)
+                .foregroundStyle(selected ? Color.primary : Color.ink2)
                 .frame(width: RowMetrics.icon, height: RowMetrics.icon)
                 .padding(.leading, RowMetrics.lead)
             Text(page.title)
-                .font(.system(size: RowMetrics.titleFont, weight: emphasized ? .semibold : .regular))
-                .foregroundStyle(RowMetrics.primaryInk(emphasized: emphasized))
+                .font(.system(size: RowMetrics.titleFont))
+                .foregroundStyle(Color.primary)
                 .lineLimit(1)
                 .padding(.leading, RowMetrics.gap)
             Spacer(minLength: 6)
@@ -872,50 +844,30 @@ enum RowMetrics {
 #endif
     static var childLead: CGFloat { lead + icon }
 
-    static var accentSelection: Bool {
-#if os(macOS)
-        true
-#else
-        false
-#endif
-    }
-
     static func fill(selected: Bool, hovering: Bool, activeWindow: Bool = true) -> Color {
         if selected {
-            return (accentSelection && activeWindow) ? Color.accentColor : Color(.systemFill)
+            return activeWindow ? Color(.systemFill) : Color(.tertiarySystemFill)
         }
         return hovering ? Color(.quaternarySystemFill) : .clear
     }
-
-    static func primaryInk(emphasized: Bool) -> Color {
-        emphasized ? Color.white : Color.primary
-    }
-
-    static func secondaryInk(emphasized: Bool) -> Color {
-        emphasized ? Color.white.opacity(0.88) : Color.ink2
-    }
 }
 
-/// Capsule selection pill on macOS Source List (matching native macOS 26/27 sidebars, stepping down
-/// to neutral system fill when the window is inactive) and rounded touch row highlight on iOS / iPadOS.
+/// Standard neutral gray rounded-rectangle selection on macOS Source List (softening when the
+/// window is inactive) and rounded touch row highlight on iOS / iPadOS.
 private struct RowSelectionBackground: ViewModifier {
 #if os(macOS)
     @Environment(\.controlActiveState) private var controlActiveState
 #endif
     let selected: Bool
     let hovering: Bool
-    var multiline = false
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: RowMetrics.radius, style: .continuous)
 #if os(macOS)
         let active = controlActiveState != .inactive
-        if multiline {
-            content.background(RowMetrics.fill(selected: selected, hovering: hovering, activeWindow: active), in: .rect(cornerRadius: RowMetrics.radius))
-        } else {
-            content.background(RowMetrics.fill(selected: selected, hovering: hovering, activeWindow: active), in: Capsule())
-        }
+        content.background(RowMetrics.fill(selected: selected, hovering: hovering, activeWindow: active), in: shape)
 #else
-        content.background(RowMetrics.fill(selected: selected, hovering: hovering), in: .rect(cornerRadius: RowMetrics.radius))
+        content.background(RowMetrics.fill(selected: selected, hovering: hovering), in: shape)
 #endif
     }
 }
@@ -924,12 +876,11 @@ private struct RowSelectionBackground: ViewModifier {
 private struct FoldChevron: View {
     let expanded: Bool
     var size: CGFloat = RowMetrics.foldChevronSize
-    var emphasized = false
 
     var body: some View {
         Image(systemName: "chevron.right")
             .font(.system(size: size, weight: .semibold))
-            .foregroundStyle(RowMetrics.secondaryInk(emphasized: emphasized))
+            .foregroundStyle(Color.ink2)
             .rotationEffect(.degrees(expanded ? 90 : 0))
             .animation(Motion.standard, value: expanded)
     }
@@ -955,11 +906,10 @@ private struct FoldControl: View {
     let fold: RowFold
     let hovering: Bool
     var selected = false
-    var emphasized = false
 
     var body: some View {
         Button(action: fold.toggle) {
-            FoldChevron(expanded: fold.expanded, size: RowMetrics.foldChevronSize, emphasized: emphasized)
+            FoldChevron(expanded: fold.expanded, size: RowMetrics.foldChevronSize)
                 .opacity(FoldChevron.shows(expanded: fold.expanded, hovering: hovering, selected: selected) ? 1 : 0)
                 .padding(.trailing, RowMetrics.foldChevronInset)
                 .frame(width: RowMetrics.foldWidth, height: RowMetrics.height, alignment: .trailing)
@@ -1001,9 +951,6 @@ private struct SectionHeader: View {
 /// A top-level pinned chat in the sidebar (Mac, iPad) and drawer (iPhone).
 struct SidebarRow<Items: View>: View {
     @Environment(AppModel.self) private var model
-#if os(macOS)
-    @Environment(\.controlActiveState) private var controlActiveState
-#endif
     let session: SessionSummary
     let selected: Bool
     var sidebar = true
@@ -1013,13 +960,6 @@ struct SidebarRow<Items: View>: View {
     @ViewBuilder let items: () -> Items
     @State private var hovering = false
 
-    private var emphasized: Bool {
-#if os(macOS)
-        selected && controlActiveState != .inactive
-#else
-        false
-#endif
-    }
     private var unread: Bool { !selected && model.isUnread(session) }
     private var showingMore: Bool { !reordering && hovering }
 
@@ -1036,12 +976,11 @@ struct SidebarRow<Items: View>: View {
         let rowLabel = HStack(spacing: 0) {
             AgentIcon(look: model.look(of: session.id), size: RowMetrics.icon,
                       state: model.agentState(session.id),
-                      unread: unread,
-                      monochrome: emphasized)
+                      unread: unread)
                 .padding(.leading, RowMetrics.lead)
             Text(plain(session.title))
-                .font(.system(size: RowMetrics.titleFont, weight: (unread || emphasized) ? .semibold : .regular))
-                .foregroundStyle(RowMetrics.primaryInk(emphasized: emphasized))
+                .font(.system(size: RowMetrics.titleFont, weight: unread ? .semibold : .regular))
+                .foregroundStyle(Color.primary)
                 .lineLimit(1)
                 .padding(.leading, RowMetrics.gap)
             Spacer(minLength: 6)
@@ -1068,7 +1007,7 @@ struct SidebarRow<Items: View>: View {
                     Menu { items() } label: {
                         Image(systemName: "ellipsis")
                             .font(.system(size: RowMetrics.actionIconSize, weight: .semibold))
-                            .foregroundStyle(RowMetrics.secondaryInk(emphasized: emphasized))
+                            .foregroundStyle(Color.ink2)
                             .frame(width: RowMetrics.actionButtonSize, height: RowMetrics.actionButtonSize)
                             .hitArea(.rect)
                     }
@@ -1086,7 +1025,7 @@ struct SidebarRow<Items: View>: View {
                     .padding(.trailing, fold == nil ? RowMetrics.actionTrail : 0)
 
                     if let fold {
-                        FoldControl(fold: fold, hovering: hovering, selected: selected, emphasized: emphasized)
+                        FoldControl(fold: fold, hovering: hovering, selected: selected)
                     }
                 }
             }
@@ -1104,22 +1043,11 @@ struct SidebarRow<Items: View>: View {
 /// A full-text match returned by `/v1/search`, shown under Messages below instant local pin matches.
 private struct SearchHitRow: View {
     @Environment(AppModel.self) private var model
-#if os(macOS)
-    @Environment(\.controlActiveState) private var controlActiveState
-#endif
     let hit: SearchHit
     let query: String
     let selected: Bool
     let open: () -> Void
     @State private var hovering = false
-
-    private var emphasized: Bool {
-#if os(macOS)
-        selected && controlActiveState != .inactive
-#else
-        false
-#endif
-    }
 
     private var highlightedSnippet: AttributedString {
         let clean = plain(hit.snippet)
@@ -1134,7 +1062,7 @@ private struct SearchHitRow: View {
                   let r = clean.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: cursor..<clean.endIndex) {
                 if let lo = AttributedString.Index(r.lowerBound, within: attr),
                    let hi = AttributedString.Index(r.upperBound, within: attr) {
-                    attr[lo..<hi].foregroundColor = emphasized ? Color.white : Color.accentColor
+                    attr[lo..<hi].foregroundColor = Color.accentColor
                     attr[lo..<hi].font = .system(size: RowMetrics.searchSnippetFont, weight: .semibold)
                 }
                 cursor = r.upperBound
@@ -1148,21 +1076,20 @@ private struct SearchHitRow: View {
             HStack(alignment: .top, spacing: 0) {
                 AgentIcon(look: model.look(of: hit.id), size: RowMetrics.icon,
                           state: model.agentState(hit.id),
-                          unread: false,
-                          monochrome: emphasized)
+                          unread: false)
                     .padding(.leading, RowMetrics.lead)
                     .padding(.top, RowMetrics.searchIconTopPad)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(plain(hit.title))
                             .font(.system(size: RowMetrics.searchTitleFont, weight: .medium))
-                            .foregroundStyle(RowMetrics.primaryInk(emphasized: emphasized))
+                            .foregroundStyle(Color.primary)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         if hit.ts > 0 {
                             Text(ago(hit.ts))
                                 .font(.system(size: RowMetrics.searchMetaFont))
-                                .foregroundStyle(RowMetrics.secondaryInk(emphasized: emphasized))
+                                .foregroundStyle(Color.ink2)
                                 .monospacedDigit()
                                 .lineLimit(1)
                         }
@@ -1170,7 +1097,7 @@ private struct SearchHitRow: View {
                     if !hit.snippet.isEmpty {
                         Text(highlightedSnippet)
                             .font(.system(size: RowMetrics.searchSnippetFont))
-                            .foregroundStyle(RowMetrics.secondaryInk(emphasized: emphasized))
+                            .foregroundStyle(Color.ink2)
                             .lineLimit(2)
                     }
                 }
@@ -1186,7 +1113,7 @@ private struct SearchHitRow: View {
 #else
         .buttonStyle(.borderless)
 #endif
-        .modifier(RowSelectionBackground(selected: selected, hovering: hovering, multiline: true))
+        .modifier(RowSelectionBackground(selected: selected, hovering: hovering))
         .onHover { hovering = $0 }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
