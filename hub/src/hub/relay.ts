@@ -1,6 +1,6 @@
 // HTTP over a runner's WebSocket: the app's requests carried to a machine, and the machine's stream of changes followed.
 
-import { tunnelLogPath, type TunnelMessage } from "@agentix/protocol";
+import { decodeHttpBody, tunnelLogPath, type TunnelMessage } from "@agentix/protocol";
 import type { Hub } from "./hub";
 import { FEED, json, type RunnerState } from "./base";
 
@@ -15,15 +15,18 @@ export function toBase64(bytes: Uint8Array): string {
 
 
 /** One request made to a machine's runner; the answer streams back as it arrives. */
-export function carry(h: Hub, socket: WebSocket, method: string, path: string, contentType: string | null, sent: Uint8Array, copied: () => Response, range: string | null = null): Promise<Response> {
+export function carry(h: Hub, socket: WebSocket, method: string, path: string, contentType: string | null, sent: Uint8Array, copied: () => Response, headers?: Headers): Promise<Response> {
   const id = ++h.tunnelId;
   const started = Date.now();
   const machine = h.ctx.getTags(socket)[0];
   const traced = !path.startsWith("/v1/telemetry");
   const size = 256 * 1024;
   const chunks = Math.ceil(sent.length / size);
+  const range = headers?.get("Range");
+  const validator = headers?.get("If-None-Match");
   try {
-    socket.send(JSON.stringify({ type: "http", id, method, path, content_type: contentType, chunks, z: 1, ...(range ? { range } : {}) }));
+    socket.send(JSON.stringify({ type: "http", id, method, path, content_type: contentType, chunks, z: 1, binary: 1,
+      ...(range ? { range } : {}), ...(validator ? { if_none_match: validator } : {}) }));
     for (let i = 0; i < chunks; i++) socket.send(JSON.stringify({ type: "http_data", id, data: toBase64(sent.subarray(i * size, (i + 1) * size)) }));
   } catch {
     h.webSocketClose(socket);
@@ -55,9 +58,13 @@ export function carry(h: Hub, socket: WebSocket, method: string, path: string, c
       tunnel.answered = true;
       clearTimeout(deadline);
       if (traced) h.trace("v1", { machine, method, path: tunnelLogPath(path), status: response.status, ms: Date.now() - started });
+      if (response.status === 204 || response.status === 304) {
+        tunnel.body = null;
+        return resolve(response);
+      }
       // A runner that was asked to (`z` on the request) sends the answer deflated: it is inflated here.
       const body = z ? stream.pipeThrough(new DecompressionStream("deflate-raw")) : stream;
-      resolve(new Response(response.status === 204 || response.status === 304 ? null : body, response));
+      resolve(new Response(body, response));
     };
     h.tunnels.set(id, tunnel);
   });
@@ -114,14 +121,30 @@ export function followed(h: Hub, ws: WebSocket, m: TunnelMessage): void {
   }
 }
 
+function enqueue(body: ReadableStreamDefaultController<Uint8Array> | null, data: Uint8Array): void {
+  try { body?.enqueue(data); } catch { /* the reader closed before this frame arrived */ }
+}
+
+export function binaryBody(h: Hub, ws: WebSocket, data: ArrayBuffer): void {
+  const frame = decodeHttpBody(data);
+  if (!frame) return;
+  if (frame.ack) {
+    try { ws.send('{"type":"http_ack"}'); }
+    catch { return h.webSocketClose(ws); }
+  }
+  const tunnel = h.tunnels.get(frame.id);
+  if (tunnel?.socket === ws && tunnel.answered) enqueue(tunnel.body, frame.bytes);
+}
+
 export function tunneled(h: Hub, ws: WebSocket, m: TunnelMessage): void {
   const tunnel = h.tunnels.get(m.id);
   if (!tunnel) {
     if ((ws.deserializeAttachment() as RunnerState | null)?.events === m.id) followed(h, ws, m);
     return;
   }
+  if (tunnel.socket !== ws) return;
   if (m.type === "http_head") tunnel.head(new Response(null, { status: m.status, headers: m.headers }), !!m.z);
-  else if (m.type === "http_body") tunnel.body?.enqueue(Uint8Array.from(atob(m.data!), (c) => c.charCodeAt(0)));
+  else if (m.type === "http_body") enqueue(tunnel.body, Uint8Array.from(atob(m.data!), (c) => c.charCodeAt(0)));
   else if (m.type === "http_end") {
     h.tunnels.delete(m.id);
     if (m.error) fail(h, tunnel, m.error, 502);

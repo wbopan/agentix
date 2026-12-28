@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RunnerMessage, tunnelLogPath } from "../src/runner";
+import { decodeHttpBody, encodeHttpBody, RunnerMessage, tunnelLogPath } from "../src/runner";
 
 it.each([
   ["/v1/meta/?token=secret", "/v1/meta"],
@@ -80,5 +80,33 @@ describe("null for absent values", () => {
     expect(RunnerMessage.safeParse(hello).success).toBe(true);
     expect(RunnerMessage.safeParse({ type: "title", agent: null, session_id: null, title: null }).success).toBe(true);
     expect(RunnerMessage.safeParse({ type: "whose_answer", id: 1, session_id: null, cwd: null, engine: null, model: null, agent: null }).success).toBe(true);
+  });
+});
+
+describe("binary response body", () => {
+  it("preserves full-width request ids, flags and byte slices", () => {
+    const data = new Uint8Array([0, 255, 128, 1]).subarray(1, 3);
+    for (const ack of [true, false]) {
+      const id = Number.MAX_SAFE_INTEGER;
+      const frame = encodeHttpBody(id, data, ack);
+      expect(frame.byteLength).toBe(data.length + 9);
+      const body = decodeHttpBody(frame.buffer);
+      expect(body).toEqual({ id, ack, bytes: data });
+      expect(body?.bytes.buffer).toBe(frame.buffer);
+    }
+  });
+
+  it("rejects short frames, unknown versions or flags, and imprecise ids", () => {
+    expect(() => encodeHttpBody(1, new Uint8Array(), true)).toThrow();
+    expect(decodeHttpBody(new ArrayBuffer(8))).toBeNull();
+    const frame = encodeHttpBody(1, new Uint8Array([5]), false);
+    for (const invalid of [0, 0x12, 0x20]) {
+      frame[0] = invalid;
+      expect(decodeHttpBody(frame.buffer)).toBeNull();
+    }
+    frame[0] = 0x10;
+    new DataView(frame.buffer).setBigUint64(1, 2n ** 53n);
+    expect(decodeHttpBody(frame.buffer)).toBeNull();
+    expect(() => encodeHttpBody(-1, new Uint8Array(1), false)).toThrow();
   });
 });

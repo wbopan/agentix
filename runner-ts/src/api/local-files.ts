@@ -1,8 +1,9 @@
 // Local filesystem browsing, chunked text reading, archive inspection, thumbnails, ETag, and artifact path helpers.
 // Port of runner/runner.py local_file, archive_info, _make_thumbnail, _extract_brain_rel, save_voice_recording.
 
-import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
+import { promisify } from "node:util";
+import { execFile, execFileSync } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, basename, dirname } from "node:path";
 import { inflateRawSync } from "node:zlib";
@@ -96,40 +97,94 @@ export function extractBrainRel(pathStr: unknown, sid?: string | null): string |
   return segs.join("/");
 }
 
-const thumbCache = new Map<string, [Buffer, string]>();
+const thumbCache = new Map<string, Buffer>();
+const thumbJobs = new Map<string, { controller: AbortController; users: number; result: Promise<Buffer | null> }>();
+const thumbQueue: Array<() => void> = [];
+let available = 2;
 
-export function makeThumbnail(realPath: string, st: Stats, rawBytes: Buffer, mime: string): [Buffer, string] {
-  const ext = extname(realPath).toLowerCase();
-  if (!isMac || !BRAIN_RASTER_EXT.has(ext) || rawBytes.length <= THUMB_MIN_BYTES) return [rawBytes, mime];
-  const key = `${realPath}\0${st.mtimeMs}\0${st.size}`;
+const runTool = promisify(execFile);
+// Pillow is optional. Use isolated mode, raster decoders only and the first frame.
+const PILLOW_THUMB = `
+import sys, warnings
+from PIL import Image, ImageOps
+warnings.simplefilter("error", Image.DecompressionBombWarning)
+with Image.open(sys.argv[1], formats=["PNG", "JPEG", "GIF", "WEBP"]) as im:
+    im.thumbnail((480, 480))
+    im = ImageOps.exif_transpose(im).convert("RGBA")
+    bg = Image.new("RGB", im.size, "white")
+    bg.paste(im, mask=im.getchannel("A"))
+    bg.save(sys.stdout.buffer, "JPEG", quality=78)
+`;
+
+async function resize(realPath: string, signal: AbortSignal): Promise<Buffer> {
+  if (!isMac) {
+    const { stdout } = await runTool("/usr/bin/python3", ["-I", "-c", PILLOW_THUMB, realPath], {
+      encoding: "buffer", timeout: 8000, signal,
+    });
+    return stdout;
+  }
+  const tmpPath = join(tmpdir(), `runner-thumb-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.jpg`);
+  try {
+    await runTool("/usr/bin/sips", ["-Z", "480", "-s", "format", "jpeg", "-s", "formatOptions", "78", realPath, "--out", tmpPath], {
+      timeout: 8000, signal,
+    });
+    return readFileSync(tmpPath);
+  } finally {
+    rmSync(tmpPath, { force: true });
+  }
+}
+
+// Only the last departing reader cancels a shared conversion. Wait for a
+// converter slot before reading the image, including on a cold gallery load.
+async function convertThumbnail(path: string, size: bigint, key: string, signal: AbortSignal): Promise<Buffer | null> {
+  if (available) available--;
+  else await new Promise<void>(resolve => thumbQueue.push(resolve));
+  try {
+    if (signal.aborted) return null;
+    const data = await resize(path, signal);
+    if (signal.aborted || !data.length || data.length >= size) return null;
+    thumbCache.set(key, data);
+    if (thumbCache.size > THUMB_CACHE_MAX) thumbCache.delete(thumbCache.keys().next().value!);
+    return data;
+  } catch {
+    return null; // Optional tool missing or invalid image. Serve the original.
+  } finally {
+    const next = thumbQueue.shift();
+    if (next) next();
+    else available++;
+  }
+}
+
+export async function makeThumbnail(realPath: string, st: BigIntStats, signal?: AbortSignal): Promise<Buffer | null> {
+  if (!BRAIN_RASTER_EXT.has(extname(realPath).toLowerCase()) || st.size <= THUMB_MIN_BYTES) return null;
+  signal?.throwIfAborted();
+  const key = `${realPath}\0${st.mtimeNs}\0${st.size}`;
   const hit = thumbCache.get(key);
   if (hit) {
     thumbCache.delete(key);
     thumbCache.set(key, hit);
     return hit;
   }
-  const tmpPath = join(tmpdir(), `runner-thumb-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.jpg`);
-  try {
-    execFileSync("/usr/bin/sips", ["-Z", "480", "-s", "format", "jpeg", "-s", "formatOptions", "78", realPath, "--out", tmpPath], {
-      stdio: "ignore",
-      timeout: 8000,
-    });
-    if (existsSync(tmpPath)) {
-      const tdata = readFileSync(tmpPath);
-      if (tdata.length && tdata.length < rawBytes.length) {
-        const res: [Buffer, string] = [tdata, "image/jpeg"];
-        thumbCache.set(key, res);
-        if (thumbCache.size > THUMB_CACHE_MAX) {
-          const oldest = thumbCache.keys().next().value;
-          if (oldest) thumbCache.delete(oldest);
-        }
-        return res;
-      }
-    }
-  } catch { /* fallback to raw */ } finally {
-    rmSync(tmpPath, { force: true });
+  let job = thumbJobs.get(key);
+  if (!job) {
+    const controller = new AbortController();
+    job = { controller, users: 0, result: convertThumbnail(realPath, st.size, key, controller.signal) };
+    thumbJobs.set(key, job);
   }
-  return [rawBytes, mime];
+  job.users++;
+  const release = () => {
+    if (--job.users === 0) {
+      thumbJobs.delete(key);
+      job.controller.abort();
+    }
+  };
+  signal?.addEventListener("abort", release, { once: true });
+  try {
+    return await job.result;
+  } finally {
+    signal?.removeEventListener("abort", release);
+    if (!signal?.aborted) release();
+  }
 }
 
 export function isArchivePath(p: string): boolean {

@@ -193,10 +193,32 @@ export const HubMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("handoff") }),
   z.object({
     type: z.literal("http"), id: z.number(), method: z.string(), path: z.string(), content_type: z.string().nullable(),
-    chunks: z.int().nonnegative(), z: opt(z.number()), range: opt(z.string()),
+    chunks: z.int().nonnegative(), z: opt(z.number()), range: opt(z.string()), if_none_match: opt(z.string()), binary: opt(z.literal(1)),
   }),
   z.object({ type: z.literal("http_data"), id: z.number(), data: z.string() }),
+  z.object({ type: z.literal("http_ack") }),
   z.object({ type: z.literal("http_abort"), id: z.number() }),
   z.object({ type: z.literal("whose"), id: z.number(), conversation_id: opt(z.string()), tool_use_id: opt(z.string()), nonce: opt(z.string()) }),
 ]);
 export type HubMessage = z.infer<typeof HubMessage>;
+
+/** Opt-in binary http_body v1: version/flags byte, big-endian uint64 tunnel id,
+ * then payload. The JSON head still selects compression. Each flagged frame
+ * consumes one socket-wide credit until http_ack, even if its GET was canceled. */
+export function encodeHttpBody(id: number, bytes: Uint8Array, ack: boolean): Uint8Array<ArrayBuffer> {
+  if (!Number.isSafeInteger(id) || id < 0) throw new RangeError("invalid tunnel id");
+  if (!bytes.length) throw new RangeError("empty tunnel frame");
+  const frame = new Uint8Array(9 + bytes.length);
+  frame[0] = ack ? 0x11 : 0x10;
+  new DataView(frame.buffer).setBigUint64(1, BigInt(id));
+  frame.set(bytes, 9);
+  return frame;
+}
+
+export function decodeHttpBody(frame: ArrayBuffer) {
+  const view = new DataView(frame);
+  if (frame.byteLength <= 9 || (view.getUint8(0) & 0xfe) !== 0x10) return null;
+  const id = Number(view.getBigUint64(1));
+  if (!Number.isSafeInteger(id)) return null;
+  return { id, ack: view.getUint8(0) === 0x11, bytes: new Uint8Array(frame, 9) };
+}

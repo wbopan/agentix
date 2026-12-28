@@ -43,7 +43,7 @@ import { sniffMime, validSid, withinDir } from "../transcript/text";
 import { AgentUse, dayStart } from "../usage/agentuse";
 import { sessionCalls, sessionInfo, turnStats } from "../usage/info";
 import { allUsage } from "../usage/probes";
-import { serveFile, statNs, type Thumbnailer } from "./files";
+import { serveFile, statNs } from "./files";
 import { badRequest, bodyObject, requestBody, bytes, HttpError, intParam, json, notFound, truthy, type ApiRequest, type ApiResponse } from "./http";
 import {
   archiveInfo,
@@ -64,12 +64,6 @@ export interface RouteDeps {
   machineName?: string;
   readOnly?: boolean;
 }
-
-const makeThumbnailAsync: Thumbnailer = async (realPath, st, data, mime) => {
-  // statNs returns BigIntStats; makeThumbnail expects normal Stats (mtimeMs, size).
-  const normal = statSync(realPath);
-  return makeThumbnail(realPath, normal, data, mime);
-};
 
 async function* sseStream(
   store: Store,
@@ -218,7 +212,7 @@ export function buildRouter(deps: RouteDeps): Router {
 
   // ---- GET /v1/fs/* -----------------------------------------------------------------------
 
-  router.get("/v1/fs/*rest", async ({ req, path }) => {
+  router.get("/v1/fs/*rest", async ({ req, path, query }) => {
     const rawPath = (() => {
       try { return decodeURIComponent(path.slice("/v1/fs".length)) || "/"; } catch { return path.slice("/v1/fs".length) || "/"; }
     })();
@@ -242,7 +236,7 @@ export function buildRouter(deps: RouteDeps): Router {
     if (ct.startsWith("text/") || ct === "application/javascript" || ct === "application/json") {
       ct += "; charset=utf-8";
     }
-    return serveFile(target, statNs(target), ct, req.headers, { cache: "no-cache" });
+    return serveFile(target, statNs(target), ct, req.headers, { cache: "no-cache", signal: req.signal, thumb: truthy(query.get("thumb")) }, makeThumbnail);
   });
 
   // ---- Notifications & Board --------------------------------------------------------------
@@ -338,8 +332,8 @@ export function buildRouter(deps: RouteDeps): Router {
       statNs(resolved.safePath),
       resolved.contentType,
       req.headers,
-      { thumb, cache: "private, max-age=3600", htmlScripts: true, attachHtml: false, attachSvg: true },
-      makeThumbnailAsync,
+      { thumb, signal: req.signal, cache: "private, max-age=3600", htmlScripts: true, attachHtml: false, attachSvg: true },
+      makeThumbnail,
     );
   });
 
