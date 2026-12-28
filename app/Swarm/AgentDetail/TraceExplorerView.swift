@@ -21,6 +21,8 @@ struct TraceExplorerView: View {
     @State private var autoFollowLive = true
     @State private var loadingOlder = false
     @State private var didInitialScroll = false
+    @State private var lastAutoScrolledBottomID: String? = nil
+    @State private var liveFollowTask: Task<Void, Never>? = nil
     @State private var pendingTurnScrollID: String? = nil
     @State private var pendingTurnScrollAnchor: UnitPoint = .top
 
@@ -43,11 +45,22 @@ struct TraceExplorerView: View {
             ?? orderedItems.last(where: { $0.live == true })
     }
 
-    private func buildEntries(from items: [Item]) -> (entries: [TraceEntry], turns: [TraceTurn], visibleItems: [Item], turnsByItem: [String: TraceTurn]) {
+    private func buildEntries(from items: [Item]) -> (
+        entries: [TraceEntry],
+        turns: [TraceTurn],
+        visibleItems: [Item],
+        turnsByItem: [String: TraceTurn],
+        turnsByID: [String: TraceTurn],
+        eventsByID: [String: Item],
+        itemsByID: [String: Item]
+    ) {
         var out: [TraceEntry] = []
         var turns: [TraceTurn] = []
         var visibleFlat: [Item] = []
         var turnLookup: [String: TraceTurn] = [:]
+        var turnsByID: [String: TraceTurn] = [:]
+        var eventsByID: [String: Item] = [:]
+        var itemsByID: [String: Item] = [:]
         var curOpener: Item? = nil
         var curSteps: [Item] = []
         var turnNumber = 0
@@ -77,8 +90,12 @@ struct TraceExplorerView: View {
             )
             out.append(.turn(turn))
             turns.append(turn)
+            turnsByID[turn.id] = turn
             visibleFlat.append(contentsOf: allInTurn)
-            for it in allInTurn { turnLookup[it.id] = turn }
+            for it in allInTurn {
+                turnLookup[it.id] = turn
+                itemsByID[it.id] = it
+            }
             curOpener = nil
             curSteps = []
         }
@@ -86,6 +103,7 @@ struct TraceExplorerView: View {
         for item in items {
             if item.kind == "event" && ["compacted", "recycled", "moved"].contains(item.event ?? "") {
                 flush(isLatest: false)
+                eventsByID[item.id] = item
                 out.append(.event(item))
                 continue
             }
@@ -99,7 +117,12 @@ struct TraceExplorerView: View {
             }
         }
         flush(isLatest: true)
-        return (out, turns, visibleFlat, turnLookup)
+        return (out, turns, visibleFlat, turnLookup, turnsByID, eventsByID, itemsByID)
+    }
+
+    private func showsThinkingFrontier(for turn: TraceTurn) -> Bool {
+        guard turn.isRunning else { return false }
+        return !turn.steps.contains { $0.kind == "tool" && $0.tool?.running == true && !StepText.waits($0) }
     }
 
     var body: some View {
@@ -109,6 +132,21 @@ struct TraceExplorerView: View {
         let turns = built.turns
         let visibleItems = built.visibleItems
         let turnsByItem = built.turnsByItem
+        let hasOlder = detail?.hasOlder == true
+        let descriptors: [TraceRowLayout.EntryDescriptor] = entries.map { entry in
+            switch entry {
+            case .event(let ev):
+                return .event(id: ev.id)
+            case .turn(let turn):
+                return .turn(
+                    id: turn.id,
+                    stepIDs: turn.steps.map(\.id),
+                    showThinkingFrontier: showsThinkingFrontier(for: turn)
+                )
+            }
+        }
+        let flatRows = TraceRowLayout.flatten(descriptors, hasLeadingHeader: hasOlder)
+        let bottomRowID = TraceRowLayout.bottomTargetID(in: flatRows)
 
         let selectedItem: Item? = visibleItems.first(where: { $0.id == selectedItemID })
             ?? activeRunningItem
@@ -126,10 +164,14 @@ struct TraceExplorerView: View {
         let currentTurn: TraceTurn? = turns.indices.contains(currentTurnIndex) ? turns[currentTurnIndex] : nil
 
         explorerContent(
-            items: items,
-            entries: entries,
+            flatRows: flatRows,
+            bottomRowID: bottomRowID,
+            hasOlder: hasOlder,
             turns: turns,
             turnsByItem: turnsByItem,
+            turnsByID: built.turnsByID,
+            eventsByID: built.eventsByID,
+            itemsByID: built.itemsByID,
             selectedItem: selectedItem,
             currentTurnIndex: currentTurnIndex,
             currentTurn: currentTurn
@@ -148,6 +190,17 @@ struct TraceExplorerView: View {
             }
             .hidden()
         }
+        .onChange(of: id) { _, _ in
+            didInitialScroll = false
+            lastAutoScrolledBottomID = nil
+            liveFollowTask?.cancel()
+            liveFollowTask = nil
+            selectedItemID = nil
+            activeTurnID = nil
+            autoFollowLive = true
+            pendingTurnScrollID = nil
+            pendingTurnScrollAnchor = .top
+        }
         .onChange(of: items.last?.id) { _, newLast in
             guard working, autoFollowLive, let newLast else { return }
             if splitMode { selectedItemID = newLast }
@@ -159,7 +212,7 @@ struct TraceExplorerView: View {
                 activeTurnID = lastTurn.id
             }
             pendingTurnScrollAnchor = .bottom
-            pendingTurnScrollID = "trace-bottom"
+            pendingTurnScrollID = bottomRowID
             if let live = activeRunningItem ?? visibleItems.last {
                 selectedItemID = live.id
             }
@@ -168,10 +221,14 @@ struct TraceExplorerView: View {
 
     @ViewBuilder
     private func explorerContent(
-        items: [Item],
-        entries: [TraceEntry],
+        flatRows: [TraceFlatRow],
+        bottomRowID: String?,
+        hasOlder: Bool,
         turns: [TraceTurn],
         turnsByItem: [String: TraceTurn],
+        turnsByID: [String: TraceTurn],
+        eventsByID: [String: Item],
+        itemsByID: [String: Item],
         selectedItem: Item?,
         currentTurnIndex: Int,
         currentTurn: TraceTurn?
@@ -182,11 +239,15 @@ struct TraceExplorerView: View {
                     turnPagerBar(turns: turns, currentIndex: currentTurnIndex)
                     Rectangle().fill(Color.cardHairline).frame(height: 0.5)
                     turnsScrollView(
-                        entries: entries,
+                        flatRows: flatRows,
+                        bottomRowID: bottomRowID,
+                        hasOlder: hasOlder,
                         turns: turns,
+                        turnsByID: turnsByID,
+                        eventsByID: eventsByID,
+                        itemsByID: itemsByID,
                         currentTurn: currentTurn,
-                        activeSelectionID: selectedItem?.id,
-                        lastID: items.last?.id
+                        activeSelectionID: selectedItem?.id
                     )
                 }
                 .frame(minWidth: ui(310), idealWidth: ui(440), maxWidth: ui(540), maxHeight: .infinity)
@@ -215,11 +276,15 @@ struct TraceExplorerView: View {
                 turnPagerBar(turns: turns, currentIndex: currentTurnIndex)
                 Rectangle().fill(Color.cardHairline).frame(height: 0.5)
                 turnsScrollView(
-                    entries: entries,
+                    flatRows: flatRows,
+                    bottomRowID: bottomRowID,
+                    hasOlder: hasOlder,
                     turns: turns,
+                    turnsByID: turnsByID,
+                    eventsByID: eventsByID,
+                    itemsByID: itemsByID,
                     currentTurn: currentTurn,
-                    activeSelectionID: selectedItem?.id,
-                    lastID: items.last?.id
+                    activeSelectionID: selectedItem?.id
                 )
             }
         }
@@ -232,7 +297,7 @@ struct TraceExplorerView: View {
         autoFollowLive = (clamped == turns.count - 1)
         activeTurnID = target.id
         pendingTurnScrollAnchor = .top
-        pendingTurnScrollID = "turn-\(target.id)"
+        pendingTurnScrollID = TraceRowLayout.turnHeaderTargetID(for: target.id)
         if splitMode, let pick = target.steps.last {
             selectedItemID = pick.id
         }
@@ -323,55 +388,71 @@ struct TraceExplorerView: View {
     }
 
     private func turnsScrollView(
-        entries: [TraceEntry],
+        flatRows: [TraceFlatRow],
+        bottomRowID: String?,
+        hasOlder: Bool,
         turns: [TraceTurn],
+        turnsByID: [String: TraceTurn],
+        eventsByID: [String: Item],
+        itemsByID: [String: Item],
         currentTurn: TraceTurn?,
-        activeSelectionID: String?,
-        lastID: String?
+        activeSelectionID: String?
     ) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if detail?.hasOlder == true {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if hasOlder {
                         loadEarlierRow
+                            .id("trace-load-earlier")
                     }
 
-                    if entries.isEmpty {
+                    if flatRows.isEmpty {
                         ContentUnavailableView("No Steps Yet", systemImage: "list.bullet.indent")
                             .padding(.top, 48)
                     } else {
-                        ForEach(entries) { entry in
-                            switch entry {
-                            case .event(let ev):
-                                eventDivider(ev)
-                                    .id(entry.id)
-                            case .turn(let turn):
-                                turnCard(
-                                    turn: turn,
-                                    isCurrent: currentTurn?.id == turn.id,
-                                    activeSelectionID: activeSelectionID
-                                )
-                                .id("turn-\(turn.id)")
-                            }
+                        ForEach(flatRows) { row in
+                            flatRowView(
+                                row: row,
+                                turnsByID: turnsByID,
+                                eventsByID: eventsByID,
+                                itemsByID: itemsByID,
+                                currentTurn: currentTurn,
+                                activeSelectionID: activeSelectionID
+                            )
+                            .id(row.id)
                         }
                     }
-
-                    Color.clear.frame(height: 6).id("trace-bottom")
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 12)
             }
+            .contentMargins(.vertical, 12, for: .scrollContent)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .background(Color(.secondarySystemBackground).opacity(0.65))
-            .task(id: turns.last?.id) {
-                guard !didInitialScroll, let lastTurn = turns.last else { return }
+            .task(id: "\(id)|\(bottomRowID ?? "")") {
+                guard !didInitialScroll, let target = bottomRowID else { return }
                 didInitialScroll = true
-                // Materialize the final turn card via its direct LazyVStack ID first,
-                // then settle onto the bottom sentinel once its rows have been measured.
-                proxy.scrollTo("turn-\(lastTurn.id)", anchor: .bottom)
+                lastAutoScrolledBottomID = target
+                proxy.scrollTo(target, anchor: .bottom)
                 await Task.yield()
                 guard !Task.isCancelled else { return }
-                proxy.scrollTo("trace-bottom", anchor: .bottom)
+                proxy.scrollTo(target, anchor: .bottom)
+            }
+            .onChange(of: bottomRowID) { _, newBottom in
+                guard didInitialScroll, let newBottom, newBottom != lastAutoScrolledBottomID else { return }
+                lastAutoScrolledBottomID = newBottom
+                guard working, autoFollowLive else { return }
+                liveFollowTask?.cancel()
+                liveFollowTask = Task { @MainActor in
+                    await Task.yield()
+                    guard !Task.isCancelled, working, autoFollowLive else { return }
+                    withAnimation(Motion.quick) {
+                        proxy.scrollTo(newBottom, anchor: .bottom)
+                    }
+                }
+            }
+            .onDisappear {
+                liveFollowTask?.cancel()
+                liveFollowTask = nil
             }
             .onChange(of: pendingTurnScrollID) { _, scrollTarget in
                 guard let scrollTarget else { return }
@@ -380,12 +461,6 @@ struct TraceExplorerView: View {
                     proxy.scrollTo(scrollTarget, anchor: anchor)
                 }
                 pendingTurnScrollID = nil
-            }
-            .onChange(of: lastID) { _, newLast in
-                guard working, autoFollowLive, newLast != nil else { return }
-                withAnimation(Motion.quick) {
-                    proxy.scrollTo("trace-bottom", anchor: .bottom)
-                }
             }
             .onChange(of: externalScrollTargetTs) { _, targetTs in
                 guard let targetTs else { return }
@@ -408,9 +483,62 @@ struct TraceExplorerView: View {
                         selectedItemID = step.id
                     }
                     withAnimation(Motion.quick) {
-                        proxy.scrollTo("turn-\(match.id)", anchor: .top)
+                        proxy.scrollTo(TraceRowLayout.turnHeaderTargetID(for: match.id), anchor: .top)
                     }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func flatRowView(
+        row: TraceFlatRow,
+        turnsByID: [String: TraceTurn],
+        eventsByID: [String: Item],
+        itemsByID: [String: Item],
+        currentTurn: TraceTurn?,
+        activeSelectionID: String?
+    ) -> some View {
+        switch row.kind {
+        case .event(let eventID):
+            if let ev = eventsByID[eventID] {
+                eventDivider(ev)
+                    .padding(.top, row.hasTopGap ? 14 : 0)
+            }
+        case .turnHeader(let turnID):
+            if let turn = turnsByID[turnID] {
+                turnHeaderRow(turn: turn)
+                    .padding(.top, row.hasTopGap ? 14 : 0)
+                    .padding(.bottom, 5)
+            }
+        case .step(let turnID, let itemID, let slice):
+            if let turn = turnsByID[turnID], let item = itemsByID[itemID] {
+                let isSelected = splitMode && item.id == activeSelectionID
+                let isCurrent = currentTurn?.id == turn.id
+                let content = stepRow(item, turn: turn, isSelected: isSelected)
+                Group {
+                    if splitMode {
+                        Button {
+                            selectedItemID = item.id
+                            activeTurnID = turn.id
+                            autoFollowLive = turn.isLatest && (item.id == turn.steps.last?.id)
+                        } label: {
+                            content
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        NavigationLink(value: item) {
+                            content
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .modifier(TurnCardSliceChrome(slice: slice, isCurrent: isCurrent))
+            }
+        case .thinkingFrontier(let turnID, let slice):
+            if let turn = turnsByID[turnID] {
+                thinkingFrontierRow
+                    .modifier(TurnCardSliceChrome(slice: slice, isCurrent: currentTurn?.id == turn.id))
             }
         }
     }
@@ -468,73 +596,34 @@ struct TraceExplorerView: View {
         .padding(.vertical, 2)
     }
 
-    private func turnCard(turn: TraceTurn, isCurrent: Bool, activeSelectionID: String?) -> some View {
+    private func turnHeaderRow(turn: TraceTurn) -> some View {
         let origin = turnOriginLabel(turn)
-        let hasLiveTool = turn.steps.contains { $0.kind == "tool" && $0.tool?.running == true && !StepText.waits($0) }
-        let showThinkingFrontier = turn.isRunning && !hasLiveTool
 
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Text("TURN \(turn.number)")
-                    if !origin.isEmpty {
-                        Text(origin)
-                    }
-                }
-                .font(.ui(size: 10.5, weight: .semibold))
-                .foregroundStyle(Color(.tertiaryLabel))
-                .lineLimit(1)
-
-                Spacer(minLength: 6)
-
-                HStack(spacing: 6) {
-                    Text("\(turn.steps.count) \(turn.steps.count == 1 ? "step" : "steps")")
-                    if let ts = turn.startTs {
-                        Text(clockHM(ts))
-                    }
-                }
-                .font(.ui(size: 10.5))
-                .monospacedDigit()
-                .foregroundStyle(Color(.tertiaryLabel))
-                .lineLimit(1)
-            }
-            .padding(.horizontal, 6)
-
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(turn.steps) { item in
-                    let isSelected = splitMode && item.id == activeSelectionID
-                    let row = stepRow(item, turn: turn, isSelected: isSelected)
-                        .id("row-\(item.id)")
-
-                    if splitMode {
-                        Button {
-                            selectedItemID = item.id
-                            activeTurnID = turn.id
-                            autoFollowLive = turn.isLatest && (item.id == turn.steps.last?.id)
-                        } label: {
-                            row
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        NavigationLink(value: item) {
-                            row
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                if showThinkingFrontier {
-                    thinkingFrontierRow
+        return HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Text("TURN \(turn.number)")
+                if !origin.isEmpty {
+                    Text(origin)
                 }
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 6)
-            .background(Color.paper, in: .rect(cornerRadius: Corner.block))
-            .overlay(
-                RoundedRectangle(cornerRadius: Corner.block, style: .continuous)
-                    .strokeBorder(isCurrent ? Color.line.opacity(0.65) : Color.cardHairline, lineWidth: 0.5)
-            )
+            .font(.ui(size: 10.5, weight: .semibold))
+            .foregroundStyle(Color(.tertiaryLabel))
+            .lineLimit(1)
+
+            Spacer(minLength: 6)
+
+            HStack(spacing: 6) {
+                Text("\(turn.steps.count) \(turn.steps.count == 1 ? "step" : "steps")")
+                if let ts = turn.startTs {
+                    Text(clockHM(ts))
+                }
+            }
+            .font(.ui(size: 10.5))
+            .monospacedDigit()
+            .foregroundStyle(Color(.tertiaryLabel))
+            .lineLimit(1)
         }
+        .padding(.horizontal, 6)
     }
 
     private func stepRow(_ item: Item, turn: TraceTurn, isSelected: Bool) -> some View {
@@ -778,5 +867,39 @@ struct TraceExplorerView: View {
         let parts = stepRowParts(first, role: role, running: role == .live)
         let combined = [parts.act, parts.detail].filter { !$0.isEmpty }.joined(separator: " ")
         return String(combined.prefix(42))
+    }
+}
+
+/// Paints a single flattened row's slice of a grouped inset turn card (rounded top, straight
+/// middle, rounded bottom, or full single-row card) so `LazyVStack` stays lazily virtualized
+/// per step with pixel-exact continuous corners and no horizontal seams.
+private struct TurnCardSliceChrome: ViewModifier {
+    let slice: TraceCardSlice
+    let isCurrent: Bool
+
+    func body(content: Content) -> some View {
+        let topRadius: CGFloat = slice.isFirst ? Corner.block : 0
+        let bottomRadius: CGFloat = slice.isLast ? Corner.block : 0
+        let strokeColor = isCurrent ? Color.line.opacity(0.65) : Color.cardHairline
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: topRadius,
+            bottomLeadingRadius: bottomRadius,
+            bottomTrailingRadius: bottomRadius,
+            topTrailingRadius: topRadius,
+            style: .continuous
+        )
+        content
+            .padding(.horizontal, 7)
+            .padding(.top, slice.isFirst ? 6 : 1)
+            .padding(.bottom, slice.isLast ? 6 : 1)
+            .background(Color.paper, in: shape)
+            .overlay {
+                shape
+                    .strokeBorder(strokeColor, lineWidth: 0.5)
+                    .padding(.top, slice.isFirst ? 0 : -1)
+                    .padding(.bottom, slice.isLast ? 0 : -1)
+                    .clipped()
+                    .allowsHitTesting(false)
+            }
     }
 }
