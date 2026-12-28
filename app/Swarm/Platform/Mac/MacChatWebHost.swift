@@ -31,6 +31,13 @@ private final class MacSelectionAnnotatorHostView: NSView {
         isHidden = (model.current == nil)
         model.onPresenceChanged = { [weak self] present in
             guard let self else { return }
+            if !present, let win = self.window,
+               let responder = win.firstResponder as? NSView,
+               responder.isDescendant(of: self) {
+                // Resign cleanly to the window rather than letting AppKit's key-view loop jump
+                // focus into an unrelated text field (e.g. sidebar search) when the capsule hides.
+                win.makeFirstResponder(nil)
+            }
             self.isHidden = !present
             if !present { self.activeHitRect = nil }
         }

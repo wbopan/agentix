@@ -617,6 +617,30 @@ async function runInteractionTests(browser, baseUrl) {
   assert((await keys()).length === 2, `a focused page button keeps Escape and Enter: ${JSON.stringify(await keys())}`);
   await page.evaluate(() => document.activeElement.blur());
 
+  // Focused ARIA interactive controls (e.g. [role="button"] such as working capsule / quote toggle),
+  // key-repeat Enter events, and already defaultPrevented Enter events must never trigger composerKey enter.
+  const ariaAndRepeatKeys = await page.evaluate(() => {
+    window.__swarmSent = [];
+    const roleBtn = document.createElement("span");
+    roleBtn.setAttribute("role", "button");
+    roleBtn.tabIndex = 0;
+    roleBtn.textContent = "ARIA toggle";
+    document.body.appendChild(roleBtn);
+    roleBtn.focus();
+    roleBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    roleBtn.blur();
+    roleBtn.remove();
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true }));
+
+    const prevented = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    prevented.preventDefault();
+    document.dispatchEvent(prevented);
+
+    return (window.__swarmSent || []).filter((m) => m.action === "composerKey").map((m) => m.key);
+  });
+  assert(ariaAndRepeatKeys.length === 0, `ARIA role=button, repeat Enter, and defaultPrevented Enter must not fire composerKey: ${JSON.stringify(ariaAndRepeatKeys)}`);
+
   // dragDepth reset on dragleave(relatedTarget==null) and window.blur
   const dragReset = await page.evaluate(() => {
     const dt = new DataTransfer();

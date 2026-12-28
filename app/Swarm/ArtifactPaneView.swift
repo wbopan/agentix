@@ -231,6 +231,8 @@ struct ArtifactPaneView: View {
                 Pasteboard.string = text
             case .annotateText(let annotation):
                 _ = nav.deliverPreviewAnnotation(annotation)
+            case .unfocusedEnter:
+                _ = nav.handleUnfocusedEnter(model: model, from: host.inner.webView)
             case .openFileLink(let path, let lineStart, let lineEnd, _):
                 nav.openFile(FileRef(path: path, lineStart: lineStart, lineEnd: lineEnd), in: scopeID)
             default:

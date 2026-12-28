@@ -925,6 +925,15 @@ struct ChatView: View {
         case .annotateText(let annotation):
             _ = host.composer?.addAnnotation(annotation, focus: false, unique: false)
 
+        case .unfocusedEnter:
+            guard !host.isHidden else { break }
+            if inPane {
+                guard nav.isRightPaneVisible, nav.paneMember == sessionID else { break }
+            } else {
+                guard nav.active == sessionID else { break }
+            }
+            _ = nav.handleUnfocusedEnter(model: model, from: host.webView)
+
         case .retryLoad:
             model.failed[sessionID] = nil
             Task {

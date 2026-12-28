@@ -418,8 +418,26 @@ final class ComposerView: NSView {
         return false
     }
 
+    var canHandleUnfocusedEnter: Bool {
+        guard !isHidden,
+              let win = window,
+              win.isKeyWindow,
+              win.attachedSheet == nil,
+              NSApp.modalWindow == nil,
+              MacWindows.frontmostModal(for: win) == nil,
+              !ModelPickerPresenter.hasShownPopover(in: win),
+              config.screen == .chat,
+              !config.readOnly,
+              state.voicePhase == .idle,
+              state.completion == nil,
+              !state.completionVisible,
+              state.inspectedAnnotationID == nil,
+              canSendNow else { return false }
+        return true
+    }
+
     func handleUnfocusedEnter() -> Bool {
-        guard !config.readOnly, config.screen != .none, state.voicePhase == .idle, canSendNow else { return false }
+        guard canHandleUnfocusedEnter else { return false }
         focus(quiet: true)
         submit("steer")
         return true
@@ -733,7 +751,9 @@ final class ComposerView: NSView {
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         state.animateTransitions = true
         state.isDropTargeted = false
-        return importAttachments(from: sender.draggingPasteboard)
+        let accepted = importAttachments(from: sender.draggingPasteboard)
+        if accepted { onEvent?(.interaction) }
+        return accepted
     }
 
     // MARK: Internal actions & state wiring
