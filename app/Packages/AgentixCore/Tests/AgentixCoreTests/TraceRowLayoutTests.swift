@@ -134,4 +134,33 @@ struct TraceRowLayoutTests {
         #expect(rows.contains { $0.id == TraceRowLayout.turnHeaderTargetID(for: "t94") })
         #expect(rows.contains { $0.id == TraceRowLayout.turnHeaderTargetID(for: "t1") })
     }
+
+    @Test("Pending items flatten into a separate card below the running turn thinking frontier")
+    func pendingSectionAfterThinkingFrontier() {
+        let rows = TraceRowLayout.flatten([
+            .turn(id: "t1", stepIDs: ["s1"], showThinkingFrontier: true),
+            .pending(itemIDs: ["q1", "q1", "q2"]),
+        ])
+        #expect(rows.map(\.id) == [
+            "turn-t1",
+            "row-s1",
+            "thinking-t1",
+            "pending-header",
+            "pending-q1",
+            "pending-q2",
+        ])
+        #expect(rows.map(\.kind) == [
+            .turnHeader(turnID: "t1"),
+            .step(turnID: "t1", itemID: "s1", slice: .first),
+            .thinkingFrontier(turnID: "t1", slice: .last),
+            .pendingHeader,
+            .pendingItem(itemID: "q1", slice: .first),
+            .pendingItem(itemID: "q2", slice: .last),
+        ])
+        #expect(rows.map(\.hasTopGap) == [false, false, false, true, false, false])
+        #expect(TraceRowLayout.bottomTargetID(in: rows) == "pending-q2")
+
+        let emptyPending = TraceRowLayout.flatten([.pending(itemIDs: [])])
+        #expect(emptyPending.isEmpty)
+    }
 }

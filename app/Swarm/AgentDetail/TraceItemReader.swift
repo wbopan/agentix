@@ -6,41 +6,7 @@ import AppKit
 import UIKit
 #endif
 
-// MARK: - Turn Model & Preview Helpers
-
-enum TraceEntry: Identifiable {
-    case event(Item)
-    case turn(TraceTurn)
-
-    var id: String {
-        switch self {
-        case .event(let it): return "ev-\(it.id)"
-        case .turn(let t): return "turn-\(t.id)"
-        }
-    }
-}
-
-struct TraceTurn: Identifiable {
-    let id: String
-    let number: Int
-    let opener: Item?
-    let steps: [Item]
-    let allSteps: [Item]
-    let startTs: Double?
-    let endTs: Double?
-    let isLatest: Bool
-    let isRunning: Bool
-
-    var isUserTriggered: Bool {
-        guard let opener else { return false }
-        return opener.kind == "user" || !(opener.cite?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-    }
-
-    var durationSeconds: Double? {
-        guard let s = startTs, let e = endTs, e > s else { return nil }
-        return e - s
-    }
-}
+// MARK: - Preview Helpers
 
 /// Bounded raw head before stripping inbox boilerplate so 50 KB seeds never run prefix regexes
 /// across the whole body just to render a `.lineLimit(1)` row.

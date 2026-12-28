@@ -455,6 +455,8 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
 .ad-turn { border: 1px solid var(--line); border-left: 3px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper, #fff); }
 .ad-turn.user { border-left-color: #007AFF; }
 .ad-turn.live { border-color: rgba(36, 138, 61, .4); border-left-color: #248A3D; }
+.ad-turn.pending { border-style: dashed; border-left-color: var(--ink2); }
+.ad-turn-head.ad-pending-head { cursor: default; }
 .ad-turn-head { width: 100%; border: 0; background: var(--field); color: var(--ink); padding: 7px 10px; display: flex; align-items: center; gap: 7px; cursor: pointer; text-align: left; font: inherit; }
 .ad-chev { font-size: 11px; color: var(--ink2); width: 10px; flex: none; }
 .ad-tnum { font-size: 11px; font-weight: 600; color: var(--ink2); font-variant-numeric: tabular-nums; flex: none; }

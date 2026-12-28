@@ -8,7 +8,7 @@ import { claudeCompactTokens } from "../engines/claude";
 import { codexInfo } from "../engines/codex-rollout";
 import { agyCallContextUsed, agyGeneratorMetadata, agyTrajectorySteps } from "../engines/sqlite";
 import { type Session } from "../transcript/session";
-import { STEP_TYPE_CHECKPOINT, type Item } from "../transcript/shape";
+import { STEP_STATUS_CLEARED, STEP_STATUS_DONE, STEP_TYPE_CHECKPOINT, type Item } from "../transcript/shape";
 import { Cost, PRICES, priceKey, unitCost } from "./cost";
 import {
   activity48h,
@@ -519,8 +519,10 @@ function buildInfoAndCalls(s: Session, nowTs?: number, agentId?: string | null) 
   const resolvedAgentId = s.bridge.board.get(s.id) || agentId || null;
   const stepCompactions: number[] = [];
   for (const [idx, step] of s.steps) {
-    if (step.kind === STEP_TYPE_CHECKPOINT) {
-      const ts = s.stepTimes.get(idx) || step.items[0]?.ts;
+    if (step.kind === STEP_TYPE_CHECKPOINT && (step.status === STEP_STATUS_DONE || step.status === STEP_STATUS_CLEARED)) {
+      // Prefer the step item's createdAt timestamp over s.stepTimes (which stores max(createdAt, completedAt))
+      // so checkpoints align with trajectory metadata and never double-count >60s compactions.
+      const ts = step.items[0]?.ts || s.stepTimes.get(idx);
       if (ts) stepCompactions.push(Number(ts));
     }
   }
@@ -641,12 +643,12 @@ function buildInfoAndCalls(s: Session, nowTs?: number, agentId?: string | null) 
   if (steps.length) {
     out.time = timeParts(steps);
     const trajCompacts = steps
-      .filter((st) => st.type === "CORTEX_STEP_TYPE_CHECKPOINT")
+      .filter((st) => st.type === "CORTEX_STEP_TYPE_CHECKPOINT" && (st.status === undefined || st.status === STEP_STATUS_DONE || st.status === STEP_STATUS_CLEARED))
       .map((st) => stampOf(st.metadata?.createdAt))
       .filter((t): t is number => t !== null);
     if (trajCompacts.length) {
-      act.compactions = dedupEventTimestamps([...stepCompactions, ...trajCompacts], actStart, actEnd);
-      act72.compactions = dedupEventTimestamps([...stepCompactions, ...trajCompacts], start72, endTs);
+      act.compactions = dedupEventTimestamps(trajCompacts, actStart, actEnd);
+      act72.compactions = dedupEventTimestamps(trajCompacts, start72, endTs);
     }
     for (const rec of callRecords) {
       const si = rec.step;
