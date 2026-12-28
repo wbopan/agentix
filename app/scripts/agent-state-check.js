@@ -322,6 +322,7 @@ if (bad) process.exit(1);
   if (/\bOverviewDeliverableCard\b/.test(overviewSrc)) {
     drawerProblems.push("PaneOverviewView.swift: thread rows and Overview must not render retired inline image cards (OverviewDeliverableCard)");
   }
+  const themeSrc = stripComments(fs.readFileSync(swiftPath("Theme.swift"), "utf8"));
   const filterStripStart = overviewSrc.indexOf("private func filterStrip(");
   const filterStripEnd = filterStripStart >= 0 ? overviewSrc.indexOf("private var allContent:", filterStripStart) : -1;
   const filterStripSlice = filterStripStart >= 0 && filterStripEnd > filterStripStart
@@ -330,10 +331,12 @@ if (bad) process.exit(1);
   if (
     !filterStripSlice.includes("Picker(") ||
     !filterStripSlice.includes(".pickerStyle(.segmented)") ||
+    !filterStripSlice.includes("filterSyncNonce &+= 1") ||
+    !filterStripSlice.includes(".id(filterSyncNonce)") ||
     filterStripSlice.includes(".glassControl(") ||
-    /\bsegThumb(?:Fill|Border)\b/.test(overviewSrc)
+    /\bsegThumb(?:Fill|Border)\b/.test(overviewSrc + "\n" + themeSrc)
   ) {
-    drawerProblems.push("PaneOverviewView.swift: filterStrip must use native SwiftUI Picker(.segmented) instead of a custom glass capsule");
+    drawerProblems.push("PaneOverviewView.swift: filterStrip must use native SwiftUI Picker(.segmented) with drawer-tap resync instead of a custom glass capsule");
   }
   if (/\bpoppingPage\b/.test(appSrcForTabs) || /\bdropsPage\b/.test(appSrcForTabs)) {
     drawerProblems.push("SwarmApp.swift: iPhone right-drawer swipe must slide directly back to main chat while preserving the active subpage (never pop subpage-to-Overview or reset pane on swipe-close)");

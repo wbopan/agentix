@@ -31,6 +31,7 @@ struct PaneOverviewView: View {
     let onOpenPeer: (String) -> Void
 
     @State private var filter: OverviewFilter = .all
+    @State private var filterSyncNonce = 0
     @State private var showAllIdle = false
     @State private var showArchived = false
     @State private var showOlderArtifacts = false
@@ -216,7 +217,10 @@ struct PaneOverviewView: View {
         let selection = Binding<OverviewFilter>(
             get: { selected },
             set: { next in
-                guard !nav.isIgnoringDrawerTap else { return }
+                if nav.isIgnoringDrawerTap {
+                    filterSyncNonce &+= 1
+                    return
+                }
                 guard next != selected else { return }
                 Haptics.selection()
                 filter = next
@@ -229,6 +233,7 @@ struct PaneOverviewView: View {
         }
         .pickerStyle(.segmented)
         .labelsHidden()
+        .id(filterSyncNonce)
         .frame(maxWidth: .infinity)
         .padding(.top, 2)
     }
