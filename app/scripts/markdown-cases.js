@@ -96,7 +96,19 @@ assert.ok(pyLines[2].includes('<span class="tok-kw">return</span>'));
 // Local Markdown relative images and file links resolve against fileBaseDir.
 md.fileBaseDir = "/home/ada/artifacts/demo";
 md.fileMachine = "cloud";
-assert.ok(md.render("![fig](./figs/a.png)").includes('src="swarm://api/v1/fs/home/ada/artifacts/demo/figs/a.png?machine=cloud"'));
+const relImgHtml = md.render("![fig](./figs/a.png)");
+assert.ok(relImgHtml.includes('src="swarm://api/v1/fs/home/ada/artifacts/demo/figs/a.png?machine=cloud&amp;thumb=1"'));
+assert.ok(relImgHtml.includes('data-full-src="swarm://api/v1/fs/home/ada/artifacts/demo/figs/a.png?machine=cloud"'));
+const fileImgHtml = md.render("![plot](file:///home/ada/plot.jpg)");
+assert.ok(fileImgHtml.includes('src="swarm://api/v1/fs/home/ada/plot.jpg?machine=cloud&amp;thumb=1"'));
+assert.ok(fileImgHtml.includes('data-full-src="swarm://api/v1/fs/home/ada/plot.jpg?machine=cloud"'));
+// SVG and GIF images skip ?thumb=1 so vector graphics and animations stay intact.
+const svgImgHtml = md.render("![diag](./figs/arch.svg)");
+assert.ok(svgImgHtml.includes('src="swarm://api/v1/fs/home/ada/artifacts/demo/figs/arch.svg?machine=cloud"'));
+assert.ok(!svgImgHtml.includes("thumb=1"));
+const gifImgHtml = md.render("![anim](./figs/demo.gif)");
+assert.ok(gifImgHtml.includes('src="swarm://api/v1/fs/home/ada/artifacts/demo/figs/demo.gif?machine=cloud"'));
+assert.ok(!gifImgHtml.includes("thumb=1"));
 assert.ok(md.render("[next](../other/b.md#L4-L8)").includes('data-open-file-path="cloud:/home/ada/artifacts/other/b.md" data-line-start="4" data-line-end="8"'));
 md.fileBaseDir = "";
 md.fileMachine = "";

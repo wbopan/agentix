@@ -5,7 +5,7 @@ import MarkdownIt from "markdown-it";
 import type { StateBlock, StateCore, StateInline, Token } from "markdown-it";
 import cjkFriendly from "markdown-it-cjk-friendly";
 import { alertClose, alertOpen, renderCarousel, renderCodeBlock } from "./blocks";
-import { renderAgentEmbedHtml, linkIconAttr, renderLinkHtml, safeUrl } from "./links";
+import { fsThumbUrl, linkIconAttr, renderAgentEmbedHtml, renderLinkHtml, safeUrl } from "./links";
 import { mathPlugin } from "./math";
 import { escapeHtml, Lru, settings } from "./settings";
 
@@ -221,8 +221,11 @@ rules.code_inline = (tokens, idx) => {
 rules.image = (tokens, idx, options, env, self) => {
   const t = tokens[idx];
   const alt = escapeHtml(self.renderInlineAsText(t.children || [], options, env));
-  const src = safeUrl(t.attrGet("src") ?? "", "img");
-  return src ? `<span class="md-img-frame"><img src="${escapeHtml(src)}" alt="${alt}" loading="lazy" data-md-img="1"></span>` : alt;
+  const fullSrc = safeUrl(t.attrGet("src") ?? "", "img");
+  if (!fullSrc) return alt;
+  const displaySrc = fsThumbUrl(fullSrc);
+  const fullAttr = displaySrc !== fullSrc ? ` data-full-src="${escapeHtml(fullSrc)}"` : "";
+  return `<span class="md-img-frame"><img src="${escapeHtml(displaySrc)}"${fullAttr} alt="${alt}" loading="lazy" data-md-img="1"></span>`;
 };
 rules.fence = (tokens, idx) => {
   const t = tokens[idx];

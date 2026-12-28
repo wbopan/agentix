@@ -632,6 +632,7 @@ private struct FileImageView: View {
 
     @State private var image: PlatformImage?
     @State private var rawBox = RawFileBox()
+    @State private var loadedIdentity = ""
     @State private var error: String?
     @State private var retryCount = 0
     @State private var viewportTracker = ImageViewportTracker()
@@ -741,16 +742,21 @@ private struct FileImageView: View {
         .onDisappear {
             controller?.capturingRegion = false
             controller?.onShare = nil
-            rawBox.data = nil
+            rawBox.clear()
+            loadedIdentity = ""
         }
         .task(id: "\(ref.path)|\(ref.machine ?? "")|\(reloadTrigger)|\(retryCount)") {
-            image = nil
-            rawBox.data = nil
-            liveDragRect = nil
-            pendingBox = nil
-            pinnedRegions = []
-            controller?.copyableImage = nil
-            controller?.capturingRegion = false
+            let identity = "\(ref.path)|\(ref.machine ?? "")"
+            if loadedIdentity != identity {
+                loadedIdentity = identity
+                image = nil
+                rawBox.clear()
+                liveDragRect = nil
+                pendingBox = nil
+                pinnedRegions = []
+                controller?.copyableImage = nil
+                controller?.capturingRegion = false
+            }
             await load()
         }
     }
@@ -830,11 +836,14 @@ private struct FileImageView: View {
         let name = ref.name
         let share = onShareURL
         controller?.onShare = { [weak rawBox] in
-            if let data = rawBox?.data, let url = try? writeTempFile(name: name, data: data) {
+            if let url = try? rawBox?.prepareTempCopy(name: name) {
                 share(url)
             }
         }
         controller?.makeDragProvider = { [weak rawBox] in
+            if let url = try? rawBox?.prepareTempCopy(name: name) {
+                return FileDragProvider.provider(forLocalURL: url, name: name, fallbackType: .image)
+            }
             guard let data = rawBox?.data else { return nil }
             return FileDragProvider.provider(forData: data, name: name, fallbackType: .image)
         }
@@ -843,17 +852,70 @@ private struct FileImageView: View {
     private func load() async {
         error = nil
         wireController()
+        let apiPath = ref.rawPath
+
+        // Phase 1: show immediately from memory or persistent disk cache.
+        if image == nil {
+            if let mem = ChatMediaCache.shared.cachedRemote(for: apiPath) {
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    PlatformImage.decoded(mem.data)
+                }.value
+                guard !Task.isCancelled else { return }
+                if let decoded {
+                    rawBox.data = mem.data
+                    image = decoded
+                    controller?.copyableImage = decoded
+                }
+            } else if let disk = await ChatMediaCache.shared.cachedFileData(for: apiPath) {
+                guard !Task.isCancelled else { return }
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    PlatformImage.decoded(disk.data)
+                }.value
+                guard !Task.isCancelled else { return }
+                if let decoded {
+                    rawBox.fileURL = disk.entry.fileURL
+                    rawBox.data = nil
+                    image = decoded
+                    controller?.copyableImage = decoded
+                } else {
+                    await ChatMediaCache.shared.removeCachedFile(for: apiPath)
+                }
+            }
+        }
+
+        // Phase 2: conditional ETag revalidation (304 reuses local cache; 200 updates only if changed).
         do {
-            let data = try await model.api.data(ref.rawPath, timeout: 120)
+            let result = try await ChatMediaCache.shared.fetchValidatedFile(apiPath: apiPath, api: model.api, timeout: 120)
             guard !Task.isCancelled else { return }
-            rawBox.data = data
-            let decoded = await Task.detached(priority: .userInitiated) {
-                PlatformImage.decoded(data)
-            }.value
-            guard !Task.isCancelled else { return }
-            guard let decoded else { throw CocoaError(.fileReadCorruptFile) }
-            image = decoded
-            controller?.copyableImage = decoded
+            switch result {
+            case .notModified(let entry), .unchanged(let entry):
+                rawBox.fileURL = entry.fileURL
+                rawBox.data = nil
+                if image == nil {
+                    guard let bytes = await Task.detached(priority: .userInitiated, operation: { try? Data(contentsOf: entry.fileURL) }).value,
+                          let decoded = await Task.detached(priority: .userInitiated, operation: { PlatformImage.decoded(bytes) }).value else {
+                        await ChatMediaCache.shared.removeCachedFile(for: apiPath)
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    guard !Task.isCancelled else { return }
+                    image = decoded
+                    controller?.copyableImage = decoded
+                }
+            case .updated(let entry, let data, _):
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    PlatformImage.decoded(data)
+                }.value
+                guard !Task.isCancelled else { return }
+                guard let decoded else {
+                    if entry != nil { await ChatMediaCache.shared.removeCachedFile(for: apiPath) }
+                    if image == nil { throw CocoaError(.fileReadCorruptFile) }
+                    return
+                }
+                rawBox.fileURL = entry?.fileURL
+                rawBox.data = entry == nil ? data : nil
+                image = decoded
+                controller?.copyableImage = decoded
+            }
         } catch {
             guard !Task.isCancelled else { return }
             if image == nil { self.error = error.localizedDescription }
@@ -861,11 +923,37 @@ private struct FileImageView: View {
     }
 }
 
-/// Weak-referenceable container for raw downloaded file bytes so `FileViewerController.onShare`
-/// never strongly retains SwiftUI view state, decoded images, or `PDFDocument` instances.
+/// Weak-referenceable container for raw downloaded file bytes or a cached file URL so
+/// `FileViewerController.onShare` never strongly retains SwiftUI view state, decoded images,
+/// or `PDFDocument` instances.
 @MainActor
 final class RawFileBox {
     var data: Data?
+    var fileURL: URL?
+
+    func clear() {
+        data = nil
+        fileURL = nil
+    }
+
+    func prepareTempCopy(name: String) throws -> URL? {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("files", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let safeName = name.isEmpty ? "file" : name
+        let dest = dir.appendingPathComponent(safeName)
+        if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: fileURL, to: dest)
+            return dest
+        }
+        if let data {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try data.write(to: dest, options: .atomic)
+            return dest
+        }
+        return nil
+    }
 }
 
 // MARK: - Native Audio / Video Player (AVKit)

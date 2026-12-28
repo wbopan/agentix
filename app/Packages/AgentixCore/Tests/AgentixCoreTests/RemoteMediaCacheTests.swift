@@ -1,0 +1,171 @@
+import AgentixCore
+import Foundation
+import Testing
+
+struct RemoteMediaCacheTests {
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agentix-remote-media-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @Test func normalizeAPIPathCanonicalizesQueryAndFragment() {
+        let a = MediaURLPolicy.normalizeAPIPath("v1/fs/home/ada/plot.png?thumb=1&machine=cloud#page=2")
+        let b = MediaURLPolicy.normalizeAPIPath("/v1/fs/home/ada/plot.png?machine=cloud&thumb=1")
+        #expect(a == "/v1/fs/home/ada/plot.png?machine=cloud&thumb=1")
+        #expect(a == b)
+        #expect(MediaURLPolicy.normalizeAPIPath("/v1/fs/home/ada/a%20b.pdf?machine=mac") == "/v1/fs/home/ada/a%20b.pdf?machine=mac")
+    }
+
+    @Test func strippingThumbQueryRemovesThumbOnlyOnFsURLs() {
+        #expect(
+            MediaURLPolicy.strippingThumbQuery(from: "swarm://api/v1/fs/home/ada/a.png?machine=cloud&thumb=1")
+                == "swarm://api/v1/fs/home/ada/a.png?machine=cloud"
+        )
+        #expect(
+            MediaURLPolicy.strippingThumbQuery(from: "swarm://api/v1/fs/home/ada/a.png?thumb=1")
+                == "swarm://api/v1/fs/home/ada/a.png"
+        )
+        #expect(
+            MediaURLPolicy.strippingThumbQuery(from: "/v1/fs/home/ada/a.png?thumb=1&machine=cloud#top")
+                == "/v1/fs/home/ada/a.png?machine=cloud#top"
+        )
+        #expect(
+            MediaURLPolicy.strippingThumbQuery(from: "https://hub.test/v1/fs/home/ada/a.png?thumb=1")
+                == "https://hub.test/v1/fs/home/ada/a.png"
+        )
+        // Non-/v1/fs URLs remain untouched.
+        let mediaURL = "swarm://media/abc123?src=%2Fv1%2Fsessions%2Fs1%2Fmedia%2F0%2F0%3Fthumb%3D1"
+        #expect(MediaURLPolicy.strippingThumbQuery(from: mediaURL) == mediaURL)
+    }
+
+    @Test func diskCacheableFilterAllowsFilesAndMediaOnly() {
+        #expect(MediaURLPolicy.isDiskCacheableAPIPath("/v1/fs/home/ada/paper.pdf?machine=cloud"))
+        #expect(MediaURLPolicy.isDiskCacheableAPIPath("/v1/fs/home/ada/fig.png?machine=cloud&thumb=1"))
+        #expect(MediaURLPolicy.isDiskCacheableAPIPath("/v1/sessions/s1/brain/arch.png"))
+        #expect(MediaURLPolicy.isDiskCacheableAPIPath("/v1/sessions/s1/media/0/0?thumb=1"))
+        #expect(MediaURLPolicy.isDiskCacheableAPIPath("/v1/sessions/s1/frames/1.jpg"))
+        #expect(!MediaURLPolicy.isDiskCacheableAPIPath("/v1/agent-labels"))
+        #expect(!MediaURLPolicy.isDiskCacheableAPIPath("/v1/meta"))
+        #expect(!MediaURLPolicy.isDiskCacheableAPIPath("/v1/sessions?v=2"))
+    }
+
+    @Test func diskStorePersistsByMachineAndPathWithETagAcrossInstances() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store1 = RemoteMediaDiskStore(directory: dir)
+        let pdfBytes = Data("%PDF-1.7 mock content".utf8)
+        let otherMachineBytes = Data("%PDF-1.7 different machine".utf8)
+
+        let stored1 = store1.store(
+            data: pdfBytes,
+            mime: "application/pdf",
+            etag: "\"abc-1\"",
+            for: "/v1/fs/home/ada/paper.pdf?machine=cloud",
+            now: 1000
+        )
+        let stored2 = store1.store(
+            data: otherMachineBytes,
+            mime: "application/pdf",
+            etag: "\"def-2\"",
+            for: "/v1/fs/home/ada/paper.pdf?machine=mac",
+            now: 1001
+        )
+
+        #expect(stored1 != nil)
+        #expect(stored2 != nil)
+        #expect(stored1?.fileURL.pathExtension == "pdf")
+        #expect(stored1?.fileURL != stored2?.fileURL)
+
+        // Simulate app relaunch with a fresh store pointing to the same directory.
+        let store2 = RemoteMediaDiskStore(directory: dir)
+        let hitCloud = store2.readData(for: "/v1/fs/home/ada/paper.pdf?machine=cloud")
+        let hitMac = store2.readData(for: "/v1/fs/home/ada/paper.pdf?machine=mac")
+
+        #expect(hitCloud?.data == pdfBytes)
+        #expect(hitCloud?.entry.etag == "\"abc-1\"")
+        #expect(hitCloud?.entry.mime == "application/pdf")
+        #expect(hitMac?.data == otherMachineBytes)
+        #expect(hitMac?.entry.etag == "\"def-2\"")
+    }
+
+    @Test func markValidatedUpdatesTimestampAndETagWithoutTouchingPayload() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = RemoteMediaDiskStore(directory: dir)
+        let path = "/v1/fs/home/ada/fig.png?machine=cloud&thumb=1"
+        let bytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4])
+        let initial = store.store(data: bytes, mime: "image/png", etag: "\"v1\"", for: path, now: 100)
+        #expect(initial?.validatedAt == 100)
+
+        let updated = store.markValidated(for: "/v1/fs/home/ada/fig.png?thumb=1&machine=cloud", etag: "\"v1-refreshed\"", now: 500)
+        #expect(updated?.validatedAt == 500)
+        #expect(updated?.etag == "\"v1-refreshed\"")
+        #expect(store.readData(for: path)?.data == bytes)
+    }
+
+    @Test func mimeChangeReplacesExtensionAndCleansOldPayload() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = RemoteMediaDiskStore(directory: dir)
+        let path = "/v1/fs/home/ada/fig.png?machine=cloud&thumb=1"
+        let png = Data(repeating: 0x11, count: 64)
+        let jpg = Data(repeating: 0x22, count: 32)
+
+        let first = try #require(store.store(data: png, mime: "image/png", etag: "\"e1\"", for: path, now: 10))
+        #expect(first.fileURL.pathExtension == "png")
+
+        let second = try #require(store.store(data: jpg, mime: "image/jpeg", etag: "\"e2\"", for: path, now: 20))
+        #expect(second.fileURL.pathExtension == "jpg")
+        #expect(!FileManager.default.fileExists(atPath: first.fileURL.path))
+        #expect(store.readData(for: path)?.data == jpg)
+        #expect(store.readData(for: path)?.entry.mime == "image/jpeg")
+    }
+
+    @Test func trimEvictsOldestEntriesAndOrphans() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = RemoteMediaDiskStore(directory: dir, maxBytes: 200, maxEntryBytes: 150)
+        let p1 = "/v1/fs/a.png"
+        let p2 = "/v1/fs/b.png"
+        let p3 = "/v1/fs/c.png"
+        _ = store.store(data: Data(repeating: 1, count: 80), mime: "image/png", etag: "\"1\"", for: p1, now: 10)
+        _ = store.store(data: Data(repeating: 2, count: 80), mime: "image/png", etag: "\"2\"", for: p2, now: 20)
+        _ = store.store(data: Data(repeating: 3, count: 80), mime: "image/png", etag: "\"3\"", for: p3, now: 30)
+
+        // Refresh p1 so p2 becomes the oldest entry.
+        _ = store.markValidated(for: p1, now: 40)
+
+        // Plant an orphan payload file.
+        let orphan = dir.appendingPathComponent("deadbeef.bin")
+        try Data(repeating: 9, count: 50).write(to: orphan)
+
+        store.trim()
+
+        #expect(!FileManager.default.fileExists(atPath: orphan.path))
+        #expect(store.entry(for: p2) == nil)
+        #expect(store.entry(for: p1) != nil)
+        #expect(store.entry(for: p3) != nil)
+    }
+
+    @Test func oversizeAndRemoveWorkCleanly() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = RemoteMediaDiskStore(directory: dir, maxBytes: 1024, maxEntryBytes: 100)
+        let rejected = store.store(data: Data(repeating: 0xAA, count: 101), mime: "application/pdf", etag: nil, for: "/v1/fs/huge.pdf")
+        #expect(rejected == nil)
+
+        let okPath = "/v1/fs/small.pdf"
+        let saved = try #require(store.store(data: Data(repeating: 0xBB, count: 50), mime: "application/pdf", etag: "\"s1\"", for: okPath))
+        #expect(FileManager.default.fileExists(atPath: saved.fileURL.path))
+        store.remove(for: okPath)
+        #expect(store.entry(for: okPath) == nil)
+        #expect(!FileManager.default.fileExists(atPath: saved.fileURL.path))
+    }
+}

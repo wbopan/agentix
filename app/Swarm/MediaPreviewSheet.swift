@@ -441,7 +441,62 @@ struct MediaPreviewSheet: View {
 
     private func load(index i: Int, url: String) async {
         guard images[i] == nil else { return }
-        guard let data = await ChatMediaCache.shared.loadImageData(for: url, api: model.api) else {
+        let fullURL = MediaURLPolicy.strippingThumbQuery(from: url)
+
+        if let apiPath = MediaURLPolicy.apiPath(from: fullURL), apiPath.hasPrefix("/v1/fs/") {
+            if let mem = ChatMediaCache.shared.cachedRemote(for: apiPath) {
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    PlatformImage.decoded(mem.data)
+                }.value
+                guard !Task.isCancelled else { return }
+                if let decoded { images[i] = decoded }
+            } else if let disk = await ChatMediaCache.shared.cachedFileData(for: apiPath) {
+                guard !Task.isCancelled else { return }
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    PlatformImage.decoded(disk.data)
+                }.value
+                guard !Task.isCancelled else { return }
+                if let decoded {
+                    images[i] = decoded
+                } else {
+                    await ChatMediaCache.shared.removeCachedFile(for: apiPath)
+                }
+            }
+
+            do {
+                let result = try await ChatMediaCache.shared.fetchValidatedFile(apiPath: apiPath, api: model.api, timeout: 120)
+                guard !Task.isCancelled else { return }
+                switch result {
+                case .notModified(let entry), .unchanged(let entry):
+                    if images[i] == nil {
+                        if let bytes = await Task.detached(priority: .userInitiated, operation: { try? Data(contentsOf: entry.fileURL) }).value,
+                           let decoded = await Task.detached(priority: .userInitiated, operation: { PlatformImage.decoded(bytes) }).value {
+                            guard !Task.isCancelled else { return }
+                            images[i] = decoded
+                        } else {
+                            failed.insert(i)
+                        }
+                    }
+                case .updated(let entry, let data, _):
+                    let decoded = await Task.detached(priority: .userInitiated) {
+                        PlatformImage.decoded(data)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    if let decoded {
+                        images[i] = decoded
+                    } else {
+                        if entry != nil { await ChatMediaCache.shared.removeCachedFile(for: apiPath) }
+                        if images[i] == nil { failed.insert(i) }
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                if images[i] == nil { failed.insert(i) }
+            }
+            return
+        }
+
+        guard let data = await ChatMediaCache.shared.loadImageData(for: fullURL, api: model.api) else {
             failed.insert(i)
             return
         }
