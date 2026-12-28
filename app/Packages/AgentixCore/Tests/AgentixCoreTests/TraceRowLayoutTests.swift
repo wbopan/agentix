@@ -64,13 +64,21 @@ struct TraceRowLayoutTests {
         ]
 
         let withoutHeader = TraceRowLayout.flatten(entries, hasLeadingHeader: false)
-        #expect(withoutHeader.map { ($0.id, $0.hasTopGap) } == [
-            ("turn-t1", false),
-            ("row-s1", false),
-            ("ev-e1", true),
-            ("turn-t2", true),
-            ("row-s2", false),
-            ("row-s3", false),
+        #expect(withoutHeader.map(\.id) == [
+            "turn-t1",
+            "row-s1",
+            "ev-e1",
+            "turn-t2",
+            "row-s2",
+            "row-s3",
+        ])
+        #expect(withoutHeader.map(\.hasTopGap) == [
+            false,
+            false,
+            true,
+            true,
+            false,
+            false,
         ])
 
         let withHeader = TraceRowLayout.flatten(entries, hasLeadingHeader: true)
