@@ -10,10 +10,8 @@ import { currentTurnActiveStepInfo, validSid, type ActiveStepInfo } from "../tra
 import { boardCwd, claudeSessionOf, type Store } from "./index";
 
 function activeTurnStepForSession(s: Session): ActiveStepInfo | null {
-  if (s instanceof CodexSession) {
-    const livePlan = s.livePlanItem();
-    if (livePlan) return currentTurnActiveStepInfo([livePlan]);
-  }
+  const livePlan = s.livePlanItem();
+  if (livePlan) return currentTurnActiveStepInfo([livePlan]);
   const inQ = s.queue.length ? new Set(s.queue) : null;
   for (const p of s.pending) {
     if (p.kind !== "user") continue;
