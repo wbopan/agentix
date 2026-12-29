@@ -180,6 +180,7 @@ export class Session {
   lastPose = "idle";
   lastBgKey = "";
   progressSent: unknown = null;
+  private lastLivePlan: Item | null = null;
   dirty = true;
 
   constructor(sid: string, source: string, bridge: SessionHostBridge) {
@@ -848,28 +849,26 @@ export class Session {
     return out;
   }
 
+  // Replace the plan object on each change so flushItems can detect progress-only updates.
+  livePlanItem(): Item | null { return null; }
   page(limit: number | null = null, before?: string | null): [Record<string, unknown>, boolean, string | null] {
     const out = this.state();
     const allItems = this.chatItems().sort((a, b) => (a.ord ?? 0) - (b.ord ?? 0));
-    let window: Item[];
+    let window = allItems;
     if (before) {
       const pos = allItems.findIndex((it) => it.id === before);
-      if (pos >= 0) {
-        window = allItems.slice(0, pos);
-      } else {
+      if (pos >= 0) window = allItems.slice(0, pos);
+      else {
         const cutoff = Number(before);
         window = Number.isFinite(cutoff) ? allItems.filter((it) => (it.ord ?? 0) < cutoff) : [];
       }
-    } else {
-      window = allItems;
     }
     const [selected, hasOlder] = selectPageItems(window, limit);
-    const oldestId = selected.length ? String(selected[0].id) : null;
     out.items = selected.map((it) => slimItem(it));
     out.artifacts = this.bridge.sessionArtifacts(this.id, true);
-    out.progress = checklistProgress(allItems);
+    out.progress = checklistProgress(allItems, this.livePlanItem());
     out.live_summary = this.bridge.noticeSnapshot(this.id);
-    return [out, hasOlder, oldestId];
+    return [out, hasOlder, selected.length ? String(selected[0].id) : null];
   }
 
   detail(limit: number | null = null, before?: string | null): Record<string, unknown> {
@@ -895,8 +894,10 @@ export class Session {
     }
     const changed = items.filter((it) => this.snapshot.get(it.id) !== v2Snap.get(it.id));
     const remove = [...this.snapshot.keys()].filter((id) => !v2Snap.has(id));
-    if (remove.length || !this.snapshot.size || changed.some((it) => it.kind === "tool")) {
-      const progress = checklistProgress(items);
+    const plan = this.livePlanItem();
+    if (plan !== this.lastLivePlan || remove.length || !this.snapshot.size || changed.some((it) => it.kind === "tool")) {
+      this.lastLivePlan = plan;
+      const progress = checklistProgress(items, plan);
       if (stableJson(progress) !== stableJson(this.progressSent)) {
         this.progressSent = progress;
         if (!quiet) this.bridge.emit("progress", { session: this.id, progress });

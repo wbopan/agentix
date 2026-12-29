@@ -75,12 +75,25 @@ it("uses evaluated ACP entries for a dynamic plan only during its prompt", () =>
   session.stream = newStreamState(1);
   exec("await tools.update_plan({plan:load('steps')})");
   result();
-  const notify = (update: object) => onAcpNotify(store, "session/update", { sessionId: session.id, update });
+  session.flushItems(true);
+  const now = vi.spyOn(session.bridge, "now").mockReturnValue(10);
+  const notify = (update: object) => {
+    onAcpNotify(store, "session/update", { sessionId: session.id, update });
+    session.flushItems(false);
+  };
   notify({ sessionUpdate: "plan", entries: [{ content: "Run", status: "in_progress" }] });
   expect(session.detail().progress).toMatchObject({ groups: [{ steps: [{ title: "Run", status: "working" }] }] });
   notify({ sessionUpdate: "plan_update", plan: { type: "items", entries: [{ content: "Run", status: "completed" }] } });
   expect(session.detail().progress).toMatchObject({ groups: [{ steps: [{ title: "Run", status: "completed" }] }] });
+  now.mockReturnValue(11);
+  notify({ sessionUpdate: "plan_update", plan: { type: "items", entries: [{ content: "Run", status: "completed" }] } });
   session.stream = newStreamState(2);
+  session.flushItems(false);
+  expect(store.events.since(0)).toMatchObject([
+    { type: "progress", progress: { groups: [{ steps: [{ status: "working" }] }] } },
+    { type: "progress", progress: { groups: [{ steps: [{ status: "completed" }] }] } },
+    { type: "progress", progress: null },
+  ]);
   expect(session.detail().progress).toBeNull();
 });
 
@@ -102,22 +115,49 @@ it("keeps both literal calls in older rollouts without structured receipts", () 
   expect(session.detail().items).toMatchObject([{ id: "s1p" }, { id: "s1" }]);
 });
 
-it("keeps the live plan before streaming and queued items and removes only the matching plan", () => {
+it("keeps the live plan out of streaming and queued items and removes only the matching plan", () => {
   const { session } = rollout();
   session.stream = newStreamState(1);
   session.turn = true;
   const wake = vi.spyOn(session.bridge, "wake");
   session.notePlan({ sessionUpdate: "plan_update", plan: { planId: "tasks", entries: [{ content: "Read", status: "pending" }] } });
   expect.soft(wake).toHaveBeenCalledOnce();
-  const ord = session.chatItems()[0].ord;
+  expect(session.chatItems()).toEqual([]);
   session.pending.push({ id: "live50", ord: 2050000050, kind: "user", text: "Later", queued: true });
-  expect.soft(session.detail().items).toMatchObject([{ id: "codex-live-plan", ord }, { id: "live50" }]);
+  expect.soft(session.detail().items).toMatchObject([{ id: "live50" }]);
   session.chunk("thought", "Checking");
-  expect.soft(session.detail().items).toMatchObject([{ id: "codex-live-plan", ord }, { kind: "thought" }, { id: "live50" }]);
+  expect.soft(session.detail().items).toMatchObject([{ kind: "thought" }, { id: "live50" }]);
   session.notePlan({ sessionUpdate: "plan_removed", planId: "markdown" });
   expect.soft(session.detail().progress).not.toBeNull();
   session.notePlan({ sessionUpdate: "plan_removed", planId: "tasks" });
   expect(session.detail().progress).toBeNull();
+});
+
+it("keeps later tools and reasoning at the tail and restores recorded progress on removal", () => {
+  const { store, session, exec, result, append } = rollout();
+  exec("await tools.update_plan({plan:[{step:'Read',status:'completed'}]})");
+  result();
+  session.flushItems(true);
+  const recorded = session.detail().progress;
+  expect(recorded).toMatchObject({ groups: [{ steps: [{ title: "Read" }] }] });
+  session.stream = newStreamState(1);
+  session.notePlan({ sessionUpdate: "plan", entries: [{ content: "Test", status: "in_progress" }] });
+  session.flushItems(false);
+  exec("text(1)");
+  result();
+  expect(session.chatItems().at(-1)?.id).toBe("s2");
+  append({ type: "reasoning", summary: [{ text: "Checking" }] });
+  session.flushItems(false);
+  expect(session.chatItems().at(-1)?.id).toBe("s3t");
+  expect(session.detail(1).items).toMatchObject([{ id: "s3t" }]);
+  expect(session.detail(1).progress).toMatchObject({ groups: [{ steps: [{ title: "Test" }] }] });
+  session.notePlan({ sessionUpdate: "plan_removed" });
+  session.flushItems(false);
+  expect(session.detail().progress).toEqual(recorded);
+  expect(store.events.since(0)).toMatchObject([
+    { type: "progress" }, { type: "items", upsert: [{ id: "s2" }, { id: "s3t" }] },
+    { type: "progress", progress: recorded },
+  ]);
 });
 
 it("does not duplicate a parallel top-level MCP call inside exec", () => {

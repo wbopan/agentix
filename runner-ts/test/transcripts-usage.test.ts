@@ -948,6 +948,12 @@ it("GET /v1/board exposes Codex live ACP plan and preserves rollout steps across
   store.board.set(sidAcp, "codex-acp");
   sAcp.turn = true;
   sAcp.stream = newStreamState(store.now());
+  const filePath = join(root, "rollout.jsonl");
+  Object.assign(sAcp, { filePath });
+  writeCodexRollout(filePath, sidAcp, root);
+  sAcp.readDb();
+  sAcp.flushItems(true);
+  const since = store.events.seq;
   sAcp.notePlan({
     sessionUpdate: "plan",
     entries: [
@@ -998,11 +1004,38 @@ it("GET /v1/board exposes Codex live ACP plan and preserves rollout steps across
   expect(board.active_steps[sidRollout]).toBe("Verify");
   expect(board.active_step_ts[sidRollout]).toBe(stepTs);
 
+  sAcp.flushItems(false);
+  const url = `${base}/v1/sessions/${sidAcp}`;
+  const { session } = await (await fetch(url + "?limit=1")).json() as {
+    session: { items: { id: string }[]; progress: unknown };
+  };
+  const latest = session.items.at(-1)!.id;
+  expect.soft(latest).toBe(sAcp.dbItems.at(-1)!.id);
+  expect.soft((await fetch(`${url}/items/${latest}`)).status).toBe(200);
+  expect(session.progress).toMatchObject({ groups: [{ steps: [{ title: "Inspect diff" }, { title: "Build" }] }] });
+  sAcp.notePlan({ sessionUpdate: "plan_removed" });
+  sAcp.flushItems(false);
+  store.events.emit("end_of_test");
+  const response = await fetch(`${base}/v1/events?since=${since}`, { signal: AbortSignal.timeout(3000) });
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let data = "";
+  while (!data.includes("end_of_test")) {
+    const { value, done } = await reader.read();
+    expect(done).toBe(false);
+    data += value;
+  }
+  await reader.cancel();
+  const events = data.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
+  expect(events.filter(e => e.session === sidAcp)).toMatchObject([
+    { type: "progress", progress: session.progress }, { type: "progress", progress: null },
+  ]);
+
   // Once a genuine uncommitted new-turn user prompt arrives, prior rollout step is cleared.
   sRoll.pending.push({ id: "live2", ord: 2_050_000_002, kind: "user", turn_start: true, text: "Brand new turn", ts: store.now(), base: 99 });
   const boardAfterNewTurn = (await (await fetch(`${base}/v1/board`)).json()) as {
     active_steps: Record<string, string>;
   };
+  expect(boardAfterNewTurn.active_steps[sidAcp]).toBeUndefined();
   expect(boardAfterNewTurn.active_steps[sidRollout]).toBeUndefined();
 
   // stepFrame preserves `turn_start: false` on mid-turn steers so Hub does not treat them as new turn boundaries.

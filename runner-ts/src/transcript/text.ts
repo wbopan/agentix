@@ -320,9 +320,12 @@ export function checklistSteps(raw: unknown): { title: string; status: string }[
 }
 
 const AS_PROGRESS: Record<string, string> = { pending: "pending", in_progress: "working", done: "completed", skipped: "cancelled", failed: "cancelled" };
-/** The latest checklist in `items` in the app's progress shape (agy's update_steps, Claude Code's TodoWrite, Codex's
- * update_plan, read from the transcript so it survives restarts and moves), or null. */
-export function checklistProgress(items: Record<string, unknown>[]): Record<string, unknown> | null {
+/** Prefer the evaluated live plan. Otherwise use the latest recorded checklist so progress survives restarts and moves. */
+export function checklistProgress(
+  history: Record<string, unknown>[],
+  livePlan: Record<string, unknown> | null = null,
+): Record<string, unknown> | null {
+  const items = livePlan ? [livePlan] : history;
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
     const tool = it.kind === "tool" && it.tool && typeof it.tool === "object" ? (it.tool as Record<string, unknown>) : null;

@@ -97,7 +97,8 @@ In an explicit messaging session, `send_message` publishes a reply. Blank lines 
 paragraphs split the reply into up to four chat bubbles. For Codex JavaScript calls, the runner uses
 the recorded MCP arguments and receipts, including calls made through helpers. Older transcripts
 without those records use literal arguments from the script. A single call can update the
-checklist and send a reply. Live checklists use the evaluated plan when available. History can
+checklist and send a reply. Live checklists use the evaluated plan when available, so progress updates
+without adding a temporary step to the transcript or obscuring the latest action. History can
 reconstruct literal plans and simple status mappings over literal titles without executing scripts.
 
 Setting `last_message=true` ends the turn. An agent can use `update_message` to edit its own reply or `no_reply_needed` to

@@ -1,11 +1,12 @@
 // Codex CLI rollout session & subagent reader (port of runner/runner.py CodexSession & CodexSubagent).
 
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { crc32 } from "node:zlib";
 import { extractCodexPlan } from "../text/tools";
 import { boardInput } from "../transcript/board";
 import { extractSentAtMessageId } from "../transcript/messaging";
-import { LIVE_STREAM_ORD, type SessionHostBridge } from "../transcript/session";
+import type { SessionHostBridge } from "../transcript/session";
 import { isCompactCommand, STEP_TYPE_CHECKPOINT, stripNoReplyLines, type Item, type StreamState } from "../transcript/shape";
 import { clipText, stripCliHints, stripHiddenBlocks } from "../transcript/text";
 import { codexAccount, codexHomeOf } from "./codex";
@@ -98,25 +99,17 @@ export class CodexSession extends JsonlSession {
     if (!entries?.length && planId && current?.planId !== planId) return;
     const plan = Array.isArray(entries) ? entries.map(e => ({ step: e?.content, status: e?.status })) : [];
     const tool = claudeTool("update_plan", { plan }, 3);
-    const item = { id: "codex-live-plan", ord: LIVE_STREAM_ORD - 1, kind: "tool", tool, text: "", ts: this.now(), live: true };
+    // A replay of the same plan must not advance the progress timestamp.
+    if (current && current.planId === planId && isDeepStrictEqual(current.item.tool.steps, tool.steps)) return;
+    const item = { kind: "tool", tool, ts: this.now() };
     if (tool.steps?.length) this.livePlans.set(this.stream, { planId, item });
     else this.livePlans.delete(this.stream);
     this.dirty = true;
     this.bridge.wake();
   }
 
-  livePlanItem(): Item | null {
+  override livePlanItem(): Item | null {
     return (this.stream && this.livePlans.get(this.stream)?.item) || null;
-  }
-
-  override chatItems(): Item[] {
-    const items = super.chatItems();
-    const plan = this.stream && this.livePlans.get(this.stream);
-    if (plan) {
-      const next = items.findIndex(it => it.ord >= LIVE_STREAM_ORD);
-      items.splice(next < 0 ? items.length : next, 0, plan.item);
-    }
-    return items;
   }
 
   private codexHome(): string {
