@@ -838,7 +838,6 @@ final class SelectionAnchorModel {
             selectionGeneration &+= 1
             pendingSeedBuffer = ""
             hasUserInput = false
-            sentHighlight = false
         }
         if prev == nil {
             onPresenceChanged?(true)
@@ -886,7 +885,8 @@ final class SelectionAnchorModel {
         pendingSeedBuffer = ""
         onHitRectChanged?(nil)
         if hadCurrent || sentHighlight {
-            setHighlight(false)
+            sentHighlight = false
+            onHighlightChanged?(false)
         }
         if hadCurrent {
             onPresenceChanged?(false)
@@ -1069,7 +1069,7 @@ struct InlineReplyAnchor: View {
     }
 
     private var highlightActive: Bool {
-        isInputFocused || voice.isActive
+        isInputFocused || voice.isActive || hasNote
     }
 
     private var shouldAutoFocus: Bool {
@@ -1144,7 +1144,7 @@ struct InlineReplyAnchor: View {
             },
             onFocusChanged: { focused in
                 isInputFocused = focused
-                if !focused && !voice.isActive {
+                if !focused && !voice.isActive && !hasNote {
                     onHighlightChanged?(false)
                 }
             }

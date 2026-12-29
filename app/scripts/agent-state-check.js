@@ -1511,8 +1511,19 @@ if (bad) process.exit(1);
     problems.push("PreviewAnnotator.swift: WebSelectionAnnotatorOverlay must route onHighlightChanged through anchor.setHighlight(active)");
   }
   const inlineAnchorSlice = previewAnnotSrc.split("struct InlineReplyAnchor:")[1]?.split("extension Nav")[0] || "";
-  if (!inlineAnchorSlice.includes("onWillFocus:") || !inlineAnchorSlice.includes("clearDraftForNewSelection()")) {
-    problems.push("PreviewAnnotator.swift: InlineReplyAnchor must wire onWillFocus and keep focus highlight intact across in-place selection updates");
+  if (!inlineAnchorSlice.includes("onWillFocus:")
+      || !inlineAnchorSlice.includes("clearDraftForNewSelection()")
+      || !inlineAnchorSlice.includes("isInputFocused || voice.isActive || hasNote")
+      || !inlineAnchorSlice.includes("!focused && !voice.isActive && !hasNote")) {
+    problems.push("PreviewAnnotator.swift: InlineReplyAnchor must wire onWillFocus, keep highlight alive while hasNote is true, and preserve focus highlight across in-place selection updates");
+  }
+  const applyBridgeSlice = previewAnnotSrc.split("func applyBridgeMessage(")[1]?.split("func handleKey(")[0] || "";
+  if (applyBridgeSlice.includes("sentHighlight = false")) {
+    problems.push("PreviewAnnotator.swift: applyBridgeMessage must not desync sentHighlight from JS on in-place selection updates");
+  }
+  const anchorClearSlice = previewAnnotSrc.split("func clear()")[1]?.split("struct WebSelectionAnnotatorOverlay:")[0] || "";
+  if (!anchorClearSlice.includes("sentHighlight = false") || !anchorClearSlice.includes("onHighlightChanged?(false)")) {
+    problems.push("PreviewAnnotator.swift: SelectionAnchorModel.clear must reset sentHighlight and emit onHighlightChanged?(false) directly");
   }
   const resignKeySlice = previewAnnotSrc.split("func handleWindowResignedKey()")[1]?.split("func clear()")[0] || "";
   if (!resignKeySlice.includes("onClearSelection?()")) {

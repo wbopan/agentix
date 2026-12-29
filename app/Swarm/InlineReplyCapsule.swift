@@ -711,6 +711,7 @@ private struct InlineReplyTextField: UIViewRepresentable {
         field.selectionTextProvider = { [weak coordinator] in coordinator?.parent.selectionText ?? "" }
         field.onCopySelection = { [weak coordinator] in coordinator?.parent.onCopySelection() }
         field.onCancel = { [weak coordinator] in coordinator?.parent.onCancel() }
+        field.onWillFocus = { [weak coordinator] in coordinator?.parent.onWillFocus?() }
         field.autoFocusIfNeeded(token: focusToken, enabled: autoFocus && !voiceActive)
     }
 
@@ -756,6 +757,7 @@ private final class InlineReplyUITextField: UITextField {
     var selectionTextProvider: (() -> String)?
     var onCopySelection: (() -> Void)?
     var onCancel: (() -> Void)?
+    var onWillFocus: (() -> Void)?
 
     private var pendingFocusToken: String?
     private var lastFocusedToken: String?
@@ -778,6 +780,7 @@ private final class InlineReplyUITextField: UITextField {
         lastFocusedToken = token
         pendingFocusToken = nil
         if !isFirstResponder {
+            onWillFocus?()
             becomeFirstResponder()
         }
     }

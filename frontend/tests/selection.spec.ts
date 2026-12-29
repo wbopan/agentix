@@ -504,6 +504,35 @@ test("Mac triple-click paragraph survives WKWebView resignFirstResponder selecti
     hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
     hasClass: document.documentElement.classList.contains("native-reply-highlight"),
   }))).toEqual({ hasCssHighlight: false, hasClass: false });
+
+  // When Swift releases selectionHighlight(false) after an empty draft scrolls off-screen (without
+  // calling clearSelection), JS must immediately clear html.has-selection and selectionState.
+  await page.mouse.click(boxAfter.x + 28, boxAfter.y + 10, { clickCount: 1 });
+  await page.waitForTimeout(50);
+  await page.mouse.click(boxAfter.x + 28, boxAfter.y + 10, { clickCount: 2 });
+  await page.waitForTimeout(70);
+  await page.mouse.click(boxAfter.x + 28, boxAfter.y + 10, { clickCount: 3 });
+  await expect.poll(async () => (await anchors()).at(-1)).toMatchObject({ visible: true, text: listItem });
+  await page.evaluate(async () => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "command", name: "selectionHighlight", payload: true });
+    window.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    window.SwarmChat.receive({ type: "command", name: "selectionHighlight", payload: false });
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  expect(await page.evaluate(() => ({
+    hasSelectionClass: document.documentElement.classList.contains("has-selection"),
+    hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+    lastState: window.__swarmSent.filter(m => m.action === "selectionState").at(-1)?.canReply,
+    lastAnchor: window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1),
+  }))).toEqual({
+    hasSelectionClass: false,
+    hasCssHighlight: false,
+    lastState: false,
+    lastAnchor: { action: "selectionAnchor", visible: false },
+  });
 });
 
 test("sent <annotations> renders paired quote attachments and user message bubbles with region lightbox @gate", async ({ page }) => {

@@ -231,6 +231,10 @@ export function createGestureController(deps: GestureDeps) {
       syncNativeReplyHighlight(true);
     } else {
       syncNativeReplyHighlight(false);
+      const sel = window.getSelection();
+      if (savedSelectionRange && (!sel || sel.isCollapsed || sel.rangeCount === 0)) {
+        scheduleSelectionSync();
+      }
     }
   }
 
@@ -328,7 +332,7 @@ export function createGestureController(deps: GestureDeps) {
       }
       if (info.range) savedSelectionRange = info.range.cloneRange();
       if (info.highlightRanges) savedHighlightRanges = info.highlightRanges;
-      if (!document.hasFocus()) syncNativeReplyHighlight(true);
+      if (!document.hasFocus() || nativeAnchor.highlightActive) syncNativeReplyHighlight(true);
       nativeAnchor.emit({
         lines, text: info.text, startEl: info.startEl, source: info.source,
         preserveWhitespace: info.preserveWhitespace, topLimit, bottomLimit, visibleBottom,
