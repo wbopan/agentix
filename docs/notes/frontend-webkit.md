@@ -1,5 +1,5 @@
 description: Read before changing chat WebView rendering, WebKit Liquid Glass/squircles, scroll pinning, floor spacer, entrance animations, pagination, Markdown images/thumbnails, text selection/Reply, or recycle UI.
-updated: 2026-12-28
+updated: 2026-12-29
 
 # Frontend, WebKit chat rendering, and motion
 
@@ -31,7 +31,7 @@ For native iOS keyboard/dock handoff, `swapCover`, and cold-mount traps, see [io
 ## Selection, triple-click spillover, and Mac Reply races
 
 - **Ghost carets and WebKit triple-click spillover (PR #85, #98)**: Anchor via `collectSelectionLines(range)` over non-whitespace `Text` slices inside message bodies (`selection.ts`), clip stationary multi-clicks to the clicked body while preserving intentional cross-message drags, keep transcript chrome `user-select: none`, defer full measurement during pointer drags, and pass `preserveWhitespace` to preserve code indentation.
-- **Mac double-click Reply survival & scroll measurement (PR #178)**: A `selectionRaf` queued on click 1 can run after click 2's `mouseup` while `doubleClickTimer` awaits a triple-click, hiding Reply. Bail out of `syncSelectionUI()` while `doubleClickTimer` is armed, cancel/suppress it on `window` `blur` (no Reply field exists yet to take focus), and on Mac when `nativeAnchor.mightBeOpen`, measure synchronously in `onNativeScroll()` instead of deferring a frame after re-pinning or Reply focus moves coordinates (`gestures.ts`).
+- **Mac double-click Reply survival, `resignFirstResponder` clear, & scroll measurement (PR #178, #188)**: A `selectionRaf` queued on click 1 can run after click 2's `mouseup` while `doubleClickTimer` awaits a triple-click, hiding Reply. Bail out of `syncSelectionUI()` while `doubleClickTimer` is armed, cancel/suppress it on `window` `blur`, and on Mac when `nativeAnchor.mightBeOpen`, measure synchronously in `onNativeScroll()` (`gestures.ts`). Because macOS `-[WKWebView resignFirstResponder]` clears DOM selection without `window.blur` when `InlineReplyNSTextView` takes focus, track `nativeAnchor.highlightActive` (`annotator.ts`): while active on Mac, keep `savedSelectionRange` and `::highlight(selection-reply)` alive across empty `selectionchange` events (repositioning on scroll / emitting `scrolling: true` off-screen), clearing on `mousedown`, `Escape`, submit, composer focus, or `selectionHighlight(false)`.
 
 ## Seamless context recycle promotion (PR #35)
 
