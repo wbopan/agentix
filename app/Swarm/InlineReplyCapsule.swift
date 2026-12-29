@@ -172,6 +172,7 @@ struct InlineReplyBar: View {
     let onCopySelection: () -> Void
     let onSubmit: () -> Void
     let onCancel: () -> Void
+    var onWillFocus: (() -> Void)? = nil
     var onFocusChanged: ((Bool) -> Void)? = nil
 
     private var hasText: Bool {
@@ -232,6 +233,7 @@ struct InlineReplyBar: View {
                             onCancel()
                         }
                     },
+                    onWillFocus: onWillFocus,
                     onFocusChanged: onFocusChanged
                 )
             }
@@ -316,6 +318,7 @@ private struct InlineReplyTextField: NSViewRepresentable {
     let onCopySelection: () -> Void
     let onSubmit: () -> Void
     let onCancel: () -> Void
+    let onWillFocus: (() -> Void)?
     let onFocusChanged: ((Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -372,6 +375,7 @@ private struct InlineReplyTextField: NSViewRepresentable {
         tv.onCopySelection = { [weak coordinator] in coordinator?.parent.onCopySelection() }
         tv.onSubmit = { [weak coordinator] in coordinator?.parent.onSubmit() }
         tv.onCancel = { [weak coordinator] in coordinator?.parent.onCancel() }
+        tv.onWillFocus = { [weak coordinator] in coordinator?.parent.onWillFocus?() }
         tv.onFocusChanged = { [weak coordinator] focused in coordinator?.parent.onFocusChanged?(focused) }
         tv.autoFocusIfNeeded(token: focusToken, enabled: autoFocus && !voiceActive)
     }
@@ -408,6 +412,7 @@ private final class InlineReplyNSTextView: NSTextView {
     var onCopySelection: (() -> Void)?
     var onSubmit: (() -> Void)?
     var onCancel: (() -> Void)?
+    var onWillFocus: (() -> Void)?
     var onFocusChanged: ((Bool) -> Void)?
 
     private var pendingFocusToken: String?
@@ -546,6 +551,9 @@ private final class InlineReplyNSTextView: NSTextView {
             attemptFocusNow()
             return
         }
+        // Notify WebKit before taking first responder: on macOS, -[WKWebView resignFirstResponder]
+        // clears DOM selection, so JS must arm its persistent CSS highlight ahead of that IPC.
+        onWillFocus?()
         let ok = win.firstResponder === self || win.makeFirstResponder(self)
         if ok {
             lastFocusedToken = token
@@ -561,11 +569,19 @@ private final class InlineReplyNSTextView: NSTextView {
                 self.lastFocusedToken = token
                 self.pendingFocusToken = nil
                 if w.firstResponder !== self {
+                    self.onWillFocus?()
                     _ = w.makeFirstResponder(self)
                 }
                 self.onFocusChanged?(w.firstResponder === self)
             }
         }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if window?.firstResponder !== self {
+            onWillFocus?()
+        }
+        super.mouseDown(with: event)
     }
 
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
@@ -657,6 +673,7 @@ private struct InlineReplyTextField: UIViewRepresentable {
     let onCopySelection: () -> Void
     let onSubmit: () -> Void
     let onCancel: () -> Void
+    let onWillFocus: (() -> Void)?
     let onFocusChanged: ((Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }

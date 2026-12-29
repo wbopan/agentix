@@ -5,6 +5,8 @@
 //    adjacent lines/list items (common in WebKit when dragging from a list bullet or triple-clicking).
 // 2. Raw range.getClientRects() block container boxes (<li>, <p>, <ul>) never distort line bounds.
 
+import { splitLeadingQuote } from "./format";
+
 export interface LineRect {
   top: number;
   bottom: number;
@@ -311,4 +313,26 @@ export function computeSelectionPillPosition(input: PillPlacementInput): { left:
   const left = clampNum(minLeft, leftLimit, Math.max(leftLimit, rightLimit - pillWidth));
 
   return { left: Math.round(left), top: Math.round(top) };
+}
+
+export function extractMessageText(msgEl: Element | null): string {
+  if (!msgEl) return "";
+  if (msgEl.classList.contains("block-user")) {
+    const bodyEls = Array.from(msgEl.querySelectorAll<HTMLElement>(".user-text"));
+    if (bodyEls.length > 1) {
+      return trimSelectionText(bodyEls.map((el) => el.innerText || el.textContent || "").filter(Boolean).join("\n\n"));
+    }
+    const bodyEl = bodyEls[0] || null;
+    const text = bodyEl ? bodyEl.innerText || bodyEl.textContent || "" : "";
+    const parsed = splitLeadingQuote(text);
+    return trimSelectionText(parsed.body.trim() ? parsed.body : text);
+  }
+  if (msgEl.classList.contains("inbox-card")) {
+    const bodyEl = msgEl.querySelector<HTMLElement>(".inbox-body");
+    return bodyEl ? trimSelectionText(bodyEl.innerText || bodyEl.textContent || "") : "";
+  }
+  const clone = msgEl.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll(".md-code-head, .md-carousel-nav, .embed-expand-btn").forEach((n) => n.remove());
+  if (!clone.querySelector(".katex")) return trimSelectionText(clone.innerText || clone.textContent || "");
+  return trimSelectionText(plainText(clone));
 }
