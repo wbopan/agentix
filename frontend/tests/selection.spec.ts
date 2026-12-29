@@ -309,8 +309,23 @@ test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing ke
     hasClass: document.documentElement.classList.contains("native-reply-highlight"),
   }))).toEqual({ hasCssHighlight: true, hasClass: true });
 
-  // Clearing DOM selection AFTER blur must still emit an unconditional visible=false and remove persistent highlight.
+  // On macOS, resigning WKWebView first responder to the native Reply field clears DOM selection
+  // while selectionHighlight(true) is active; keep the persistent highlight and anchor alive.
   await page.evaluate(async () => {
+    window.__swarmSent = [];
+    window.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor" && !m.visible))).toEqual([]);
+  expect(await page.evaluate(() => ({
+    hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+    hasClass: document.documentElement.classList.contains("native-reply-highlight"),
+  }))).toEqual({ hasCssHighlight: true, hasClass: true });
+
+  // Once native Reply releases its highlight, clearing DOM selection emits an unconditional visible=false.
+  await page.evaluate(async () => {
+    window.SwarmChat.receive({ type: "command", name: "selectionHighlight", payload: false });
     window.getSelection()?.removeAllRanges();
     document.dispatchEvent(new Event("selectionchange"));
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -378,6 +393,146 @@ test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing ke
   });
   const codeAnchor = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
   expect(codeAnchor).toMatchObject({ visible: true, sourceKind: "file" });
+});
+
+test("Mac triple-click paragraph survives WKWebView resignFirstResponder selection clear, tracks scroll, and clears on click @gate", async ({ page }) => {
+  const listItem = "Triple-clicking this list paragraph should keep the highlight and Reply capsule open.";
+  await page.evaluate(({ listItem }) => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "init", platform: "mac", hardwareKeyboard: true, lang: "en", nativeAnnotator: true });
+    const filler = Array.from({ length: 24 }, (_, i) => ({
+      id: `tri-pad-${i}`, ord: 20 + i, kind: "agent", text: `Trailing paragraph ${i + 1} for scroll verification.`,
+    }));
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "selection",
+      upsert: [
+        { id: "tri-list", ord: 10, kind: "agent", text: `1. Lead item:\n   - ${listItem}\n   - Following sibling item.` },
+        ...filler,
+      ],
+    });
+  }, { listItem });
+  const target = page.locator('[data-block-id="tri-list"] ul li').first();
+  await expect(target).toBeVisible();
+  await page.evaluate(async () => {
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: -20 }));
+    document.querySelector('[data-block-id="tri-list"]')?.scrollIntoView({ block: "center" });
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+
+  // Human-paced triple-click on the nested list item.
+  const box = (await target.boundingBox())!;
+  const cx = box.x + 28;
+  const cy = box.y + 10;
+  await page.mouse.click(cx, cy, { clickCount: 1 });
+  await page.waitForTimeout(50);
+  await page.mouse.click(cx, cy, { clickCount: 2 });
+  await page.waitForTimeout(70);
+  await page.mouse.click(cx, cy, { clickCount: 3 });
+
+  const anchors = () => page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor"));
+  await expect.poll(async () => (await anchors()).at(-1)).toMatchObject({ visible: true, text: listItem });
+  const initialY = (await anchors()).at(-1).rect.y;
+
+  // Simulate macOS native Reply focus transfer: Swift sends selectionHighlight(true) right before
+  // makeFirstResponder(InlineReplyNSTextView), then -[WKWebView resignFirstResponder] clears DOM
+  // selection (rangeCount = 0) and fires selectionchange without firing window.blur.
+  await page.evaluate(async () => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "command", name: "selectionHighlight", payload: true });
+    window.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+
+  expect(await page.evaluate(() => ({
+    hiddenAnchors: window.__swarmSent.filter(m => m.action === "selectionAnchor" && !m.visible),
+    disabledStates: window.__swarmSent.filter(m => m.action === "selectionState" && !m.canReply),
+    hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+    hasClass: document.documentElement.classList.contains("native-reply-highlight"),
+    hasSelectionClass: document.documentElement.classList.contains("has-selection"),
+  }))).toEqual({
+    hiddenAnchors: [],
+    disabledStates: [],
+    hasCssHighlight: true,
+    hasClass: true,
+    hasSelectionClass: true,
+  });
+
+  // Scrolling while DOM selection is cleared still repositions the native Reply capsule from savedSelectionRange.
+  await page.evaluate(async () => {
+    const scrolled = new Promise(resolve => window.addEventListener("scroll", resolve, { once: true }));
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: 20 }));
+    window.scrollBy(0, 20);
+    await scrolled;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  const afterScroll = await anchors();
+  expect(afterScroll.filter(m => !m.visible)).toEqual([]);
+  expect(afterScroll.at(-1)).toMatchObject({ visible: true, text: listItem, rect: { y: initialY - 20 } });
+
+  // Scrolling completely off-screen sends scrolling:true (preserving active Reply draft & highlight),
+  // and scrolling back on-screen re-emits visible:true.
+  await page.evaluate(async () => {
+    window.__swarmSent = [];
+    const scrolled = new Promise(resolve => window.addEventListener("scroll", resolve, { once: true }));
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    await scrolled;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  expect(await page.evaluate(() => ({
+    anchors: window.__swarmSent.filter(m => m.action === "selectionAnchor"),
+    hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+  }))).toEqual({
+    anchors: [{ action: "selectionAnchor", visible: false, scrolling: true }],
+    hasCssHighlight: true,
+  });
+
+  await page.evaluate(async () => {
+    window.__swarmSent = [];
+    const scrolled = new Promise(resolve => window.addEventListener("scroll", resolve, { once: true }));
+    document.querySelector('[data-block-id="tri-list"]')?.scrollIntoView({ block: "center" });
+    await scrolled;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  await expect.poll(async () => (await anchors()).at(-1)).toMatchObject({ visible: true, text: listItem });
+
+  // Single-clicking the transcript clears both the persistent highlight and the native Reply capsule.
+  const boxAfter = (await target.boundingBox())!;
+  await page.mouse.click(boxAfter.x + 28, boxAfter.y + 10);
+  await expect.poll(async () => (await anchors()).at(-1)).toEqual({ action: "selectionAnchor", visible: false });
+  expect(await page.evaluate(() => ({
+    hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+    hasClass: document.documentElement.classList.contains("native-reply-highlight"),
+  }))).toEqual({ hasCssHighlight: false, hasClass: false });
+
+  // When Swift releases selectionHighlight(false) after an empty draft scrolls off-screen (without
+  // calling clearSelection), JS must immediately clear html.has-selection and selectionState.
+  await page.mouse.click(boxAfter.x + 28, boxAfter.y + 10, { clickCount: 1 });
+  await page.waitForTimeout(50);
+  await page.mouse.click(boxAfter.x + 28, boxAfter.y + 10, { clickCount: 2 });
+  await page.waitForTimeout(70);
+  await page.mouse.click(boxAfter.x + 28, boxAfter.y + 10, { clickCount: 3 });
+  await expect.poll(async () => (await anchors()).at(-1)).toMatchObject({ visible: true, text: listItem });
+  await page.evaluate(async () => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "command", name: "selectionHighlight", payload: true });
+    window.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    window.SwarmChat.receive({ type: "command", name: "selectionHighlight", payload: false });
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  expect(await page.evaluate(() => ({
+    hasSelectionClass: document.documentElement.classList.contains("has-selection"),
+    hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+    lastState: window.__swarmSent.filter(m => m.action === "selectionState").at(-1)?.canReply,
+    lastAnchor: window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1),
+  }))).toEqual({
+    hasSelectionClass: false,
+    hasCssHighlight: false,
+    lastState: false,
+    lastAnchor: { action: "selectionAnchor", visible: false },
+  });
 });
 
 test("sent <annotations> renders paired quote attachments and user message bubbles with region lightbox @gate", async ({ page }) => {

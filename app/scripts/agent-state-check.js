@@ -1494,6 +1494,45 @@ if (bad) process.exit(1);
       || !replySrc.includes("win.makeFirstResponder(nil)")) {
     problems.push("MacChatWebHost.swift / InlineReplyCapsule.swift: inline Reply dismissal must resign first responder cleanly via makeFirstResponder(nil)");
   }
+  const commitFocusSlice = replySrc.split("private func commitFocusNow(token: String)")[1]?.split("override func mouseDown(")[0] || "";
+  const willFocusIdx = commitFocusSlice.indexOf("onWillFocus?()");
+  const makeFirstIdx = commitFocusSlice.indexOf("win.makeFirstResponder(self)");
+  if (willFocusIdx < 0 || makeFirstIdx < 0 || willFocusIdx > makeFirstIdx) {
+    problems.push("InlineReplyCapsule.swift: commitFocusNow must invoke onWillFocus?() before win.makeFirstResponder(self) so WebKit arms persistent highlight before resignFirstResponder clears DOM selection");
+  }
+  const replyMouseDownSlice = replySrc.split("override func mouseDown(with event: NSEvent)")[1]?.split("override func shouldChangeText(")[0] || "";
+  const mdWillFocusIdx = replyMouseDownSlice.indexOf("onWillFocus?()");
+  const mdSuperIdx = replyMouseDownSlice.indexOf("super.mouseDown(with: event)");
+  if (mdWillFocusIdx < 0 || mdSuperIdx < 0 || mdWillFocusIdx > mdSuperIdx) {
+    problems.push("InlineReplyCapsule.swift: mouseDown must invoke onWillFocus?() before super.mouseDown(with: event)");
+  }
+  const webOverlaySlice = previewAnnotSrc.split("struct WebSelectionAnnotatorOverlay:")[1]?.split("struct InlineReplyAnchor:")[0] || "";
+  if (!webOverlaySlice.includes("anchor.setHighlight(active)")) {
+    problems.push("PreviewAnnotator.swift: WebSelectionAnnotatorOverlay must route onHighlightChanged through anchor.setHighlight(active)");
+  }
+  const inlineAnchorSlice = previewAnnotSrc.split("struct InlineReplyAnchor:")[1]?.split("extension Nav")[0] || "";
+  if (!inlineAnchorSlice.includes("onWillFocus:")
+      || !inlineAnchorSlice.includes("clearDraftForNewSelection()")
+      || !inlineAnchorSlice.includes("isInputFocused || voice.isActive || hasNote")
+      || !inlineAnchorSlice.includes("!focused && !voice.isActive && !hasNote")) {
+    problems.push("PreviewAnnotator.swift: InlineReplyAnchor must wire onWillFocus, keep highlight alive while hasNote is true, and preserve focus highlight across in-place selection updates");
+  }
+  const applyBridgeSlice = previewAnnotSrc.split("func applyBridgeMessage(")[1]?.split("func handleKey(")[0] || "";
+  if (applyBridgeSlice.includes("sentHighlight = false")) {
+    problems.push("PreviewAnnotator.swift: applyBridgeMessage must not desync sentHighlight from JS on in-place selection updates");
+  }
+  const anchorClearSlice = previewAnnotSrc.split("func clear()")[1]?.split("struct WebSelectionAnnotatorOverlay:")[0] || "";
+  if (!anchorClearSlice.includes("sentHighlight = false") || !anchorClearSlice.includes("onHighlightChanged?(false)")) {
+    problems.push("PreviewAnnotator.swift: SelectionAnchorModel.clear must reset sentHighlight and emit onHighlightChanged?(false) directly");
+  }
+  const resignKeySlice = previewAnnotSrc.split("func handleWindowResignedKey()")[1]?.split("func clear()")[0] || "";
+  if (!resignKeySlice.includes("onClearSelection?()")) {
+    problems.push("PreviewAnnotator.swift: handleWindowResignedKey must invoke onClearSelection?() so JS resets deduplicated selectionAnchor state");
+  }
+  const syncSelectionSlice = gesturesSrc.split("function syncSelectionUI()")[1]?.split("function scheduleSelectionSync()")[0] || "";
+  if (!syncSelectionSlice.includes("nativeAnchor.highlightActive") || !syncSelectionSlice.includes("syncNativeReplyHighlight(true)")) {
+    problems.push("frontend/src/chat/gestures.ts: syncSelectionUI must preserve savedSelectionRange and persistent highlight on macOS while nativeAnchor.highlightActive is true");
+  }
   const enterCase = deliverySrc.split('case "enter":')[1]?.split('case "escape":')[0] || "";
   if (!enterCase.includes("selectionAnchor.current == nil") || !enterCase.includes(".unfocusedEnter")) {
     problems.push("ChatWebHostDelivery.swift: composerKey enter must guard selectionAnchor.current == nil and route through .unfocusedEnter");

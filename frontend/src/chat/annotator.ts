@@ -448,6 +448,8 @@ export function buildNativeSelectionAnchorPayload(input: NativeAnchorInput): Rec
 export interface NativeAnchorBridge {
   readonly visible: boolean;
   readonly mightBeOpen: boolean;
+  readonly highlightActive: boolean;
+  setHighlightActive(active: boolean): void;
   emit(input: NativeAnchorInput): void;
   hide(opts?: { scrolling?: boolean; reason?: string }): void;
   handleScroll(shouldReanchor: () => boolean, reanchor: () => void): void;
@@ -466,6 +468,9 @@ export function createNativeAnchorBridge(
   let visible = false;
   // Tracks whether Swift may still be keeping the overlay open across conditional hides (`blur` / `scrolling`).
   let mightBeOpen = false;
+  // Tracks whether the native Reply overlay currently owns the persistent CSS highlight (and therefore
+  // macOS WKWebView's resignFirstResponder selection clear must not dismiss the active capsule).
+  let highlightActive = false;
   let scrollTimer = 0;
   let suppressNextKeyup = false;
 
@@ -483,6 +488,7 @@ export function createNativeAnchorBridge(
     } else {
       visible = false;
       mightBeOpen = false;
+      highlightActive = false;
     }
     postToSwift({ action: "selectionAnchor", ...payload });
   }
@@ -490,6 +496,7 @@ export function createNativeAnchorBridge(
   function hide(opts?: { scrolling?: boolean; reason?: string }) {
     if (!isEnabled()) return;
     const conditional = Boolean(opts?.scrolling || opts?.reason);
+    if (!conditional) highlightActive = false;
     if (!mightBeOpen && !visible) return;
     const payload: Record<string, unknown> = { visible: false };
     if (opts?.scrolling) payload.scrolling = true;
@@ -500,6 +507,8 @@ export function createNativeAnchorBridge(
   return {
     get visible() { return visible; },
     get mightBeOpen() { return mightBeOpen; },
+    get highlightActive() { return highlightActive; },
+    setHighlightActive(active: boolean) { highlightActive = active; },
     emit(input: NativeAnchorInput) {
       if (!isEnabled()) return;
       const payload = buildNativeSelectionAnchorPayload(input);

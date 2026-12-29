@@ -777,6 +777,7 @@ final class SelectionAnchorModel {
     var dismissSeq = 0
 
     @ObservationIgnored private var pendingSeedBuffer = ""
+    @ObservationIgnored private var sentHighlight = false
     @ObservationIgnored var apiProvider: (() -> API?)?
     @ObservationIgnored var sessionIDProvider: (() -> String?)?
     @ObservationIgnored var onWillStartVoice: (() -> Void)?
@@ -861,11 +862,18 @@ final class SelectionAnchorModel {
         return chunk
     }
 
+    func setHighlight(_ active: Bool) {
+        guard active != sentHighlight else { return }
+        sentHighlight = active
+        onHighlightChanged?(active)
+    }
+
     func handleWindowResignedKey() {
         guard current != nil else { return }
         if !hasUserInput && !isVoiceActive {
             dismissSeq &+= 1
             clear()
+            onClearSelection?()
         }
     }
 
@@ -876,8 +884,11 @@ final class SelectionAnchorModel {
         isVoiceActive = false
         pendingSeedBuffer = ""
         onHitRectChanged?(nil)
-        if hadCurrent {
+        if hadCurrent || sentHighlight {
+            sentHighlight = false
             onHighlightChanged?(false)
+        }
+        if hadCurrent {
             onPresenceChanged?(false)
         }
     }
@@ -911,7 +922,7 @@ struct WebSelectionAnnotatorOverlay: View {
                     anchor.isVoiceActive = voiceActive
                 },
                 onHighlightChanged: { active in
-                    anchor.onHighlightChanged?(active)
+                    anchor.setHighlight(active)
                 },
                 onHitRectChanged: { anchor.onHitRectChanged?($0) },
                 onCopy: { anchor.onCopy?(sel.text) },
@@ -1058,7 +1069,7 @@ struct InlineReplyAnchor: View {
     }
 
     private var highlightActive: Bool {
-        isInputFocused || voice.isActive
+        isInputFocused || voice.isActive || hasNote
     }
 
     private var shouldAutoFocus: Bool {
@@ -1128,8 +1139,14 @@ struct InlineReplyAnchor: View {
                 resetLocalState()
                 onDismiss?()
             },
+            onWillFocus: {
+                onHighlightChanged?(true)
+            },
             onFocusChanged: { focused in
                 isInputFocused = focused
+                if !focused && !voice.isActive && !hasNote {
+                    onHighlightChanged?(false)
+                }
             }
         )
         .frame(width: placement.size.width, height: placement.size.height)
@@ -1152,10 +1169,10 @@ struct InlineReplyAnchor: View {
             onInputActivityChanged?(hasNote, voice.isActive)
         }
         .onChange(of: selectionText) { _, _ in
-            resetLocalState()
+            clearDraftForNewSelection()
         }
         .onChange(of: selectionKey) { _, _ in
-            resetLocalState()
+            clearDraftForNewSelection()
         }
         .onChange(of: seedKeySeq) { _, _ in
             drainSeedBufferIfNeeded()
@@ -1196,12 +1213,16 @@ struct InlineReplyAnchor: View {
         onInputActivityChanged?(true, voice.isActive)
     }
 
-    private func resetLocalState() {
-        isInputFocused = false
+    private func clearDraftForNewSelection() {
         voice.cancel()
         note = ""
-        onHighlightChanged?(false)
         onInputActivityChanged?(false, false)
+    }
+
+    private func resetLocalState() {
+        isInputFocused = false
+        clearDraftForNewSelection()
+        onHighlightChanged?(false)
     }
 
     private func commit(_ text: String) {
