@@ -74,6 +74,11 @@ to skip both subscriptions. Existing subscriptions stay in place. Your messages 
 agent replies immediately for `read` and delivers them together when the runner ends the turn. A turn without replies
 generates no chat notification. Closing with `no_reply_needed` or an interruption preserves replies already sent.
 
+A visible `send_message` marks the conversation unread unless you are viewing it. Setting `notify: false`
+skips the mobile alert. Background wakes leave unread replies and scheduled alerts intact. If a pinned,
+unfolded agent archives itself in the same turn as its delivery, that reply can still alert once. The
+conversation stays archived and does not count toward the badge.
+
 The automatic subscription covers the agent's visible replies. Use `subscribe` with the agent as sender to include
 its board posts to other peers. Scheduled self-wakes stay private to their recipient for delivery. When an active
 agent posts an ordinary report directly to its idle automatic follower, the hub waits until turn end to wake that
