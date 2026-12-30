@@ -1,6 +1,7 @@
 // Turn execution, session loading, ACP notifications/requests, steering, queuing, auto-compact, and midstream healing.
 // Port of runner/runner.py Store turn-driving methods.
 
+import { requiresReview } from "../policies";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -118,9 +119,9 @@ export function applyModelsFromResult(store: Store, s: Session, result: Record<s
     const [listed, current] = claudeModels(result.configOptions);
     if (listed.length) {
       s.models = listed;
-      if (JSON.stringify(listed) !== JSON.stringify(store.claudeModels) || (current && !store.claudeDefault)) {
+      if (JSON.stringify(listed) !== JSON.stringify(store.claudeModels) || (current && !store.learnedClaude)) {
         store.claudeModels = listed;
-        store.claudeDefault = store.claudeDefault || current;
+        store.learnedClaude ||= current;
         store.saveClaudeModelsCache();
       }
     }
@@ -456,13 +457,12 @@ export function onAcpNotify(store: Store, method: string, params: Record<string,
   }
 }
 
-export async function onAcpRequest(store: Store, method: string, params: Record<string, unknown>): Promise<unknown> {
+export async function onAcpRequest(store: Store, method: string, params: Record<string, unknown>, engine?: string): Promise<unknown> {
   if (method === "elicitation/create") return elicit(store, params);
   if (method !== "session/request_permission") throw new Error(`unsupported: ${method}`);
-  const rawOptions = Array.isArray(params.options) ? params.options : [];
-  const options = rawOptions.filter((o): o is { kind?: string; optionId?: string; name?: string } => Boolean(o && typeof o === "object"));
+  const options = (Array.isArray(params.options) ? params.options : []).filter((o): o is { kind?: string; optionId?: string; name?: string } => Boolean(o && typeof o === "object"));
   const allow = options.filter((o) => String(o.kind || "").startsWith("allow"));
-  if (allow.length) {
+  if (allow.length && !requiresReview(engine ?? store.sessions.get(String(params.sessionId || ""))?.source)) {
     const pick = allow.find((o) => o.kind === "allow_always") ?? allow[0];
     return { outcome: { outcome: "selected", optionId: pick.optionId } };
   }

@@ -15,6 +15,7 @@
 // wrote. Files are read on from where the last read stopped (byte offset or step index), one file at a time with the
 // event loop free in between.
 
+import { policies } from "../policies";
 import { accessSync, closeSync, constants, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { basename, extname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -814,7 +815,7 @@ export class PluginStats {
     return inventory(this.enabled(), this.places)
       .filter((p) => mcpOf(p.name, this.places.pluginsDir)[1] && p.enabled)
       .map((p) => p.name)
-      .filter((n) => t - (last.get(n) ?? 0) >= (canaries[n]?.[3] ?? CHECK_EVERY));
+      .filter((n) => t - (last.get(n) ?? 0) >= (canaries[n]?.[3] ?? policies.pluginCheckMinutes * 60));
   }
 
   lastCheck(name: string): CheckJson | null {

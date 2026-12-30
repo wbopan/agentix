@@ -32,6 +32,9 @@ export interface Overlay {
   /** Default TZ for Codex hosts when ~/.config/agentix/runtime.env names none. */
   timezone?: string;
   person?: Record<string, string>;
+  egressGuardStatus?: () => { locked: boolean } | null;
+  resetEgressGuard?: () => Promise<void>;
+  driveMounted?: () => boolean;
   asrHotwords?: string[];
   asrVocab?: string[];
   /** Background-command titles for commands only this deployment runs: f(program basename, its arguments) ->

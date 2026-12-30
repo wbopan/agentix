@@ -173,6 +173,34 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(stripHiddenBlocks(wrapped)).toBe("请看这段日志：<system-reminder>user pasted literal</system-reminder>");
   });
 
+  it("keeps widgets and decision cards together even at the highest bubble limit", () => {
+    const t = setup();
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/opus" });
+    t.board.policies.maxBubbles = 6;
+    const text = "First\n\nSecond";
+    const widget = { type: "ui-card", widget_code: "<ui-card>Data</ui-card>" };
+    expect(t.call("lead", "post_widget", { text, widget }).text).toContain("Sent interim msg_1.");
+    const decision = { question: text, options: [{ label: "A" }, { label: "B" }], recommended: 0, reason: "Cost" };
+    expect(t.call("lead", "request_decision", decision).text).toContain("Sent interim msg_2.");
+    expect(t.board.userMessages("lead").map(m => m.text)).toEqual([text, text]);
+  });
+
+  it("applies the current bubble cap and retains edit targets after a policy change", () => {
+    const t = setup();
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/opus" });
+    const text = "A\n\nB\n\nC\n\nD\n\nE";
+    t.board.policies.maxBubbles = 1;
+    expect(t.call("lead", "send_message", { text }).text).toContain("Sent interim msg_1.");
+    t.board.policies.maxBubbles = 6;
+    expect(t.call("lead", "send_message", { text }).text).toContain("msg_2, msg_3, msg_4, msg_5, msg_6 (5 bubbles)");
+    t.board.policies.maxBubbles = 1;
+    expect(t.call("lead", "update_message", { message_id: "msg_6", text: "Edited" }).isError).toBe(false);
+    expect(t.board.userMessages("lead").map(m => m.text)).toEqual([text, "A", "B", "C", "D", "Edited"]);
+    t.board.policies.holdingQuietMinutes = 3;
+    t.board.policies.holdingMaxMinutes = 12;
+    expect(t.call("lead", "no_reply_needed", { reason: "holding_updates" }).text).toMatch(/3 min.*12 min/);
+  });
+
   it("send_message, update_message, and P2-1 card/attachment/byte limits work end to end", () => {
     const t = setup(2);
     startAgent(t.board, { name: "lead", text: "总结进展", model: "claude-code/opus" });

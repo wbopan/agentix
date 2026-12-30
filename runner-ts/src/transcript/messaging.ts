@@ -3,8 +3,8 @@
 // rendered by the Agentix app, formats per-message <sent-at> wrappers, and extracts previews.
 
 import { CardDesign, type Widget } from "@agentix/protocol";
+import { policies } from "../policies";
 
-export const MAX_BUBBLES = 4;
 const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
 const LIST_LINE_RE = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/;
 const HEADING_RE = /^[ \t]*#{1,6}[ \t]+/;
@@ -69,11 +69,11 @@ function isStructuredBlock(block: string): boolean {
 }
 
 /** Split a Markdown reply into conversational bubbles (exact parity with hub/src/messages.ts). */
-export function splitMessageBubbles(rawText: unknown, hasCard = false): string[] {
+export function splitMessageBubbles(rawText: unknown, hasCard = false, limit: number = policies.maxBubbles): string[] {
   if (typeof rawText !== "string") return [];
   const text = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
   if (!text) return [];
-  if (hasCard) return [text];
+  if (hasCard || limit === 1) return [text];
 
   const rawBlocks: string[] = [];
   let cur: string[] = [];
@@ -121,8 +121,8 @@ export function splitMessageBubbles(rawText: unknown, hasCard = false): string[]
     merged.push(block);
   }
 
-  if (merged.length > MAX_BUBBLES) {
-    return [...merged.slice(0, MAX_BUBBLES - 1), merged.slice(MAX_BUBBLES - 1).join("\n\n")];
+  if (merged.length > limit) {
+    return [...merged.slice(0, limit - 1), merged.slice(limit - 1).join("\n\n")];
   }
   return merged;
 }
@@ -206,8 +206,9 @@ export function buildUserMessagePayload(
   const a = isDict(args) ? args : {};
   const card = isDict(a.card) && Array.isArray(a.card.blocks) ? a.card : null;
   const cardDesign = isDict(a.card_design) ? a.card_design : null;
-  const bubbles = splitMessageBubbles(a.text ?? "", Boolean(card));
   const ids = parseSendMessageIds(output);
+  // Completed sends keep the Hub's original bubble boundaries after policy changes.
+  const bubbles = splitMessageBubbles(a.text ?? "", Boolean(card), ids.length || policies.maxBubbles);
   const payload: UserMessagePayload = {
     ids,
     head_id: ids[0] ?? "",

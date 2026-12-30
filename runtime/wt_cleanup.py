@@ -166,6 +166,18 @@ def format_report(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def cleanup_days() -> int:
+    path = Path.home() / ".local/share/agentix/policies.json"
+    try:
+        policy = json.loads(path.read_text(encoding="utf-8"))
+        days = policy.get("worktreeDays", 7) if isinstance(policy, dict) else None
+    except FileNotFoundError:
+        return 7
+    if type(days) is not int or not 1 <= days <= 365:
+        raise ValueError("Invalid worktreeDays policy")
+    return days
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="wt_cleanup.py",
@@ -174,8 +186,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--days",
         type=float,
-        default=7.0,
-        help="Remove clean and pushed worktrees untouched for at least N days (default: 7)",
+        help="Remove clean and pushed worktrees untouched for at least N days (default: worktreeDays policy or 7)",
     )
     parser.add_argument(
         "--warn-days",
@@ -197,8 +208,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = build_parser().parse_args(argv)
+    if args.days is None:
+        try:
+            args.days = cleanup_days()
+        except (OSError, ValueError, RecursionError):
+            print("wt_cleanup.py: cannot read worktreeDays policy, using 7 days", file=sys.stderr)
+            args.days = 7
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     if args.days < 0 or args.warn_days < 0:
         print("wt_cleanup.py: --days and --warn-days must be non-negative", file=sys.stderr)
         return 2

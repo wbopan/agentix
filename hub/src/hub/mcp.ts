@@ -63,7 +63,7 @@ export async function plugin(h: Hub, request: Request): Promise<Response> {
     case "ping":
       return reply({});
     case "tools/list":
-      return reply({ tools: tools() });
+      return reply({ tools: tools(h.board.policies.autoAttach) });
     case "tools/call": {
       if (!me) {
         const conversation = String(meta["antigravity.google/conversation_id"] ?? meta["agentix/session_id"] ?? "");

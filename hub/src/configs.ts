@@ -3,6 +3,7 @@
 // changes. The first is `environment`, everything a runtime container needs to set itself up; any other name holds
 // any JSON object. Each write keeps the one before it, so a bad edit can be taken back.
 
+import { PoliciesConfig, policyDefaults } from "@agentix/protocol";
 import type { Row, Sql } from "./board";
 import { Refusal } from "./board";
 
@@ -23,6 +24,9 @@ const MARKETPLACE_KEY = /^[a-z0-9][a-z0-9._-]{0,63}$/;
  *  tool serializers that quote hyphenated JSON object keys). The rest of its shape is agreed between the runtime
  *  that applies it and the app that edits it, and kept as given. */
 function checkEnvironment(body: Record<string, unknown>): void {
+  if (Array.isArray(body.services) && body.services.some(s => isObject(s) && "enabled" in s && typeof s.enabled !== "boolean")) {
+    throw new Refusal("environment: services[].enabled must be boolean");
+  }
   if ("machine" in body && (typeof body.machine !== "string" || !/^[\w.-]+$/.test(body.machine))) {
     throw new Refusal("environment: machine must be a machine name (letters, digits, . _ -)");
   }
@@ -49,6 +53,13 @@ function checkEnvironment(body: Record<string, unknown>): void {
   }
 }
 
+function overrides(body: unknown): Record<string, unknown> {
+  const parsed = PoliciesConfig.safeParse(body);
+  if (!parsed.success) throw new Refusal("policies: " + parsed.error.issues.map(i => i.path.join(".") + " " + i.message).join(", "));
+  return Object.fromEntries(Object.entries(parsed.data).filter(([k, v]) =>
+    JSON.stringify(v) !== JSON.stringify(policyDefaults[k as keyof typeof policyDefaults])));
+}
+
 export class Configs {
   constructor(private sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS configs (name TEXT PRIMARY KEY, version INTEGER NOT NULL, body TEXT NOT NULL, updated INTEGER NOT NULL, by TEXT NOT NULL)");
@@ -68,7 +79,8 @@ export class Configs {
 
   get(name: string): ConfigFile | null {
     const r = this.sql.exec("SELECT * FROM configs WHERE name = ?", name).toArray()[0] as Row | undefined;
-    return r ? this.row(r) : null;
+    if (r) return this.row(r);
+    return name === "policies" ? { name, version: 0, updated: 0, body: {}, by: "" } : null;
   }
 
   /** What a machine reported after applying a file (the version it applied, how each part went). */
@@ -93,17 +105,18 @@ export class Configs {
     if (!NAME.test(name)) throw new Refusal("a config's name is lowercase letters, digits and hyphens, starting with a letter");
     if (!isObject(body)) throw new Refusal(`${name}: a config is a JSON object`);
     if (name === "environment") checkEnvironment(body);
+    const normalized = name === "policies" ? overrides(body) : body;
     const now = this.get(name);
     if (version !== undefined && version !== (now?.version ?? 0)) {
       throw new Conflict(`${name} is at version ${now?.version ?? 0}, not ${version}: read it again and apply the change to that`);
     }
-    if (now && JSON.stringify(now.body) === JSON.stringify(body)) return now;
+    if (now && JSON.stringify(now.body) === JSON.stringify(normalized)) return now;
     if (now) {
       this.sql.exec("INSERT OR REPLACE INTO config_history (name, version, body, updated, by) VALUES (?, ?, ?, ?, ?)", name, now.version, JSON.stringify(now.body), now.updated, now.by);
       this.sql.exec("DELETE FROM config_history WHERE name = ? AND version <= ?", name, now.version - HISTORY);
     }
-    const file = { name, version: (now?.version ?? 0) + 1, body, updated: Date.now(), by };
-    this.sql.exec("INSERT OR REPLACE INTO configs (name, version, body, updated, by) VALUES (?, ?, ?, ?, ?)", name, file.version, JSON.stringify(body), file.updated, by);
+    const file = { name, version: (now?.version ?? 0) + 1, body: normalized, updated: Date.now(), by };
+    this.sql.exec("INSERT OR REPLACE INTO configs (name, version, body, updated, by) VALUES (?, ?, ?, ?, ?)", name, file.version, JSON.stringify(normalized), file.updated, by);
     return file;
   }
 
@@ -127,6 +140,7 @@ export class Configs {
     for (const [name, body] of Object.entries(files)) {
       if (!NAME.test(name) || !isObject(body)) throw new Refusal(`${name}: not a config`);
       if (name === "environment") checkEnvironment(body);
+      if (name === "policies") overrides(body);
     }
     const changed: ConfigFile[] = [];
     for (const [name, body] of Object.entries(files)) {

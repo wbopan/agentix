@@ -1,6 +1,7 @@
 // Settings, app prefs, plugins inventory/toggle, unified control view, bug reports, ASR config, and notification text.
 // Port of runner/runner.py settings/plugins/control/reports/ASR sections.
 
+import { policies } from "../policies";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -578,7 +579,7 @@ export function buildAsrVocab(store?: AsrStoreView): string[] {
 }
 
 export function buildAsrContext(sessionId?: string | null, store?: AsrStoreView): string[] {
-  if (!sessionId || !store) return [];
+  if (!policies.asrDynamic || !sessionId || !store) return [];
   const s = store.sessions.get(sessionId);
   if (!s) return [];
   const items = (s.dbItems ?? []).filter((it) => (it.kind === "user" || it.kind === "agent") && it.text);
@@ -603,7 +604,7 @@ export function buildAsrHotwords(sessionId?: string | null, store?: AsrStoreView
     const w = val.split(/\s+/).filter(Boolean).join(" ").trim();
     if (w.length >= 2 && w.length <= 64 && !ASR_STOP_WORDS.has(w.toLowerCase())) dynamic.push(w);
   };
-  if (sessionId && store) {
+  if (policies.asrDynamic && sessionId && store) {
     const s = store.sessions.get(sessionId);
     if (s) {
       if (s.effectiveCwd) {
@@ -633,7 +634,7 @@ export function buildAsrHotwords(sessionId?: string | null, store?: AsrStoreView
     }
   }
   const maxDynamic = Math.max(0, maxWords - baseHotwords.length);
-  return sanitizeHotwords([...sanitizeHotwords(dynamic, maxDynamic), ...baseHotwords], maxWords);
+  return sanitizeHotwords([...policies.asrHotwords, ...sanitizeHotwords(dynamic, maxDynamic), ...baseHotwords], maxWords);
 }
 
 export function asrStartPayload(hotwords: string[] = [], context: string[] = [], uid = "app"): Record<string, unknown> {

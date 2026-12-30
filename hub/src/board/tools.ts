@@ -9,7 +9,7 @@ import { PostWidget, RequestDecision, AutoAttach, ScheduleOptions, ScheduleKey, 
 import { BADGE_COLORS, GLYPHS } from "../badges";
 import { splitMessageBubbles } from "../messages";
 import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
-import { AGENTS_DEFAULT_LIMIT, END_TURN_META, HOLDING_MAX_MS, LAST_STEP, PAGE, READ_POST_CHARS, READ_TOTAL_CHARS, RECENT_ACTIVE_MS, Refusal, SYSTEM, integer, integers, list, oneLine, refuse, type CitedItem, type ResolvedContext, type Row, type ToolResult, type ToolReturn } from "./base";
+import { AGENTS_DEFAULT_LIMIT, END_TURN_META, LAST_STEP, PAGE, READ_POST_CHARS, READ_TOTAL_CHARS, RECENT_ACTIVE_MS, Refusal, SYSTEM, integer, integers, list, oneLine, refuse, type CitedItem, type ResolvedContext, type Row, type ToolResult, type ToolReturn } from "./base";
 import * as format from "./format";
 import { ensureLook, refreshAutoShape } from "./look";
 import { archiveReply } from "./lifecycle";
@@ -130,7 +130,7 @@ export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defau
 }
 
 function handoffContext(b: Board, me: Row, args: Row, channel: string, immediate: boolean, targets: string[]) {
-  const enabled = parseOr(AutoAttach, args.auto_attach, refuse);
+  const enabled = parseOr(AutoAttach, args.auto_attach ?? b.policies.autoAttach, refuse);
   const automatic = enabled && immediate && args.context_message_ids == null
     && me.working && me.turn_source === "person" && Boolean(me.turn_message_id);
   const cited = resolveContextMessages(b, me, automatic ? [me.turn_message_id] : args.context_message_ids, channel, automatic, targets);
@@ -200,7 +200,7 @@ export function createTools(b: Board) {
       }
     }
 
-    const bubbles = splitMessageBubbles(text, Boolean(card || widget));
+    const bubbles = splitMessageBubbles(text, Boolean(card || widget), b.policies.maxBubbles);
     const baseSeq = nextUserMessageSeq(b);
     const headId = `msg_${baseSeq}`;
     const channel = b.chatChannel(me);
@@ -286,7 +286,7 @@ export function createTools(b: Board) {
       let holdingMax = Number(me.holding_max) || 0;
       if (reasonRaw === "holding_updates") {
         const nowTs = b.now();
-        holdingMax = holdingMax > nowTs ? holdingMax : nowTs + HOLDING_MAX_MS;
+        holdingMax = holdingMax > nowTs ? holdingMax : nowTs + b.policies.holdingMaxMinutes * 60_000;
         holdingDue = holdingMax;
         b.link.alarm?.(holdingDue);
       }
@@ -299,7 +299,7 @@ export function createTools(b: Board) {
       progress(b, me, "no_reply");
       if (!me.working) b.finishChat(me.name);
       const holdingNote = reasonRaw === "holding_updates"
-        ? " You will be woken automatically when held updates are due (1 min after user quiet or at most 10 min)."
+        ? ` You will be woken automatically after ${b.policies.holdingQuietMinutes} min of user silence following a message or at most ${b.policies.holdingMaxMinutes} min after the first hold.`
         : "";
       return {
         text: `Confirmed (no_reply_needed: ${reasonRaw}).${holdingNote} Stop now without calling more tools.`,
@@ -582,7 +582,7 @@ export function createTools(b: Board) {
       const place = b.defaultPlace(me);
       const model = b.model(args.model, me, place.machine);
       if (args.compact_at !== undefined) {
-        refuse("compact_at is no longer configurable; active auto-compaction is fixed at 500k tokens.");
+        refuse(`Per-agent compact_at is no longer supported. The shared compaction threshold is ${b.policies.compactTokens} tokens. Board policies can override it per engine.`);
       }
 
       // Resolve pin target and optional badge look before inserting so invalid inputs refuse cleanly.
@@ -724,7 +724,7 @@ export function createTools(b: Board) {
       const a = args.agent ? b.existing(args.agent) : me;
       const model = args.model !== undefined ? b.model(args.model, a, a.machine) : undefined;
       if (args.compact_at !== undefined) {
-        refuse("compact_at is no longer configurable; active auto-compaction is fixed at 500k tokens.");
+        refuse(`Per-agent compact_at is no longer supported. The shared compaction threshold is ${b.policies.compactTokens} tokens. Board policies can override it per engine.`);
       }
       const targetModel = model ?? { engine: a.engine, model: a.model };
       const engineChanged = targetModel.engine !== a.engine;

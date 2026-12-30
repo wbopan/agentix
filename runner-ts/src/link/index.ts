@@ -2,6 +2,7 @@
 // Port of runner/link.py using `ws` + `@agentix/protocol`, calling Store and Router directly in-process
 // (eliminating the loopback 127.0.0.1 HTTP hop and 1s/2s HTTP polling).
 
+import { applyPolicies } from "../policies";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import WebSocket from "ws";
@@ -17,7 +18,6 @@ import { type Store } from "../store/index";
 import { servicesConnected, servicesDisconnected, startServices } from "../sync/services";
 import { nudge as nudgeShared } from "../sync/shared";
 import { r2State } from "../sync/state";
-import * as messaging from "../transcript/messaging";
 import { type Item } from "../transcript/shape";
 import { sessionInfo } from "../usage/info";
 import {
@@ -28,7 +28,10 @@ import {
   RecycleBusyError,
   resolveTurnCwd,
   runBootstrapRefresh,
+  isFinishedClose,
   isLocalWake,
+  localWakeFrame,
+  ownTurnState,
   stepFrame,
   stepVersion,
   stepText,
@@ -44,10 +47,6 @@ import { acknowledgeHandoff } from "./handoff";
 import { runUplink } from "./uplink";
 
 export { stepText };
-
-const isFinishedClose = (item: Item) => !item.live && messaging.isTerminalMessagingItem(item);
-const localWakeFrame = (sid: string, item: Item) =>
-  ({ type: "step", role: "wake", key: `h-${sid}:${item.id}`, text: "Local wake" });
 
 export interface LinkOptions {
   machine?: string;
@@ -536,6 +535,13 @@ export class Link {
         return;
       case "config":
         if (m.name === "environment") this.reconcileEnvironment(m.version);
+        if (m.name === "policies" && applyPolicies(m.body)) {
+          const engines = this.engines();
+          if (JSON.stringify(engines) !== JSON.stringify(this.offered)) {
+            this.offered = engines;
+            this.sendMessage({ type: "engines", engines });
+          }
+        }
         return;
       case "names":
         this.swarmdRecycle = Boolean(m.caps?.recycle);
@@ -777,24 +783,17 @@ export class Link {
         return;
       }
       const items: Item[] = Array.isArray(page.items) ? page.items : [];
-      const said = items.findLastIndex(it => it.kind === "user");
-      const replied = items.findLastIndex(it => !it.live && (it.kind === "agent" || it.kind === "error"
-        || messaging.isUserMessageItem(it) || messaging.isNoReplyItem(it)));
-      const lastOpener = items.findLastIndex(it => it.kind === "user" || it.kind === "inbox" || isLocalWake(s, it));
-      const opener = items[lastOpener];
-      const open = lastOpener >= 0 && !items.slice(lastOpener + 1).some(isFinishedClose);
-      const hasActiveUserTurn = open && lastOpener === said;
+      const { hasActiveUserTurn, start, pendingWake } = ownTurnState(s, items);
       const effectiveAdopted = adopted || (fromWatch && !hasActiveUserTurn);
       emit({ type: "own_turn", ...(effectiveAdopted ? { adopted: true } : {}) });
       sentOwnTurn = true;
-      const start = said > replied ? said : items.length;
       const seen = new Map<string, string>();
       for (const it of items.slice(0, start)) seen.set(it.id, stepVersion(it));
       // Report a pending callback before follow waits. An error or interim text
       // after the callback does not close it.
-      if (open && !opener.live && isLocalWake(s, opener)) {
-        emit(localWakeFrame(sid, opener));
-        seen.set(opener.id, stepVersion(opener));
+      if (pendingWake) {
+        emit(localWakeFrame(sid, pendingWake));
+        seen.set(pendingWake.id, stepVersion(pendingWake));
       }
       [stop, error] = await this.follow(sid, seen, emit);
       if (turn?.cancelled) {

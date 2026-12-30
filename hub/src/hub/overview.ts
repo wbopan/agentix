@@ -37,8 +37,6 @@ import {
   resolveWaitingDetail,
   resolveWorkingDetail,
   scoreForInlineThumb,
-  STALE_SIGNAL_MS,
-  STALE_SIGNAL_SEC,
   URL_RE,
 } from "./overview-helpers";
 import { liveBoard } from "./sessions";
@@ -76,7 +74,7 @@ function findLatestTitledPosts(h: Hub, agentNames: string[]): Map<string, { titl
 function findPendingCardAgents(h: Hub, agentNames: string[], nowMs: number): Set<string> {
   const out = new Set<string>();
   if (!agentNames.length) return out;
-  const minCreatedAt = nowMs - STALE_SIGNAL_MS;
+  const minCreatedAt = nowMs - h.board.policies.overviewExpiryHours * 3600_000;
   for (const r of h.board.all(
     `SELECT um.agent, um.card, um.card_design
      FROM user_messages um
@@ -468,6 +466,7 @@ export async function agentStatuses(h: Hub, me: Row) {
 
 /** Computes the companion task overview for `id` (session id or board agent name). */
 export async function sessionOverview(h: Hub, id: string, statuses?: Map<string, OverviewTrackStatus>): Promise<SessionOverview> {
+  const expirySeconds = h.board.policies.overviewExpiryHours * 3600;
   const nowMs = h.board.now();
   const nowSec = Math.round(nowMs / 1000);
   const me = h.board.bySession(id) ?? h.board.agent(id);
@@ -653,9 +652,9 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
       : Math.max(createdSec, lastWorkSec ? Math.round(lastWorkSec) : 0, Number(sum?.updated) || 0);
 
     const unreadTs = unreadAt > 0 ? unreadAt : lastTs;
-    const freshUnread = rawUnread && unreadTs > 0 && (nowSec - unreadTs) <= STALE_SIGNAL_SEC;
+    const freshUnread = rawUnread && unreadTs > 0 && (nowSec - unreadTs) <= expirySeconds;
     const approvalTs = collected.latestPendingApprovalTs > 0 ? collected.latestPendingApprovalTs : lastTs;
-    const freshApproval = collected.hasPendingApproval && approvalTs > 0 && (nowSec - approvalTs) <= STALE_SIGNAL_SEC;
+    const freshApproval = collected.hasPendingApproval && approvalTs > 0 && (nowSec - approvalTs) <= expirySeconds;
 
     const [status, statusReason] = classify(row, isAsking, collected.hasPendingCard, freshApproval, isWorking, freshUnread);
 
@@ -762,7 +761,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     const sid = row.session_id ? String(row.session_id) : "";
     const machine = row.machine ? String(row.machine) : null;
     const [uAt, rAt] = (sid && resolveSessionUnread(sid, machine, liveUnread, mirrorBySid.get(sid))) || [0, 0];
-    if (uAt > rAt && (nowSec - uAt) <= STALE_SIGNAL_SEC) {
+    if (uAt > rAt && (nowSec - uAt) <= expirySeconds) {
       unreadSessions.add(sid);
     }
     statuses?.set(row.name, classify(row, askingSet.has(sid), cardAgents.has(row.name), false,
@@ -781,7 +780,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     if (h.board.state(row) === "working" || (sid && workingSet.has(sid))) return 2;
     if (wakesMap.has(name) || ciWatchesMap.has(name)) return 3;
     const rec = recencySec(row);
-    if (rec > 0 && (nowSec - rec) <= STALE_SIGNAL_SEC) return 4;
+    if (rec > 0 && (nowSec - rec) <= expirySeconds) return 4;
     return 5;
   };
   const artifactRank = (row: Row): number => {
@@ -793,7 +792,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     if (h.board.state(row) === "working" || (sid && workingSet.has(sid))) return 2;
     if (wakesMap.has(name) || ciWatchesMap.has(name)) return 4;
     const rec = recencySec(row);
-    if (rec > 0 && (nowSec - rec) <= STALE_SIGNAL_SEC) return 3;
+    if (rec > 0 && (nowSec - rec) <= expirySeconds) return 3;
     return 5;
   };
   const sortByRank = (rows: Row[], rankFn: (row: Row) => number): Row[] =>

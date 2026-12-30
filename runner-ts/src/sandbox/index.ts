@@ -23,6 +23,7 @@
 // ~/.config/agentix/sandbox; `direct` (no sandbox) is the default. The command line is `runner.mjs sandbox ...`
 // (sandbox/cli.ts).
 
+import { policies } from "../policies";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -651,9 +652,9 @@ export async function reclaim(o: ReclaimOptions = {}): Promise<ReclaimReport> {
   const h = o.h || home();
   const now = o.now || Date.now() / 1000;
   const dryRun = Boolean(o.dryRun);
-  const depsIdle = o.depsIdle ?? DEPS_IDLE;
-  const expireIdle = o.expireIdle ?? EXPIRE_IDLE;
-  const diskHigh = o.diskHigh ?? DISK_HIGH;
+  const depsIdle = o.depsIdle ?? policies.dependencyHours * 3600;
+  const expireIdle = o.expireIdle ?? (policies.worktreeDays ? policies.worktreeDays * 86400 : EXPIRE_IDLE);
+  const diskHigh = o.diskHigh ?? policies.diskHighPercent / 100;
   const diskMinIdle = o.diskMinIdle ?? DISK_MIN_IDLE;
   const wt = join(h, "worktrees");
   const report: ReclaimReport = { dry_run: dryRun, deps: [], removed: [], kept_dirty: [], errors: [] };

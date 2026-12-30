@@ -34,6 +34,40 @@ class WorktreeTestCase(unittest.TestCase):
         self.home.mkdir()
         (self.home / "projects").mkdir()
 
+    def test_cleanup_policy_and_explicit_precedence(self):
+        from unittest.mock import patch
+        with patch.object(Path, "home", return_value=self.home):
+            path = self.home / ".local/share/agentix/policies.json"
+            path.parent.mkdir(parents=True)
+            self.assertEqual(wt_cleanup.parse_args([]).days, 7)
+            path.write_text('{"worktreeDays": 18}')
+            self.assertEqual(wt_cleanup.parse_args([]).days, 18)
+            self.assertEqual(wt_cleanup.parse_args(["--days", "9"]).days, 9)
+            path.write_text('{"worktreeDays": 0}')
+            with self.assertRaises(ValueError):
+                wt_cleanup.cleanup_days()
+
+    def test_broken_policy_does_not_block_cli(self):
+        path = self.home / ".local/share/agentix/policies.json"
+        path.parent.mkdir(parents=True)
+        from unittest.mock import patch
+        with patch.object(Path, "home", return_value=self.home):
+            for raw in [b"{bad", b"[]", b"\xff", *(
+                json.dumps({"worktreeDays": days}).encode() for days in (None, True, 0, 366, "7")
+            )]:
+                with self.subTest(raw=raw):
+                    path.write_bytes(raw)
+                    self.assertEqual(wt_cleanup.parse_args([]).days, 7)
+                    self.assertEqual(wt_cleanup.parse_args(["--days", "9"]).days, 9)
+        for args in (["--help"], ["--days", "9", "--dry-run"], ["--dry-run"]):
+            run = subprocess.run([sys.executable, str(RUNTIME_DIR / "wt_cleanup.py"), *args],
+                                 env=dict(os.environ, HOME=str(self.home)), capture_output=True, text=True, timeout=10)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            if args == ["--dry-run"]:
+                self.assertIn("using 7 days", run.stderr)
+            else:
+                self.assertEqual(run.stderr, "")
+
     def tearDown(self) -> None:
         self._tmp.cleanup()
 

@@ -1,7 +1,7 @@
 // Requests every machine answers: telemetry, usage, plugins, settings, bug reports, notification state.
 
 import type { Hub } from "./hub";
-import { api as wire } from "@agentix/protocol";
+import { api as wire, policyDefaults } from "@agentix/protocol";
 import { type Row } from "../board";
 import { AppState } from "../appstate";
 import { Conflict } from "../configs";
@@ -31,11 +31,17 @@ export async function configsApi(h: Hub, request: Request, parts: string[], url:
   }
   if (request.method === "GET" && name && parts.length === 2) {
     const file = h.configs.get(name);
-    return file ? json({ ...file, status: h.configs.status(name) }) : json({ error: `no config named ${name}` }, 404);
+    return file ? json({ ...file, ...(name === "policies" ? { defaults: policyDefaults } : {}), status: h.configs.status(name) }) : json({ error: `no config named ${name}` }, 404);
   }
   if (request.method === "GET" && name && parts[2] === "history") return json({ history: h.configs.history(name) });
   if (request.method === "GET" && name && parts[2] === "status") return json(h.configs.status(name));
-  if (request.method === "DELETE" && name && parts.length === 2) return json({ deleted: h.configs.delete(name) });
+  if (request.method === "DELETE" && name && parts.length === 2) {
+    if (name !== "policies") return json({ deleted: h.configs.delete(name) });
+    const before = h.configs.get(name)?.version;
+    const file = h.configs.put(name, {}, "app");
+    if (before !== file.version) h.configChanged(file);
+    return json({ deleted: before !== file.version });
+  }
   if (request.method === "PUT" && name && parts.length === 2) {
     const body = await bodyOf(request, wire.ConfigPut);
     const before = h.configs.get(name)?.version;

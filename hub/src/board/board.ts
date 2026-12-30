@@ -1,11 +1,11 @@
 // The board itself: flat peer agents, channels, posts, the 2-level pin tree, waking and the wake/kill lifecycle.
 // It knows nothing about Workers; hub.ts gives it SQLite and the runners' sockets.
 
-import type { BoardMessage, Hello } from "@agentix/protocol";
+import { policyDefaults, type EffectivePolicies, type BoardMessage, type Hello } from "@agentix/protocol";
 import { ablation } from "../ablation";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
 import { channelOf, engineFamily, parseModel, person, sameEngineFamily, uniqueName } from "../text";
-import { PAGE, RECYCLE_CTX_MIN, RECYCLE_IDLE_MS, RETIRED_PER_AGENT_MAX, SUB_LOOP_MAX, SUB_LOOP_WINDOW, SYSTEM, oneLine, refuse, type EngineInfo, type Link, type PeerAgent, type ReservedUserChat, type ResolvedContext, type Row, type Sql, type ToolResult, type TurnTarget, type UserRecyclePlan } from "./base";
+import { PAGE, RETIRED_PER_AGENT_MAX, SUB_LOOP_WINDOW, SYSTEM, oneLine, refuse, type EngineInfo, type Link, type PeerAgent, type ReservedUserChat, type ResolvedContext, type Row, type Sql, type ToolResult, type TurnTarget, type UserRecyclePlan } from "./base";
 import * as lifecycle from "./lifecycle";
 import { CI_PREFIX } from "./ci";
 import { flushIdle, matchesChat, nextChat, releaseChat } from "./chat";
@@ -21,6 +21,7 @@ import * as tools from "./tools";
 import * as views from "./views";
 
 export class Board {
+  policies: EffectivePolicies = { ...policyDefaults };
   /** The MCP tools' handlers (tools.ts), by name. */
   readonly tools = tools.createTools(this);
   /** In-flight user-message recycles (in-memory on the DO; guards against concurrent pump() or double-send). */
@@ -399,7 +400,7 @@ export class Board {
       if (a.pin === "toplevel") return true;
       if (a.pin && a.pin !== "none") {
         const hostFolded = topFold.get(String(a.pin));
-        return hostFolded === false;
+        return this.policies.notifyChildren && hostFolded === false;
       }
       return false;
     };
@@ -527,8 +528,7 @@ export class Board {
         && this.machineSupportsRecycle(String(a.machine), directIsSystem ? 1 : 2)
         && !Number(a.local_busy)
         && String(a.turn_outcome || "") !== "held"
-        && idleMs >= RECYCLE_IDLE_MS
-        && Number(a.context_used) >= RECYCLE_CTX_MIN
+        && recycle.shouldRecycle(this, idleMs, Number(a.context_used))
       ) {
         triggerRecycle = true;
         wrapRecycleHandoff = !directIsSystem;
@@ -580,10 +580,10 @@ export class Board {
         if (isSubOnly && !s.chat_only && s.sender !== person.id && matched.every((p) => p.sender !== person.id)) {
           const recent = runner.parseWindow(s.wakes, now, SUB_LOOP_WINDOW);
           recent.push(now);
-          if (recent.length >= SUB_LOOP_MAX) {
+          if (recent.length >= this.policies.subscriptionWakeLimit) {
             s.loopRemoved = true;
             subUpdates.push({ channel: s.channel, sender: s.sender, remove: true });
-            loopNotices.push(`[agentix] Unsubscribed from ${format.formatSub(s)} after ${SUB_LOOP_MAX} subscription wakes in 5 minutes to prevent a loop; subscribe again if still needed.`);
+            loopNotices.push(`[agentix] Unsubscribed from ${format.formatSub(s)} after ${this.policies.subscriptionWakeLimit} subscription wakes in 5 minutes to prevent a loop; subscribe again if still needed.`);
             continue;
           }
           subUpdates.push({ channel: s.channel, sender: s.sender, since: maxSeq, chatSince, wakes: JSON.stringify(recent) });
@@ -612,8 +612,7 @@ export class Board {
         && this.machineSupportsRecycle(String(a.machine))
         && !Number(a.local_busy)
         && String(a.turn_outcome || "") !== "held"
-        && idleMs >= RECYCLE_IDLE_MS
-        && Number(a.context_used) >= RECYCLE_CTX_MIN
+        && recycle.shouldRecycle(this, idleMs, Number(a.context_used))
       ) {
         triggerRecycle = true;
         recycleSummary = `Recycled idle conversation ${a.session_id} (${Math.round(Number(a.context_used) / 1000)}k tokens, idle ${Math.round(idleMs / 60_000)}m) to keep context lean.`;

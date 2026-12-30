@@ -4,7 +4,7 @@ import type { HubMessage, BoardMessage, Hello, OwnEnd, TurnEnd } from "@agentix/
 import type { Board } from "./board";
 import { buildReplyGateBounce, extractSentAtMessageId, stripHiddenBlocks } from "../messages";
 import { cut, person, say } from "../text";
-import { AUTO_RESUME_MAX, AUTO_RESUME_WINDOW, HOLDING_QUIET_MS, RETRY_BASE, RETRY_MAX, STOP_GRACE, type ReservedUserChat, type Row } from "./base";
+import { AUTO_RESUME_MAX, AUTO_RESUME_WINDOW, RETRY_BASE, RETRY_MAX, STOP_GRACE, type ReservedUserChat, type Row } from "./base";
 
 /** Only the hub can attest to a real user input or a successful messaging call. */
 export function progress(b: Board, a: Row, event: Extract<HubMessage, { type: "progress" }>["event"]): void {
@@ -22,7 +22,7 @@ export function maybeNudgeUnclosedTurn(b: Board, a: Row, stop: string): boolean 
   if (outcome !== "pending" && outcome !== "interim_sent") return false;
   if (!a.session_id || !b.link.connected(String(a.machine))) return false;
   const source = String(a.turn_source || "");
-  const maxAsks = source === "person" ? 2 : 1;
+  const maxAsks = source === "person" ? b.policies.replyGateMax : Math.min(1, b.policies.replyGateMax);
   const nudges = Number(a.turn_nudge_count) || 0;
   if (nudges >= maxAsks) {
     b.sql.exec("UPDATE agents SET turn_outcome = 'not_given' WHERE name = ?", a.name);
@@ -108,11 +108,11 @@ export function restoreTaken(b: Board, agent: string, raw: unknown): void {
   }
 }
 
-export function resumeNotice(reason: "runner_restart" | "agy_restart", attempt: number): string {
+export function resumeNotice(reason: "runner_restart" | "agy_restart", attempt: number, limit = AUTO_RESUME_MAX): string {
   const engine = reason === "agy_restart";
   return say(
-    `[agentix] 上一轮因${engine ? "引擎进程（agy/Claude）重启" : "机器或服务重启"}中途中断，系统已自动续跑（30 分钟内第 ${attempt}/${AUTO_RESUME_MAX} 次）。请先核对重启前已完成到哪一步、避免重复发帖或重复执行对外操作，未完成的部分接着做完；若重启前刚好已做完，直接收尾即可。`,
-    `[agentix] The last turn was cut short by ${engine ? "a restart of the engine process" : "a restart of the machine or service"} and resumes automatically (${attempt} of ${AUTO_RESUME_MAX} within 30 minutes). First check how far it got before the restart, so that no post or outside action happens twice, then finish what is left; if it had already finished, just wrap up.`,
+    `[agentix] 上一轮因${engine ? "引擎进程（agy/Claude）重启" : "机器或服务重启"}中途中断，系统已自动续跑（30 分钟内第 ${attempt}/${limit} 次）。请先核对重启前已完成到哪一步、避免重复发帖或重复执行对外操作，未完成的部分接着做完；若重启前刚好已做完，直接收尾即可。`,
+    `[agentix] The last turn was cut short by ${engine ? "a restart of the engine process" : "a restart of the machine or service"} and resumes automatically (${attempt} of ${limit} within 30 minutes). First check how far it got before the restart, so that no post or outside action happens twice, then finish what is left; if it had already finished, just wrap up.`,
   );
 }
 
@@ -128,12 +128,16 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
   }
   const now = b.now();
   const recent = parseResumes(a.resumes, now);
-  if (recent.length >= AUTO_RESUME_MAX) {
+  const limit = b.policies.autoResumeMax;
+  if (recent.length >= limit) {
     b.sql.exec("UPDATE agents SET turn_outcome = 'failed', resumes = ? WHERE name = ?", JSON.stringify(recent), a.name);
     const why = reason === "agy_restart" ? say("引擎进程重启", "an engine restart") : say("机器或服务重启", "a machine or service restart");
-    const msg = say(
-      `回合因${why}中断，30 分钟内已自动续跑 ${AUTO_RESUME_MAX} 次，已停止自动续跑。请检查当前进度后手动继续。`,
-      `The turn was cut short by ${why} and already resumed ${AUTO_RESUME_MAX} times within 30 minutes, so it no longer resumes on its own. Check its progress and continue by hand.`,
+    const msg = limit === 0 ? say(
+      `回合因${why}中断，自动续跑已关闭。请检查当前进度后手动继续。`,
+      `The turn was cut short by ${why}. Automatic resume is disabled. Check progress and continue manually.`,
+    ) : say(
+      `回合因${why}中断，30 分钟内已自动续跑 ${limit} 次，已停止自动续跑。请检查当前进度后手动继续。`,
+      `The turn was cut short by ${why} and already resumed ${limit} times within 30 minutes, so it no longer resumes on its own. Check its progress and continue by hand.`,
     );
     b.step(a.name, "system", null, msg, null);
     if (a.session_id && b.link.connected(a.machine)) {
@@ -141,10 +145,11 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
     }
     b.bounceError(
       a,
-      say(`${a.name} 的回合多次被中断`, `${a.name}'s turn was cut short again and again`),
-      say(
-        `@${a.name} 的回合因${why}中断，30 分钟内已达到自动续跑上限（${AUTO_RESUME_MAX} 次），已停止自动续跑。请检查其进度后决定是否继续。`,
-        `@${a.name}'s turn was cut short by ${why} and reached the limit of ${AUTO_RESUME_MAX} automatic resumes within 30 minutes, so it stopped resuming. Check its progress and decide whether to continue.`,
+      limit === 0 ? say(`${a.name} 的回合中断`, `${a.name}'s turn was interrupted`)
+        : say(`${a.name} 的回合多次被中断`, `${a.name}'s turn was cut short again and again`),
+      limit === 0 ? `@${a.name} ${msg}` : say(
+        `@${a.name} 的回合因${why}中断，30 分钟内已达到自动续跑上限（${limit} 次），已停止自动续跑。请检查其进度后决定是否继续。`,
+        `@${a.name}'s turn was cut short by ${why} and reached the limit of ${limit} automatic resumes within 30 minutes, so it stopped resuming. Check its progress and decide whether to continue.`,
       ),
     );
     return false;
@@ -156,11 +161,11 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
     JSON.stringify(recent), a.session_id ? a.turn_message_id : "", a.name);
   if (!a.session_id && a.taken) {
     restoreTaken(b, a.name, a.taken);
-    b.step(a.name, "system", null, `Turn interrupted before session started (${reason}), retrying (${recent.length}/${AUTO_RESUME_MAX}).`, null);
+    b.step(a.name, "system", null, `Turn interrupted before session started (${reason}), retrying (${recent.length}/${limit}).`, null);
     return true;
   }
   if (!a.session_id) return false;
-  b.step(a.name, "system", null, resumeNotice(reason, recent.length), `resume:${now}:${a.turn}:${recent.length}`);
+  b.step(a.name, "system", null, resumeNotice(reason, recent.length, limit), `resume:${now}:${a.turn}:${recent.length}`);
   return true;
 }
 
@@ -400,10 +405,10 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       const chatChannel = b.chatChannel(a);
       const triggerId = existingId && b.hasDirectUserPost(existingId, a)
         ? existingId : b.recordChat(person.id, chatChannel, cleanUser, [a.name], a.name);
-      // Slide any held-updates quiet timer forward to 1 min after this user message, capped by holding_max (10 min).
+      // Slide the quiet timer after this user message without extending the original deadline.
       const holdingDue = Number(a.holding_due) || 0;
       const holdingCap = Number(a.holding_max) || holdingDue;
-      const nextHolding = holdingDue > 0 ? Math.min(holdingCap, b.now() + HOLDING_QUIET_MS) : 0;
+      const nextHolding = holdingDue > 0 ? Math.min(holdingCap, b.now() + b.policies.holdingQuietMinutes * 60_000) : 0;
       // Do not overwrite an already-closed in-flight turn's outcome (prevents false Reply Gate bounce on a concurrent turn_end).
       const alreadyClosedInFlight = Number(a.working) > 0 && (a.turn_outcome === "answered" || a.turn_outcome === "no_reply");
       if (alreadyClosedInFlight) {

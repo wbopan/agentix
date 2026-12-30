@@ -80,6 +80,23 @@ export function isLocalWake(s: Session, item: Item): boolean {
   return step?.kind === 101 && (item.kind === "inbox" || !!step.items[0]?._task_wake);
 }
 
+export const isFinishedClose = (item: Item) => !item.live && messaging.isTerminalMessagingItem(item);
+export const localWakeFrame = (sid: string, item: Item) =>
+  ({ type: "step", role: "wake", key: `h-${sid}:${item.id}`, text: "Local wake" });
+
+export function ownTurnState(s: Session, items: Item[]) {
+  const said = items.findLastIndex(it => it.kind === "user");
+  const replied = items.findLastIndex(it => !it.live && (it.kind === "agent" || it.kind === "error"
+    || messaging.isUserMessageItem(it) || messaging.isNoReplyItem(it)));
+  const lastOpener = items.findLastIndex(it => it.kind === "user" || it.kind === "inbox" || isLocalWake(s, it));
+  const opener = items[lastOpener];
+  const open = lastOpener >= 0 && !items.slice(lastOpener + 1).some(isFinishedClose);
+  const hasActiveUserTurn = open && lastOpener === said;
+  const start = said > replied ? said : items.length;
+  const pendingWake = open && !opener.live && isLocalWake(s, opener) ? opener : undefined;
+  return { hasActiveUserTurn, start, pendingWake };
+}
+
 export function stepFrame(s: Session, item: Item, text: string): StepMessage {
   const tool = item.kind === "tool" ? (item.tool?.name ?? null) : null;
   const role = item.kind === "user" ? "user" : tool ? "tool" : "assistant";
@@ -168,7 +185,10 @@ export function buildOfferedEngines(unified: EngineMetaEntry[]): Record<string, 
     } else if (fam === "antigravity" && hasAgy) {
       found[eid] = { ...FALLBACK_ENGINES.antigravity, ...extra(eng) } as EngineInfo;
     } else if (fam === "claude-code" && hasClaude) {
-      found[eid] = { ...FALLBACK_ENGINES["claude-code"], ...extra(eng) } as EngineInfo;
+      const fallback = FALLBACK_ENGINES["claude-code"];
+      const preferred = eng.model && eng.model !== "default" ? eng.model : fallback.default;
+      const models = fallback.models.includes(preferred) ? fallback.models : [...fallback.models, preferred];
+      found[eid] = { ...fallback, models, default: preferred, ...extra(eng) } as EngineInfo;
     } else if (fam === "codex" && hasCodex) {
       found[eid] = { ...FALLBACK_ENGINES.codex, ...extra(eng) } as EngineInfo;
     }

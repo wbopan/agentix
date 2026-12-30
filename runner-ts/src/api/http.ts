@@ -4,6 +4,7 @@
 import { api, parseJsonOr, type z } from "@agentix/protocol";
 
 export interface ApiRequest {
+  viaHub?: boolean;
   method: string;
   /** Path with its query string, as sent ("/v1/sessions/x?limit=40"). */
   url: string;
