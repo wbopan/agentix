@@ -36,7 +36,7 @@ export interface DraftAnnotation {
 const OPEN_TAG = "<annotations>";
 const CLOSE_TAG = "</annotations>";
 const ESCAPED_CLOSE_TAG = "<\\/annotations>";
-const FENCE_LINE_RE = /^\s*(`{3,}|~{3,})/;
+const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
 export type AnnotationSegment =
   | { kind: "annotations"; annotations: DraftAnnotation[] }
@@ -256,6 +256,11 @@ function parseEntries(inner: string): DraftAnnotation[] {
   return out;
 }
 
+function isRenderableAnnotation(ann: DraftAnnotation): boolean {
+  if (ann.kind === "region") return true;
+  return Boolean(ann.excerpt || ann.note.trim() || (ann.source.kind !== "chat" && ann.source.label));
+}
+
 /**
  * Splits a string (such as a single or multi-message `cite` payload) into ordered plain-text and
  * `<annotations>...</annotations>` segments, ignoring fenced code blocks and malformed blocks.
@@ -280,31 +285,42 @@ export function splitAnnotationSegments(raw: string): AnnotationSegment[] {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const fm = FENCE_LINE_RE.exec(line);
-    if (fm) {
-      if (!fence) fence = fm[1][0].repeat(fm[1].length);
-      else if (line.trimStart().startsWith(fence) && !line.trimStart().slice(fence.length).trim()) fence = "";
+    if (fence) {
+      if (fm && fm[1][0] === fence[0] && fm[1].length >= fence.length && !fm[2].trim()) {
+        fence = "";
+      }
       textLines.push(line);
       continue;
     }
-    if (!fence && line === OPEN_TAG) {
+    if (fm && (fm[1][0] !== "`" || !fm[2].includes("`"))) {
+      fence = fm[1];
+      textLines.push(line);
+      continue;
+    }
+    if (line === OPEN_TAG) {
       let closeIdx = -1;
       for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j] === OPEN_TAG) break;
         if (lines[j] === CLOSE_TAG) {
           closeIdx = j;
           break;
         }
       }
       if (closeIdx > i) {
-        const parsed = parseEntries(lines.slice(i + 1, closeIdx).join("\n"));
-        if (parsed.length) {
-          flushText();
-          const uniqueAnns = parsed.map((ann) => {
-            annSeq += 1;
-            return { ...ann, id: `ann-${annSeq}` };
-          });
-          segments.push({ kind: "annotations", annotations: uniqueAnns });
-          i = closeIdx;
-          continue;
+        const innerLines = lines.slice(i + 1, closeIdx);
+        const firstNonEmpty = innerLines.find((l) => l.length > 0);
+        if (firstNonEmpty && parseHeader(firstNonEmpty)) {
+          const parsed = parseEntries(innerLines.join("\n"));
+          if (parsed.length && parsed.every(isRenderableAnnotation)) {
+            flushText();
+            const uniqueAnns = parsed.map((ann) => {
+              annSeq += 1;
+              return { ...ann, id: `ann-${annSeq}` };
+            });
+            segments.push({ kind: "annotations", annotations: uniqueAnns });
+            i = closeIdx;
+            continue;
+          }
         }
       }
     }
@@ -365,8 +381,12 @@ export function splitLeadingAnnotations(raw: string): { annotations: DraftAnnota
   }
   if (closeIdx < 0) return { annotations: [], body: raw };
   const inner = text.slice(OPEN_TAG.length + 1, closeIdx);
+  const innerLines = inner.split("\n");
+  if (innerLines.some((l) => l === OPEN_TAG)) return { annotations: [], body: raw };
+  const firstNonEmpty = innerLines.find((l) => l.length > 0);
+  if (!firstNonEmpty || !parseHeader(firstNonEmpty)) return { annotations: [], body: raw };
   const parsed = parseEntries(inner);
-  if (!parsed.length) return { annotations: [], body: raw };
+  if (!parsed.length || !parsed.every(isRenderableAnnotation)) return { annotations: [], body: raw };
   let body = text.slice(closeIdx + CLOSE_TAG.length + 1);
   while (body.startsWith("\n")) body = body.slice(1);
   return { annotations: parsed, body };

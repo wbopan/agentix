@@ -1006,6 +1006,9 @@ html[data-platform="mac"] .user-text { padding: 9.5px 15px; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.user-quote-source:last-child {
+  margin-bottom: 0;
+}
 /* Paired quote/region attachment + message bubble layout for single or multi-quote user messages. */
 .user-reply-pairs {
   display: flex;
@@ -1034,6 +1037,10 @@ html[data-platform="mac"] .user-text { padding: 9.5px 15px; }
   justify-content: flex-end;
   max-width: 88%;
   margin-bottom: 4px;
+}
+.user-quote-media-wrap > .user-quote-pill {
+  max-width: 100%;
+  margin-bottom: 0;
 }
 .user-reply-pair > .user-quote-media-wrap:last-child {
   margin-bottom: 0;

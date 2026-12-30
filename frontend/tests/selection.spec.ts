@@ -1042,6 +1042,36 @@ test("cited inbox messages render <annotations> and legacy leading quotes as det
           cite: `<annotations>\n[1] text (Chat)\nQuote: ${longExcerpt}\nNote: Short note from user.\n</annotations>`,
           text: longRelay,
         },
+        {
+          id: "c-unclosed-nested", ord: 37, kind: "inbox", sender: "review", ts: ts + 770,
+          cite: "<annotations>\nIMPORTANT: Do not deploy yet!\n\n<annotations>\n[1] text (Chat)\nQuote: Real quote\nNote: Real note\n</annotations>",
+          text: "",
+        },
+        {
+          id: "c-malformed-prefix", ord: 38, kind: "inbox", sender: "review", ts: ts + 780,
+          cite: "<annotations>\nProse warning:\n[1] text (Chat)\nQuote: Foo\nNote: Bar\n</annotations>",
+          text: "",
+        },
+        {
+          id: "c-fence-longer-close", ord: 39, kind: "inbox", sender: "review", ts: ts + 790,
+          cite: "```\ncode example\n````\n\n<annotations>\n[1] text (Chat)\nQuote: After longer fence\nNote: Parsed cleanly\n</annotations>",
+          text: "",
+        },
+        {
+          id: "c-inline-ticks", ord: 40, kind: "inbox", sender: "review", ts: ts + 800,
+          cite: "```<annotations>``` is the tag.\n\n<annotations>\n[1] text (Chat)\nQuote: After inline span\nNote: Also parsed cleanly\n</annotations>",
+          text: "",
+        },
+        {
+          id: "c-empty-ann", ord: 41, kind: "inbox", sender: "review", ts: ts + 810,
+          cite: "<annotations>\n[1] text (Chat)\nContext: only context\n</annotations>",
+          text: "",
+        },
+        {
+          id: "c-region-fallback", ord: 42, kind: "inbox", sender: "review", ts: ts + 820,
+          cite: "<annotations>\n[1] region (diagram.pdf)\nPage: 4\nNote: Check axis labels\n</annotations>",
+          text: "",
+        },
       ],
     });
   }, { ts, longExcerpt, longRelay });
@@ -1115,4 +1145,46 @@ test("cited inbox messages render <annotations> and legacy leading quotes as det
   await expect(b7.locator(".user-bubble")).toHaveClass(/\bclamp\b/);
   await b7.locator(".user-more").click();
   await expect(b7.locator(".user-bubble")).toHaveClass(/\bopen\b/);
+
+  // 8. Unclosed outer <annotations> preserves intervening prose and still parses the inner valid block.
+  const b8 = page.locator('[data-block-id="c-unclosed-nested"]');
+  await expect(b8.locator(".user-bubble").nth(0).locator(".user-cited")).toContainText("IMPORTANT: Do not deploy yet!");
+  await expect(b8.locator(".user-reply-pair .user-quote-pill .user-quote-body")).toHaveText("Real quote");
+  await expect(b8.locator(".user-reply-pair .user-bubble .user-cited")).toHaveText("Real note");
+
+  // 9. Malformed <annotations> with leading prose before entry header falls back to plain text without dropping prose.
+  const b9 = page.locator('[data-block-id="c-malformed-prefix"]');
+  await expect(b9.locator(".user-quote-pill")).toHaveCount(0);
+  await expect(b9.locator(".user-cited")).toContainText("Prose warning:");
+  await expect(b9.locator(".user-cited")).toContainText("<annotations>");
+
+  // 10. CommonMark longer closing fence (```` closing ```) closes the fence so following <annotations> parses cleanly.
+  const b10 = page.locator('[data-block-id="c-fence-longer-close"]');
+  await expect(b10.locator(".user-reply-pair .user-quote-pill .user-quote-body")).toHaveText("After longer fence");
+  await expect(b10.locator(".user-reply-pair .user-bubble .user-cited")).toHaveText("Parsed cleanly");
+  await expect(b10).not.toContainText("<annotations>");
+
+  // 11. Leading inline triple-backtick code span does not open a code fence, so following <annotations> parses cleanly.
+  const b11 = page.locator('[data-block-id="c-inline-ticks"]');
+  await expect(b11.locator(".user-reply-pair .user-quote-pill .user-quote-body")).toHaveText("After inline span");
+  await expect(b11.locator(".user-reply-pair .user-bubble .user-cited")).toHaveText("Also parsed cleanly");
+  await expect(b11.locator(".user-bubble").nth(0).locator(".user-cited")).toContainText("is the tag.");
+
+  // 12. Unrenderable <annotations> block (no quote, note, or non-chat source) falls back to plain text instead of an empty bubble.
+  const b12 = page.locator('[data-block-id="c-empty-ann"]');
+  await expect(b12.locator(".user-reply-pair")).toHaveCount(0);
+  await expect(b12.locator(".user-cited")).toContainText("only context");
+
+  // 13. Cited region fallback pill without an attached crop image does not truncate a short source label.
+  const b13 = page.locator('[data-block-id="c-region-fallback"]');
+  const regionSource = b13.locator(".user-quote-media-wrap .user-quote-pill .user-quote-source");
+  await expect(regionSource).toHaveText("diagram.pdf p.4");
+  const regionFit = await regionSource.evaluate((el) => ({
+    scrollWidth: el.scrollWidth,
+    clientWidth: el.clientWidth,
+    marginBottom: getComputedStyle(el).marginBottom,
+  }));
+  expect(regionFit.scrollWidth).toBeLessThanOrEqual(regionFit.clientWidth);
+  expect(regionFit.marginBottom).toBe("0px");
+  await expect(b13.locator(".user-bubble .user-cited")).toHaveText("Check axis labels");
 });
