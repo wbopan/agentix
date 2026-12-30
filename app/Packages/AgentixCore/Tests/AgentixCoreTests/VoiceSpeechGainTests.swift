@@ -115,12 +115,14 @@ func loudSpeechAndSuddenSpikeSoftLimited() {
 
 @Test("High-pass filter strips DC offset without startup click and preserves speech band")
 func highPassStripsDCWithoutStartupTransient() {
+    let baseSignal = [Float](repeating: 0, count: 3_200) + sineWave(frequency: 220, rmsDB: -38, seconds: 2.0)
+
     var cleanAGC = VoiceSpeechGain(sampleRate: 16_000)
-    var clean = sineWave(frequency: 220, rmsDB: -38, seconds: 2.0)
+    var clean = baseSignal
     cleanAGC.process(&clean)
 
     var dcAGC = VoiceSpeechGain(sampleRate: 16_000)
-    var withDC = sineWave(frequency: 220, rmsDB: -38, seconds: 2.0).map { $0 + 0.25 }
+    var withDC = baseSignal.map { $0 + 0.25 }
     dcAGC.process(&withDC)
 
     let cleanTail = rmsDB(Array(clean.suffix(16_000)))
@@ -196,4 +198,81 @@ func sampleRatesNonFiniteAndQuantization() {
         }
     }
     #expect(pcm == [0, 32_767, -32_767, 32_767, -32_767, 0, 0, 0])
+}
+
+@Test("HAL startup zero frames and isolated mid-stream zero dropouts do not unlock office noise amplification")
+func startupZerosAndDropoutsDoNotAmplifyOfficeNoise() {
+    // 20 ms and 60 ms HAL startup silence followed by -45 dBFS office noise (plus 40 ms + -50 dBFS room).
+    for (leadZeros, noiseDB) in [(320, -45.0), (960, -45.0), (640, -50.0)] {
+        var agc = VoiceSpeechGain(sampleRate: 16_000)
+        var signal = [Float](repeating: 0, count: leadZeros)
+            + deterministicNoise(rmsDB: noiseDB, count: 80_000, seed: 0x1001)
+        agc.process(&signal)
+        let tailRMS = rmsDB(Array(signal.suffix(16_000)))
+        let gainDB = agc.currentGainDB
+        #expect(gainDB < 0.5)
+        #expect(abs(tailRMS - noiseDB) < 1.5)
+    }
+
+    // Isolated 20 ms and 40 ms zero dropouts inside steady -45 dBFS office noise.
+    for dropSamples in [320, 640] {
+        var agc = VoiceSpeechGain(sampleRate: 16_000)
+        var signal = deterministicNoise(rmsDB: -45, count: 16_000, seed: 0x2001)
+            + [Float](repeating: 0, count: dropSamples)
+            + deterministicNoise(rmsDB: -45, count: 80_000, seed: 0x2002)
+        agc.process(&signal)
+        let tailRMS = rmsDB(Array(signal.suffix(16_000)))
+        let gainDB = agc.currentGainDB
+        #expect(gainDB < 0.5)
+        #expect(abs(tailRMS - (-45.0)) < 1.5)
+    }
+}
+
+@Test("Sustained elevated ambient noise and mid-recording noise floor steps converge back to unity gain")
+func elevatedAmbientNoiseAndNoiseStepsConvergeToUnity() {
+    // Continuous -38 dBFS HVAC and -35 dBFS cafe noise with no leading silence.
+    for noiseDB in [-38.0, -35.0] {
+        var agc = VoiceSpeechGain(sampleRate: 16_000)
+        var signal = deterministicNoise(rmsDB: noiseDB, count: 128_000, seed: 0x3001)
+        agc.process(&signal)
+        let tailRMS = rmsDB(Array(signal.suffix(16_000)))
+        let gainDB = agc.currentGainDB
+        let estNF = agc.estimatedNoiseFloorDB
+        #expect(gainDB < 0.5)
+        #expect(estNF > noiseDB - 2.5)
+        #expect(abs(tailRMS - noiseDB) < 1.5)
+    }
+
+    // Mid-recording ambient noise step from -55 dBFS to -44 dBFS (e.g. HVAC kicks in).
+    var stepAGC = VoiceSpeechGain(sampleRate: 16_000)
+    var stepped = deterministicNoise(rmsDB: -55, count: 16_000, seed: 0x4001)
+        + deterministicNoise(rmsDB: -44, count: 128_000, seed: 0x4002)
+    stepAGC.process(&stepped)
+    let steppedTailRMS = rmsDB(Array(stepped.suffix(16_000)))
+    let steppedGain = stepAGC.currentGainDB
+    let steppedNF = stepAGC.estimatedNoiseFloorDB
+    #expect(steppedGain < 0.5)
+    #expect(steppedNF > -47.0)
+    #expect(abs(steppedTailRMS - (-44.0)) < 1.5)
+}
+
+@Test("Non-finite initializer parameters fall back safely without trapping")
+func nonFiniteInitParametersAreGuarded() {
+    let badConfig = VoiceSpeechGain.Configuration(
+        highPassCutoffHz: .infinity,
+        targetRMSDB: .nan,
+        windowSeconds: .infinity,
+        gainSmoothSeconds: .nan,
+        limiterKnee: .infinity,
+        limiterCeiling: .nan
+    )
+    for badRate in [Double.infinity, -Double.infinity, Double.nan, 0.0, -48_000.0] {
+        var agc = VoiceSpeechGain(sampleRate: badRate, config: badConfig)
+        var sig = sineWave(frequency: 220, rmsDB: -30, seconds: 0.25)
+        agc.process(&sig)
+        let allFinite = sig.allSatisfy(\.isFinite)
+        let sr = agc.sampleRate
+        #expect(sr == 16_000)
+        #expect(allFinite)
+    }
 }

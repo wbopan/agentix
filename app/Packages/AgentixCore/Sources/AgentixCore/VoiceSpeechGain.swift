@@ -69,30 +69,69 @@ public struct VoiceSpeechGain: Sendable {
     private var windowCount: Int = 0
 
     private var noiseInitialized = false
+    private var silentLeadWindows: Int = 0
     private var speechEnvDB: Double
     private var speechFrames: Int = 0
 
     private var currentLinearGain: Double = 1
     private var targetLinearGain: Double = 1
 
-    public init(sampleRate: Double = 16_000, config: Configuration = .init()) {
-        let safeRate = sampleRate > 0 ? sampleRate : 16_000
-        self.sampleRate = safeRate
-        self.config = config
-        self.speechEnvDB = config.targetRMSDB
+    private static let minNoiseFloorDB: Double = -76.0
+    private static let digitalSilenceDB: Double = -90.0
+    private static let requiredSilentLeadWindows: Int = 5
+    private static let maxNoiseDownStepDB: Double = 3.0
+    private static let noiseUpCreepDBPerWindow: Double = 0.04
 
-        if config.highPassCutoffHz > 0 {
-            let rc = 1.0 / (2.0 * Double.pi * config.highPassCutoffHz)
+    public init(sampleRate: Double = 16_000, config: Configuration = .init()) {
+        let safeRate = (sampleRate.isFinite && sampleRate > 0) ? min(sampleRate, 768_000) : 16_000
+        let safeCutoff = (config.highPassCutoffHz.isFinite && config.highPassCutoffHz > 0) ? config.highPassCutoffHz : 0
+        let safeTarget = config.targetRMSDB.isFinite ? config.targetRMSDB : -19
+        let safeMinGain = config.minGainDB.isFinite ? config.minGainDB : -6
+        let safeMaxGain = (config.maxGainDB.isFinite && config.maxGainDB >= safeMinGain) ? config.maxGainDB : max(safeMinGain, 24)
+        let safeNoiseCap = config.noiseFloorCapDB.isFinite ? config.noiseFloorCapDB : -31
+        let safeAbsFloor = config.speechAbsoluteFloorDB.isFinite ? config.speechAbsoluteFloorDB : -52
+        let safeMargin = (config.speechMarginDB.isFinite && config.speechMarginDB >= 0) ? config.speechMarginDB : 6
+        let safeInitCap = config.initialNoiseFloorCapDB.isFinite ? config.initialNoiseFloorCapDB : -46
+        let safeWindowSec = (config.windowSeconds.isFinite && config.windowSeconds > 0)
+            ? min(max(0.005, config.windowSeconds), 1.0)
+            : 0.020
+        let safeSmoothSec = (config.gainSmoothSeconds.isFinite && config.gainSmoothSeconds > 0)
+            ? min(max(0.001, config.gainSmoothSeconds), 1.0)
+            : 0.010
+        let safeKnee = (config.limiterKnee.isFinite && config.limiterKnee > 0 && config.limiterKnee < 1) ? config.limiterKnee : 0.78
+        let safeCeiling = (config.limiterCeiling.isFinite && config.limiterCeiling > safeKnee && config.limiterCeiling <= 1) ? config.limiterCeiling : 0.96
+
+        let sanitized = Configuration(
+            highPassCutoffHz: safeCutoff,
+            targetRMSDB: safeTarget,
+            minGainDB: safeMinGain,
+            maxGainDB: safeMaxGain,
+            noiseFloorCapDB: safeNoiseCap,
+            speechAbsoluteFloorDB: safeAbsFloor,
+            speechMarginDB: safeMargin,
+            initialNoiseFloorCapDB: safeInitCap,
+            windowSeconds: safeWindowSec,
+            gainSmoothSeconds: safeSmoothSec,
+            limiterKnee: safeKnee,
+            limiterCeiling: safeCeiling
+        )
+
+        self.sampleRate = safeRate
+        self.config = sanitized
+        self.speechEnvDB = sanitized.targetRMSDB
+
+        if sanitized.highPassCutoffHz > 0 {
+            let rc = 1.0 / (2.0 * Double.pi * sanitized.highPassCutoffHz)
             let dt = 1.0 / safeRate
             self.hpfAlpha = rc / (rc + dt)
         } else {
             self.hpfAlpha = 1.0
         }
 
-        self.windowSamples = max(1, Int((safeRate * max(0.005, config.windowSeconds)).rounded()))
-        let smoothSamples = max(1.0, safeRate * max(0.001, config.gainSmoothSeconds))
+        self.windowSamples = max(1, Int((safeRate * sanitized.windowSeconds).rounded()))
+        let smoothSamples = max(1.0, safeRate * sanitized.gainSmoothSeconds)
         self.gainSmoothAlpha = 1.0 - exp(-1.0 / smoothSamples)
-        self.limiterHeadroom = max(0.01, config.limiterCeiling - config.limiterKnee)
+        self.limiterHeadroom = max(0.01, sanitized.limiterCeiling - sanitized.limiterKnee)
     }
 
     public mutating func reset() {
@@ -104,6 +143,7 @@ public struct VoiceSpeechGain: Sendable {
         windowSumSq = 0
         windowCount = 0
         noiseInitialized = false
+        silentLeadWindows = 0
         speechEnvDB = config.targetRMSDB
         speechFrames = 0
         currentLinearGain = 1
@@ -185,14 +225,32 @@ public struct VoiceSpeechGain: Sendable {
 
     private mutating func updateWindow(rmsDB: Double) {
         if !noiseInitialized {
-            estimatedNoiseFloorDB = min(rmsDB, config.initialNoiseFloorCapDB)
+            if rmsDB <= Self.digitalSilenceDB {
+                // Ignore brief HAL startup zero buffers (<= 80 ms) so they do not latch the noise
+                // floor to silence; sustained digital silence (>= 100 ms) confirms a gated mic.
+                silentLeadWindows += 1
+                if silentLeadWindows >= Self.requiredSilentLeadWindows {
+                    estimatedNoiseFloorDB = Self.minNoiseFloorDB
+                    noiseInitialized = true
+                }
+                currentGainDB *= 0.997
+                targetLinearGain = pow(10.0, currentGainDB / 20.0)
+                return
+            }
+            estimatedNoiseFloorDB = max(Self.minNoiseFloorDB, min(rmsDB, config.initialNoiseFloorCapDB))
             noiseInitialized = true
         } else if rmsDB < estimatedNoiseFloorDB {
-            // Track quieter pauses rapidly so noise floor adapts downward promptly.
-            estimatedNoiseFloorDB = 0.80 * estimatedNoiseFloorDB + 0.20 * rmsDB
+            // Bound single-window downward drops so an isolated 20 ms zero dropout never pierces
+            // the speech margin, while sustained pauses still converge quickly.
+            let stepped = 0.80 * estimatedNoiseFloorDB + 0.20 * rmsDB
+            estimatedNoiseFloorDB = max(Self.minNoiseFloorDB, max(stepped, estimatedNoiseFloorDB - Self.maxNoiseDownStepDB))
         } else if rmsDB < estimatedNoiseFloorDB + config.speechMarginDB {
-            // Track stationary background noise upward very slowly.
+            // Track stationary background noise upward slowly.
             estimatedNoiseFloorDB = 0.992 * estimatedNoiseFloorDB + 0.008 * rmsDB
+        } else {
+            // Gentle unconditional upward drift prevents permanent floor lock-in if stationary
+            // ambient noise (HVAC, cafe, noise step) sits above the speech margin.
+            estimatedNoiseFloorDB = min(rmsDB, estimatedNoiseFloorDB + Self.noiseUpCreepDBPerWindow)
         }
 
         let speechThreshold = max(config.speechAbsoluteFloorDB, estimatedNoiseFloorDB + config.speechMarginDB)
@@ -221,8 +279,11 @@ public struct VoiceSpeechGain: Sendable {
                 gainAlpha = speechFrames <= 12 ? 0.22 : 0.05
             }
             currentGainDB = (1.0 - gainAlpha) * currentGainDB + gainAlpha * desiredGain
+        } else if rmsDB > config.speechAbsoluteFloorDB {
+            // Audible non-speech ambient floor: release boost back toward unity promptly.
+            currentGainDB *= 0.97
         } else {
-            // Hold gain across short inter-word pauses; decay very gently during extended silence.
+            // Quiet inter-word pause / gated silence: hold gain gently across breaths.
             currentGainDB *= 0.997
         }
 

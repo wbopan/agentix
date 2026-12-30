@@ -16,8 +16,8 @@ final class VoicePCMResampler {
     private let targetFormat: AVAudioFormat
     private let converter: AVAudioConverter
     private var speechGain: VoiceSpeechGain?
-    private var monoScratch: [Float] = []
-    private var int16Scratch: [Int16] = []
+    private var monoScratch: [Float] = [Float](repeating: 0, count: 2048)
+    private var int16Scratch: [Int16] = [Int16](repeating: 0, count: 1024)
     private var inputBuffer: AVAudioPCMBuffer
     private var outputBuffer: AVAudioPCMBuffer
 
