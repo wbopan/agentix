@@ -20,6 +20,21 @@ def require(condition):
         raise ValueError("Invalid input")
 
 
+def read_json(raw):
+    # Node expects TEXT. SQLite's json_extract and JSON.parse disagree on duplicate keys.
+    require(isinstance(raw, str))
+
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs))
+        return obj
+
+    def invalid_constant(_):
+        raise ValueError("Invalid JSON number")
+
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_constant)
+
+
 def regular(root, name):
     require(all(part not in ("", ".", "..") for part in name.split("/")))
     path = root.absolute() / name
@@ -48,7 +63,7 @@ def frozen(path):
 class Restore:
     def __init__(self, root, group):
         self.home = root / "home"
-        self.record = json.loads(regular(root, "manifest.json").read_bytes())
+        self.record = read_json(regular(root, "manifest.json").read_text(encoding="utf-8"))
         require(self.record["version"] == 1 and self.record["group"] == group)
         self.files = self.record["files"]
 
@@ -109,7 +124,7 @@ def attachments(db):
     refs = Counter()
     for mid, agent, raw in db.execute(
             "SELECT id,agent,attached_outputs FROM user_messages WHERE attached_outputs != '[]'"):
-        outputs = json.loads(raw)
+        outputs = read_json(raw)
         require(isinstance(outputs, list))
         for item in outputs:
             if item["kind"] != "link":
@@ -120,7 +135,7 @@ def attachments(db):
 
 def parse_metadata(raw):
     try:
-        value = json.loads(raw)
+        value = read_json(raw)
         if not isinstance(value, dict) or value.keys() - {"customMetadata", "httpMetadata"}:
             return None
         if not all(isinstance(v, dict) for v in value.values()):
@@ -139,7 +154,7 @@ def archive_metadata_valid(metadata):
     if not re.fullmatch("[1-9][0-9]{0,15}", version) or int(version) > 2**53 - 1:
         return False
     try:
-        json.dumps(json.loads(custom.get("meta", "{}")), allow_nan=False)
+        json.dumps(read_json(custom.get("meta", "{}")), allow_nan=False)
         return True
     except ValueError:
         return False
@@ -175,7 +190,7 @@ def check_files(inventory, refs, blobs, metadata, core, cold, emit):
     rows = []
     with inventory.open(encoding="utf-8") as lines:
         for line in lines:
-            row = json.loads(line)
+            row = read_json(line)
             machine, mid, ref, key, path = (row[k] for k in (
                 "source_machine", "message_id", "ref", "object_key", "target_rel"))
             require(all(v is None or isinstance(v, str) and v for v in (machine, mid, ref, key, path)))
@@ -255,7 +270,7 @@ def reconcile(args, emit):
     cold = Restore(args.cold, "cold") if args.cold else None
     record = core.record
     require(record["hub"] is True and record["bucket_source"] > 0 and record["source"] > 0)
-    snapshot = json.loads(core.checked(HUB + "manifest.json").read_bytes())
+    snapshot = read_json(core.checked(HUB + "manifest.json").read_text(encoding="utf-8"))
     target = core.checked(HUB + "hub.db")
     require(snapshot["format"] == 1 and snapshot["sha256"] == core.files[HUB + "hub.db"][1])
     source = regular(args.source.parent, args.source.name)

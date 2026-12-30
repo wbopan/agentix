@@ -54,7 +54,9 @@ A lost version could let an older upload replace a newer archive. The check comp
 metadata as JSON objects and validates a positive, safe integer version string. For
 other objects the metadata field is optional and compared when supplied. The command
 rejects unreadable metadata and flags keys containing NUL because Node 22 can truncate
-them during listing. Keep each original key intact for investigation.
+them during listing. Keep each original key intact for investigation. Store attachment
+lists and object metadata as SQLite TEXT. Duplicate JSON keys in these fields or in
+the input manifests make the restore unverifiable.
 
 ## Restore directories
 

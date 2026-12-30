@@ -99,9 +99,9 @@ it("reconciles independent source bytes, references and retired mirrors against 
         size: 3, sha256: hash("pic") },
     ];
     let n = 0;
-    function check(expected: number, input = rows) {
+    function check(expected: number, input = rows, encode = (row: Candidate) => JSON.stringify(row)) {
       const report = join(root, "report-" + ++n);
-      writeFileSync(inventory, input.map(row => JSON.stringify(row)).join("\n"));
+      writeFileSync(inventory, input.map(encode).join("\n"));
       const db = new DatabaseSync(store);
       const meta = db.prepare("SELECT count(*) objects,max(uploaded) max_uploaded_ms,sum(length(body)) bytes FROM objects").get();
       db.close();
@@ -114,7 +114,9 @@ it("reconciles independent source bytes, references and retired mirrors against 
       expect(result.status, result.stderr + result.stdout).toBe(expected);
       expect(result.stderr + result.stdout).not.toContain(reference.ref);
       expect(statSync(report).mode & 0o077).toBe(0);
-      return readFileSync(report, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      const lines = readFileSync(report, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+      if (expected === 2) expect(lines).not.toContainEqual(expect.objectContaining({ kind: "generation" }));
+      return lines;
     }
 
     expect(check(0)).toEqual(expect.arrayContaining([
@@ -140,6 +142,21 @@ it("reconciles independent source bytes, references and retired mirrors against 
       object_key: archive, issues: expect.arrayContaining(["invalid_metadata"]),
     }));
     change(store, `UPDATE objects SET metadata='${JSON.stringify(metadata)}' WHERE key='${archive}'`);
+    const duplicate = (value: unknown) => JSON.stringify(value).replace('"version":"42"', '"version":"99","version":"42"');
+    change(store, `UPDATE objects SET metadata=CAST(metadata AS BLOB) WHERE key='${archive}'`);
+    expect(check(1)).toContainEqual(expect.objectContaining({
+      object_key: archive, issues: expect.arrayContaining(["invalid_metadata"]),
+    }));
+    change(store, `UPDATE objects SET metadata='${duplicate(metadata)}' WHERE key='${archive}'`);
+    expect(check(1)).toContainEqual(expect.objectContaining({
+      object_key: archive, issues: expect.arrayContaining(["invalid_metadata"]),
+    }));
+    change(store, `UPDATE objects SET metadata='${JSON.stringify(metadata)}' WHERE key='${archive}'`);
+    check(2, rows, duplicate);
+    change(source, "UPDATE user_messages SET attached_outputs=CAST(attached_outputs AS BLOB)");
+    check(2);
+    change(source, "UPDATE user_messages SET attached_outputs=CAST(attached_outputs AS TEXT)");
+    expect(check(0)).toContainEqual(expect.objectContaining({ kind: "generation", status: "ok" }));
     const nulKey = archive + "\0alt";
     const withCollision = [...rows, { ...rows[2], object_key: nulKey }];
     change(store, `
