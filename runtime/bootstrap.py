@@ -32,33 +32,32 @@ def person():
     return json.loads(read("person")) if (CONFIG / "person").exists() else LAUNCH["PERSON_DEFAULTS"]
 
 
-def environment_config():
+def local_environment_config():
     # A local Hub has no /sync endpoint. Use the authenticated board API
     # directly, without following redirects or forwarding the key to a proxy.
     url = urlsplit(hub_address())
     token = DATA / "hub/token"
-    if (url.scheme == "http" and url.hostname in LAUNCH["LOOPBACK"] and url.port
-            and token.is_file() and read("runner.key") == token.read_text().strip()
-            and hub_address() == read("hub").rstrip("/")):
-        connection = HTTPConnection(url.hostname, url.port, timeout=15)
-        try:
-            connection.request("GET", "/v1/configs/environment",
-                               headers={"Authorization": "Bearer " + read("runner.key")})
-            response = connection.getresponse()
-            if response.status == 404:
-                return None
-            if response.status != 200:
-                raise SystemExit(f"Hub environment request failed (HTTP {response.status})")
-            return json.load(response)
-        finally:
-            connection.close()
-    return swarmd("configs/environment", retries=0, timeout=15)
+    key = read("runner.key")
+    if (url.scheme != "http" or url.hostname not in LAUNCH["LOOPBACK"] or not url.port
+            or not key or key != token.read_text().strip() or hub_address() != read("hub").rstrip("/")):
+        raise SystemExit("Refresh requires the configured local Hub")
+    connection = HTTPConnection(url.hostname, url.port, timeout=15)
+    try:
+        connection.request("GET", "/v1/configs/environment", headers={"Authorization": "Bearer " + key})
+        response = connection.getresponse()
+        if response.status == 404:
+            return None
+        if response.status != 200:
+            raise SystemExit(f"Hub environment request failed (HTTP {response.status})")
+        return json.load(response)
+    finally:
+        connection.close()
 
 
-def refresh():
+def refresh(*, local=False):
     """Fetch registered local origins. Never let a remote setting select a command or a new URL."""
     try:
-        config = environment_config()
+        config = local_environment_config() if local else swarmd("configs/environment", retries=0, timeout=15)
         if config is None:
             return
     except urllib.error.HTTPError as e:
@@ -121,7 +120,7 @@ def command(component, engine="node"):
                 raise SystemExit("The service requires the configured local Hub address")
             verify_sandbox()
             os.environ["AGENTIX_MCP_URL"] = hub_address() + "/mcp/" + quote(read("runner.key"), safe="")
-            os.environ["AGENTIX_BOOTSTRAP_SCRIPT"] = str(Path(__file__).resolve())
+            os.environ["AGENTIX_BOOTSTRAP_SCRIPT"] = str(HERE / "local_refresh.py")
             args.append("--local")
         return args
     if not read("machine") or not read("runner.key") or not read("hub"):
@@ -144,7 +143,7 @@ def main():
     parser.add_argument("--refresh", action="store_true")
     args = parser.parse_args()
     if args.refresh:
-        return refresh()
+        return refresh(local=args.component == "local")
     if not args.component:
         parser.error("choose a component")
     if args.runner == "python":

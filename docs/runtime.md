@@ -32,6 +32,8 @@ Existing service files retain their previous behavior. To migrate a local instal
 both services first. Move the old `agentix-runner.service` or `org.agentix.runner.plist` out of the service
 directory before running the installer. It refuses to replace a split installation while that file exists.
 Keep the data directories intact. To keep the split layout during migration, pass `--runner node` explicitly.
+The installer rejects `--runner-only` alongside a single Hub service. To switch back, stop the Hub
+first and install both services together with `--runner node`.
 
 ## Run the single-process Hub in the foreground
 
@@ -72,13 +74,15 @@ Supply `machine` (unique machine name), `hub` (HTTP origin, HTTPS for remote hos
 `runner.key` (private runner credential, mode 0600). Use a separate MCP endpoint via
 `AGENTIX_MCP_URL` in the service environment if the hub has a separate plugin key.
 
-The managed Hub and legacy runner pass the checkout's `runtime/bootstrap.py` to the link through
-`AGENTIX_BOOTSTRAP_SCRIPT`, and call it with `--refresh` on environment updates. The local Hub uses its
-loopback board API for this step. The script fetches registered
+## Refresh registered repositories
+
+On environment updates, the single Hub service calls `runtime/local_refresh.py --refresh` using
+the loopback board API. The separate runner uses `runtime/bootstrap.py --refresh` and its own
+sync credential, even when it shares a machine with the Hub. Both fetch registered
 repositories whose names and origin URLs match existing clones in
-`~/projects`. It never checks out a branch, creates a clone from a remote instruction or resets local edits.
-Run `python3 runtime/bootstrap.py --refresh` for a manual refresh.
-Custom deployments can select their own trusted script by absolute path. Without that setting,
+`~/projects`. Neither checks out a branch, creates a clone from a remote instruction or resets local edits.
+Run `python3 runtime/bootstrap.py local --refresh` for a manual refresh on a single Hub.
+Custom deployments can set `AGENTIX_BOOTSTRAP_SCRIPT` to a trusted absolute path. Without that setting,
 the runner checks `/opt/agentix/bootstrap.py` and otherwise skips refresh.
 
 ## Back up a Node Hub

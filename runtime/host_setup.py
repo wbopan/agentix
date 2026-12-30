@@ -51,6 +51,18 @@ WantedBy=default.target
 """
 
 
+def has_local_hub(manager):
+    target, _ = service("hub", None, manager)
+    if not target.is_file():
+        return False
+    if manager == "launchd":
+        args = plistlib.loads(target.read_bytes()).get("ProgramArguments", [])
+    else:
+        line = next((s for s in target.read_text().splitlines() if s.startswith("ExecStart=")), "")
+        args = shlex.split(line.removeprefix("ExecStart="))
+    return len(args) >= 3 and Path(args[1]).name == "bootstrap.py" and args[2] == "local"
+
+
 def scripts():
     node = [shutil.which("node"), LAUNCH["RUNNER"]]
     acct = node + ["acct"]
@@ -84,6 +96,8 @@ def main():
     if args.commands_only:
         components = []
     elif args.runner_only:
+        if args.manager != "none" and has_local_hub(args.manager):
+            p.error("the local Hub already runs the engines. Use --runner node to install both split services")
         components = ["runner"]
     elif args.runner:
         components = ["hub", "runner"]

@@ -434,6 +434,7 @@ class RuntimeTest(unittest.TestCase):
         self.cli("git", "clone", origin, repo)
         api("/v1/configs/environment", {"body": {"repos": [{"name": "sample", "url": str(origin)}]}})
         self.wait(hub, lambda: (repo / ".git/FETCH_HEAD").exists())
+        self.assertIn("refreshed", self.cli("python3", "runtime/bootstrap.py", "local", "--refresh"))
         self.stop(hub)
         restarted = self.start(*plist["ProgramArguments"])
         self.wait(restarted, lambda: api("/v1/sessions")["boot"] == boot)
@@ -447,6 +448,56 @@ class RuntimeTest(unittest.TestCase):
         keep = self.start("runtime/keep.sh", "local")
         self.wait(keep, lambda: api("/v1/sessions")["boot"] == boot)
         self.stop(keep)
+
+    def test_runner_only_preserves_local_service(self):
+        try:
+            self.cli("./agentix", "up", "--port", self.port)
+        finally:
+            self.cli("./agentix", "down")
+        for manager, directory in (("systemd", ".config/systemd/user"), ("launchd", "Library/LaunchAgents")):
+            with self.subTest(manager=manager):
+                self.cli("runtime/install.sh", "--manager", manager)
+                units = self.home / directory
+                before = {p.name: p.read_bytes() for p in units.iterdir()}
+                self.cli("runtime/install.sh", "--manager", manager, "--runner-only", ok=False)
+                self.assertEqual({p.name: p.read_bytes() for p in units.iterdir()}, before)
+                self.cli("runtime/install.sh", "--manager", manager, "--runner", "node")
+                self.cli("runtime/install.sh", "--manager", manager, "--runner-only")
+                self.assertEqual(len(list(units.iterdir())), 2)
+
+    def test_split_service_refresh_with_separate_keys(self):
+        try:
+            self.cli("./agentix", "up", "--port", self.port)
+        finally:
+            self.cli("./agentix", "down")
+        self.cli("runtime/install.sh", "--manager", "launchd", "--runner", "node")
+        agents = self.home / "Library/LaunchAgents"
+        hub_args = plistlib.loads((agents / "org.agentix.hub.plist").read_bytes())["ProgramArguments"]
+        runner_args = plistlib.loads((agents / "org.agentix.runner.plist").read_bytes())["ProgramArguments"]
+        url = f"http://127.0.0.1:{self.port}"
+        self.env.update(HUB_KEY="hub-test", APP_KEY="app-test", PLUGIN_KEY="plugin-test")
+        hub = self.start(*hub_args)
+        headers = {"Authorization": "Bearer hub-test", "Content-Type": "application/json"}
+
+        def online():
+            with urllib.request.urlopen(urllib.request.Request(url + "/v1/processes", headers=headers), timeout=3) as r:
+                return [row["machine"] for row in json.load(r)["machines"]]
+
+        self.wait(hub, lambda: online() is not None)
+        for key in ("HUB_KEY", "APP_KEY", "PLUGIN_KEY"):
+            del self.env[key]
+        runner = self.start(*runner_args)
+        self.wait(runner, lambda: (self.home / ".config/agentix/machine").read_text().strip() in online())
+        repo, origin = self.home / "projects/sample", self.home / "sample.git"
+        self.cli("git", "init", "--bare", origin)
+        self.cli("git", "clone", origin, repo)
+        body = {"body": {"repos": [{"name": "sample", "url": str(origin)}]}}
+        req = urllib.request.Request(url + "/v1/configs/environment", method="PUT", headers=headers,
+                                     data=json.dumps(body).encode())
+        with urllib.request.urlopen(req, timeout=3) as response:
+            self.assertEqual(response.status, 200)
+        self.wait(runner, lambda: (repo / ".git/FETCH_HEAD").exists())
+        self.assertIn("refreshed", self.cli("python3", "runtime/bootstrap.py", "--refresh"))
 
     def test_local_service_preserves_split_installation(self):
         try:
