@@ -93,9 +93,7 @@ export class EventLog {
   /** Bytes of a machine's stream: returns the changes numbered from them, as the app reads them. */
   take(machine: string, text: string): string[] {
     text = (this.partial.get(machine) ?? "") + text;
-    const out: string[] = [];
-    let at = this.cursorRow(machine);
-    let g = this.head();
+    const changes: Record<string, unknown>[] = [];
     for (let end = text.indexOf("\n\n"); end >= 0; end = text.indexOf("\n\n")) {
       const block = text.slice(0, end);
       text = text.slice(end + 2);
@@ -106,6 +104,18 @@ export class EventLog {
       } catch {
         continue;  // the start of it was lost (this object restarted halfway)
       }
+      changes.push(event);
+    }
+    if (text) this.partial.set(machine, text);
+    else this.partial.delete(machine);
+    return this.append(machine, changes);
+  }
+
+  append(machine: string, changes: Record<string, unknown>[]): string[] {
+    const out: string[] = [];
+    let at = this.cursorRow(machine);
+    let g = this.head();
+    for (let event of changes) {
       const rseq = Number(event.seq) || 0;
       if (event.type === "reset") {
         // The runner restarted, or this log fell behind it: what the app has of that machine may be stale, so it
@@ -128,14 +138,11 @@ export class EventLog {
         if (at && rseq <= at.seq) continue;  // already numbered
         at = { boot: at?.boot ?? "", seq: rseq, epoch: at?.epoch ?? 0 };
       }
-      event.seq = ++g;
-      const body = JSON.stringify(event);
+      const body = JSON.stringify({ ...event, seq: ++g });
       this.sql.exec("INSERT INTO hub_events (g, machine, rseq, body, epoch) VALUES (?, ?, ?, ?, ?)", g, machine, event.type === "reset" ? null : rseq, body, at.epoch);
       out.push(`data: ${body}\n\n`);
     }
     if (at) this.sql.exec("INSERT OR REPLACE INTO hub_cursors (machine, boot, seq, epoch) VALUES (?, ?, ?, ?)", machine, at.boot, at.seq, at.epoch);
-    if (text) this.partial.set(machine, text);
-    else this.partial.delete(machine);
     if (out.length && g % 500 < out.length) this.sql.exec("DELETE FROM hub_events WHERE g <= ?", g - KEEP);
     return out;
   }

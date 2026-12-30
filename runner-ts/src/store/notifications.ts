@@ -104,6 +104,7 @@ export function swarmdPushBody(job: PushJob): Record<string, unknown> {
 export class NotificationManager {
   readonly statePath: string;
   pushViaSwarmd = false;
+  localPush?: (body: unknown) => Promise<unknown>;
   pushHub?: string;
   pushKey?: string;
   pushMachine?: string;
@@ -238,7 +239,7 @@ export class NotificationManager {
         const job = this.pushQueue.shift()!;
         const body = swarmdPushBody(job);
         try {
-          const answer = (await hubCall("push", body, {
+          const answer = (this.localPush ? await this.localPush(body) : await hubCall("push", body, {
             hub: this.pushHub,
             key: this.pushKey,
             machine: this.pushMachine,

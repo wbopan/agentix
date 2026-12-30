@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { symlinkSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -130,19 +130,56 @@ it("binds a late local session on an unchanged directory after restart", async (
   expect(persisted()).toEqual({ [sid]: "localpeer" });
 });
 
-it("binds direct sessions once on first MCP use and delivers a spawned peer’s replies together", async () => {
+it.each(["remote", "local"])("binds direct sessions once on first MCP use and delivers a spawned peer’s replies together (%s)", async mode => {
   const f = setup();
-  const hub = join(f.home, "hub.cjs");
+  const hub = join(f.home, "hub/dist/hub.cjs");
   buildSync({ entryPoints: [resolve(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true, outfile: hub });
   const n = await port();
   const url = "http://127.0.0.1:" + n;
-  f.launch([hub, "--port", String(n)], { AGENTIX_TOKEN: "tok" });
-  await vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
+  const args = [hub, "--port", String(n)];
+  const ready = async () => vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
+  if (mode === "remote") {
+    f.launch(args, { AGENTIX_TOKEN: "tok" });
+    await ready();
+  }
   // Keep the reviewer active through the parent’s own_end quiet window.
   const { e } = await f.engine({ FAKE_SLOW_MS: "9000" });
   e.detach();
   writeFileSync(join(f.state, "claude-models.json"), JSON.stringify({ models: [{ id: "m1", name: "Test" }], default: "m1" }));
-  const { post } = await f.runner(url);
+  const local = async () => {
+    mkdirSync(join(f.home, "runner-ts"));
+    symlinkSync(dist, join(f.home, "runner-ts/dist"));
+    writeFileSync(join(f.home, ".config/agentix/machine"), "m1");
+    const localPort = await port();
+    const child = f.launch([...args, "--local"], { AGENTIX_TOKEN: "tok", RUNNER_PORT: String(localPort) });
+    await vi.waitFor(async () => {
+      expect(child.exitCode, f.output()).toBeNull();
+      expect((await fetch(url + "/health")).status).toBe(200);
+    }, wait);
+    const headers = { Authorization: "Bearer tok" };
+    for (const path of ["/exec/m1", "/state/m1/", "/sync/manifest"]) {
+      expect((await fetch(url + path, { headers })).status).toBe(404);
+    }
+    const meta = await fetch(url + "/v1/meta", { headers });
+    expect(await meta.json()).toMatchObject({ machine: "m1" });
+    const file = join(f.home, "sample.txt");
+    writeFileSync(file, "abcde");
+    const raw = url + "/v1/fs" + file;
+    expect((await fetch(raw)).status).toBe(401);
+    const part = await fetch(raw, { headers: { ...headers, Range: "bytes=1-3" } });
+    expect(part.status).toBe(206);
+    expect(part.headers.get("X-Agentix-Machine")).toBe("m1");
+    expect(await part.text()).toBe("bcd");
+    const etag = part.headers.get("ETag");
+    expect(etag).toBeTruthy();
+    const cached = await fetch(raw, { headers: { ...headers, "If-None-Match": etag! } });
+    expect(cached.status).toBe(304);
+    expect(await cached.text()).toBe("");
+    return { post: (path: string, body: unknown) => fetch("http://127.0.0.1:" + localPort + path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    }) };
+  };
+  const { post } = await (mode === "local" ? local() : f.runner(url));
   const listAgents = async () => {
     const res = await fetch(url + "/api/agents", { headers: { Authorization: "Bearer tok" } });
     expect(res.status).toBe(200);
@@ -182,7 +219,7 @@ it("binds direct sessions once on first MCP use and delivers a spawned peer’s 
   expect(direct, f.output()).toMatchObject([{ session_id: sid, machine: "m1", engine: "claude-code", model: "m1" }]);
   await vi.waitFor(() => expect(JSON.parse(readFileSync(join(f.state, "board.json"), "utf8")).agents[sid]).toBe(direct[0].name), wait);
 
-  // Use the bound session over HTTP and observe prompts crossing the real runner socket.
+  // Use the bound session over HTTP and observe prompts delivered to the engine host.
   const task = { name: "Reviewer", brief_title: "Review", brief: "SLOW review", repo: "none" };
   await call("spawn", { ...task, id: "reviewer", channel: "review" });
   expect(await call("subscribe")).toContain("review (from reviewer)");

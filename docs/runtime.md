@@ -26,6 +26,24 @@ Include the watch service if enabled. Keep the data directories intact.
 Without either service manager, use `runtime/install.sh --manager none`, then run
 `runtime/keep.sh hub` and `runtime/keep.sh runner` in separate foreground sessions.
 
+## Test the single-process Hub
+
+In an isolated account with a local machine identity from `./agentix up`, run `./agentix down` first.
+From the checkout, build both workspaces and run the Hub in the foreground:
+
+```sh
+npm run build -w runner-ts
+npm run build:node -w hub
+node hub/dist/hub-node.cjs --local
+```
+
+This starts one Node service. The local CLI listener stays on loopback, and ACP hosts remain separate
+processes. Keep the local machine name and port stable. The Hub handles engine requests, board turns,
+push delivery and event subscriptions in process. Remote execution, state upload and mirror sync
+endpoints are unavailable. Existing mirror rows remain readable, but new sessions are not indexed for
+global search yet. Use a test home only. The launcher and service installer still start the previous
+two-process setup while migration is in progress.
+
 ## Diagnose a slow request
 
 The runner logs `http_inflight` when a handler is still waiting after 20 seconds. If a relayed GET

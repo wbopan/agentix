@@ -2,7 +2,7 @@
 // routes and helpers live beside it: routes.ts (/v1, /api, /sync), sessions.ts (conversations), fileserve.ts (files
 // and artifacts), machines.ts (asking every runner), mcp.ts (the agentix MCP endpoint), relay.ts (HTTP over a socket).
 
-import { PoliciesConfig, policyDefaults, RunnerMessage, issueText } from "@agentix/protocol";
+import { type LocalEngine, HubMessage, type BoardMessage, PoliciesConfig, policyDefaults, RunnerMessage, issueText } from "@agentix/protocol";
 import { Artifacts } from "../artifacts";
 import { BADGE_COLORS } from "../badges";
 import { reservationID } from "../board/home";
@@ -31,7 +31,24 @@ const SILENT_MS = 70_000;
 /** How long an instance handing off may take before the usual one takes the machine anyway. */
 const HANDOFF_MS = 15 * 60_000;
 
+export type Target = LocalEngine | WebSocket;
+
 export class Hub implements DurableObject {
+  local?: LocalEngine;
+
+  machine(target: Target): string {
+    return "machine" in target ? target.machine : this.ctx.getTags(target)[0];
+  }
+
+  alwaysOn(target: Target): boolean {
+    return "machine" in target || Boolean(this.state(target).always_on);
+  }
+
+  dispatch(target: Target, message: object): void {
+    if ("dispatch" in target) target.dispatch(HubMessage.parse(message));
+    else target.send(JSON.stringify(message));
+  }
+
   board: Board;
   private mirrorStore?: Mirror;
   get mirror(): Mirror {
@@ -67,7 +84,10 @@ export class Hub implements DurableObject {
 
   /** Emits a Hub-originated event into the unified stream and pushes it to all open app feeds. */
   broadcastEvent(event: Record<string, unknown>): void {
-    const text = this.events.emit(event);
+    this.publish(this.events.emit(event));
+  }
+
+  publish(text: string): void {
     for (const feed of this.ctx.getWebSockets(FEED)) {
       try { feed.send(JSON.stringify({ e: text })); } catch { /* the Worker left */ }
     }
@@ -81,7 +101,7 @@ export class Hub implements DurableObject {
       if (previous.notifyChildren !== this.board.policies.notifyChildren) this.board.names();
     }
     for (const ws of this.runners()) {
-      try { ws.send(JSON.stringify({ type: "config", name: file.name, version: file.version, body: file.name === "policies" ? file.body : undefined })); } catch { /* gone */ }
+      try { this.dispatch(ws, { type: "config", name: file.name, version: file.version, body: file.name === "policies" ? file.body : undefined }); } catch { /* gone */ }
     }
     this.broadcastEvent({ type: "config", name: file.name, version: file.version, by: file.by });
   }
@@ -149,7 +169,7 @@ export class Hub implements DurableObject {
         const sockets = this.taking(machine);
         if (!sockets.length) return false;
         try {
-          sockets[sockets.length - 1].send(JSON.stringify(message));
+          this.dispatch(sockets[sockets.length - 1], message);
           return true;
         } catch {
           return false;
@@ -177,12 +197,14 @@ export class Hub implements DurableObject {
   }
 
   /** The runners' sockets; the app's feeds (tag FEED) and pre-hello half-open sockets are excluded. */
-  runners(): WebSocket[] {
+  runners(): Target[] {
+    if (this.local) return [this.local];
     return this.ctx.getWebSockets().filter((ws) => this.ctx.getTags(ws)[0] !== FEED && this.isReady(ws));
   }
 
   /** A machine's runner socket, unless it is closing/closed, still pre-hello, or has gone silent: closing/silent sockets are ended here. */
-  live(machine: string | undefined, timedOutSocket?: WebSocket): WebSocket | undefined {
+  live(machine: string | undefined, timedOutSocket?: WebSocket): Target | undefined {
+    if (this.local) return machine === this.local.machine ? this.local : undefined;
     if (!machine) return undefined;
     const sockets = this.ctx.getWebSockets(machine);
     for (let i = sockets.length - 1; i >= 0; i--) {
@@ -224,17 +246,19 @@ export class Hub implements DurableObject {
 
   /** A machine to answer what any machine can (a folder listing, a file nobody named): a connected server that
    *  stays on (its runner's hello says `always_on`), else any connected machine. */
-  mainSocket(): WebSocket | undefined {
-    const names = [...new Set([...this.mirror.machines(), ...this.runners().map((ws) => this.ctx.getTags(ws)[0])])];
-    const sockets = names.map((name) => this.live(name)).filter((ws): ws is WebSocket => !!ws);
-    const alwaysOn = (ws: WebSocket) => Boolean((ws.deserializeAttachment() as RunnerState | null)?.always_on);
+  mainSocket(): Target | undefined {
+    if (this.local) return this.local;
+    const names = [...new Set([...this.mirror.machines(), ...this.runners().map((ws) => this.machine(ws))])];
+    const sockets = names.map((name) => this.live(name)).filter((ws): ws is Target => !!ws);
+    const alwaysOn = (ws: Target) => this.alwaysOn(ws);
     return sockets.find(alwaysOn) ?? sockets[0];
   }
 
   /** Prefer the default machine (including its on-demand fallback), then a machine hosting
    *  top-level agents, then the least busy runner. */
-  newSocket(): WebSocket | undefined {
-    const fixed = this.runners().find((ws) => this.state(ws).default && !this.state(ws).handoff && this.live(this.ctx.getTags(ws)[0]) === ws);
+  newSocket(): Target | undefined {
+    if (this.local) return this.local;
+    const fixed = this.runners().find((ws) => this.state(ws).default && !this.state(ws).handoff && this.live(this.machine(ws)) === ws);
     if (fixed) return fixed;
     const def = this.live(this.appState.defaultMachine());
     if (def && !this.state(def).handoff) return def;
@@ -243,10 +267,10 @@ export class Hub implements DurableObject {
       if (ws) return ws;
     }
     const busy = this.board.busy();
-    const sockets = [...new Set(this.runners().map((ws) => this.ctx.getTags(ws)[0]))].sort()
-      .map((name) => this.live(name)).filter((ws): ws is WebSocket => !!ws);
-    const load = (ws: WebSocket) => busy[this.ctx.getTags(ws)[0]] ?? 0;
-    return sockets.reduce<WebSocket | undefined>((best, ws) => (!best || load(ws) < load(best) ? ws : best), undefined);
+    const sockets = [...new Set(this.runners().map((ws) => this.machine(ws)))].sort()
+      .map((name) => this.live(name)).filter((ws): ws is Target => !!ws);
+    const load = (ws: Target) => busy[this.machine(ws)] ?? 0;
+    return sockets.reduce<Target | undefined>((best, ws) => (!best || load(ws) < load(best) ? ws : best), undefined);
   }
 
   /** The last minutes of what this object saw (requests carried to the runners, runners and the app's streams coming
@@ -280,12 +304,14 @@ export class Hub implements DurableObject {
   }
 
   /** A runner socket's attachment. */
-  private state(ws: WebSocket): RunnerState {
+  private state(ws: Target): RunnerState {
+    if ("machine" in ws) return { ready: true, always_on: true, default: true };
     return (ws.deserializeAttachment?.() as RunnerState | null) ?? {};
   }
 
   /** A machine's sockets that take new work: ready (post-hello), open, and not handing off. */
-  private taking(machine: string): WebSocket[] {
+  private taking(machine: string): Target[] {
+    if (this.local) return machine === this.local.machine ? [this.local] : [];
     return this.ctx.getWebSockets(machine).filter((ws) => this.isReady(ws) && !this.state(ws).handoff);
   }
 
@@ -323,6 +349,7 @@ export class Hub implements DurableObject {
     // One instance of a machine runs turns at a time. The one started on demand gives way to the usual one: it is
     // asked to hand off (finish its turns, save its state) and the usual one, refused meanwhile, gets in on a later try.
     const running = this.live(machine);
+    if (this.local || (running && "machine" in running)) return new Response(null, { status: 404 });
     if (running && !this.state(running).handoff) {
       const was = this.state(running);
       if (onDemand && !was.on_demand) return new Response("the machine is running elsewhere\n", { status: 409 });
@@ -401,14 +428,18 @@ export class Hub implements DurableObject {
         // Invalidate cached mirror details only once it can answer the clients' reloads.
         if (this.events.takeOfflineReads(machine)) this.broadcastEvent({ type: "reset", boot: this.events.boot() });
       }
-      this.board.receive(machine, message);
-      if (message.type === "turn_end" || message.type === "own_turn" || message.type === "own_end" || message.type === "session") {
-        this.boardLiveGen += 1;
-        this.boardLiveInFlight = undefined;
-        this.boardLiveAt = 0;
-      }
-      if (message.type === "hello" || message.type === "engines") this.ensureHome();
+      this.receive(machine, message);
     }
+  }
+
+  receive(machine: string, message: BoardMessage): void {
+    this.board.receive(machine, message);
+    if (message.type === "turn_end" || message.type === "own_turn" || message.type === "own_end" || message.type === "session") {
+      this.boardLiveGen += 1;
+      this.boardLiveInFlight = undefined;
+      this.boardLiveAt = 0;
+    }
+    if (message.type === "hello" || message.type === "engines") this.ensureHome();
   }
 
   /** Standalone runners do not declare a cloud default. Route the unused slot like a new session. */
@@ -419,7 +450,7 @@ export class Hub implements DurableObject {
         this.userRecycleInFlight.has(current.session_id))) return;
     const socket = this.newSocket();
     if (!socket) return;
-    const [machine] = this.ctx.getTags(socket);
+    const machine = this.machine(socket);
     const engines = this.board.machines()[machine]?.engines ?? {};
     const engine = Object.keys(engines)[0];
     if (current) {

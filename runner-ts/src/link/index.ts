@@ -22,6 +22,7 @@ import { type Item } from "../transcript/shape";
 import { sessionInfo } from "../usage/info";
 import {
   BOOTSTRAP_PATH,
+  identify,
   buildOfferedEngines,
   HaltedError,
   postEngineFor,
@@ -146,8 +147,27 @@ export class Link {
     }
   }
 
+  private localReceive?: (message: RunnerMessage) => void;
+
+  async prepareLocal(receive: (message: RunnerMessage) => void) {
+    this.localReceive = receive;
+    const hello = await this.buildHello();
+    this.heldSeen = new Set(hello.held ?? []);
+    return hello;
+  }
+
+  activateLocal(): void {
+    if (this.enableServices) {
+      startServices();
+      servicesConnected();
+    }
+    this.startEventWatch();
+    void this.syncBoardState();
+  }
+
   sendMessage(msg: RunnerMessage): void {
     if (this.halted) return;
+    if (this.localReceive) return this.localReceive(msg);
     const raw = JSON.stringify(msg);
     if (this.ws && this.ws.readyState === WebSocket.OPEN && this.backlog.length === 0) {
       try {
@@ -308,7 +328,7 @@ export class Link {
     } catch { /* transient */ }
   }
 
-  private ensureOwnTurn(sid: string, pollTs: number | null = null, fromWatch = false): void {
+  ensureOwnTurn(sid: string, pollTs: number | null = null, fromWatch = false): void {
     if (this.halted || !sid) return;
     if (pollTs !== null && (this.lastEnded.get(sid) || 0) >= pollTs) return;
     for (const t of this.turns.values()) if (t.sessionId === sid) return;
@@ -491,7 +511,7 @@ export class Link {
 
   // ---- Hub → Runner message dispatch ------------------------------------------------------
 
-  private handleHubMessage(m: HubMessage): void {
+  handleHubMessage(m: HubMessage): void {
     if (m.type === "http_ack") return this.tunnelWindow.ack();
     if (m.type === "progress") return this.progress.get(m.session)?.event(m.event);
     if (this.handingOff && m.type !== "cancel" && m.type !== "http_abort") {
@@ -584,7 +604,7 @@ export class Link {
         this.onHandoff?.();
         return;
       case "whose":
-        this.handleWhose(m);
+        this.sendMessage(identify(this.store, this.turns, m));
         return;
       case "send": {
         const turn: TurnState = {
@@ -634,31 +654,6 @@ export class Link {
       m,
       body,
     );
-  }
-
-  // ---- Whose ------------------------------------------------------------------------------
-
-  private handleWhose(m: Extract<HubMessage, { type: "whose" }>): void {
-    if (this.halted) return;
-    let answer: Record<string, unknown> = {};
-    try {
-      answer = this.store.whose(m.conversation_id ?? null, m.tool_use_id ?? null, m.nonce ?? null);
-      const sid = answer.session_id ? String(answer.session_id) : null;
-      if (!answer.agent && sid) {
-        for (const [name, t] of this.turns) {
-          if (t.sessionId === sid) {
-            answer.agent = name;
-            break;
-          }
-        }
-      }
-      if (!answer.cwd && !answer.agent) answer = {};
-    } catch (e) {
-      log("whose failed", e);
-    }
-    const payload: Record<string, unknown> = { type: "whose_answer", id: m.id };
-    for (const [k, v] of Object.entries(answer)) if (v) payload[k] = v;
-    this.sendMessage(payload as RunnerMessage);
   }
 
   private async follow(sid: string, seen: Map<string, string>, emit: (msg: Record<string, unknown>) => void,

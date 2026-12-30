@@ -1,7 +1,7 @@
 // HTTP over a runner's WebSocket: the app's requests carried to a machine, and the machine's stream of changes followed.
 
 import { decodeHttpBody, tunnelLogPath, type TunnelMessage } from "@agentix/protocol";
-import type { Hub } from "./hub";
+import type { Hub, Target } from "./hub";
 import { FEED, json, type RunnerState } from "./base";
 
 /** A runner's message about a request it answers; `z` marks a deflated answer (on its head and each piece of body). */
@@ -15,7 +15,16 @@ export function toBase64(bytes: Uint8Array): string {
 
 
 /** One request made to a machine's runner; the answer streams back as it arrives. */
-export function carry(h: Hub, socket: WebSocket, method: string, path: string, contentType: string | null, sent: Uint8Array, copied: () => Response, headers?: Headers): Promise<Response> {
+export function carry(h: Hub, socket: Target, method: string, path: string, contentType: string | null, sent: Uint8Array, copied: () => Response, headers?: Headers): Promise<Response> {
+  if ("request" in socket) {
+    const forwarded: Record<string, string> = {};
+    if (sent.length) forwarded["content-type"] = contentType || "application/json";
+    for (const key of ["range", "if-none-match"]) {
+      const value = headers?.get(key);
+      if (value) forwarded[key] = value;
+    }
+    return socket.request(method, path, forwarded, sent);
+  }
   const id = ++h.tunnelId;
   const started = Date.now();
   const machine = h.ctx.getTags(socket)[0];

@@ -29,6 +29,8 @@ import { fsPage, hardenResponse, mimeOf } from "./fspage";
 import { state } from "./state";
 import { DiskBucket, StaleArchive } from "./disk-bucket";
 import { NodeApns } from "./node-apns";
+import type { LocalEngine } from "@agentix/protocol";
+import { attach } from "./hub/local";
 import { FEED } from "./hub/base";
 
 /** What a pair end's listeners get: `data` on a message, `code` and `reason` on a close. */
@@ -302,6 +304,8 @@ async function reply(res: http.ServerResponse, answer: Response): Promise<void> 
 }
 
 export interface HostOptions {
+  local?: LocalEngine;
+  credentials?: NodeJS.ProcessEnv;
   port: number;
   host: string;
   data: string;
@@ -332,14 +336,15 @@ function assetFrom(root: string) {
 }
 
 /** Starts swarmd on Node. Returns the server and the token clients must present. */
-export function start(options: HostOptions): { server: http.Server; token: string; hub: Hub; close(): Promise<void> } {
+export function start(options: HostOptions): { server: http.Server; token: string; hub: Hub; close(signal?: string): Promise<void> } {
   installRuntime();
   const who = options.person ?? { id: "user", name: "the user", pronoun: "they" };
   setPerson(who.id, who.name, who.pronoun, who.lang);
   setAblation(options.ablate);
   fs.mkdirSync(options.data, { recursive: true });
   const tokenFile = path.join(options.data, "token");
-  let token = options.token ?? process.env.AGENTIX_TOKEN ?? (fs.existsSync(tokenFile) ? fs.readFileSync(tokenFile, "utf8").trim() : "");
+  const credentials = options.credentials ?? process.env;
+  let token = options.token ?? credentials.AGENTIX_TOKEN ?? (fs.existsSync(tokenFile) ? fs.readFileSync(tokenFile, "utf8").trim() : "");
   if (!token) {
     token = crypto.randomBytes(24).toString("base64url");
     fs.writeFileSync(tokenFile, token + "\n", { mode: 0o600 });
@@ -348,20 +353,21 @@ export function start(options: HostOptions): { server: http.Server; token: strin
   db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000");
   const bucket = new DiskBucket(path.join(options.data, "state"));
   const apns = new NodeApns();
-  const runnerKey = process.env.RUNNER_KEY || token;
-  const pluginKey = process.env.PLUGIN_KEY || token;
+  const runnerKey = credentials.RUNNER_KEY || token;
+  const pluginKey = credentials.PLUGIN_KEY || token;
   const env = {
     STATE: bucket as unknown as R2Bucket,
-    APP_KEY: process.env.APP_KEY || process.env.HUB_KEY || token,
-    HUB_KEY: process.env.HUB_KEY || token,
+    APP_KEY: credentials.APP_KEY || credentials.HUB_KEY || token,
+    HUB_KEY: credentials.HUB_KEY || token,
   };
   let hub!: Hub;
   const ctx = hostState(db, () => hub);
   hub = new Hub(ctx as unknown as ConstructorParameters<typeof Hub>[0], {
-    GITHUB_WEBHOOK_SECRET: process.env.GITHUB_WEBHOOK_SECRET,
-    STATE: env.STATE, APNS: process.env.APNS, APNS_TOPIC: process.env.APNS_TOPIC, pushPost: apns.post,
+    GITHUB_WEBHOOK_SECRET: credentials.GITHUB_WEBHOOK_SECRET,
+    STATE: env.STATE, APNS: credentials.APNS, APNS_TOPIC: credentials.APNS_TOPIC, pushPost: apns.post,
   });
-  ctx.restoreAlarm();
+  if (options.local) ctx.stop();
+  else ctx.restoreAlarm();
   const base = `http://${hostForUrl(options.host)}:${options.port}`;
   const sockets = new WebSocketServer({ noServer: true });
 
@@ -386,6 +392,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     if (p.startsWith("/__fs/") && !upgrading) return fsPage(request, env, url, (inner) => hub.fetch(asWorkerRequest(inner)));
     if (p.startsWith("/__fs/") || p.startsWith("/mcp/")) return new Response("not available on this host\n", { status: 404 });
     const runnerPath = p.startsWith("/exec/") || p.startsWith("/sync/") || p.startsWith("/state/");
+    if (options.local && runnerPath) return new Response(null, { status: 404 });
     const denied = authorizeApi(request, url, runnerPath ? [runnerKey] : site.keys, { allowCookie: !runnerPath, isUpgrade: upgrading });
     if (denied) return denied;
     if (p.startsWith("/exec/") && !upgrading) return new Response("websocket upgrade required\n", { status: 400 });
@@ -448,12 +455,19 @@ export function start(options: HostOptions): { server: http.Server; token: strin
   server.requestTimeout = 0;
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 70_000;
+  if (options.local) {
+    const local = options.local;
+    server.once("listening", () => {
+      attach(hub, local);
+      ctx.restoreAlarm();
+    });
+  }
   server.listen(options.port, options.host);
   return {
     server,
     token,
     hub,
-    async close() {
+    async close(signal = "SIGTERM") {
       const stopped = new Promise<void>((done) => server.close(() => done()));
       const disconnected = new Promise<void>((done) => sockets.close(() => done()));
       for (const client of sockets.clients) client.close(1001, "Going Away");
@@ -465,6 +479,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
       await Promise.all([stopped, disconnected]);
       clearTimeout(deadline);
       ctx.stop();
+      await options.local?.shutdown(signal, signal !== "SIGUSR1");
       apns.close();
       bucket.close();
       db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -480,7 +495,7 @@ function arg(name: string, fallback: string): string {
 
 if (typeof require !== "undefined" && require.main === module) {
   if (process.argv.includes("--help") || process.argv.includes("-h")) {
-    console.log("usage: hub-node.cjs [--port 41100] [--host 127.0.0.1] [--data ~/.agentix/hub] [--user id] [--name name] [--pronoun he|she|they] [--lang en|zh] [--ablate broadcast,fresh] [--web public-dir]");
+    console.log("usage: hub-node.cjs [--local] [--port 41100] [--host 127.0.0.1] [--data ~/.agentix/hub] [--user id] [--name name] [--pronoun he|she|they] [--lang en|zh] [--ablate broadcast,fresh] [--web public-dir]");
     process.exit(0);
   }
   const data = arg("data", path.join(os.homedir(), ".agentix", "hub"));
@@ -490,19 +505,42 @@ if (typeof require !== "undefined" && require.main === module) {
     ablate: arg("ablate", ""),
     web: process.argv.includes("--web") ? arg("web", "") : undefined,
   };
+  void launch(options).catch(error => {
+    console.error("Hub startup failed", error);
+    process.exit(1);
+  });
+}
+
+async function launch(options: HostOptions) {
+  const { data } = options;
+  if (process.argv.includes("--local")) {
+    // Never hand the server's credentials to engine hosts or their child processes.
+    const credentials: NodeJS.ProcessEnv = {};
+    for (const name of ["AGENTIX_TOKEN", "HUB_KEY", "APP_KEY", "RUNNER_KEY", "PLUGIN_KEY", "GITHUB_WEBHOOK_SECRET", "APNS"]) {
+      credentials[name] = process.env[name];
+      delete process.env[name];
+    }
+    credentials.APNS_TOPIC = process.env.APNS_TOPIC;
+    options.credentials = credentials;
+    const file = path.resolve(__dirname, "../../runner-ts/dist/local.mjs");
+    const runtime: { open(): Promise<LocalEngine> } = await import(file);
+    options.local = await runtime.open();
+  }
   const host = start(options);
   let closing = false;
-  const shutdown = () => {
+  const shutdown = (signal: string) => {
     if (closing) return;
     closing = true;
-    host.close().then(() => process.exit(0), (err) => { console.error(err); process.exit(1); });
+    host.close(signal).then(() => process.exit(0), (err) => { console.error(err); process.exit(1); });
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
+  if (options.local) process.on("SIGUSR1", shutdown);
   host.server.once("listening", () => {
     const address = host.server.address();
     const port = address && typeof address === "object" ? address.port : options.port;
     console.log(`swarmd listening on http://${hostForUrl(options.host)}:${port} (data ${data})`);
-    if (!process.env.AGENTIX_TOKEN && !process.env.HUB_KEY) console.log(`token in ${path.join(data, "token")}`);
+    const keys = options.credentials ?? process.env;
+    if (!keys.AGENTIX_TOKEN && !keys.HUB_KEY) console.log(`token in ${path.join(data, "token")}`);
   });
 }
