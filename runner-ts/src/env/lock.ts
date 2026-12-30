@@ -3,7 +3,7 @@
 // holds it for Node until stdin closes on exit (including SIGKILL).
 
 import { spawn, ChildProcess } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 
 const HOLD = String.raw`
@@ -42,4 +42,26 @@ export function acquireRunnerLock(state: string, timeoutS = 3): Promise<ChildPro
     child.on("exit", () => resolve(null));
     child.on("error", () => resolve(null));
   });
+}
+
+/** flock is attached to the open file description. The helper locks an inherited
+ * duplicate and exits before deletion begins. Node holds the original until done. */
+export async function withUploadLock(state: string, cleanup: () => number): Promise<number> {
+  const flags = constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  let fd: number;
+  try { fd = openSync(join(state, "uploads.lock"), flags, 0o600); }
+  catch { return 0; }
+  try {
+    if (!fstatSync(fd).isFile()) return 0;
+    const acquired = await new Promise<boolean>(resolve => {
+      const child = spawn("perl", ["-e", "use Fcntl ':flock'; flock(STDIN, LOCK_EX | LOCK_NB) or exit 1;"], {
+        stdio: [fd, "ignore", "ignore"], timeout: 3000,
+      });
+      child.once("error", () => resolve(false));
+      child.once("exit", code => resolve(code === 0));
+    });
+    return acquired ? cleanup() : 0;
+  } finally {
+    closeSync(fd);
+  }
 }

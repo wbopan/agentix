@@ -3,7 +3,7 @@
 
 import { policies } from "../policies";
 import { accessSync, closeSync, constants, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, statSync, unlinkSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setImmediate as yieldToIO } from "node:timers/promises";
 import { accountsSignature } from "../engines/accounts";
 import { Msg } from "../engines/agy-proto";
@@ -13,6 +13,7 @@ import { CodexSession } from "../engines/codex-session";
 import { type Session } from "../transcript/session";
 import { isDbBusy, withDbInfo } from "../engines/sqlite";
 import { readJson, writeJsonAtomic } from "../env/fsx";
+import { withUploadLock } from "../env/lock";
 import { log } from "../env/log";
 import { HOME, UPLOADS } from "../env/paths";
 import { hasMismatchedRegistration, isWorktreeCwd, VALID_NAME_RE } from "../home/worktrees";
@@ -105,7 +106,11 @@ export function checkBoardCwd(store: Store, s: Session): string | undefined {
   return target;
 }
 
-export function cleanupUploads(root: string = UPLOADS, maxAgeSec: number = policies.uploadDays * 86400): number {
+export async function cleanupUploads(root: string = UPLOADS, maxAgeSec: number = policies.uploadDays * 86400): Promise<number> {
+  return withUploadLock(dirname(root), () => removeExpiredUploads(root, maxAgeSec));
+}
+
+function removeExpiredUploads(root: string, maxAgeSec: number): number {
   const cutoff = Date.now() - maxAgeSec * 1000;
   let removed = 0;
   let entries;

@@ -665,7 +665,7 @@ export class Store {
         }
         if (!this.readOnly && jobs.length) this.notifications.dispatchApns(jobs);
         if (!this.readOnly && (boot || t - lastCleanup >= 3600)) {
-          cleanupUploads();
+          await cleanupUploads(join(this.stateDir, "uploads"));
           if (this.sandboxBackend !== "direct") {
             void sandboxHousekeeping(this.sandboxBackend, () => this.sandboxBusyDirs()).catch((e) =>
               log("sandbox housekeeping failed", e),

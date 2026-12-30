@@ -1,11 +1,64 @@
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { acquireRunnerLock } from "../src/env/lock";
+import { acquireRunnerLock, withUploadLock } from "../src/env/lock";
+import { cleanupUploads } from "../src/store/catalog";
 import { dist, port, setup } from "./cli-fixture";
 
 describe("runner lock", () => {
+  it("retains the kernel lock in Node after the flock helper has exited", async () => {
+    const f = setup();
+    const path = join(f.state, "uploads.lock");
+    const tryBackup = () => execFileSync("python3", ["-I", "-c", `
+import fcntl, sys
+with open(sys.argv[1], 'a') as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        print("free")
+    except BlockingIOError:
+        print("busy")
+`, path], { encoding: "utf8", timeout: 3000 }).trim();
+    expect(await withUploadLock(f.state, () => {
+      expect(tryBackup()).toBe("busy");
+      return 1;
+    })).toBe(1);
+    expect(tryBackup()).toBe("free");
+    await expect(withUploadLock(f.state, () => { throw new Error("cleanup failed"); })).rejects.toThrow("cleanup failed");
+    expect(tryBackup()).toBe("free");
+  });
+
+  it("skips a FIFO lock without waiting for a reader", async () => {
+    const f = setup();
+    execFileSync("mkfifo", [join(f.state, "uploads.lock")]);
+    expect(await withUploadLock(f.state, () => 1)).toBe(0);
+  });
+
+  it("defers expired upload removal while the snapshot owner stages files", async () => {
+    const f = setup();
+    const uploads = join(f.state, "uploads");
+    mkdirSync(uploads);
+    const file = join(uploads, "old");
+    writeFileSync(file, "keep");
+    utimesSync(file, 1, 1);
+    const backup = f.launch(["-I", "-c", `
+import fcntl, sys
+with open(sys.argv[1], 'a') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    print("locked", flush=True)
+    sys.stdin.read()
+`, join(f.state, "uploads.lock")], {}, "python3");
+    await vi.waitFor(() => expect(f.output()).toContain("locked"));
+    expect(await cleanupUploads(uploads)).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("keep");
+    const exited = once(backup, "exit");
+    backup.stdin.end();
+    expect(await exited).toEqual([0, null]);
+    await f.runner();
+    await vi.waitFor(() => expect(existsSync(file), f.output()).toBe(false));
+  });
+
   it("isolates different state directories and frees the lock on release", async () => {
     const a = setup(), b = setup();
     const first = await acquireRunnerLock(a.state, 0);

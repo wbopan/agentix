@@ -49,6 +49,42 @@ Run `python3 runtime/bootstrap.py --refresh` for a manual refresh.
 Custom deployments can select their own trusted script by absolute path. Without that setting,
 the runner checks `/opt/agentix/bootstrap.py` and otherwise skips refresh.
 
+## Back up a Node Hub
+
+Run as the service user with Python 3.11 or later. Pass the actual Hub `--data` directory and
+a new directory on a private local filesystem. The parent must already exist.
+
+```sh
+python3 -I hub/scripts/snapshot.py --data ~/.agentix/hub --output ~/backup/generation-1
+```
+
+The source must be an initialized Node Hub with an event identity. SQLite online backup pins
+a committed read view, including changes still in the WAL. The exporter never starts the Hub.
+Only accept a zero exit and both `hub.db` and `manifest.json`. Validate the SHA-256 before use.
+Protect both files as secrets. Use a fresh directory after any failure.
+The SQLite copy checks a five-minute deadline between batches to limit WAL retention.
+Set an outer job timeout too. A suspended process or stalled filesystem cannot run that
+check. After a crash, reclaim only the job's own incomplete staging directories once all
+writers have stopped. Ordinary export failures remove the partial database.
+
+Format 1 records the source path, copy hash, start and finish times in milliseconds, SQLite
+schema cookie, table counts, event boot and head, SQLite sequences, last post and message
+numbers, and four classes of scheduled work with counts and earliest deadlines. The persisted
+host alarm is reported separately. All database values come from the copy. The start time is
+a conservative bound for the database recovery point.
+
+For a coordinated backup, acquire an exclusive `flock` on
+`~/.local/share/agentix/uploads.lock` **before** invoking the exporter. Create it as the service
+user with mode 0600 and keep the same inode. Hold the lock through staging the uploads directory.
+The periodic cleanup skips a busy lock. The exporter only lists explicit file outputs from
+user messages and artifact approvals. Treat references as untrusted data and machine names
+as current ownership hints. Never follow arbitrary paths or symlinks from the manifest.
+
+Stage uploads, artifacts, engine transcripts, other databases, configuration and Wiki separately.
+Record each source's own capture time and verify references against the staged files and historical
+inventory before advancing the recovery point. Test restores offline in isolation without starting
+the service, connecting engines or dispatching scheduled work.
+
 ## Commands and plugins
 
 `runtime/install.sh --commands-only` installs just the three commands into `~/.local/bin` and
