@@ -104,6 +104,7 @@ struct ArchiveUndoTests {
         #expect(sorted.map(\.id) == ["s2", "s3", "s1", "s5", "s4"])
     }
 
+    @MainActor
     @Test("Multi-step synchronous UndoManager + ArchiveUndoGate restores B then A cleanly without loop.")
     func multiStepUndoRedoOrderWithFoundationUndoManager() {
         final class Target {}
@@ -155,23 +156,28 @@ struct ArchiveUndoTests {
         var gate = ArchiveUndoGate()
         let tA = gate.recordArchive(sessionID: "A")
         // Toast Undo consumes with allowRedo: false.
-        #expect(gate.consumeUndo(token: tA, allowRedo: false))
+        let consumedFirst = gate.consumeUndo(token: tA, allowRedo: false)
+        #expect(consumedFirst)
         // Subsequent Cmd+Z with the same token is a no-op.
-        #expect(!gate.consumeUndo(token: tA, allowRedo: true))
-        #expect(!gate.consumeRedo(token: tA))
+        let consumedSecond = gate.consumeUndo(token: tA, allowRedo: true)
+        let redone = gate.consumeRedo(token: tA)
+        #expect(!consumedSecond)
+        #expect(!redone)
         #expect(gate.isEmpty)
 
         // Expiry / dismiss invalidates token.
         let tB = gate.recordArchive(sessionID: "B")
         gate.invalidate(token: tB)
-        #expect(!gate.consumeUndo(token: tB, allowRedo: true))
+        let consumedExpired = gate.consumeUndo(token: tB, allowRedo: true)
+        #expect(!consumedExpired)
         #expect(gate.isEmpty)
 
         // Server switch clears everything.
         _ = gate.recordArchive(sessionID: "C")
         let tD = gate.recordArchive(sessionID: "D")
         gate.invalidateAll()
-        #expect(!gate.consumeUndo(token: tD, allowRedo: true))
+        let consumedAfterReset = gate.consumeUndo(token: tD, allowRedo: true)
+        #expect(!consumedAfterReset)
         #expect(gate.isEmpty)
     }
 }
