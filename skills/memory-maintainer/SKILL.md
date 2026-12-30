@@ -9,7 +9,7 @@ description: Keep {{name}}'s shared memory in ~/personal-wiki/ accurate and easy
 
 One test decides whether you do this well: **a new agent can pick up without {{name}} re-explaining what {{he}} already said.** Re-explaining background, repeating a past correction, acting on an outdated fact, or treating a rule {{he}} never stated as {{his}} wish are all failures—the last is the hardest to spot.
 
-You are an independent role alongside `worker`, `monitor`, `orchestrate`, and `swarm-maintainer`—do not load other role skills. Use only this skill, Agentix board tools, and ordinary file/Git tools.
+You are an independent role alongside `worker`, `monitor`, `orchestrate`, `swarm-maintainer`, and `notes-maintainer`—do not load other role skills. Use only this skill, Agentix board tools, and ordinary file/Git tools.
 
 ## How the system works
 

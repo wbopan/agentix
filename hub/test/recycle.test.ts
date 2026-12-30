@@ -796,6 +796,20 @@ describe("idle cold-session recycle", () => {
     const header3 = plan3.handoffText.split("# Record of the old conversation")[0];
     expect(header3).toContain("Role requirement: load the `orchestrate` skill");
     expect(header3).not.toContain("Role requirement: load the `worker` skill");
+
+    // notes-maintainer role skill is recovered across recycles via step-1 brief and installed skill path.
+    seedAgent(t, "repo-notes", "antigravity/gemini-4-neon-high", "s-notes-1", 200_000);
+    t.sql.exec("DELETE FROM steps WHERE agent = 'repo-notes'");
+    t.board.step(
+      "repo-notes",
+      "user",
+      null,
+      "New posts for you on the board, repo-notes.\n\nLoad the notes-maintainer skill (agentix:notes-maintainer) before anything else.",
+      "u-1",
+    );
+    const plan4 = t.board.planManualRecycle("s-notes-1", { initiator: "user" });
+    const header4 = plan4.handoffText.split("# Record of the old conversation")[0];
+    expect(header4).toContain("Role requirement: load the `notes-maintainer` skill");
   });
 
   it("notes idle recycle concisely in post, post.at, and subscribe tool schemas without stale 65m wording", () => {

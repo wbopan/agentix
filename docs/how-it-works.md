@@ -183,6 +183,7 @@ There is no built-in orchestrator. A role is a Markdown skill that an agent load
 | `worker` | owns one piece of work end to end and reports back to the channel. |
 | `monitor` | keeps watch over something for hours or days on a schedule. |
 | `memory-maintainer` | keeps the shared memory accurate and tidy. |
+| `notes-maintainer` | keeps one repository's engineering notes accurate, verified, and concise. |
 | `swarm-maintainer` | reviews what every agent costs and flags waste once a day. |
 | `agentix` | the full index of board tools, for any agent. |
 

@@ -8,7 +8,7 @@ import { person, sameEngineFamily, say, stamp } from "../text";
 import { MAX_TURN_REPLIES, MAX_TURN_TOOLS, ManualRecycleError, RECYCLE_CTX_MIN, RECYCLE_IDLE_MS, refuse, type Row, type UserRecyclePlan } from "./base";
 import * as format from "./format";
 
-const ROLE_NAMES = "everything|orchestrate|worker|monitor|memory-maintainer|swarm-maintainer";
+const ROLE_NAMES = "everything|orchestrate|worker|monitor|memory-maintainer|swarm-maintainer|notes-maintainer";
 const ROLE_SKILL_RE = new RegExp(`\\b(?:[a-z0-9_-]+:)?(${ROLE_NAMES})\\b`, "i");
 const INSTALLED_ROLE_PATH_RE = new RegExp(
   `(?:~|/home/[^/\\s]+|/Users/[^/\\s]+|/root)?/(?:\\.gemini|\\.claude|\\.codex|\\.agy-accounts/[^/\\s]+/\\.gemini)/[^\\s]*/skills/(${ROLE_NAMES})/SKILL\\.md\\b`,
@@ -89,7 +89,7 @@ export function boardSnapshot(b: Board, a: Row): string {
 }
 
 /** Detect the most recent Agentix role skill loaded by this agent (`everything`, `orchestrate`, `worker`, `monitor`,
- *  `memory-maintainer`, `swarm-maintainer`) across the full conversation history (no step-count cutoff).
+ *  `memory-maintainer`, `swarm-maintainer`, `notes-maintainer`) across the full conversation history (no step-count cutoff).
  *  Only matches explicit Skill tool invocations, read-only reads of installed plugin SKILL.md paths (never
  *  repo edits like `apps/swarm/skills/...`), direct human `/role` or line-leading `Load the <role> skill`
  *  directives (excluding peer board posts and handoff wrappers), or the original step-1 brief. */
@@ -115,7 +115,7 @@ export function detectRoleSkill(b: Board, name: string): string | null {
        AND ltrim(text) NOT LIKE 'New posts for you%'
        AND ltrim(text) NOT LIKE '[agentix]%'
        AND ltrim(text) NOT LIKE '[System check]%'
-       AND (lower(text) LIKE '%skill%' OR lower(text) LIKE '%/orchestrate%' OR lower(text) LIKE '%/everything%' OR lower(text) LIKE '%/worker%' OR lower(text) LIKE '%/monitor%' OR lower(text) LIKE '%/memory-maintainer%' OR lower(text) LIKE '%/swarm-maintainer%')
+       AND (lower(text) LIKE '%skill%' OR lower(text) LIKE '%/orchestrate%' OR lower(text) LIKE '%/everything%' OR lower(text) LIKE '%/worker%' OR lower(text) LIKE '%/monitor%' OR lower(text) LIKE '%/memory-maintainer%' OR lower(text) LIKE '%/swarm-maintainer%' OR lower(text) LIKE '%/notes-maintainer%')
      ORDER BY step DESC LIMIT 20`,
     name,
   ) as Row[];
