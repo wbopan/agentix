@@ -200,6 +200,7 @@ export function applyBoardDirectory(store: Store, body: Record<string, unknown>)
   const wakes = new Map<string, number>();
   const wakeTitles = new Map<string, string>();
   const notify = new Map<string, boolean>();
+  const archiveReplies = new Map<string, string>();
   const explicitSids = new Set<string>();
   const explicitDefault =
     "explicit_messaging_default" in body ? Boolean(body.explicit_messaging_default) : store.boardExplicitDefault;
@@ -216,6 +217,7 @@ export function applyBoardDirectory(store: Store, body: Record<string, unknown>)
       }
       if (typeof a.wake === "number") wakes.set(sid, a.wake);
       if (typeof a.wake_title === "string" && a.wake_title.trim()) wakeTitles.set(sid, a.wake_title.trim());
+      if (typeof a.archive_reply === "string" && a.archive_reply) archiveReplies.set(sid, a.archive_reply);
       if ("notify" in a) notify.set(sid, Boolean(a.notify));
       if (a.explicit_messaging) explicitSids.add(sid);
     }
@@ -245,6 +247,7 @@ export function applyBoardDirectory(store: Store, body: Record<string, unknown>)
     mapEq(wakes, store.boardWakes) &&
     mapEq(wakeTitles, store.boardWakeTitles) &&
     mapEq(notify, store.boardNotify) &&
+    mapEq(archiveReplies, store.notifications.archiveReplies) &&
     setEq(mergedExplicit, store.boardExplicit) &&
     setEq(mergedExplicitOrigin, store.boardExplicitOrigin) &&
     explicitDefault === store.boardExplicitDefault
@@ -277,6 +280,8 @@ export function applyBoardDirectory(store: Store, body: Record<string, unknown>)
   store.boardLabels = labels;
   store.boardWakes = wakes;
   store.boardWakeTitles = wakeTitles;
+  const archiveChanged = !mapEq(archiveReplies, store.notifications.archiveReplies);
+  store.notifications.archiveReplies = archiveReplies;
   store.boardNotify = notify;
   store.boardExplicit = mergedExplicit;
   store.boardExplicitOrigin = mergedExplicitOrigin;
@@ -292,7 +297,7 @@ export function applyBoardDirectory(store: Store, body: Record<string, unknown>)
     }
   }
   if (listDirty) store.emitList();
-  if (changedWakes.size || changedExplicit.size || changedNotify.size) store.wake();
+  if (changedWakes.size || changedExplicit.size || changedNotify.size || archiveChanged) store.wake();
 }
 
 function carryBoardLooks(store: Store, names: Map<string, string>): void {

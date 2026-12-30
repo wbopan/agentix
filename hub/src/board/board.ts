@@ -26,6 +26,8 @@ export class Board {
   /** In-flight user-message recycles (in-memory on the DO; guards against concurrent pump() or double-send). */
   userRecycling = new Set<string>();
 
+  readonly archiveReplies = new Map<string, { archivedAt: number; id?: string; closed?: boolean; delivered?: boolean }>();
+
   constructor(
     readonly sql: Sql,
     readonly link: Link,
@@ -387,7 +389,7 @@ export class Board {
    *  eligibility (true iff pinned & unfolded), to one machine or all. */
   names(machine?: string): void {
     const wakes = this.upcomingWakes();
-    const allAgents = this.all("SELECT name, machine, session_id, display_name, brief_title, pin, pin_folded, working, messaging_active FROM agents WHERE session_id IS NOT NULL");
+    const allAgents = this.all("SELECT name, machine, session_id, display_name, brief_title, pin, pin_folded, working, messaging_active, archived_at FROM agents WHERE session_id IS NOT NULL");
     // Also fetch any host without a session_id so child notify checks work accurately.
     const topFold = new Map<string, boolean>();
     for (const r of this.all("SELECT name, pin, pin_folded FROM agents WHERE pin = 'toplevel'")) {
@@ -407,6 +409,7 @@ export class Board {
       wake: wakes.get(a.name)?.at,
       wake_title: wakes.get(a.name)?.title || undefined,
       notify: isNotifiable(a),
+      archive_reply: lifecycle.archiveReply(this, a)?.id,
       pinned: (a.pin && a.pin !== "none") || undefined,
       working: Number(a.working) > 0 || undefined,
       explicit_messaging: Number(a.messaging_active) === 1 || undefined,
@@ -850,6 +853,7 @@ export class Board {
   reopen(a: Row): void {
     if (!a.archived_at) return;
     this.sql.exec("UPDATE agents SET archived_at = 0, stopped_at = 0 WHERE name = ?", a.name);
+    this.archiveReplies.delete(a.session_id);
     this.link.onPinsChanged?.();
   }
 

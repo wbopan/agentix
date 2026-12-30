@@ -12,6 +12,7 @@ import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } f
 import { AGENTS_DEFAULT_LIMIT, END_TURN_META, HOLDING_MAX_MS, LAST_STEP, PAGE, READ_POST_CHARS, READ_TOTAL_CHARS, RECENT_ACTIVE_MS, Refusal, SYSTEM, integer, integers, list, oneLine, refuse, type CitedItem, type ResolvedContext, type Row, type ToolResult, type ToolReturn } from "./base";
 import * as format from "./format";
 import { ensureLook, refreshAutoShape } from "./look";
+import { archiveReply } from "./lifecycle";
 import * as pins from "./pins";
 
 /** Replay only this message's addressed handoffs in delivery order. Older hubs allowed
@@ -241,7 +242,9 @@ export function createTools(b: Board) {
         "UPDATE agents SET turn_outcome = ?, turn_last_send_err = '', holding_due = 0, holding_max = 0, closed_turn = ?, messaging_active = 1 WHERE name = ?",
         nextOutcome, closedTurn, me.name,
       );
-      if (wasLegacy) b.names(String(me.machine));
+      const closing = notify && me.archived_at && archiveReply(b, me);
+      if (closing && !closing.closed && !closing.delivered) closing.id = headId;
+      if (wasLegacy || closing) b.names(String(me.machine));
 
       progress(b, me, nextOutcome === "answered" ? "answered" : "interim");
       // External clients have no runner lifecycle. A local tool call can also race ahead of own_turn.

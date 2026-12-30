@@ -110,6 +110,8 @@ describe("wiki & home bootstrap", () => {
     expect(existsSync(join(fakeHome, "AGENTS.md"))).toBe(true);
     expect(existsSync(join(fakeHome, "PRINCIPLES.md"))).toBe(true);
     expect(readFileSync(join(fakeHome, "AGENTS.md"), "utf8")).toContain("Ada");
+    expect(readFileSync(join(fakeHome, "AGENTS.md"), "utf8")).toContain("Always write step titles in English");
+    expect(readFileSync(join(fakeHome, "AGENTS.md"), "utf8")).toContain("ToolSearch");
     const skill = (name: string) => readFileSync(join(fakeHome, ".codex/skills", name, "SKILL.md"), "utf8");
     expect(skill("monitor")).toContain('cancel_scheduled(replace_key="watch")');
     expect(skill("monitor")).toContain("private=true");
@@ -130,8 +132,10 @@ describe("wiki & home bootstrap", () => {
     expect(Object.keys(residentFiles(fakeHome, "codex"))).toEqual(["profile.md", "preferences.md", "MEMORY.md", "recent.md"]);
     const blocks = codexSystemPrompt(undefined, fakeHome)!.content;
     expect(blocks.filter(b => b.text.includes("Reply to Ada in English"))).toHaveLength(1);
+    expect(blocks.some(b => b.text.includes("always write step titles in English") && b.text.includes("literal step titles"))).toBe(true);
     const gemini = join(fakeHome, ".gemini", "AGENTS.md");
     expect(readFileSync(gemini, "utf8")).toContain("Write to Ada in English");
+    expect(readFileSync(gemini, "utf8")).toContain("Always write short step titles in English");
     writeFileSync(gemini, "Local instructions");
     writeFileSync(join(root, "SPEC.md"), "Custom format");
     installHome(fakeHome);

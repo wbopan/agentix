@@ -20,7 +20,15 @@ export const MAX_NOTIFY_AGE = 300.0;
 export const PRESENCE_TTL = 60.0;
 export const ACTIVE_REPLY_DELAY = 90.0;
 
+type ReplyStep = [number, number, Item, number];
+interface LatestSteps {
+  alert: ReplyStep | null;
+  quiet: ReplyStep | null;
+}
+
 export interface NotifyEntry {
+  quiet_step?: number;
+  alert_message_id?: string;
   notified_step: number;
   deferred_until?: number;
   sort_at: number;
@@ -33,6 +41,7 @@ export interface NotifyEntry {
 
 export interface PushJob {
   kind: "alert" | "clear";
+  message_id?: string;
   session_id: string | string[];
   badge?: number | null;
   title?: string;
@@ -69,6 +78,7 @@ export function swarmdPushBody(job: PushJob): Record<string, unknown> {
     });
     return {
       push_type: "alert",
+      message_id: job.message_id,
       priority: "10",
       collapse_id: job.collapse_id,
       payload,
@@ -97,6 +107,10 @@ export class NotificationManager {
   pushMachine?: string;
   sessionsMeta: Record<string, NotifyEntry> = {};
   presence = new Map<string, { session: string; expires: number }>();
+  archiveReplies = new Map<string, string>();
+  // An interim message observed live can be older than MAX_NOTIFY_AGE by
+  // turn end. Never infer liveness from a newly loaded transcript alone.
+  private liveReply = new WeakMap<Session, string>();
   private pendingNotify = new Map<string, { idx: number; kind: number; due: number; delay: number }>();
   private notifiedRids: string[] = [];
   private notifiedRidSet = new Set<string>();
@@ -115,6 +129,8 @@ export class NotificationManager {
       for (const [sid, entry] of Object.entries(raw.sessions)) {
         if (!entry || typeof entry !== "object") continue;
         cleaned[sid] = {
+          quiet_step: Number(entry.quiet_step) || 0,
+          alert_message_id: typeof entry.alert_message_id === "string" ? entry.alert_message_id : undefined,
           notified_step: Math.trunc(Number(entry.notified_step) || 0),
           deferred_until: Number(entry.deferred_until) || 0,
           sort_at: Number(entry.sort_at) || 0,
@@ -255,6 +271,7 @@ export class NotificationManager {
     const st = this.sessionState(s.id, s.updated);
     const t = this.host.now();
     const wasUnread = st.unread_at > st.read_at;
+    this.consumePending(s, st);
     const hadPendingAlert = st.alert_at > st.cleared_at;
     st.read_at = Math.max(st.read_at, st.unread_at, st.sort_at, t);
     const deferred = st.deferred_until;
@@ -301,7 +318,8 @@ export class NotificationManager {
     const cleared = new Set<string>();
     for (const [sid, st] of Object.entries(this.sessionsMeta)) {
       const handledAt = Math.max(st.read_at, st.dismissed_at, st.cleared_at);
-      if (!this.pushesTurns(this.host.sessions.get(sid))) {
+      const closing = st.alert_message_id && st.alert_message_id === this.archiveReplies.get(sid);
+      if (!closing && !this.pushesTurns(this.host.sessions.get(sid))) {
         if (st.alert_at > 0 || handledAt > 0 || st.unread_at > 0) cleared.add(sid);
         continue;
       }
@@ -329,11 +347,11 @@ export class NotificationManager {
       retriedKey: string;
       commentaryKey: string;
       updated: number;
-      val: [number, number, Item, number] | null;
+      val: LatestSteps;
     }
   >();
 
-  private latestNotifiableStep(s: Session): [number, number, Item, number] | null {
+  private latestSteps(s: Session): LatestSteps {
     const meta = s.stepsMeta();
     const compactKey = s.compactSteps.size ? [...s.compactSteps].join(",") : "";
     const retriedKey = s.retriedSteps.size ? [...s.retriedSteps].join(",") : "";
@@ -353,14 +371,18 @@ export class NotificationManager {
     const folded = s.commentary();
     const [silentBase, descIdx] = meta;
     const silent = s.compactSteps.size ? new Set([...silentBase, ...s.compactSteps]) : silentBase;
-    let val: [number, number, Item, number] | null = null;
+    const val: LatestSteps = { alert: null, quiet: null };
     outer: for (const idx of descIdx) {
       const step = s.steps.get(idx)!;
       if (step.kind === 132 && DONE.has(step.status) && !silent.has(idx)) {
         for (let i = step.items.length - 1; i >= 0; i--) {
           const it = step.items[i];
-          if (messaging.isUserMessageItem(it) && messaging.userMessageNotify(it)) {
-            val = [idx, 132, it, this.stepEventTs(s, idx, it)];
+          if (messaging.isUserMessageItem(it)) {
+            if (!messaging.userMessageNotify(it)) {
+              val.quiet ??= [idx, 132, it, this.stepEventTs(s, idx, it)];
+              continue;
+            }
+            val.alert = [idx, 132, it, this.stepEventTs(s, idx, it)];
             break outer;
           }
         }
@@ -368,14 +390,14 @@ export class NotificationManager {
         for (let i = step.items.length - 1; i >= 0; i--) {
           const it = step.items[i];
           if (it.kind === "agent" && !folded.has(it.id) && String(it.text || "").trim()) {
-            val = [idx, 15, it, this.stepEventTs(s, idx, it)];
+            val.alert = [idx, 15, it, this.stepEventTs(s, idx, it)];
             break outer;
           }
         }
       } else if (step.kind === 17 && DONE.has(step.status) && !s.retriedSteps.has(idx)) {
         for (let i = step.items.length - 1; i >= 0; i--) {
           if (step.items[i].kind === "error") {
-            val = [idx, 17, step.items[i], this.stepEventTs(s, idx, step.items[i])];
+            val.alert = [idx, 17, step.items[i], this.stepEventTs(s, idx, step.items[i])];
             break outer;
           }
         }
@@ -409,7 +431,7 @@ export class NotificationManager {
         const it = step.items.find(
           (i) =>
             (i.kind === "tool" && i.tool?.name === "ask_question") ||
-            (DONE.has(step.status) && !silent.has(idx) && messaging.isUserMessageItem(i) && messaging.userMessageNotify(i)),
+            (DONE.has(step.status) && !silent.has(idx) && messaging.isUserMessageItem(i)),
         );
         if (it) { const ts = this.stepEventTs(s, idx, it); if (ts > 0) return ts; }
       } else if (step.kind === 17 && DONE.has(step.status) && !s.retriedSteps.has(idx)) {
@@ -420,11 +442,25 @@ export class NotificationManager {
     return s.updated || 0;
   }
 
+  // A read during a long turn or debounce must not be undone at turn end.
+  private consumePending(s: Session, st: NotifyEntry): void {
+    // GET can load the transcript before the first notification poll.
+    const { alert, quiet } = this.latestSteps(s);
+    st.notified_step = Math.max(st.notified_step, this.pendingNotify.get(s.id)?.idx ?? 0, alert?.[0] ?? 0);
+    if (quiet) st.quiet_step = Math.max(st.quiet_step ?? 0, quiet[0]);
+    this.liveReply.delete(s);
+    this.pendingNotify.delete(s.id);
+  }
+
+  private replyKey([idx, , item, ts]: ReplyStep): string {
+    return item.tool?.msg?.head_id || `${idx}:${ts}`;
+  }
+
   markUserActivity(s: Session, ts = this.host.now()): void {
     const st = this.sessionState(s.id, ts);
     st.sort_at = Math.max(st.sort_at, ts);
     st.read_at = Math.max(st.read_at, st.unread_at, st.sort_at);
-    this.pendingNotify.delete(s.id);
+    this.consumePending(s, st);
     delete st.deferred_until;
     s.dirty = true;
     this.save();
@@ -462,6 +498,7 @@ export class NotificationManager {
       return null;
     }
     st.unread_at = Math.max(st.unread_at, st.sort_at);
+    delete st.alert_message_id;
     st.alert_at = Math.max(st.alert_at, t);
     this.save();
 
@@ -514,6 +551,7 @@ export class NotificationManager {
       body,
       thread_id: s.id,
       category: "SWARM_REPLY",
+      message_id: stepKind === 132 ? item.tool?.msg?.head_id : undefined,
       interruption_level: "active",
       collapse_id: `turn-${s.id}`,
       badge: null,
@@ -544,16 +582,14 @@ export class NotificationManager {
       if (s.prevTurn && !s.turn) s.turnDroppedAt = nowMono;
       s.prevTurn = Boolean(s.turn);
       const maxUserStep = s.stepsMeta()[2];
-      const notifiable = this.pushesTurns(s);
-      let latestCached: [number, number, Item, number] | null | undefined;
-      const getLatest = () => (latestCached === undefined ? (latestCached = this.latestNotifiableStep(s)) : latestCached);
 
       if (!(s.id in this.sessionsMeta)) {
         if (!(boot || s.steps.size || s.updated > 0 || s.pending.length)) continue;
         const backfill = this.backfillSortAt(s);
         if (boot) {
-          const latest = getLatest();
+          const { alert: latest, quiet } = this.latestSteps(s);
           this.sessionsMeta[s.id] = {
+            quiet_step: quiet?.[0],
             notified_step: latest ? latest[0] : 0,
             sort_at: backfill,
             unread_at: 0,
@@ -602,6 +638,26 @@ export class NotificationManager {
         continue;
       }
 
+      const { alert: latest, quiet } = this.latestSteps(s);
+      // A quiet reply advances the preview and unread cursor independently.
+      // It must neither supply alert text nor cancel a previous deferred reply.
+      if (quiet && quiet[0] > (st.quiet_step ?? 0) && quiet[0] > st.notified_step) {
+        st.quiet_step = quiet[0];
+        stateDirty = true;
+        if (!boot && quiet[0] > maxUserStep && (!quiet[3] || wall - quiet[3] <= MAX_NOTIFY_AGE)) {
+          st.sort_at = Math.max(st.sort_at, wall);
+          if (this.hasActiveViewer(s.id, wall)) {
+            st.read_at = Math.max(st.read_at, st.unread_at, st.sort_at);
+          } else {
+            // A user step and its reply can arrive in the same poll.
+            st.unread_at = Math.max(st.unread_at, st.sort_at, st.read_at + 0.001);
+          }
+          listChanged = s.dirty = true;
+        }
+      }
+
+      const archiveId = this.archiveReplies.get(s.id);
+      const notifiable = this.pushesTurns(s) || Boolean(archiveId && latest?.[1] === 132 && latest[2].tool?.msg?.head_id === archiveId);
       if (!notifiable && st.deferred_until) {
         delete st.deferred_until;
         stateDirty = true;
@@ -614,32 +670,49 @@ export class NotificationManager {
           st.read_at = Math.max(st.read_at, st.unread_at, wall);
           stateDirty = listChanged = s.dirty = true;
         } else if (!this.presence.size || wall >= deadline) {
-          const latest = getLatest();
           if (latest && latest[0] === st.notified_step) {
             delete st.deferred_until;
             stateDirty = true;
-            const [, kind, item, eventTs] = latest;
-            if ((kind === 15 || kind === 132) && st.unread_at > Math.max(st.read_at, st.dismissed_at) && (!eventTs || wall - eventTs <= MAX_NOTIFY_AGE)) {
+            const [, kind, item] = latest;
+            // The reply passed the age check when scheduled. Bound replay by
+            // the original schedule, independent of later quiet messages.
+            if ((kind === 15 || kind === 132) && st.unread_at > Math.max(st.read_at, st.dismissed_at)
+                && wall - (deadline - ACTIVE_REPLY_DELAY) <= MAX_NOTIFY_AGE) {
+              const job = this.turnAlert(s, kind, item);
               st.alert_at = wall;
-              dispatches.push(this.turnAlert(s, kind, item));
+              st.alert_message_id = job.message_id;
+              dispatches.push(job);
             }
           }
         }
       }
 
-      if (s.busy) {
-        this.pendingNotify.delete(s.id);
-        continue;
-      }
-
-      const latest = getLatest();
       if (!latest || latest[0] <= st.notified_step) {
         this.pendingNotify.delete(s.id);
         continue;
       }
 
       const [idx, stepKind, item, eventTs] = latest;
-      if (eventTs > 0 && wall - eventTs > MAX_NOTIFY_AGE) {
+      const stale = eventTs > 0 && wall - eventTs > MAX_NOTIFY_AGE;
+      // Consume a visible interim reply while the viewer is still here.
+      if (stepKind === 132 && this.hasActiveViewer(s.id, wall)) {
+        this.consumePending(s, st);
+        delete st.deferred_until;
+        st.sort_at = Math.max(st.sort_at, wall);
+        st.read_at = Math.max(st.read_at, st.unread_at, st.sort_at);
+        stateDirty = listChanged = s.dirty = true;
+        this.host.recordTelemetry("notify_suppressed", { session: s.id, reason: "presence", step: idx });
+        continue;
+      }
+      // A new background turn can start inside the previous debounce.
+      // Finish that debounce instead of discarding the previous reply.
+      const pend = this.pendingNotify.get(s.id);
+      if (s.busy && pend?.idx !== idx) {
+        if (pend) this.pendingNotify.delete(s.id);
+        if (!boot && stepKind === 132 && !stale) this.liveReply.set(s, this.replyKey(latest));
+        continue;
+      }
+      if (idx < maxUserStep || (stale && this.liveReply.get(s) !== this.replyKey(latest) && pend?.idx !== idx)) {
         st.notified_step = idx;
         delete st.deferred_until;
         if (eventTs > st.sort_at) st.sort_at = eventTs;
@@ -652,7 +725,6 @@ export class NotificationManager {
 
       const turnJustDropped = Boolean(s.turnDroppedAt && nowMono - s.turnDroppedAt < 10);
       const delay = turnJustDropped ? TURN_DEBOUNCE_FAST : TURN_DEBOUNCE_SLOW;
-      const pend = this.pendingNotify.get(s.id);
       if (!pend || pend.idx !== idx) {
         this.pendingNotify.set(s.id, { idx, kind: stepKind, due: nowMono + delay, delay });
         continue;
@@ -665,6 +737,7 @@ export class NotificationManager {
 
       this.pendingNotify.delete(s.id);
       s.turnDroppedAt = 0;
+      this.liveReply.delete(s);
       st.notified_step = idx;
       st.sort_at = Math.max(st.sort_at, wall);
       stateDirty = true;
@@ -677,18 +750,22 @@ export class NotificationManager {
         this.host.recordTelemetry("notify_suppressed", { session: s.id, reason: "presence", step: idx });
         continue;
       }
-      st.unread_at = Math.max(st.unread_at, st.sort_at);
+      st.unread_at = Math.max(st.unread_at, st.sort_at, st.read_at + 0.001);
       if (!notifiable) {
         delete st.deferred_until;
         continue;
       }
-      if ((stepKind === 15 || stepKind === 132) && this.presence.size) {
+      // A newer reply can supersede a deferred one during a long turn.
+      // Once the grace period has elapsed, deliver the fresh reply now.
+      if ((stepKind === 15 || stepKind === 132) && this.presence.size && (!deadline || deadline > wall)) {
         st.deferred_until = st.deferred_until || wall + ACTIVE_REPLY_DELAY;
         continue;
       }
       delete st.deferred_until;
+      const job = this.turnAlert(s, stepKind, item);
       st.alert_at = Math.max(st.alert_at, wall);
-      dispatches.push(this.turnAlert(s, stepKind, item));
+      st.alert_message_id = job.message_id;
+      dispatches.push(job);
     }
 
     if (stateDirty) this.save();

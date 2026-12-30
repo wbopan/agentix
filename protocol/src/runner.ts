@@ -172,6 +172,7 @@ export const NamesEntry = z.object({
   wake: opt(z.number()),
   wake_title: opt(z.string()),
   notify: z.boolean(),
+  archive_reply: opt(z.string()),
   pinned: opt(z.literal(true)),
   working: opt(z.literal(true)),
   explicit_messaging: opt(z.literal(true)),

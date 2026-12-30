@@ -108,7 +108,7 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     s.bindLoadedHost(store.hostView(acp));
     s.updated = t;
     store.recordInitialTitle(sid, opts.title);
-    store.notifications.markUserActivity(s, t);
+    if (!opts.by) store.notifications.markUserActivity(s, t);
     const current = applyModelsFromResult(store, s, result, !want);
     if (want && current !== want) {
       try { await setModel(store, s, want); } catch (e) { log("claude set_model failed", e); }
@@ -156,7 +156,7 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     s.bindLoadedHost(store.hostView(acp));
     s.updated = t;
     store.recordInitialTitle(sid, opts.title);
-    store.notifications.markUserActivity(s, t);
+    if (!opts.by) store.notifications.markUserActivity(s, t);
     const current = applyModelsFromResult(store, s, result, !want);
     if (want && current !== want) {
       try {
@@ -206,7 +206,7 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
   s.updated = t;
   store.sessions.set(sid, s);
   store.recordInitialTitle(sid, opts.title);
-  store.notifications.markUserActivity(s, t);
+  if (!opts.by) store.notifications.markUserActivity(s, t);
   applyModelsFromResult(store, s, result as Record<string, unknown>);
 
   const resModels = result.models as { availableModels?: unknown[] } | undefined;
@@ -299,8 +299,9 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
   }
   checkBoardCwd(store, s);
   const attachments = checkedAttachments(opts.attachments) ?? [];
-  rememberAuthor(s.id, opts.text, opts.by);
-  const q = s.question;
+  const visibleText = stripHiddenBlocks(opts.text);
+  rememberAuthor(s.id, visibleText, opts.by);
+  const q = opts.by ? null : s.question;
   if (q && opts.text && !attachments.length) {
     const answers = questionTextAnswer(q, opts.text);
     if (answers !== null) {
@@ -392,7 +393,7 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
     id: liveId,
     ord: 2_050_000_000 + seq,
     kind: "user",
-    text: opts.shown === undefined || opts.shown === null ? stripHiddenBlocks(opts.text) : opts.shown,
+    text: opts.shown ?? visibleText,
     ts: store.now(),
     live: true,
     base: s.userSteps,
@@ -427,7 +428,7 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
   }
   const t = store.now();
   if (!showQueued) s.updated = t;
-  store.notifications.markUserActivity(s, t);
+  if (!opts.by) store.notifications.markUserActivity(s, t);
   s.dirty = true;
   const pub = publicMessage(item);
 
