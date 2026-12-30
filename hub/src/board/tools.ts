@@ -293,9 +293,7 @@ export function createTools(b: Board) {
         "UPDATE agents SET turn_outcome = ?, turn_last_send_err = '', holding_due = ?, holding_max = ?, closed_turn = ?, messaging_active = 1 WHERE name = ?",
         nextOutcome, holdingDue, holdingMax, Number(me.turn) || 0, me.name,
       );
-      const closing = notify && me.archived_at && archiveReply(b, me);
-    if (closing && !closing.closed && !closing.delivered) closing.id = headId;
-    if (wasLegacy || closing) b.names(String(me.machine));
+      if (wasLegacy) b.names(String(me.machine));
       if (!me.working) b.finishChat(me.name);
       const holdingNote = reasonRaw === "holding_updates"
         ? " You will be woken automatically when held updates are due (1 min after user quiet or at most 10 min)."
