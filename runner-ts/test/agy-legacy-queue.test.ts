@@ -303,3 +303,41 @@ it.each(["node", "legacy"])("sends immediate AGY message without Queued badge du
   await delay(500);
   expect(calls().filter(c => c.method === "session/prompt" && c.params.sessionId === sessionId)).toHaveLength(2);
 }, 30_000);
+
+it("reports local task and subagent wakes once over the runner socket", async () => {
+  const f = setup();
+  const { e, sessionId } = await f.engine({}, "agy");
+  e.detach();
+  const dir = join(f.home, ".gemini/antigravity-cli/conversations");
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(join(dir, sessionId + ".db"));
+  onTestFinished(() => db.close());
+  db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)");
+  const insert = db.prepare("INSERT INTO steps VALUES (?,?,3,?)");
+  insert.run(0, 14, userStep(new Date(), "Start"));
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise<void>(resolve => server.once("listening", resolve));
+  onTestFinished(() => server.close());
+  const frames: Record<string, unknown>[] = [];
+  server.on("connection", ws => ws.on("message", raw => {
+    if (String(raw) === "ping") return ws.send("pong");
+    const frame = JSON.parse(String(raw));
+    frames.push(frame);
+    if (frame.type === "hello") ws.send(JSON.stringify({
+      type: "send", agent: "worker", turn: 1, session_id: sessionId, engine: "antigravity",
+      model: "", cwd: f.home, by: "board", text: "AGY_HOLD active",
+    } satisfies SendTurn));
+  }));
+  await f.runner("http://127.0.0.1:" + (server.address() as { port: number }).port);
+  await vi.waitFor(() => expect(readFileSync(f.log, "utf8"), f.output()).toContain("AGY_HOLD active"), wait);
+  const note = (title: string) => Buffer.from(field(114, field(2, field(1, [...Buffer.from(title)]))));
+  insert.run(1, 14, userStep(new Date(), "[System check] Continue"));
+  insert.run(2, 15, plannerDone(new Date()));
+  insert.run(3, 101, note("Background command finished"));
+  insert.run(4, 101, note("Message from helper (child)"));
+  const wakes = () => frames.filter(m => m.role === "wake");
+  await vi.waitFor(() => expect(wakes().map(m => m.key), f.output()).toEqual([`h-${sessionId}:s3`, `h-${sessionId}:s4`]), wait);
+  insert.run(5, 14, userStep(new Date(), "Continue"));
+  await vi.waitFor(() => expect(frames.some(m => m.key === `h-${sessionId}:s5`)).toBe(true), wait);
+  expect(wakes()).toHaveLength(2);
+});

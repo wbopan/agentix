@@ -71,6 +71,15 @@ const STEP_LIMIT = 200_000;
 export const stepVersion = (item: Item, text = stepText(item)) =>
   item.kind === "tool" ? `${item.tool?.status}\0${text}` : text;
 
+// Board prompts also render as inbox items. Only a local task, timer or
+// subagent report can reopen the current prompt without a board delivery.
+export function isLocalWake(s: Session, item: Item): boolean {
+  if (item.kind === "wake" || (item.kind === "inbox" && item.subagent)) return true;
+  if (item.kind !== "inbox" && item.kind !== "note") return false;
+  const step = s.steps.get(Number(item.id.slice(1)));
+  return step?.kind === 101 && (item.kind === "inbox" || !!step.items[0]?._task_wake);
+}
+
 export function stepFrame(s: Session, item: Item, text: string): StepMessage {
   const tool = item.kind === "tool" ? (item.tool?.name ?? null) : null;
   const role = item.kind === "user" ? "user" : tool ? "tool" : "assistant";

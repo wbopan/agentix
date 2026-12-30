@@ -2,7 +2,8 @@ import { startAgent } from "./fixtures";
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { Board } from "../src/board";
+import { Board, closedTurnError } from "../src/board";
+import { acceptDirectInput } from "../src/board/runner";
 import { normalizeSuggestedReplies as validateSuggestedReplies } from "@agentix/protocol";
 import { extractSentAtMessageId, splitMessageBubbles, stripHiddenBlocks } from "../src/messages";
 import { isVisiblePageItem, Mirror } from "../src/mirror";
@@ -230,6 +231,64 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     const after = t.board.userMessages("lead").find((m) => m.id === "msg_3")!;
     expect(after.text).toBe("已确认并更新。");
     expect(after.card.blocks).toHaveLength(3);
+  });
+
+  it("keeps the first close through parallel calls and resets on a new board delivery", () => {
+    const t = setup();
+    startAgent(t.board, { name: "lead", text: "Start", model: "claude-code/opus" });
+    const lead = () => t.board.agent("lead")!;
+    expect(t.call("lead", "send_message", { text: "interim" }).isError).toBe(false);
+    expect(lead().closed_at).toBeNull();
+    expect(t.call("lead", "send_message", { text: "done", last_message: true }).isError).toBe(false);
+    const closed = lead().closed_at;
+    expect(closedTurnError(lead(), closed + 2999)).toBeUndefined();
+    expect(t.call("lead", "no_reply_needed").isError).toBe(false);
+    expect(lead().closed_at).toBe(closed);
+    expect(closedTurnError(lead(), closed + 3000)?.isError).toBe(true);
+    expect(closedTurnError({ ...lead(), machine: "external" }, closed + 3000)).toBeUndefined();
+    const turn = lead().turn;
+    t.board.say("lead", "Next");
+    expect(lead().closed_at).toBe(closed);
+    t.end("lead");
+    expect(lead()).toMatchObject({ working: 1, turn: turn + 1, closed_at: null });
+  });
+
+  it("distinguishes new direct and local inputs from echoes with the same turn number", () => {
+    const t = setup();
+    const session_id = "local";
+    const { name } = t.board.adopt("mac", { session_id });
+    const agent = () => t.board.agent(name)!;
+    const close = () => {
+      expect(t.call(name, "no_reply_needed").isError).toBe(false);
+      t.tick(4000);
+      expect(closedTurnError(agent(), t.now())?.isError).toBe(true);
+    };
+    t.board.receive("mac", { type: "own_turn", session_id });
+    expect(agent()).toMatchObject({ working: 2, turn: 0 });
+    close();
+    const steer = t.board.reserveUserChat(session_id, "Continue")!;
+    const item = { kind: "user", message_id: steer.ref, behind: true, turn_start: false };
+    acceptDirectInput(t.board, steer, { ...item, queued: true });
+    expect(agent().closed_at).not.toBeNull();
+    acceptDirectInput(t.board, steer, item);
+    expect(agent()).toMatchObject({ closed_at: null, turn_message_id: steer.ref });
+    close();
+    acceptDirectInput(t.board, steer, item);
+    t.board.receive("mac", { type: "step", session_id, role: "user", text: "Continue", key: "u", message_id: steer.ref });
+    t.board.receive("mac", { type: "session_held", session_id, held: true });
+    expect(closedTurnError(agent(), t.now())?.isError).toBe(true);
+    const wake = { type: "step", session_id, role: "wake", text: "Local wake", key: "w" } as const;
+    t.board.receive("mac", wake);
+    expect(agent()).toMatchObject({ closed_at: null, turn_message_id: "" });
+    close();
+    t.board.receive("mac", wake);
+    expect(closedTurnError(agent(), t.now())?.isError).toBe(true);
+    t.board.receive("mac", { type: "own_end", session_id, stop: "end_turn" });
+    t.board.receive("mac", wake);
+    expect(closedTurnError(agent(), t.now())?.isError).toBe(true);
+    expect(agent().working).toBe(0);
+    t.board.receive("mac", { type: "own_turn", session_id });
+    expect(agent()).toMatchObject({ working: 2, turn: 0, closed_at: null });
   });
 
   it("Reply Gate bounces with [agentix] [System check], respects P1-1 ask_question re-arming, P1-3 taken clear, and P1-5 concurrent user step", () => {

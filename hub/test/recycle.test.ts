@@ -131,8 +131,11 @@ describe("idle cold-session recycle", () => {
       t.board.step("lead", "assistant", null, `Reply ${i}: ${"y".repeat(2000)}`, null);
     }
 
-    // Idle 59m (< 60m): must NOT recycle.
-    t.tick(RECYCLE_IDLE_MS - 60_000);
+    // The test clock advances on every read, including setup and tool closures.
+    // Measure the 59m idle interval from the actual turn end.
+    const lastIdle = t.board.agent("lead")!.last_idle_at;
+    t.tick(lastIdle + RECYCLE_IDLE_MS - 60_000 - t.now());
+    expect(t.now() - lastIdle).toBe(59 * 60_000);
     const beforeWarm = t.sent.length;
     t.call("peer", "post", { channel: "ops", title: "Warm ping", text: "Quick update", to: ["lead"] });
     const warmSend = t.sent.slice(beforeWarm).find((m) => m.type === "send" && m.agent === "lead");

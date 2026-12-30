@@ -28,6 +28,7 @@ import {
   RecycleBusyError,
   resolveTurnCwd,
   runBootstrapRefresh,
+  isLocalWake,
   stepFrame,
   stepVersion,
   stepText,
@@ -672,6 +673,11 @@ export class Link {
       for (const item of items) {
         const text = stepText(item);
         const version = stepVersion(item, text);
+        // Send the boundary once, without forwarding private callback contents.
+        if (!seen.has(item.id) && !item.live && isLocalWake(s, item) &&
+            !items.slice(items.indexOf(item) + 1).some(messaging.isTerminalMessagingItem)) {
+          emit({ type: "step", role: "wake", key: `h-${sid}:${item.id}`, text: "Local wake" });
+        }
         if (item.kind !== "tool" && !seen.has(item.id) && said && said[0] === item.kind && said[1] === text) {
           seen.set(item.id, version);
         }
@@ -763,7 +769,7 @@ export class Link {
       for (let i = 0; i < items.length; i += 1) {
         const it = items[i];
         if (it.kind === "user") said = i;
-        if (it.kind === "user" || it.kind === "inbox" || it.kind === "wake") lastOpener = i;
+        if (it.kind === "user" || it.kind === "inbox" || isLocalWake(s, it)) lastOpener = i;
         if (
           !it.live &&
           (it.kind === "agent" ||
@@ -780,7 +786,9 @@ export class Link {
       const effectiveAdopted = adopted || (fromWatch && !hasActiveUserTurn);
       emit({ type: "own_turn", ...(effectiveAdopted ? { adopted: true } : {}) });
       sentOwnTurn = true;
-      const start = said > replied ? said : items.length;
+      // Pick up a callback already present when the watch attached.
+      const start = said > replied ? said : lastOpener > replied && isLocalWake(s, items[lastOpener])
+        ? lastOpener : items.length;
       const seen = new Map<string, string>();
       for (const it of items.slice(0, start)) seen.set(it.id, stepVersion(it));
       [stop, error] = await this.follow(sid, seen, emit, { users: true });

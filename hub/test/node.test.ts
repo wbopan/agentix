@@ -281,6 +281,77 @@ describe("swarmd on Node", () => {
     }
   });
 
+  it("rejects every board tool after closure until new runner input", async () => {
+    const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
+    await new Promise(r => host.server.once("listening", r));
+    const base = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
+    const runner = new WebSocket(base.replace("http", "ws") + "/exec/m1", { headers: { Authorization: "Bearer tok" } });
+    const send = async (frame: object) => {
+      runner.send(JSON.stringify(frame));
+      await new Promise<void>(resolve => {
+        function pong(data: WebSocket.RawData) {
+          if (String(data) !== "pong") return;
+          runner.off("message", pong);
+          resolve();
+        }
+        runner.on("message", pong);
+        runner.send("ping");
+      });
+    };
+    const call = async (name: string, args: object = {}) => {
+      const res = await fetch(base + "/mcp/tok", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: { _meta: { "antigravity.google/conversation_id": "sess" }, name, arguments: args } }),
+      });
+      return (await res.json() as { result: { isError: boolean; content: { text: string }[] } }).result;
+    };
+    try {
+      await new Promise((r, j) => { runner.once("open", r); runner.once("error", j); });
+      await send({ type: "hello", home: "~", engines: {}, busy: [] });
+      const board = host.hub.board;
+      const agent = board.adopt("m1", { session_id: "sess" }).name;
+      const post = { channel: agent, title: "Report", text: "Ready" };
+      await send({ type: "own_turn", session_id: "sess" });
+      await send({ type: "step", session_id: "sess", role: "user", key: "u1", text: "Start" });
+      expect((await call("no_reply_needed")).isError).toBe(false);
+      expect((await call("post", post)).isError).toBe(false);
+      const closed = board.agent(agent);
+      await new Promise(r => setTimeout(r, 3050));
+      for (const [name, args] of [
+        ["post", post], ["send_message", { text: "late", last_message: true }], ["no_reply_needed", {}],
+        ["spawn", { id: "late" }], ["update", { archived: true }], ["update", { recycle: true }],
+        ["agents", {}], ["read", { channel: agent }], ["configs", {}], ["settings", { value: "x" }],
+      ] as const) {
+        const result = await call(name, args);
+        expect(result.isError, name).toBe(true);
+        expect(result.content[0].text).toContain("turn is closed");
+      }
+      const api = await fetch(base + "/api/agents/" + agent + "/call", {
+        method: "POST", headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
+        body: JSON.stringify({ tool: "post", args: post }),
+      });
+      expect(await api.json()).toMatchObject({ isError: true, text: expect.stringContaining("turn is closed") });
+      expect(board.agent(agent)).toEqual(closed);
+      expect(board.head(agent)).toBe(2);
+      expect(board.all("SELECT id FROM user_messages")).toEqual([]);
+      expect(board.agent("late")).toBeUndefined();
+      await send({ type: "step", session_id: "sess", role: "user", key: "u2", text: "Continue", turn_start: false });
+      expect((await call("send_message", { text: "done", last_message: true })).isError).toBe(false);
+      expect((await call("post", post)).isError).toBe(false);
+      expect((await call("update", { archived: true })).isError).toBe(false);
+      expect(board.agent(agent)?.archived_at).toBeGreaterThan(0);
+      const now = vi.spyOn(board, "now").mockReturnValue(Date.now() + 4000);
+      expect((await call("post", post)).content[0].text).toContain("turn is closed");
+      board.reopen(board.agent(agent)!);
+      expect((await call("post", post)).isError).toBe(false);
+      now.mockRestore();
+    } finally {
+      runner.close();
+      await host.close();
+    }
+  }, 10000);
+
   it("passes user requests downstream through MCP and blocks circular citations", async () => {
     const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
     await new Promise(r => host.server.once("listening", r));

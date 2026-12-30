@@ -9,7 +9,7 @@
 
 import { ClientInfo, JsonRpcRequest, ToolsCallParams, issueText, type WhoseAnswer } from "@agentix/protocol";
 import type { Hub } from "./hub";
-import { Refusal, type Row, type Sql, type UserRecyclePlan } from "../board";
+import { closedTurnError, Refusal, type Row, type Sql, type UserRecyclePlan } from "../board";
 import { instructions, tools } from "../prompts";
 import { person, retried, say } from "../text";
 import { json, objectOf, type Whose } from "./base";
@@ -50,6 +50,7 @@ export async function plugin(h: Hub, request: Request): Promise<Response> {
       session, String(info.name ?? ""), String(info.title ?? ""), Date.now());
   }
   const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id: message.id, result }, { headers });
+  const receivedAt = h.board.now();
   const me = await caller(h, meta, session, message.method === "tools/call");
   switch (message.method) {
     case "initialize":
@@ -71,6 +72,9 @@ export async function plugin(h: Hub, request: Request): Promise<Response> {
           : "The board could not tell who is calling: this client gives no conversation id and keeps no MCP session.";
         return reply({ content: [{ type: "text", text }], isError: true });
       }
+      // Check before dispatch, including tools handled outside Board.call.
+      const closed = closedTurnError(me, receivedAt);
+      if (closed) return reply({ content: [{ type: "text", text: closed.text }], isError: true });
       const call = ToolsCallParams.safeParse(params);
       if (!call.success) {
         return Response.json({ jsonrpc: "2.0", id: message.id, error: { code: -32602, message: `invalid params: ${issueText(call.error)}` } }, { headers });
