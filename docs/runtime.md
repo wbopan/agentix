@@ -40,9 +40,11 @@ node hub/dist/hub-node.cjs --local
 This starts one Node service. The local CLI listener stays on loopback, and ACP hosts remain separate
 processes. Keep the local machine name and port stable. The Hub handles engine requests, board turns,
 push delivery and event subscriptions in process. Remote execution, state upload and mirror sync
-endpoints are unavailable. Existing mirror rows remain readable, but new sessions are not indexed for
-global search yet. Use a test home only. The launcher and service installer still start the previous
-two-process setup while migration is in progress.
+endpoints are unavailable. Search and Overview read local transcripts directly. Imported history remains a
+read-only fallback when a transcript is missing. A successfully loaded empty file takes precedence.
+Search returns title matches first, then one matching message per conversation. A search that exceeds
+45 seconds returns HTTP 504. Use a test home only. The launcher and service installer still start
+the previous two-process setup while migration is in progress.
 
 ## Diagnose a slow request
 

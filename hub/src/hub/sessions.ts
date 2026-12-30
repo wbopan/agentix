@@ -1,8 +1,9 @@
 // Conversations: the list, a page of one (stitched across recycles), its peers, recycling, and requests about one.
 
 import { api as wire, parseJsonOr } from "@agentix/protocol";
-import type { Hub, Target } from "./hub";
+import type { Hub } from "./hub";
 import { refuse, ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
+import { sessionOwner, sessionSummary, sessionTargets } from "./history";
 import { isVisiblePageItem } from "../mirror";
 import { homeRole, reservationID } from "../board/home";
 import { acceptDirectInput } from "../board/runner";
@@ -45,7 +46,6 @@ export function mapHistoryItem(item: Row, prevSid: string, depth: number): Row {
   };
 }
 
-
 /** Live `/v1/board` snapshot freshness, bounded wait for `/peers`, and max stale fallback age on timeout. */
 export const BOARD_LIVE_FRESH_MS = 1_500;
 export const BOARD_LIVE_WAIT_MS = 1_500;
@@ -61,8 +61,8 @@ export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[],
       if (id && !summaryById.has(id)) summaryById.set(id, row);
     }
   }
-  for (const [id, sum] of h.mirror.allSummaries(answered)) {
-    if (!summaryById.has(id)) summaryById.set(id, sum);
+  for (const [id, sum] of h.mirror.allSummaries(h.local ? [] : answered)) {
+    if (h.local ? !h.local.hasTranscript(id) : !summaryById.has(id)) summaryById.set(id, sum);
   }
 
   const home = h.appState.homeAgent();
@@ -78,7 +78,7 @@ export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[],
   for (const a of pinned) {
     const sid = a.session_id ? String(a.session_id) : "";
     if (!sid) continue;
-    const base = summaryById.get(sid) ?? {};
+    const base = summaryById.get(sid) ?? h.local?.summary(sid) ?? {};
     let look: Row = {};
     try { look = JSON.parse(String(a.look || "{}")); } catch { /* empty */ }
     const pin = String(a.pin || "none");
@@ -255,7 +255,7 @@ export async function sessionPeers(h: Hub, id: string): Promise<PeerAgent[]> {
       p.pose = poses.get(p.session)!;
     }
     const owner = h.board.machineOf(p.session) ?? h.found.get(p.session);
-    const pair = resolveSessionUnread(p.session, owner, liveUnread, h.mirror.summary(p.session));
+    const pair = resolveSessionUnread(p.session, owner, liveUnread, sessionSummary(h, p.session), h.local);
     if (pair) {
       p.unread_at = pair[0];
       p.read_at = pair[1];
@@ -656,9 +656,9 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
     return response;
   }
 
-  const hint = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
-  const order = [...new Set([hint, ...h.mirror.machines(), ...h.runners().map((ws) => h.machine(ws))])];
-  const sockets = order.map((name) => h.live(name ?? undefined)).filter((ws): ws is Target => !!ws);
+  const imported = isSession && h.local && !h.local.hasTranscript(id) && h.mirror.owner(id);
+  if (imported && request.method !== "GET" && !["read", "organize"].includes(parts[3])) return offline();
+  const { hint, sockets } = sessionTargets(h, id);
 
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "model") {
     const body = parseJsonOr(wire.SessionEngine, new TextDecoder().decode(sent), refuse);
@@ -733,15 +733,13 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         return json({ ok: true, session_id: id, read_at: res.read_at });
       }
     }
-    const owner = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
+    const owner = sessionOwner(h, id);
     if (owner && owner !== "external" && !h.live(owner)) return copied();
     return fallbackResponse ?? copied();
   };
 
-  // When a session's owning machine is known and currently offline (e.g. during a runner
-  // hot-restart), skip probing unrelated online machines and fall back directly (Mirror for
-  // reads/organize/read, or fast retryable 503 for writes; app-bugs#505).
-  if (isSession && hint && hint !== "external" && !h.live(hint)) return mirrorFallback();
+  // Skip unrelated machines and local placeholders when only an imported copy is available.
+  if (imported || (isSession && hint && hint !== "external" && !h.live(hint))) return mirrorFallback();
   if (!sockets.length) return mirrorFallback();
   const fileHeaders = isSession && request.method === "GET" && parts[3] === "brain" ? request.headers : undefined;
   let response: Response | undefined;
@@ -755,7 +753,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         h.boardLiveInFlight = undefined;
         h.boardLiveCache.delete(machine);
         h.boardLiveAt = 0;
-        if (h.mirror.owner(id)) h.mirror.markRead(id);
+        if (!h.local && h.mirror.owner(id)) h.mirror.markRead(id);
       }
       // A conversation's detail is a snapshot at the runner's number: the app keeps the changes the stream brought
       // while it loaded that are numbered after it, in this object's numbering.
@@ -770,6 +768,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
     // The last 404 stays readable if mirrorFallback returns it ("Body has already been used", 2026-12-02).
     if (i < sockets.length - 1) await response.body?.cancel();
   }
+  if (response && h.local?.hasTranscript(id)) return response;
   const fallback = mirrorFallback(response);
   if (fallback !== response) await response?.body?.cancel();
   return fallback;
@@ -790,7 +789,6 @@ async function sendSessionMessage(
   const rawText = msgBody.text ?? "";
   const hasAttachments = !!msgBody.attachments?.length;
   const manualCmd = !msgBody.by ? parseManualRecycleCommand(rawText) : { matched: false as const };
-  if (!manualCmd.matched) h.board.clearStopped(id);
   const redirectToActive = async (targetSid: string, targetAgent: string, overrideText?: string): Promise<Response> => {
     const redirUrl = new URL(url.toString());
     redirUrl.pathname = `/v1/sessions/${encodeURIComponent(targetSid)}/messages`;
@@ -830,9 +828,13 @@ async function sendSessionMessage(
     }
     skipAutoRecycle = true;
   }
+  // Replays and redirects do not write to the imported transcript.
+  const current = home && h.board.agent(home.name);
+  if (home && current?.session_id && current.session_id !== id) return redirectToActive(current.session_id, home.name);
+  const retiredActive = !home && h.board.activeSessionForRetired(id);
+  if (!retiredActive && h.local && !h.local.hasTranscript(id) && h.mirror.owner(id)) return offline();
+  if (!manualCmd.matched) h.board.clearStopped(id);
   if (home) {
-    const current = h.board.agent(home.name);
-    if (current?.session_id && current.session_id !== id) return redirectToActive(current.session_id, home.name);
     if (!home.engine) return json({ error: "Configure a runner engine to start Everything." }, 503);
     if (current?.working || h.userRecycleInFlight.has(id)) return json({ error: "home is starting" }, 409);
     const handoffText = homeRole();
@@ -848,7 +850,6 @@ async function sendSessionMessage(
     return json({ ok: true, recycled_to: res.newSid, agent: res.agent, session: res.session, item: res.item });
   }
   // P0-1: Never deliver a user message into a retired session when its agent already moved to a newer session.
-  const retiredActive = h.board.activeSessionForRetired(id);
   if (retiredActive) {
     if (manualCmd.matched) {
       if (!manualCmd.followUp && !hasAttachments) {
@@ -927,9 +928,7 @@ async function sendSessionMessage(
     }
   }
 
-  const hint = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
-  const order = [...new Set([hint, ...h.mirror.machines(), ...h.runners().map((ws) => h.machine(ws))])];
-  const sockets = order.map((name) => h.live(name ?? undefined)).filter((ws): ws is Target => !!ws);
+  const { hint, sockets } = sessionTargets(h, id);
   if (hint && hint !== "external" && !h.live(hint)) return copied();
   if (!sockets.length) return copied();
 
@@ -966,7 +965,7 @@ async function sendSessionMessage(
   } finally {
     if (reservedChat) h.board.rollbackUserChat(reservedChat);
   }
-  const owner = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
+  const owner = sessionOwner(h, id);
   if (owner && owner !== "external" && !h.live(owner)) {
     await response?.body?.cancel();
     return copied();

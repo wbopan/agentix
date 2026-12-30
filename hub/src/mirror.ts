@@ -130,7 +130,26 @@ function escapeLike(term: string): string {
   return term.replace(/[\\%_]/g, "\\$&");
 }
 
-function extractSnippet(text: string, terms: string[], maxLen = 110): string {
+export function messageText(item: Row): string {
+  let combined = "";
+  if (item.kind === "user" || item.kind === "agent" || item.kind === "inbox") {
+    const rawCite = typeof item.cite === "string" ? item.cite : "";
+    const rawText = typeof item.text === "string" ? item.text : "";
+    combined = rawCite && rawText ? `${rawCite}\n${rawText}` : (rawCite || rawText);
+  } else if (item.kind === "tool" && item.tool?.name === "user_message" && item.tool?.status === "done") {
+    const bubbles = Array.isArray(item.tool?.msg?.bubbles) ? item.tool.msg.bubbles : [];
+    combined = bubbles.map((b: unknown) => String(b ?? "")).filter(Boolean).join("\n\n");
+  } else {
+    return "";
+  }
+  return combined;
+}
+
+export function searchTerms(query: string): string[] {
+  return String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
+}
+
+export function extractSnippet(text: string, terms: string[], maxLen = 110): string {
   const clean = text.replace(/\s+/g, " ").trim();
   if (!clean) return "";
   if (clean.length <= maxLen) return clean;
@@ -345,7 +364,7 @@ export class Mirror {
     const rows = this.all("SELECT id, summary, machine FROM sessions ORDER BY sort DESC")
       .filter((r) => !except.includes(r.machine));
     for (const r of rows) {
-      out.set(String(r.id), JSON.parse(r.summary));
+      try { out.set(String(r.id), JSON.parse(r.summary)); } catch { /* Ignore a malformed imported summary. */ }
     }
     return out;
   }
@@ -514,7 +533,7 @@ export class Mirror {
 
   /** Search across ALL mirrored conversations: titles first, then messages (user/agent/inbox), newest match per chat. */
   search(query: string, limit = 20, excludeIds?: Set<string>): SearchHit[] {
-    const terms = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
+    const terms = searchTerms(query);
     if (!terms.length || limit <= 0) return [];
     const hits: SearchHit[] = [];
     const seen = new Set<string>();
@@ -552,17 +571,7 @@ export class Mirror {
       let item: Row | null;
       try { item = JSON.parse(String(r.body || "{}")); } catch { continue; }
       if (!item) continue;
-      let combined = "";
-      if (item.kind === "user" || item.kind === "agent" || item.kind === "inbox") {
-        const rawCite = typeof item.cite === "string" ? item.cite : "";
-        const rawText = typeof item.text === "string" ? item.text : "";
-        combined = rawCite && rawText ? `${rawCite}\n${rawText}` : (rawCite || rawText);
-      } else if (item.kind === "tool" && item.tool?.name === "user_message" && item.tool?.status === "done") {
-        const bubbles = Array.isArray(item.tool?.msg?.bubbles) ? item.tool.msg.bubbles : [];
-        combined = bubbles.map((b: unknown) => String(b ?? "")).filter(Boolean).join("\n\n");
-      } else {
-        continue;
-      }
+      const combined = messageText(item);
       if (!combined) continue;
       const low = combined.toLowerCase();
       if (!terms.every((t) => low.includes(t))) continue;

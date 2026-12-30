@@ -273,7 +273,7 @@ export function originOf(headers: http.IncomingHttpHeaders, peer: string | undef
   try { return new URL(`${proto}://${host}`).origin; } catch { return base; }
 }
 
-function toRequest(req: http.IncomingMessage, base: string): Request {
+function toRequest(req: http.IncomingMessage, base: string, signal?: AbortSignal): Request {
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
     if (value === undefined) continue;
@@ -286,7 +286,7 @@ function toRequest(req: http.IncomingMessage, base: string): Request {
   // Cancelling a Node request stream destroys the socket before the 408/413 can be sent.
   if (url.pathname === GITHUB_PATH && body) body = body.pipeThrough(new TransformStream(), { preventCancel: true });
   // `duplex` is required by Node's fetch for a streamed body and missing from the DOM RequestInit type.
-  const init: RequestInit & { duplex: "half" } = { method, headers, body, duplex: "half" };
+  const init: RequestInit & { duplex: "half" } = { method, headers, body, signal, duplex: "half" };
   return new Request(url, init);
 }
 
@@ -421,7 +421,9 @@ export function start(options: HostOptions): { server: http.Server; token: strin
   const safePath = (raw: string | undefined) => (raw ?? "/").split("?")[0].replace(/^\/(mcp|__fs)\/.*/, "/$1/…");
 
   const server = http.createServer((req, res) => {
-    const request = toRequest(req, base);
+    const controller = new AbortController();
+    res.once("close", () => { if (!res.writableFinished) controller.abort(); });
+    const request = toRequest(req, base, controller.signal);
     handle(request, false)
       .then((answer) => {
         if (!req.complete && new URL(request.url).pathname === GITHUB_PATH) res.setHeader("Connection", "close");
