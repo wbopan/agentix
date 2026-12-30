@@ -1,6 +1,7 @@
 // Theme tokens, sandboxed generative UI (<agent-embed>) iframe host, carousel navigation, and rich hydration.
 import { sameOriginFetchUrl } from "./format";
 import type { ToolArtifact } from "./types";
+import { widgetThemeVars } from "./widget-sandbox";
 
 interface CarouselElement extends HTMLElement {
   carouselTarget?: number | null;
@@ -146,9 +147,19 @@ export function buildSandboxedHtml(
   return `<!DOCTYPE html><html class="${theme === "light" ? "light" : ""}"><head>${headInject}</head><body>${src}</body></html>`;
 }
 
+interface LiveEmbedEntry {
+  iframe: HTMLIFrameElement;
+  mode: string;
+  url: string;
+  lastHeight: number;
+  isWidget?: boolean;
+  onPrompt?: (text: string) => void;
+  onOpenLink?: (url: string) => void;
+}
+
 export function createThemeAndRichHost(deps: ThemeHostDeps) {
   const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
-  const liveEmbeds = new Map<string, { iframe: HTMLIFrameElement; mode: string; url: string; lastHeight: number }>();
+  const liveEmbeds = new Map<string, LiveEmbedEntry>();
   let embedSeq = 0;
 
   function effectiveTheme(): "light" | "dark" {
@@ -170,12 +181,35 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
     return id;
   }
 
+  function registerWidgetFrame(
+    iframe: HTMLIFrameElement,
+    callbacks: { onPrompt: (text: string) => void; onOpenLink: (url: string) => void },
+  ): string {
+    pruneDisconnectedEmbeds();
+    const id = `wid-${++embedSeq}`;
+    liveEmbeds.set(id, {
+      iframe,
+      mode: "inline",
+      url: "",
+      lastHeight: 0,
+      isWidget: true,
+      onPrompt: callbacks.onPrompt,
+      onOpenLink: callbacks.onOpenLink,
+    });
+    return id;
+  }
+
+  function unregisterWidgetFrame(embedId: string): void {
+    liveEmbeds.delete(embedId);
+  }
+
   function broadcastThemeToEmbeds() {
     pruneDisconnectedEmbeds();
     const theme = effectiveTheme();
     const vars = semanticThemeVars(theme, deps.getPlatform());
+    const widgetVars = widgetThemeVars(theme, deps.getPlatform());
     for (const entry of liveEmbeds.values()) {
-      try { entry.iframe.contentWindow?.postMessage({ type: "swarm-theme", theme, vars }, "*"); } catch (_) {}
+      try { entry.iframe.contentWindow?.postMessage({ type: "swarm-theme", theme, vars, widgetVars }, "*"); } catch (_) {}
     }
   }
 
@@ -219,18 +253,30 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
 
   window.addEventListener("message", (e) => {
     const d = e && e.data;
-    if (!d || d.type !== "swarm-embed-height" || !d.embedId) return;
-    const entry = liveEmbeds.get(d.embedId);
+    if (!d || typeof d !== "object" || !d.embedId) return;
+    const entry = liveEmbeds.get(String(d.embedId));
     if (!entry || !entry.iframe || !entry.iframe.isConnected) return;
     if (entry.iframe.contentWindow && e.source !== entry.iframe.contentWindow) return;
+    if (d.type === "swarm-widget-prompt" && entry.isWidget && entry.onPrompt) {
+      const text = typeof d.text === "string" ? d.text.trim().slice(0, 2000) : "";
+      if (text) entry.onPrompt(text);
+      return;
+    }
+    if (d.type === "swarm-widget-link" && entry.isWidget && entry.onOpenLink) {
+      const url = typeof d.url === "string" ? d.url.trim().slice(0, 2048) : "";
+      if (/^(?:https?:|mailto:|tel:)/i.test(url)) entry.onOpenLink(url);
+      return;
+    }
+    if (d.type !== "swarm-embed-height") return;
     const rawH = Math.ceil(Number(d.height) || 0);
     if (rawH <= 0) return;
-    const clamped = Math.min(800, Math.max(48, rawH));
+    const maxH = entry.isWidget ? 1200 : 800;
+    const clamped = Math.min(maxH, Math.max(48, rawH));
     if (entry.lastHeight === clamped) return;
     entry.lastHeight = clamped;
     if (deps.getScreen() === "chat" && !deps.isLoopActive()) deps.pinBlock();
     entry.iframe.style.height = `${clamped}px`;
-    entry.iframe.setAttribute("scrolling", rawH > 800 ? "auto" : "no");
+    entry.iframe.setAttribute("scrolling", rawH > maxH ? "auto" : "no");
     if (deps.getScreen() === "chat") {
       deps.stabilize();
       deps.followBottom(120);
@@ -357,6 +403,8 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
     effectiveTheme,
     pruneDisconnectedEmbeds,
     registerEmbed,
+    registerWidgetFrame,
+    unregisterWidgetFrame,
     broadcastThemeToEmbeds,
     broadcastInsetToEmbeds,
     syncThemeDependents,

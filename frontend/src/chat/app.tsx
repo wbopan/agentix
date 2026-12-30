@@ -7,6 +7,7 @@ import {
 import { createArtifactRenderer } from "./ArtifactHost";
 import { findSessionArtifact } from "./blocks";
 import type { CardRenderCtx } from "./Cards";
+import type { WidgetRenderCtx } from "./WidgetCard";
 import { attachTranscriptEvents } from "./events";
 import { lookSig, normalizeItem } from "./format";
 import { createGestureController } from "./gestures";
@@ -167,8 +168,8 @@ import "../fileview/main";
     findSessionArtifact: (relPath) => findSessionArtifact(appState, relPath),
   });
   const {
-    liveEmbeds, effectiveTheme, registerEmbed, broadcastInsetToEmbeds,
-    applyTheme, goToSlide, hydrateRichContent,
+    liveEmbeds, effectiveTheme, registerEmbed, registerWidgetFrame, unregisterWidgetFrame,
+    broadcastInsetToEmbeds, applyTheme, goToSlide, hydrateRichContent,
   } = themeHost;
 
   const sendTracker = createSendTracker({
@@ -186,6 +187,57 @@ import "../fileview/main";
     cachedImgDims,
     attSingleBox,
     localCardChoices,
+  });
+
+  const openExternalLink = (url: string): void => {
+    if (!/^(?:https?:|mailto:|tel:)/i.test(url)) return;
+    const a = document.createElement("a");
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const widgetCtx = (): WidgetRenderCtx => ({
+    lang: appState.lang,
+    platform: appState.platform,
+    effectiveTheme,
+    registerWidgetFrame,
+    unregisterWidgetFrame,
+    onCopy: (text) => {
+      postToSwift({ action: "copyText", text });
+      if (!nativeHandler && navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
+    },
+    onSendPrompt: (text) => {
+      const clean = text.trim();
+      if (!clean) return;
+      scroll.markUserSending();
+      postToSwift({
+        action: "send",
+        sessionId: appState.sessionId,
+        text: clean,
+        mode: "steer",
+        attachments: [],
+      });
+    },
+    onPressAction: (msgId, actionId, label, doneLabel, style) => {
+      if (!msgId || !actionId) return;
+      if (style === "danger") postToSwift({ action: "haptic", style: "interrupt" });
+      localCardReceipts.set(msgId, { actionId, label, doneLabel: doneLabel || label, style, ts: Date.now() / 1000 });
+      scroll.markUserSending();
+      if (appState.screen === "chat") reconciler.renderChat({ noAnimate: false });
+      postToSwift({
+        action: "send",
+        sessionId: appState.sessionId,
+        text: `Pressed the button "${label}" (action_id: ${actionId}) on card ${msgId}.`,
+        mode: "steer",
+        attachments: [],
+      });
+    },
+    onOpenLink: openExternalLink,
   });
 
   const clearPendingTray = () => pendingTrayCtrl.clear();
@@ -234,6 +286,7 @@ import "../fileview/main";
     dismissedQuickReplies,
     boardMessages,
     cardCtx,
+    widgetCtx,
     hydrateRichContent,
     renderPendingTray,
     clearPendingTray,

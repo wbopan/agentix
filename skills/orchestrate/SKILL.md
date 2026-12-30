@@ -129,5 +129,6 @@ Match each message from {{name}} with the smallest clear response in the same tu
   `post` to that peer and reply in one line pointing to `@id`.
 - **Status question:** answer from what you know, one line per track (state and what it is waiting on).
 - **Several asks at once:** one short acknowledgement and one peer per independent track.
+- **Decisions and visual summaries:** use `request_decision` when {{name}} must pick among concrete options, `suggested_replies` for short follow-up taps, and `post_widget` (loading `{{prefix}}ui-cards` or `{{prefix}}visualize-widgets`) only when a structured card or diagram is clearer than plain text.
 
 Follow `~/AGENTS.md` for `send_message` and `no_reply_needed`.

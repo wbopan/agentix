@@ -4,6 +4,7 @@ import { sym, type AgentHelpers } from "./agents";
 import { blockKey, blockSignature, latestTurnFailed, partitionItems, transcriptTailKey } from "./block-meta";
 import { buildBlocks } from "./blocks";
 import { AnsweredCard, LiveQuestionCard, type CardRenderCtx } from "./Cards";
+import type { WidgetRenderCtx } from "./WidgetCard";
 import { ChatPlaceholder, type RootSurface } from "./RootSurface";
 import type { LiveAreaController } from "./live";
 import { anchorAbove, CHAT_MOTION_SPEED, keptAtTop, motionMs, skipLeaving, type createMotionController } from "./motion";
@@ -52,6 +53,7 @@ export interface ReconcilerDeps {
   dismissedQuickReplies: Set<string>;
   boardMessages: Map<string, BoardPost>;
   cardCtx: () => CardRenderCtx;
+  widgetCtx: () => WidgetRenderCtx;
   hydrateRichContent: (container: HTMLElement) => void;
   renderPendingTray: (items: ChatItem[], animate: boolean) => boolean;
   clearPendingTray: () => boolean;
@@ -95,6 +97,7 @@ export function createReconciler(deps: ReconcilerDeps) {
     openQuoteFolds,
     boardMessages,
     cardCtx: deps.cardCtx,
+    widgetCtx: deps.widgetCtx,
   };
 
   function resetOlderFill(sessionId: string | null): void {
@@ -595,7 +598,7 @@ export function createReconciler(deps: ReconcilerDeps) {
                 }
                 enteringEls.push(el);
                 window.setTimeout(() => { el.classList.remove("bubble-pop", "tall"); el.style.animationDelay = ""; el.style.removeProperty("--enter-delay"); }, motionMs(420) + delayMs);
-              } else if (block.type === "agent" || block.type === "card" || block.type === "outputs" || block.type === "quick-replies") {
+              } else if (block.type === "agent" || block.type === "card" || block.type === "widget" || block.type === "outputs" || block.type === "quick-replies") {
                 const seqIdx = staggerIdx;
                 staggerIdx += 1;
                 if (block.type === "quick-replies" && seqIdx === 0 && block.headId &&

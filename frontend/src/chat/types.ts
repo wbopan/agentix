@@ -213,6 +213,12 @@ export interface AttachedOutput {
   h?: number;
 }
 
+export interface WidgetPayload {
+  type: "ui-card" | "visualize";
+  widget_code: string;
+  title?: string;
+}
+
 export interface SendPhases {
   session: string | null;
   local: string;
@@ -301,6 +307,8 @@ export interface ChatBlock {
   msgId?: string;
   card?: Record<string, unknown>;
   cardDesign?: Record<string, unknown> | null;
+  widget?: WidgetPayload | null;
+  widgetFallback?: string;
   receipt?: CardReceipt | null;
   outputs?: AttachedOutput[];
   key?: string;

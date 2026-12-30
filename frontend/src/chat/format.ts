@@ -1,6 +1,6 @@
 // Pure formatting, StepText, board communication parsing, time/day separators, explicit messaging
 // normalization, and artifact/quote helpers shared across the chat frontend.
-import type { AttachedOutput, BoardPost, ChatItem, MemberLook, RawBoardPost, ToolInfo } from "./types";
+import type { AttachedOutput, BoardPost, ChatItem, MemberLook, RawBoardPost, ToolInfo, WidgetPayload } from "./types";
 
 export type Lang = "en" | "zh";
 
@@ -287,9 +287,16 @@ export function normalizeUserMsg(tool: ToolInfo | undefined) {
   const cardDesign = raw.card_design && typeof raw.card_design === "object"
     ? (raw.card_design as Record<string, unknown>)
     : (raw.cardDesign && typeof raw.cardDesign === "object" ? (raw.cardDesign as Record<string, unknown>) : null);
+  const rawWidget = raw.widget && typeof raw.widget === "object" ? (raw.widget as Record<string, unknown>) : null;
+  const widgetType = rawWidget ? String(rawWidget.type || "").trim() : "";
+  const widgetCode = rawWidget ? String(rawWidget.widget_code ?? rawWidget.widgetCode ?? "").trim() : "";
+  const widgetTitle = rawWidget && typeof rawWidget.title === "string" ? rawWidget.title.trim() : undefined;
+  const widget: WidgetPayload | null = (widgetType === "ui-card" || widgetType === "visualize") && widgetCode
+    ? (widgetTitle ? { type: widgetType, widget_code: widgetCode, title: widgetTitle } : { type: widgetType, widget_code: widgetCode })
+    : null;
   const lastMessage = Boolean(raw.last_message ?? raw.lastMessage);
   const notify = raw.notify !== false;
-  return { ids, headId, bubbles, refs, suggestedReplies, attachedOutputs, card, cardDesign, lastMessage, notify };
+  return { ids, headId, bubbles, refs, suggestedReplies, attachedOutputs, card, cardDesign, widget, lastMessage, notify };
 }
 
 export function cardHeaderText(card: Record<string, unknown> | null | undefined): string {
@@ -319,11 +326,12 @@ export function findCardButton(
       return { id: "dismiss", label: dismissLbl, done_label: L(lang, "Deferred", "已暂缓"), style: "default" };
     }
     if (Array.isArray(cardDesign.options)) {
-      for (const opt of cardDesign.options as Record<string, unknown>[]) {
+      for (let i = 0; i < cardDesign.options.length; i += 1) {
+        const opt = cardDesign.options[i] as Record<string, unknown>;
         if (!opt || typeof opt !== "object") continue;
-        const oid = String(opt.id || opt.value || opt.key || "").trim();
+        const oid = String(opt.id || opt.button_id || opt.button || opt.value || opt.key || `opt_${i + 1}`).trim();
         if (oid && oid === actionId) {
-          const lbl = String(opt.label || opt.title || oid).trim();
+          const lbl = String(opt.label || opt.title || opt.text || oid).trim();
           return { id: oid, label: lbl, done_label: L(lang, `Selected ${lbl}`, `已选择 ${lbl}`), style: "primary" };
         }
       }
