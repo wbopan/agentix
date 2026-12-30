@@ -1,6 +1,6 @@
 // Requests every machine answers: telemetry, usage, plugins, settings, bug reports, notification state.
 
-import type { Hub } from "./hub";
+import type { Hub, Target } from "./hub";
 import { api as wire, policyDefaults } from "@agentix/protocol";
 import { type Row } from "../board";
 import { AppState } from "../appstate";
@@ -9,7 +9,7 @@ import { say } from "../text";
 import { limitOf, mergeEvents, mergeSummaries } from "../telemetry";
 import { keepersFirst, mergeDetail, mergeOverview, type Plugin } from "../plugins";
 import { mergeUsage, USAGE_CACHE_MS } from "../usage";
-import { bodyOf, FEED, json, objectOf, offline, type RunnerState } from "./base";
+import { bodyOf, FEED, json, objectOf, offline } from "./base";
 import * as relay from "./relay";
 
 /** The app's stream of changes (`GET /v1/events?since=&boot=`), every machine's in this object's numbering. The
@@ -59,13 +59,13 @@ export async function configsApi(h: Hub, request: Request, parts: string[], url:
 
 /** A request every connected machine gets (a device's push token, its presence); the main machine's answer is the
  *  answer, the others get 10 s. */
-export async function everywhere(h: Hub, main: WebSocket, request: Request, url: URL, copied: () => Response): Promise<Response> {
+export async function everywhere(h: Hub, main: Target, request: Request, url: URL, copied: () => Response): Promise<Response> {
   const sent = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array();
   const path = url.pathname + url.search;
   const type = request.headers.get("Content-Type");
-  const mainName = h.ctx.getTags(main)[0];
-  const others = [...new Set(h.runners().map((ws) => h.ctx.getTags(ws)[0]))]
-    .filter((name) => name !== mainName).map((name) => h.live(name)).filter((ws): ws is WebSocket => !!ws);
+  const mainName = h.machine(main);
+  const others = [...new Set(h.runners().map((ws) => h.machine(ws)))]
+    .filter((name) => name !== mainName).map((name) => h.live(name)).filter((ws): ws is Target => !!ws);
   const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000));
   const [answer] = await Promise.all([
     relay.carry(h, main, request.method, path, type, sent, copied),
@@ -92,11 +92,11 @@ export async function notificationState(h: Hub, url: URL): Promise<Response> {
 /** Each online runner, named: the machines that stay on (their hello said `always_on`) first, and among either kind
  *  the one with the most conversations first. A CodeLab container also says `always_on` but holds a few
  *  conversations and is suspended at times; the first bug report after 2026-12-03 landed on it. */
-export function liveRunners(h: Hub): [string, WebSocket][] {
+export function liveRunners(h: Hub): [string, Target][] {
   // The mirror lists the machines by how many conversations each has.
-  const names = [...new Set([...h.mirror.machines(), ...h.runners().map((ws) => h.ctx.getTags(ws)[0])])];
-  const live = names.map((name) => [name, h.live(name)] as [string, WebSocket | undefined]).filter((e): e is [string, WebSocket] => !!e[1]);
-  return keepersFirst(live, ([, ws]) => Boolean((ws.deserializeAttachment() as RunnerState | null)?.always_on));
+  const names = [...new Set([...h.mirror.machines(), ...h.runners().map((ws) => h.machine(ws))])];
+  const live = names.map((name) => [name, h.live(name)] as [string, Target | undefined]).filter((e): e is [string, Target] => !!e[1]);
+  return keepersFirst(live, ([, ws]) => h.alwaysOn(ws));
 }
 
 /** Every online runner's JSON answer to one request, in `liveRunners` order; one that fails or takes over 8 s is
@@ -203,7 +203,7 @@ export async function report(h: Hub, request: Request, url: URL, copied: () => R
   body.id = `${stamp}-${device}`;
   body.hub = {
     now: Date.now() / 1000,
-    machines: [...new Set(h.runners().map((ws) => h.ctx.getTags(ws)[0]))],
+    machines: [...new Set(h.runners().map((ws) => h.machine(ws)))],
     feeds: h.ctx.getWebSockets(FEED).length,
     tunnels: h.tunnels.size,
     events: h.recent.filter((e) => (e.t as number) >= t - 20 && (e.t as number) <= t + 3),
@@ -226,16 +226,16 @@ export async function report(h: Hub, request: Request, url: URL, copied: () => R
 
 /** A machine to read and write the settings that are files every machine shares (agy's settings, plugins,
  *  instructions, rules): any connected one, one that stays on first. The shared sync takes a change to the rest. */
-export function settingsSocket(h: Hub): WebSocket | undefined {
-  const sockets = [...new Set(h.runners().map((ws) => h.ctx.getTags(ws)[0]))].map((name) => h.live(name)).filter((ws): ws is WebSocket => !!ws);
-  return sockets.find((ws) => Boolean((ws.deserializeAttachment() as { always_on?: boolean } | null)?.always_on)) ?? sockets[0];
+export function settingsSocket(h: Hub): Target | undefined {
+  const sockets = [...new Set(h.runners().map((ws) => h.machine(ws)))].map((name) => h.live(name)).filter((ws): ws is Target => !!ws);
+  return sockets.find((ws) => h.alwaysOn(ws)) ?? sockets[0];
 }
 
 /** Writes one of the app's settings on every connected machine, which tells its open apps. */
 export async function toEveryMachine(h: Hub, path: string, body: unknown): Promise<void> {
   const sent = new TextEncoder().encode(JSON.stringify(body));
   const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000));
-  const sockets = [...new Set(h.runners().map((ws) => h.ctx.getTags(ws)[0]))].map((name) => h.live(name)).filter((ws): ws is WebSocket => !!ws);
+  const sockets = [...new Set(h.runners().map((ws) => h.machine(ws)))].map((name) => h.live(name)).filter((ws): ws is Target => !!ws);
   await Promise.all(sockets.map((ws) => Promise.race([
     relay.carry(h, ws, "POST", path, "application/json", sent, () => json({ error: "no answer" }, 503)).then((r) => r.body?.cancel()).catch(() => undefined),
     late,
@@ -267,7 +267,7 @@ export async function control(h: Hub, body?: Record<string, unknown>): Promise<R
 }
 
 /** What the app shares, written on one machine (one that connected). */
-export async function giveShared(h: Hub, ws: WebSocket): Promise<void> {
+export async function giveShared(h: Hub, ws: Target): Promise<void> {
   const no = () => json({ error: "no answer" }, 503);
   const send = async (path: string, body: unknown) => {
     const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 15_000));

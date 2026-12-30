@@ -278,7 +278,7 @@ export function whose(h: Hub, ask: { conversation_id?: string; tool_use_id?: str
     const timer = setTimeout(() => { h.asks.delete(id); resolve(undefined); }, 4000);
     h.asks.set(id, done);
     for (const ws of sockets) {
-      try { ws.send(JSON.stringify({ type: "whose", id, ...ask })); } catch { done(null); }
+      try { h.dispatch(ws, { type: "whose", id, ...ask }); } catch { done(null); }
     }
   });
 }

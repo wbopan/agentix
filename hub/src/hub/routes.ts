@@ -2,7 +2,7 @@
 
 import { api as wire, parseOr } from "@agentix/protocol";
 import { takeArchiveReply } from "../board/lifecycle";
-import type { Hub } from "./hub";
+import type { Hub, Target } from "./hub";
 import { ManualRecycleError, closedTurnError, Refusal, refuse, type Row, type UserRecyclePlan } from "../board";
 import { channelOf, say } from "../text";
 import { mergeAgents } from "../usage";
@@ -270,14 +270,14 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     return machines.notificationState(h, url);
   }
   const sent = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array();
-  const carry = (to: WebSocket, path = url.pathname + url.search) => relay.carry(h, to, request.method, path, request.headers.get("Content-Type"), sent, copied, request.method === "GET" ? request.headers : undefined);
+  const carry = (to: Target, path = url.pathname + url.search) => relay.carry(h, to, request.method, path, request.headers.get("Content-Type"), sent, copied, request.method === "GET" ? request.headers : undefined);
   if (request.method === "GET" && parts.length === 1 && parts[0] === "meta") {
     // Meta comes solely from the default cloud machine; no folder list is offered for new conversations.
     const target = h.newSocket() ?? socket;
     const answer = await carry(target);
     if (!answer.ok) return answer;
     const meta = (await answer.json()) as Row;
-    meta.machine = h.ctx.getTags(target)[0];
+    meta.machine = h.machine(target);
     return json(meta);
   }
   if (request.method !== "GET" || parts.length !== 1 || parts[0] !== "sessions") return carry(socket);
@@ -286,8 +286,8 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   if (!h.appState.homeAgent()) h.ensureHome();
 
   // The conversation list asks every online machine for all non-subagent summaries, then projects Board's pin tree.
-  const main = h.ctx.getTags(socket)[0];
-  const names = [main, ...new Set(h.runners().map((ws) => h.ctx.getTags(ws)[0]).filter((name) => name !== main && h.live(name)))];
+  const main = h.machine(socket);
+  const names = [main, ...new Set(h.runners().map((ws) => h.machine(ws)).filter((name) => name !== main && h.live(name)))];
   const head = h.events.head();
   const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000));
   const listPath = "/v1/sessions?all=1";
@@ -322,6 +322,17 @@ export function feed(h: Hub, request: Request, url: URL): Response {
   return new Response(null, { status: 101, webSocket: pair[0] });
 }
 
+export async function push(h: Hub, machine: string, input: unknown): Promise<Response> {
+  const pushBody = wire.SyncPush.parse(input);
+  if (pushBody.push_type === "alert" && pushBody.session && !h.board.notifiableBySession(pushBody.session)
+      && !takeArchiveReply(h.board, machine, pushBody.session, pushBody.message_id)) {
+    const badge = h.pusher.badge(machine, pushBody.badge);
+    h.trace("push_suppressed_unpinned", { machine, session: pushBody.session });
+    return json({ sent: 0, devices: 0, suppressed: true, badge });
+  }
+  return json(await h.pusher.send(machine, pushBody));
+}
+
 export async function sync(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
   const machine = url.searchParams.get("machine") ?? "";
   if (request.method === "GET" && parts[0] === "manifest") {
@@ -341,21 +352,15 @@ export async function sync(h: Hub, request: Request, parts: string[], url: URL):
     h.shared.put(body.put ?? {}, body.gone ?? []);
     // The other machines fetch what this one changed.
     for (const ws of h.runners()) {
-      if (h.ctx.getTags(ws)[0] !== machine) {
-        try { ws.send(JSON.stringify({ type: "shared" })); } catch { /* gone */ }
+      if (h.machine(ws) !== machine) {
+        try { h.dispatch(ws, { type: "shared" }); } catch { /* gone */ }
       }
     }
     return json({ ok: true });
   }
   if (request.method === "POST" && parts[0] === "push") {
     const pushBody = await bodyOf(request, wire.SyncPush);
-    if (pushBody.push_type === "alert" && pushBody.session && !h.board.notifiableBySession(pushBody.session)
-        && !takeArchiveReply(h.board, machine, pushBody.session, pushBody.message_id)) {
-      const badge = h.pusher.badge(machine, pushBody.badge);
-      h.trace("push_suppressed_unpinned", { machine, session: pushBody.session });
-      return json({ sent: 0, devices: 0, suppressed: true, badge });
-    }
-    return json(await h.pusher.send(machine, pushBody));
+    return push(h, machine, pushBody);
   }
   if (request.method === "POST" && parts[0] === "configs" && parts[1] && parts[2] === "status") {
     h.configs.report(parts[1], machine, await request.json());

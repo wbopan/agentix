@@ -4,10 +4,11 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
-import { type EngineInfo, type StepMessage, type HubMessage } from "@agentix/protocol";
+import { type RunnerMessage, type EngineInfo, type StepMessage, type HubMessage } from "@agentix/protocol";
 import { log } from "../env/log";
 import { expandHome, HOME } from "../env/paths";
 import { BusyError } from "../store/errors";
+import type { Store } from "../store/index";
 import { type EngineMetaEntry } from "../store/persist";
 import * as messaging from "../transcript/messaging";
 import type { Session } from "../transcript/session";
@@ -219,4 +220,26 @@ export function runBootstrapRefresh(version: number | null): Promise<void> {
       resolve();
     });
   });
+}
+
+export function identify(store: Store, turns: Map<string, TurnState>, m: Extract<HubMessage, { type: "whose" }>): RunnerMessage {
+  let answer: Record<string, unknown> = {};
+  try {
+    answer = store.whose(m.conversation_id ?? null, m.tool_use_id ?? null, m.nonce ?? null);
+    const sid = answer.session_id ? String(answer.session_id) : null;
+    if (!answer.agent && sid) {
+      for (const [name, t] of turns) {
+        if (t.sessionId === sid) {
+          answer.agent = name;
+          break;
+        }
+      }
+    }
+    if (!answer.cwd && !answer.agent) answer = {};
+  } catch (e) {
+    log("whose failed", e);
+  }
+  const payload: Record<string, unknown> = { type: "whose_answer", id: m.id };
+  for (const [k, v] of Object.entries(answer)) if (v) payload[k] = v;
+  return payload as RunnerMessage;
 }

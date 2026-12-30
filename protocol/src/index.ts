@@ -26,3 +26,4 @@ export * from "./telemetry";
 export * as bridge from "./bridge";
 export { z } from "zod";
 export * from "./policies";
+export type { LocalEngine } from "./local";

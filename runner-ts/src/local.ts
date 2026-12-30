@@ -1,0 +1,110 @@
+// Loaded once by the Node Hub. Keep the engine host bundle beside this module so the
+// ACP launchers and the independent headless CLI resolve the same installation.
+import { Readable } from "node:stream";
+import { type LocalEngine, type RunnerMessage } from "@agentix/protocol";
+import { machineName } from "./env/identity";
+import { log } from "./env/log";
+import { Link } from "./link/index";
+import { KEEP_HEADERS } from "./link/tunnel";
+import { startRunner } from "./runner";
+
+export async function open(): Promise<LocalEngine> {
+  const machine = machineName();
+  if (!machine) throw new Error("Missing local machine identity");
+  if (process.env.AGENTIX_STATE === "r2" || process.env.RUNNER_NO_AGY) {
+    throw new Error("Local Hub requires writable local state without R2 sync");
+  }
+  const runtime = await startRunner({ machine, disableLink: true, disableShared: true, disableR2: true });
+  const { store, router } = runtime;
+  store.notifications.pushViaSwarmd = false;
+  const link = new Link(store, router, { machine, enableR2: false, enableMirror: false });
+  let unsubscribe: (() => void) | undefined;
+  let maintenance: NodeJS.Timeout | undefined;
+  function guarded(type: string, work: () => void) {
+    if (link.halted) return;
+    try { work(); }
+    catch (error) { log("local callback failed", type, error); }
+  }
+  try {
+    // The first scan can span multiple ticks (including a temporarily busy engine DB).
+    if (store.booting) await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        stop();
+        reject(new Error("Session directory did not become ready"));
+      }, 60_000);
+      const stop = store.events.on(() => {
+        if (!store.booting) {
+          clearTimeout(timer);
+          stop();
+          resolve();
+        }
+      });
+    });
+    const pending: RunnerMessage[] = [];
+    let deliver = (msg: RunnerMessage) => { pending.push(msg); };
+    const hello = await link.prepareLocal(msg => deliver(msg));
+    return {
+      machine,
+      hello: { ...hello, default: true, on_demand: false },
+      activate({ receive, change, push }) {
+        store.notifications.localPush = push;
+        store.notifications.pushViaSwarmd = true;
+        change({ type: "reset", boot: store.events.boot, seq: store.events.seq });
+        unsubscribe = store.events.on(event => guarded(event.type, () => change(event)));
+        // An adopted turn may have reported steps before the board saw the startup snapshot.
+        deliver = msg => queueMicrotask(() => guarded(msg.type, () => receive(msg)));
+        for (const msg of pending.splice(0)) deliver(msg);
+        link.activateLocal();
+        // Account files and learned models can change independently of board activity.
+        maintenance = setInterval(() => {
+          guarded("engines", () => link.refreshEngines());
+          if (store.boardSavePending) guarded("board cache", () => store.saveBoardSessions());
+          if (store.lookSavePending) guarded("look cache", () => {
+            store.saveOrg();
+            store.lookSavePending = false;
+          });
+        }, 20_000);
+        maintenance.unref();
+      },
+      dispatch(message) {
+        if (link.halted) throw new Error("Local engine is stopping");
+        queueMicrotask(() => guarded(message.type, () => {
+          try { link.handleHubMessage(message); }
+          catch (error) {
+            if (message.type === "send") deliver({ type: "turn_end", agent: message.agent,
+              turn: message.turn, stop: "error", error: "Local dispatch failed", undelivered: true });
+            throw error;
+          }
+        }));
+      },
+      async request(method, url, headers, bytes, controller) {
+        const body = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const result = await router.handle({ viaHub: true, method, url, headers, body, signal: controller.signal });
+        controller.signal.throwIfAborted();
+        const filtered = Object.fromEntries(Object.entries(result.headers).filter(([k]) => KEEP_HEADERS.has(k.toLowerCase())));
+        const init = { status: result.status, headers: filtered };
+        if (result.status === 204 || result.status === 304) return new Response(null, init);
+        if (Buffer.isBuffer(result.body)) {
+          if (method === "POST" && url === "/v1/sessions" && result.status === 200 && JSON.parse(body.toString()).recycle_from) {
+            const sid = JSON.parse(result.body.toString()).session?.id;
+            if (sid) link.ensureOwnTurn(sid);
+          }
+          return new Response(result.body, init);
+        }
+        const stream = Readable.from(result.body, { objectMode: false });
+        stream.once("close", () => controller.abort());
+        return new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>, init);
+      },
+      async shutdown(reason, full) {
+        clearInterval(maintenance);
+        unsubscribe?.();
+        link.halt();
+        await runtime.shutdown(reason, full);
+      },
+    };
+  } catch (error) {
+    link.halt();
+    await runtime.shutdown("startup failed", false);
+    throw error;
+  }
+}

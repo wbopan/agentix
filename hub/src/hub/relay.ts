@@ -1,8 +1,10 @@
 // HTTP over a runner's WebSocket: the app's requests carried to a machine, and the machine's stream of changes followed.
 
 import { decodeHttpBody, tunnelLogPath, type TunnelMessage } from "@agentix/protocol";
-import type { Hub } from "./hub";
+import type { Hub, Target } from "./hub";
 import { FEED, json, type RunnerState } from "./base";
+
+const GET_HEAD_MS = 45_000;
 
 /** A runner's message about a request it answers; `z` marks a deflated answer (on its head and each piece of body). */
 
@@ -15,10 +17,34 @@ export function toBase64(bytes: Uint8Array): string {
 
 
 /** One request made to a machine's runner; the answer streams back as it arrives. */
-export function carry(h: Hub, socket: WebSocket, method: string, path: string, contentType: string | null, sent: Uint8Array, copied: () => Response, headers?: Headers): Promise<Response> {
+export function carry(h: Hub, socket: Target, method: string, path: string, contentType: string | null, sent: Uint8Array, copied: () => Response, headers?: Headers): Promise<Response> {
   const id = ++h.tunnelId;
   const started = Date.now();
-  const machine = h.ctx.getTags(socket)[0];
+  const machine = h.machine(socket);
+  const timedOut = () => {
+    const detail = { machine, id, method, path: tunnelLogPath(path), ms: Date.now() - started };
+    h.trace("no_answer", detail);
+    console.warn("no_answer", JSON.stringify(detail));
+    return json({ error: "runner request timed out" }, 504);
+  };
+  if ("request" in socket) {
+    const forwarded: Record<string, string> = {};
+    if (sent.length) forwarded["content-type"] = contentType || "application/json";
+    for (const key of ["range", "if-none-match"]) {
+      const value = headers?.get(key);
+      if (value) forwarded[key] = value;
+    }
+    const controller = new AbortController();
+    const result = socket.request(method, path, forwarded, sent, controller);
+    if (method !== "GET") return result;
+    return new Promise<Response>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        resolve(timedOut());
+        controller.abort();
+      }, GET_HEAD_MS);
+      result.then(resolve, reject).finally(() => clearTimeout(timer));
+    });
+  }
   const traced = !path.startsWith("/v1/telemetry");
   const size = 256 * 1024;
   const chunks = Math.ceil(sent.length / size);
@@ -45,14 +71,11 @@ export function carry(h: Hub, socket: WebSocket, method: string, path: string, c
     // can declare an open connection silent. Writes may legitimately take minutes to start an engine.
     const deadline = method !== "GET" ? undefined : setTimeout(() => {
       h.tunnels.delete(id);
-      const detail = { machine, id, method, path: tunnelLogPath(path), ms: Date.now() - started };
-      h.trace("no_answer", detail);
-      console.warn("no_answer", JSON.stringify(detail));
-      resolve(json({ error: "runner request timed out" }, 504));
+      resolve(timedOut());
       if (h.live(machine, socket) === socket) {
         try { socket.send(JSON.stringify({ type: "http_abort", id })); } catch { /* gone */ }
       }
-    }, 45_000);
+    }, GET_HEAD_MS);
     tunnel.head = (response, z) => {
       if (tunnel.answered) return;
       tunnel.answered = true;

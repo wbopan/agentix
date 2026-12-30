@@ -1,7 +1,7 @@
 // Conversations: the list, a page of one (stitched across recycles), its peers, recycling, and requests about one.
 
 import { api as wire, parseJsonOr } from "@agentix/protocol";
-import type { Hub } from "./hub";
+import type { Hub, Target } from "./hub";
 import { refuse, ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
 import { isVisiblePageItem } from "../mirror";
 import { homeRole, reservationID } from "../board/home";
@@ -657,8 +657,8 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
   }
 
   const hint = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
-  const order = [...new Set([hint, ...h.mirror.machines(), ...h.runners().map((ws) => h.ctx.getTags(ws)[0])])];
-  const sockets = order.map((name) => h.live(name ?? undefined)).filter((ws): ws is WebSocket => !!ws);
+  const order = [...new Set([hint, ...h.mirror.machines(), ...h.runners().map((ws) => h.machine(ws))])];
+  const sockets = order.map((name) => h.live(name ?? undefined)).filter((ws): ws is Target => !!ws);
 
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "model") {
     const body = parseJsonOr(wire.SessionEngine, new TextDecoder().decode(sent), refuse);
@@ -748,7 +748,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
   for (const [i, socket] of sockets.entries()) {
     response = await relay.carry(h, socket, request.method, url.pathname + url.search, request.headers.get("Content-Type"), forwardSent, copied, fileHeaders);
     if (response.status !== 404) {
-      const machine = h.ctx.getTags(socket)[0];
+      const machine = h.machine(socket);
       h.found.set(id, machine);
       if (isSession && request.method === "POST" && parts.length === 4 && parts[3] === "read" && response.ok) {
         h.boardLiveGen += 1;
@@ -928,8 +928,8 @@ async function sendSessionMessage(
   }
 
   const hint = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
-  const order = [...new Set([hint, ...h.mirror.machines(), ...h.runners().map((ws) => h.ctx.getTags(ws)[0])])];
-  const sockets = order.map((name) => h.live(name ?? undefined)).filter((ws): ws is WebSocket => !!ws);
+  const order = [...new Set([hint, ...h.mirror.machines(), ...h.runners().map((ws) => h.machine(ws))])];
+  const sockets = order.map((name) => h.live(name ?? undefined)).filter((ws): ws is Target => !!ws);
   if (hint && hint !== "external" && !h.live(hint)) return copied();
   if (!sockets.length) return copied();
 
@@ -957,7 +957,7 @@ async function sendSessionMessage(
           } else h.board.rollbackUserChat(reservedChat);
           reservedChat = null;
         }
-        const machine = h.ctx.getTags(socket)[0];
+        const machine = h.machine(socket);
         h.found.set(id, machine);
         return withMachine(response, machine);
       }

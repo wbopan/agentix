@@ -1,7 +1,7 @@
 // Files an agent linked and a conversation's artifacts: from the machine that has them, else from R2.
 
 import type { Row } from "../board";
-import type { Hub } from "./hub";
+import type { Hub, Target } from "./hub";
 import { artifactDirPrefixes, artifactKeys, hardenFileHeaders, mimeOf } from "../fspage";
 import { artifactKeysFor, json, objectOf, withMachine } from "./base";
 import * as relay from "./relay";
@@ -12,7 +12,7 @@ import * as sessions from "./sessions";
  *  when it knows; that machine is asked first, then the main one, then each other online one, and the first that
  *  has it answers (`X-Agentix-Machine`). When all runners are offline or answer 404/503/5xx, `~/artifacts/` (and
  *  legacy `~/durable/`) paths fall back directly to the STATE R2 bucket so artifacts stay readable offline. */
-export async function file(h: Hub, main: WebSocket | undefined, request: Request, url: URL, copied: () => Response): Promise<Response> {
+export async function file(h: Hub, main: Target | undefined, request: Request, url: URL, copied: () => Response): Promise<Response> {
   const named = url.searchParams.get("machine");
   url.searchParams.delete("machine");
   const range = request.headers.get("Range");
@@ -21,7 +21,7 @@ export async function file(h: Hub, main: WebSocket | undefined, request: Request
   const seen = new Set<string>();
   let response: Response | undefined;
   for (const socket of sockets) {
-    const machine = h.ctx.getTags(socket)[0];
+    const machine = h.machine(socket);
     if (seen.has(machine)) continue;
     seen.add(machine);
     if (response) await response.body?.cancel();
