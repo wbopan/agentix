@@ -142,7 +142,7 @@ export function saveStoreBoardSessions(store: Store): void {
     });
     store.boardSavePending = false;
   } catch (e: unknown) {
-    if ((e as NodeJS.ErrnoException)?.code !== "ENOSPC") throw e;
+    if (!(e as NodeJS.ErrnoException)?.syscall && (e as NodeJS.ErrnoException)?.code !== "ENOSPC") throw e;
     store.boardSavePending = true;
     log("board cache save failed", e);
   }

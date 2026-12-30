@@ -5,7 +5,7 @@ export interface LocalEngine {
   machine: string;
   hello: Hello;
   dispatch(message: HubMessage): void;
-  request(method: string, path: string, headers: Record<string, string>, body: Uint8Array): Promise<Response>;
+  request(method: string, path: string, headers: Record<string, string>, body: Uint8Array, controller: AbortController): Promise<Response>;
   activate(callbacks: {
     receive(message: RunnerMessage): void;
     change(event: Record<string, unknown>): void;

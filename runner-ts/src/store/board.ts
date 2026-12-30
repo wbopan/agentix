@@ -322,7 +322,7 @@ function carryBoardLooks(store: Store, names: Map<string, string>): void {
       store.saveOrg();
       store.lookSavePending = false;
     } catch (e: unknown) {
-      if ((e as NodeJS.ErrnoException)?.code !== "ENOSPC") throw e;
+      if (!(e as NodeJS.ErrnoException)?.syscall && (e as NodeJS.ErrnoException)?.code !== "ENOSPC") throw e;
       store.lookSavePending = true;
       log("carried look save failed", e);
     }

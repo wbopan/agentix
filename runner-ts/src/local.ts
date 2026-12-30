@@ -3,6 +3,7 @@
 import { Readable } from "node:stream";
 import { type LocalEngine, type RunnerMessage } from "@agentix/protocol";
 import { machineName } from "./env/identity";
+import { log } from "./env/log";
 import { Link } from "./link/index";
 import { KEEP_HEADERS } from "./link/tunnel";
 import { startRunner } from "./runner";
@@ -18,6 +19,12 @@ export async function open(): Promise<LocalEngine> {
   store.notifications.pushViaSwarmd = false;
   const link = new Link(store, router, { machine, enableR2: false, enableMirror: false });
   let unsubscribe: (() => void) | undefined;
+  let maintenance: NodeJS.Timeout | undefined;
+  function guarded(type: string, work: () => void) {
+    if (link.halted) return;
+    try { work(); }
+    catch (error) { log("local callback failed", type, error); }
+  }
   try {
     // The first scan can span multiple ticks (including a temporarily busy engine DB).
     if (store.booting) await new Promise<void>((resolve, reject) => {
@@ -43,20 +50,37 @@ export async function open(): Promise<LocalEngine> {
         store.notifications.localPush = push;
         store.notifications.pushViaSwarmd = true;
         change({ type: "reset", boot: store.events.boot, seq: store.events.seq });
-        unsubscribe = store.events.on(change);
+        unsubscribe = store.events.on(event => guarded(event.type, () => change(event)));
         // An adopted turn may have reported steps before the board saw the startup snapshot.
-        deliver = msg => queueMicrotask(() => { if (!link.halted) receive(msg); });
+        deliver = msg => queueMicrotask(() => guarded(msg.type, () => receive(msg)));
         for (const msg of pending.splice(0)) deliver(msg);
         link.activateLocal();
+        // Account files and learned models can change independently of board activity.
+        maintenance = setInterval(() => {
+          guarded("engines", () => link.refreshEngines());
+          if (store.boardSavePending) guarded("board cache", () => store.saveBoardSessions());
+          if (store.lookSavePending) guarded("look cache", () => {
+            store.saveOrg();
+            store.lookSavePending = false;
+          });
+        }, 20_000);
+        maintenance.unref();
       },
       dispatch(message) {
         if (link.halted) throw new Error("Local engine is stopping");
-        queueMicrotask(() => { if (!link.halted) link.handleHubMessage(message); });
+        queueMicrotask(() => guarded(message.type, () => {
+          try { link.handleHubMessage(message); }
+          catch (error) {
+            if (message.type === "send") deliver({ type: "turn_end", agent: message.agent,
+              turn: message.turn, stop: "error", error: "Local dispatch failed", undelivered: true });
+            throw error;
+          }
+        }));
       },
-      async request(method, url, headers, bytes) {
-        const controller = new AbortController();
+      async request(method, url, headers, bytes, controller) {
         const body = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const result = await router.handle({ viaHub: true, method, url, headers, body, signal: controller.signal });
+        controller.signal.throwIfAborted();
         const filtered = Object.fromEntries(Object.entries(result.headers).filter(([k]) => KEEP_HEADERS.has(k.toLowerCase())));
         const init = { status: result.status, headers: filtered };
         if (result.status === 204 || result.status === 304) return new Response(null, init);
@@ -72,6 +96,7 @@ export async function open(): Promise<LocalEngine> {
         return new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>, init);
       },
       async shutdown(reason, full) {
+        clearInterval(maintenance);
         unsubscribe?.();
         link.halt();
         await runtime.shutdown(reason, full);

@@ -201,6 +201,13 @@ export class Link {
     return buildOfferedEngines(this.store.allEnginesMeta());
   }
 
+  refreshEngines(): void {
+    const engines = this.engines();
+    if (JSON.stringify(engines) === JSON.stringify(this.offered)) return;
+    this.sendMessage({ type: "engines", engines });
+    this.offered = engines;
+  }
+
   private async adoptWorking(): Promise<string[] | null> {
     try {
       const board = await this.store.boardState();
@@ -479,11 +486,7 @@ export class Link {
         if (this.halted || ws.readyState !== WebSocket.OPEN) return;
         try {
           ws.send("ping");
-          const cur = this.engines();
-          if (JSON.stringify(cur) !== JSON.stringify(this.offered)) {
-            this.offered = cur;
-            ws.send(JSON.stringify({ type: "engines", engines: cur }));
-          }
+          this.refreshEngines();
         } catch (e: unknown) {
           finish(`send ping failed: ${e instanceof Error ? e.message : e}`);
         }
@@ -555,13 +558,7 @@ export class Link {
         return;
       case "config":
         if (m.name === "environment") this.reconcileEnvironment(m.version);
-        if (m.name === "policies" && applyPolicies(m.body)) {
-          const engines = this.engines();
-          if (JSON.stringify(engines) !== JSON.stringify(this.offered)) {
-            this.offered = engines;
-            this.sendMessage({ type: "engines", engines });
-          }
-        }
+        if (m.name === "policies" && applyPolicies(m.body)) this.refreshEngines();
         return;
       case "names":
         this.swarmdRecycle = Boolean(m.caps?.recycle);
