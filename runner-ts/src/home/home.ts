@@ -39,7 +39,7 @@ const GUIDES: Record<string, readonly string[]> = {
 };
 const RULES = "MEMORY-RULES.md";
 const SKILL_DIRS = [".claude/skills", ".codex/skills", ".gemini/config/skills"] as const;
-const ROLES = new Set(["everything", "orchestrate", "worker", "monitor", "swarm-maintainer"]);
+const ROLES = new Set(["everything", "orchestrate", "worker", "monitor", "swarm-maintainer", "notes-maintainer"]);
 const MEMORY_LINE = /MEMORY-RULES|personal-wiki|memory-maintainer/;
 
 export function repoRoot(): string {

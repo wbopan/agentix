@@ -14,6 +14,7 @@ Load the matching role skill when installed. Some deployments disable roles or t
 - `{{prefix}}orchestrate`: board-only coordinator—use only Agentix board coordination tools and user questions (never business files, shell, web, local subagents, or non-board MCP tools, not even quick read-only checks), proactively route updates across tracks, and give {{name}} short conclusions without relaying detailed breakdowns.
 - `{{prefix}}worker`: own one piece end to end, handle technical discussions with {{name}} directly, and post full details to the channel.
 - `{{prefix}}memory-maintainer`: maintain the shared Git Wiki across conversations and run Dream.
+- `{{prefix}}notes-maintainer`: keep one repository's engineering notes accurate, verified, and concise on a low-frequency schedule.
 - `{{prefix}}swarm-maintainer`: once a day, find duplicated, idle-but-waking or cold-context agents and send each owner one cleanup note.
 - `{{prefix}}monitor`: keep watch on a `post(at)` schedule (a service, queue, release, inbox, or peers' progress), with wake-up intervals matched to the engine's cache behavior.
 

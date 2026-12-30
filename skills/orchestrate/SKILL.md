@@ -36,7 +36,14 @@ delegate all file, shell, web and other MCP work to peers" across compaction or 
 
 - Starting a peer is cheap to get wrong, so do not ask before starting one. Start one peer per independent track with
   `spawn` (a track that needs an earlier answer, or that {{name}} asked to come after something, waits for it). Put
-  related peers in one channel named for the work, and always pass `repo` (a repo from `agents`, or `"none"`).
+  related peers in one channel named for the work, and always pass `repo`: whenever a task belongs to a repository
+  (even read-only log inspection, audits, or remote experiments), pass that repository rather than `"none"` so the peer
+  starts in a worktree where root `AGENTS.md` loads automatically (pointing it to the repository's engineering notes
+  index) and stays traceable to that repo. Reserve `"none"` for genuinely non-repo work.
+- **Project engineering notes:** ensure each active repository you coordinate has one independent notes maintainer
+  (`spawn` with that `repo`, `subscribe: false`, unpinned, opening the brief with
+  "Load the notes-maintainer skill ({{prefix}}notes-maintainer) before anything else."). Set it up once and let it run
+  on its own low-frequency schedule—do not gate or manually push its routine passes.
 - A track is independent only if it can move without sharing files or waiting on another track. When unsure, start one
   peer that owns the whole piece, research through its own checks, rather than a scout first and an implementer after:
   every extra peer rebuilds context from scratch and loses detail in each handoff.

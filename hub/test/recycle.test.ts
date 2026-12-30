@@ -796,6 +796,58 @@ describe("idle cold-session recycle", () => {
     const header3 = plan3.handoffText.split("# Record of the old conversation")[0];
     expect(header3).toContain("Role requirement: load the `orchestrate` skill");
     expect(header3).not.toContain("Role requirement: load the `worker` skill");
+
+    // notes-maintainer role skill is recovered across recycles via step-1 brief, direct and nested installed paths, and later slash directives (while ignoring repo source paths).
+    seedAgent(t, "repo-notes", "antigravity/gemini-4-neon-high", "s-notes-1", 200_000);
+    t.sql.exec("DELETE FROM steps WHERE agent = 'repo-notes'");
+    t.board.step(
+      "repo-notes",
+      "user",
+      null,
+      "New posts for you on the board, repo-notes.\n\nLoad the notes-maintainer skill (agentix:notes-maintainer) before anything else.",
+      "u-1",
+    );
+    const plan4 = t.board.planManualRecycle("s-notes-1", { initiator: "user" });
+    const header4 = plan4.handoffText.split("# Record of the old conversation")[0];
+    expect(header4).toContain("Role requirement: load the `notes-maintainer` skill");
+
+    for (const [id, text, expectMatch] of [
+      ["notes-codex", "read_file\n~/.codex/skills/notes-maintainer/SKILL.md", true],
+      ["notes-claude", 'read_file "/home/ada/.claude/skills/notes-maintainer/SKILL.md"', true],
+      ["notes-gemini", "read_file\n~/.gemini/config/plugins/demo-agentix/skills/notes-maintainer/SKILL.md", true],
+      ["notes-repo", "read_file\n/home/ada/projects/agentix/skills/notes-maintainer/SKILL.md", false],
+      ["notes-json-split", '{"dir":"/home/ada/.claude/tmp","path":"/repo/skills/notes-maintainer/SKILL.md"}', false],
+    ] as const) {
+      seedAgent(t, id, "codex/gpt-6.3-astra@high", `s-${id}`, 200_000);
+      t.sql.exec("DELETE FROM steps WHERE agent = ?", id);
+      t.board.step(id, "user", null, "Inspect repository notes.", "u-1");
+      t.board.step(id, "tool", "read_file", text, "t-1");
+      const header = t.board.planManualRecycle(`s-${id}`, { initiator: "user" }).handoffText.split("# Record of the old conversation")[0];
+      if (expectMatch) expect(header).toContain("Role requirement: load the `notes-maintainer` skill");
+      else expect(header).not.toContain("Role requirement:");
+    }
+
+    // Repo-local hidden .claude/.codex skill paths must NOT hijack a worker into orchestrate.
+    for (const [id, path] of [
+      ["wk-repo-claude", "/home/ada/projects/repo/.claude/skills/orchestrate/SKILL.md"],
+      ["wk-wt-codex", "/home/ada/worktrees/example/repo/.codex/skills/orchestrate/SKILL.md"],
+      ["wk-rel-claude", "./.claude/skills/orchestrate/SKILL.md"],
+    ] as const) {
+      seedAgent(t, id, "codex/gpt-6.3-astra@high", `s-${id}`, 200_000);
+      t.sql.exec("DELETE FROM steps WHERE agent = ?", id);
+      t.board.step(id, "user", null, "Load the worker skill (agentix:worker) before anything else.", "u-1");
+      t.board.step(id, "tool", "read_file", `read_file\n${path}`, "t-1");
+      const header = t.board.planManualRecycle(`s-${id}`, { initiator: "user" }).handoffText.split("# Record of the old conversation")[0];
+      expect(header).toContain("Role requirement: load the `worker` skill");
+      expect(header).not.toContain("Role requirement: load the `orchestrate` skill");
+    }
+
+    seedAgent(t, "notes-slash", "antigravity/gemini-4-neon-high", "s-notes-slash", 200_000);
+    t.sql.exec("DELETE FROM steps WHERE agent = 'notes-slash'");
+    t.board.step("notes-slash", "user", null, "Check the repo.", "u-1");
+    t.board.step("notes-slash", "user", null, "/notes-maintainer start daily checks", "u-2");
+    const headerSlash = t.board.planManualRecycle("s-notes-slash", { initiator: "user" }).handoffText.split("# Record of the old conversation")[0];
+    expect(headerSlash).toContain("Role requirement: load the `notes-maintainer` skill");
   });
 
   it("notes idle recycle concisely in post, post.at, and subscribe tool schemas without stale 65m wording", () => {

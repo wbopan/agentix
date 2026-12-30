@@ -114,7 +114,15 @@ describe("wiki & home bootstrap", () => {
     expect(skill("monitor")).toContain('cancel_scheduled(replace_key="watch")');
     expect(skill("monitor")).toContain("private=true");
     expect(skill("worker")).toContain("non-blocking `Approve` or `VALID`");
+    expect(skill("notes-maintainer")).toContain("experience verified through real execution");
+    expect(skill("notes-maintainer")).toContain("Ada");
+    expect(skill("orchestrate")).toContain("notes-maintainer");
+    expect(skill("orchestrate")).toContain('rather than `"none"`');
+    expect(readFileSync(join(fakeHome, "MEMORY-RULES.md"), "utf8")).toContain("notes-maintainer");
     for (const name of ["agentix", "orchestrate"]) expect(skill(name)).toContain("`cancel_scheduled`");
+    const noRolesHome = makeTemp();
+    installHome(noRolesHome, personOf("ada", "Ada", "she", "en"), { skillsOn: false });
+    expect(existsSync(join(noRolesHome, ".codex/skills/notes-maintainer"))).toBe(false);
     const root = wikiRoot(fakeHome);
     for (const folder of ["people", "areas", "topics"]) expect(existsSync(join(root, folder))).toBe(true);
     expect(readFileSync(join(root, "SPEC.md"), "utf8")).toContain("proj-<name>/<slug>.md");

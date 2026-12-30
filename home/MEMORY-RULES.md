@@ -31,7 +31,7 @@ Weight casual remarks by context; if unsure whether something is an instruction 
 Check for an existing file covering the same topic before creating a new one; update or delete wrong entries directly.
 
 Never record:
-- Anything already tracked in a code repository (architecture, fix history, `git log`, `AGENTS.md`, project notes). If {{name}} asks you to remember such a thing, ask which non-obvious point matters and record only that.
+- Anything already tracked in a code repository (architecture, fix history, `git log`, `AGENTS.md`, project notes). Repository-specific verified engineering pitfalls, falsified approaches, and cross-module invariants belong in that repository's own notes folder (`docs/notes/` or its existing convention, maintained by its `notes-maintainer`), while `~/personal-wiki/` holds cross-project preferences, intent, and durable context about {{name}}. If {{name}} asks you to remember something repo-specific here, ask which non-obvious cross-session point matters and record only that.
 - Context meaningful only to this conversation.
 - Raw output from tools or external services (keep at most a link/ID plus what {{name}} said or decided about it).
 - Negative judgements about {{name}} or personal assessments unrelated to working together.

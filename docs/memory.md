@@ -25,7 +25,8 @@ the Wiki does not run a selector or send memory to a service.
 
 Agents write down what will still matter later, such as a correction you made or a decision you settled, following
 the rules in `~/MEMORY-RULES.md`. They do not record secrets, raw tool output or anything already tracked in a code
-repository.
+repository—repository-specific verified pitfalls and invariants live in each repository's own notes folder, kept current
+by a `notes-maintainer` agent.
 
 ## The memory maintainer
 
