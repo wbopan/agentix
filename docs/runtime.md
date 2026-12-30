@@ -1,38 +1,44 @@
 # Running as a service
 
 Use a stable checkout on a dedicated user account. The installer runs as that user and writes user services.
-It needs the same tools as [the launcher](getting-started.md). The Node runner also needs Perl for its process lock.
+It needs the same tools as [the launcher](getting-started.md). Perl provides the engine state lock.
 
-## Switch a local board to services
+## Switch a local board to a service
 
 1. Set up the engines and run `./agentix up` once. Pick a loopback port and sandbox with the
    [launcher options](configuration.md). Keep the sign-in URL private.
 2. Run `./agentix down` and then `runtime/install.sh`. The installer reuses the saved identity, port,
-   sandbox, roles and Wiki. It prepares the adapters, builds the hub and writes two service definitions.
-3. Run the commands printed by the installer. On Linux these load and enable the systemd user services.
-   On macOS they load the LaunchAgents. The service manager starts them again at login and after failures.
+   sandbox, roles and Wiki. It prepares the adapters and writes a single Hub service definition.
+3. Run the commands printed by the installer. These enable the systemd user service on Linux or load
+   the LaunchAgent on macOS. The service manager starts it again at login and after failures.
 
-Service mode binds the hub to loopback. It does not restore a public tunnel. Check the hub with
-`curl -fsS http://127.0.0.1:41100/health` (adjust the port if needed) and the runner with
-`curl -fsS http://127.0.0.1:41120/v1/health`. Use `journalctl --user -u agentix-runner` on Linux or
-`~/.agentix/logs/runner.log` on macOS. The launcher's PID files only track manually launched processes.
+Service mode binds the Hub to loopback and leaves public tunnels off. Check the board with
+`curl -fsS http://127.0.0.1:41100/health` and the local CLI with
+`curl -fsS http://127.0.0.1:41120/v1/health`. Adjust the ports if needed. Both belong to the same
+process. Use `journalctl --user -u agentix-hub` on Linux or `~/.agentix/logs/hub.log` on macOS.
+`./agentix status` tracks manual launches only.
 
-To return to manual launch, stop and disable the units with
-`systemctl --user disable --now agentix-runner agentix-hub`, or use
-`launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/org.agentix.runner.plist` and repeat for
-`org.agentix.hub.plist`. Move the unloaded plists out of LaunchAgents before the next login.
-Include the watch service if enabled. Keep the data directories intact.
+Before returning to manual launch, stop and disable the service with
+`systemctl --user disable --now agentix-hub` or
+`launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/org.agentix.hub.plist`.
+Move the unloaded plist out of LaunchAgents before the next login. Include the watch service if enabled.
+The manual launcher refuses to change the configuration or stop engines while a service owns the installation.
 
-Without either service manager, use `runtime/install.sh --manager none`, then run
-`runtime/keep.sh hub` and `runtime/keep.sh runner` in separate foreground sessions.
+Without a service manager, use `runtime/install.sh --manager none`, then run `runtime/keep.sh local`.
+
+### Existing two-service installations
+
+Existing service files retain their previous behavior. To migrate a local installation, stop and disable
+both services first. Move the old `agentix-runner.service` or `org.agentix.runner.plist` out of the service
+directory before running the installer. It refuses to replace a split installation while that file exists.
+Keep the data directories intact. To keep the split layout during migration, pass `--runner node` explicitly.
 
 ## Run the single-process Hub in the foreground
 
 `./agentix up` starts the single-process Hub by default. It reuses the local machine identity, board,
 token and engine state, and stops any separate runner started by an earlier launcher. It rejects
-`AGENTIX_STATE=r2` and `RUNNER_NO_AGY` before stopping anything. The service installer still uses
-separate processes. Keep an existing distributed deployment on its current entry point until its
-data and remote sessions have been migrated.
+`AGENTIX_STATE=r2` and `RUNNER_NO_AGY` before stopping anything. Keep an existing distributed deployment
+on its current entry point until its data and remote sessions have been migrated.
 
 To run manually after setting up the local identity with `./agentix up`, run `./agentix down` first.
 From the checkout, build both workspaces and run the Hub in the foreground:
@@ -59,15 +65,16 @@ request. Both logs include the method, a redacted route and elapsed milliseconds
 can continue on the same connection. The hub checks for more than 70 seconds of missing runner
 heartbeats before closing an open socket as silent.
 
-## Connect a runner to another hub
+## Legacy remote runners
 
 Use `runtime/install.sh --runner-only` with a configured `~/.config/agentix/` directory.
 Supply `machine` (unique machine name), `hub` (HTTP origin, HTTPS for remote hosts) and
 `runner.key` (private runner credential, mode 0600). Use a separate MCP endpoint via
 `AGENTIX_MCP_URL` in the service environment if the hub has a separate plugin key.
 
-The managed runner passes the checkout's `runtime/bootstrap.py` to the link through
-`AGENTIX_BOOTSTRAP_SCRIPT`, and calls it with `--refresh` on environment updates. It fetches registered
+The managed Hub and legacy runner pass the checkout's `runtime/bootstrap.py` to the link through
+`AGENTIX_BOOTSTRAP_SCRIPT`, and call it with `--refresh` on environment updates. The local Hub uses its
+loopback board API for this step. The script fetches registered
 repositories whose names and origin URLs match existing clones in
 `~/projects`. It never checks out a branch, creates a clone from a remote instruction or resets local edits.
 Run `python3 runtime/bootstrap.py --refresh` for a manual refresh.

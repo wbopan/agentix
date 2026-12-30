@@ -382,6 +382,79 @@ class RuntimeTest(unittest.TestCase):
         proc.terminate()
         self.fail("Service readiness timeout: " + proc.communicate(timeout=10)[0].decode())
 
+    def test_local_service(self):
+        try:
+            self.cli("./agentix", "up", "--port", self.port)
+            self.cli("runtime/install.sh", ok=False)
+        finally:
+            self.cli("./agentix", "down")
+        units = self.home / ".config/systemd/user"
+        agents = self.home / "Library/LaunchAgents"
+        token = (self.home / ".agentix/hub/token").read_text().strip()
+        url = f"http://127.0.0.1:{self.port}"
+        headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+
+        def api(path, body=None):
+            req = urllib.request.Request(url + path, headers=headers)
+            if body is not None:
+                req.method = "PUT"
+                req.data = json.dumps(body).encode()
+            with urllib.request.urlopen(req, timeout=3) as response:
+                return json.load(response)
+
+        self.cli("runtime/install.sh", "--manager", "systemd")
+        self.assertEqual([p.name for p in units.glob("*.service")], ["agentix-hub.service"])
+        unit = (units / "agentix-hub.service").read_text()
+        self.assertNotIn(token, unit)
+        if shutil.which("systemd-analyze"):
+            subprocess.run(["systemd-analyze", "verify", units / "agentix-hub.service"], check=True, timeout=15,
+                           env={**os.environ, "SYSTEMD_UNIT_PATH": f"{units}:/usr/lib/systemd/system"})
+        line = next(s for s in unit.splitlines() if s.startswith("ExecStart="))
+        args = shlex.split(line.split("=", 1)[1])
+        self.cli("runtime/install.sh", "--manager", "launchd")
+        self.assertEqual([p.name for p in agents.glob("*.plist")], ["org.agentix.hub.plist"])
+        plist = plistlib.loads((agents / "org.agentix.hub.plist").read_bytes())
+        self.assertEqual(plist["ProgramArguments"], args)
+        self.assertNotIn(token, str(plist))
+        hub = self.start(*args)
+        self.wait(hub, lambda: api("/v1/sessions")["home_agent"] == "everything")
+        boot = api("/v1/sessions")["boot"]
+        lock = self.home / ".local/share/agentix/runner.lock"
+        self.assertEqual(int(lock.read_text()), hub.pid)
+        self.cli("python3", "runtime/bootstrap.py", "hub", ok=False)
+        self.assertIn("you", json.loads(self.cli("agentix-board", "--session", "test", "-o", "json", "agents"))["text"])
+        repo, origin = self.home / "projects/sample", self.home / "sample.git"
+        self.cli("git", "init", "--bare", origin)
+        self.cli("git", "clone", origin, repo)
+        api("/v1/configs/environment", {"body": {"repos": [{"name": "sample", "url": str(origin)}]}})
+        self.wait(hub, lambda: (repo / ".git/FETCH_HEAD").exists())
+        self.stop(hub)
+        restarted = self.start(*plist["ProgramArguments"])
+        self.wait(restarted, lambda: api("/v1/sessions")["boot"] == boot)
+        self.assertEqual(int(lock.read_text()), restarted.pid)
+        self.cli("./agentix", "up", "--port", self.env["RUNNER_PORT"], ok=False)
+        self.assertEqual((self.home / ".config/agentix/hub").read_text().strip(), url)
+        self.cli("./agentix", "down", ok=False)
+        self.assertEqual(api("/v1/sessions")["boot"], boot)
+        self.stop(restarted)
+        self.cli("runtime/install.sh", "--manager", "none")
+        keep = self.start("runtime/keep.sh", "local")
+        self.wait(keep, lambda: api("/v1/sessions")["boot"] == boot)
+        self.stop(keep)
+
+    def test_local_service_preserves_split_installation(self):
+        try:
+            self.cli("./agentix", "up", "--port", self.port)
+        finally:
+            self.cli("./agentix", "down")
+        for manager, directory in (("systemd", ".config/systemd/user"), ("launchd", "Library/LaunchAgents")):
+            self.cli("runtime/install.sh", "--manager", manager, "--runner", "node")
+            units = self.home / directory
+            before = {p.name: p.read_bytes() for p in units.iterdir()}
+            self.assertEqual(len(before), 2)
+            self.cli("runtime/install.sh", "--manager", manager, ok=False)
+            self.assertEqual({p.name: p.read_bytes() for p in units.iterdir()}, before)
+
     def test_service(self):
         try:
             self.cli("./agentix", "up", "--port", self.port)
@@ -400,7 +473,7 @@ class RuntimeTest(unittest.TestCase):
             with urllib.request.urlopen(request, timeout=3) as response:
                 return json.load(response)
 
-        self.cli("runtime/install.sh", "--manager", "systemd", "--watch-memory")
+        self.cli("runtime/install.sh", "--manager", "systemd", "--runner", "node", "--watch-memory")
         units = self.home / ".config/systemd/user"
         if shutil.which("systemd-analyze"):
             subprocess.run(["systemd-analyze", "verify", *units.glob("*.service")], check=True, timeout=15,
