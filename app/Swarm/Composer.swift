@@ -1899,7 +1899,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             onEvent?(.voiceCancel)
             return true
         }
-        if action == "stop" { Haptics.copied() }
+        if action == "stop" { Haptics.voiceStop() }
         voice.phase = .finalizing
         voice.finishMode = action
         renderVoice()

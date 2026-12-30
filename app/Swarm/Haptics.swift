@@ -12,14 +12,24 @@ import UIKit
 /// snaps/resets, turn stop/voice state shifts, explicit confirmations (copy, capture),
 /// destructive actions, and error states.
 ///
-/// - iOS / iPadOS: reuses warmed UIKit Taptic Engine generators for crisp zero-latency feedback.
+/// - iOS / iPadOS: reuses warmed UIKit Taptic Engine generators tuned for a soft, pillowy feel
+///   (`UIImpactFeedbackGenerator(style: .soft)` with calibrated intensities and
+///   `UISelectionFeedbackGenerator`), keeping everyday high-frequency gestures gentle while
+///   reserving firmer cues for destructive/interrupt and warning/error states.
 /// - macOS: bridges physical alignment/threshold detents to `NSHapticFeedbackManager` (`.alignment`)
 ///   while leaving button/notification haptics silent to match macOS Force Touch conventions.
 @MainActor
 enum Haptics {
 #if os(iOS)
-    private static let lightImpact = UIImpactFeedbackGenerator(style: .light)
-    private static let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+    private enum SoftIntensity {
+        static let subtle: CGFloat = 0.45
+        static let threshold: CGFloat = 0.50
+        static let voiceStart: CGFloat = 0.55
+        static let confirm: CGFloat = 0.60
+        static let interrupt: CGFloat = 0.80
+    }
+
+    private static let softImpact = UIImpactFeedbackGenerator(style: .soft)
     private static let selectionGenerator = UISelectionFeedbackGenerator()
     private static let notificationGenerator = UINotificationFeedbackGenerator()
 #endif
@@ -28,8 +38,7 @@ enum Haptics {
     /// (voice hold, drawer drag, sidebar pin drag) so threshold detents fire without latency.
     static func prepareGesture() {
 #if os(iOS)
-        lightImpact.prepare()
-        mediumImpact.prepare()
+        softImpact.prepare()
         selectionGenerator.prepare()
 #endif
     }
@@ -40,7 +49,7 @@ enum Haptics {
 #if os(macOS)
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
 #else
-        lightImpact.impactOccurred()
+        softImpact.impactOccurred(intensity: SoftIntensity.threshold)
 #endif
     }
 
@@ -58,16 +67,16 @@ enum Haptics {
     /// confirmed failed-message discard), or deliberate shake triggering Bug Report.
     static func interrupt() {
 #if os(iOS)
-        mediumImpact.impactOccurred()
+        softImpact.impactOccurred(intensity: SoftIntensity.interrupt)
 #endif
     }
 
     /// Voice dictation starting (both press-and-hold activation and hands-free tap).
     static func voiceStart() {
 #if os(iOS)
-        mediumImpact.impactOccurred()
+        softImpact.impactOccurred(intensity: SoftIntensity.voiceStart)
         selectionGenerator.prepare()
-        lightImpact.prepare()
+        softImpact.prepare()
 #endif
     }
 
@@ -78,10 +87,17 @@ enum Haptics {
 #endif
     }
 
+    /// Voice dictation stopping into the draft editor (sending stays silent).
+    static func voiceStop() {
+#if os(iOS)
+        softImpact.impactOccurred(intensity: SoftIntensity.subtle)
+#endif
+    }
+
     /// Voice dictation cancelling or entering the outside cancel zone.
     static func voiceCancel() {
 #if os(iOS)
-        lightImpact.impactOccurred()
+        softImpact.impactOccurred(intensity: SoftIntensity.subtle)
 #endif
     }
 
@@ -96,14 +112,15 @@ enum Haptics {
     /// Subtle confirmation for copy actions, quote injection, or committing a pin reorder drop.
     static func copied() {
 #if os(iOS)
-        lightImpact.impactOccurred()
+        softImpact.impactOccurred(intensity: SoftIntensity.subtle)
 #endif
     }
 
-    /// Explicit task completion (spotlight region capture attached, bug report submitted).
+    /// Explicit task completion (inline annotation or spotlight region capture attached,
+    /// bug report submitted, unarchive restored).
     static func success() {
 #if os(iOS)
-        notificationGenerator.notificationOccurred(.success)
+        softImpact.impactOccurred(intensity: SoftIntensity.confirm)
 #endif
     }
 
@@ -131,7 +148,7 @@ enum Haptics {
         case "warning": warning()
         case "error": error()
         case "detent": detent()
-        case "light", "threshold", nil: threshold()
+        case "light", "soft", "threshold", nil: threshold()
         default: break
         }
     }
