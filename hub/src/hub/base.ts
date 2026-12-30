@@ -108,7 +108,12 @@ export function resolveSessionUnread(
   owner: string | null | undefined,
   live: { bySession: Map<string, [number, number]>; capableMachines: Set<string> },
   mirrorSummary: Row | null | undefined,
+  local?: { hasTranscript(id: string): boolean } | null,
 ): [number, number] | null {
+  // An online local machine can still have imported, read-only conversations.
+  if (local && !local.hasTranscript(sid) && mirrorSummary) {
+    return [Number(mirrorSummary.unread_at) || 0, Number(mirrorSummary.read_at) || 0];
+  }
   const livePair = live.bySession.get(sid);
   if (livePair) return livePair;
   if (owner && live.capableMachines.has(owner)) return [0, 0];

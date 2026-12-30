@@ -206,8 +206,9 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   if (request.method === "GET" && parts.length === 1 && parts[0] === "events") return feed(h, request, url);
   if (request.method === "GET" && parts.length === 1 && parts[0] === "search") {
     const q = (url.searchParams.get("q") || "").trim();
-    const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit")) || 20));
-    const hits = q ? await search(h, q, limit) : [];
+    const limit = Math.min(50, Math.max(1, Math.floor(Number(url.searchParams.get("limit")) || 20)));
+    const hits = q ? await search(h, q, limit, request.signal) : [];
+    if (!hits) return json({ error: "search timed out" }, 504);
     return json({ hits });
   }
   if (parts[0] === "configs") return machines.configsApi(h, request, parts, url);

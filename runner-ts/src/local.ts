@@ -11,15 +11,18 @@ import { dropMidTurnNoReply, type Item } from "./transcript/shape";
 import { sensitiveFile } from "./transcript/tool-io";
 import { withinDir } from "./transcript/text";
 
-// Read tools keep the path in their detail-only arguments. Project only a safe
-// workspace path into the overview, never the arguments or tool output.
+// Expose only existing, non-sensitive paths inside the workspace. Read tools
+// may keep the path in their detail-only arguments instead of tool.path.
 function overviewItem(item: Item, cwd: string | null): Item {
   const tool = item.tool;
-  const slim = { kind: item.kind, ts: item.ts, tool: { name: tool?.name, path: tool?.path } };
-  if (!["Read", "read_file"].includes(tool?.name) || !cwd) return slim;
+  const slim = { kind: item.kind, ts: item.ts, tool: { name: tool?.name } };
+  if (!cwd) return slim;
   try {
-    const args = typeof tool.args === "string" ? JSON.parse(tool.args) : tool.args;
-    const raw = args?.file_path ?? args?.Path ?? args?.path;
+    let raw = tool?.path;
+    if (!raw && ["Read", "read_file"].includes(tool?.name)) {
+      const args = typeof tool.args === "string" ? JSON.parse(tool.args) : tool.args;
+      raw = args?.file_path ?? args?.Path ?? args?.path;
+    }
     if (typeof raw !== "string" || !raw.startsWith("/") || sensitiveFile.test(raw)) return slim;
     const path = withinDir(cwd, raw);
     if (path && !sensitiveFile.test(path)) return { ...slim, tool: { name: tool.name, path } };
@@ -35,6 +38,12 @@ export async function open(): Promise<LocalEngine> {
   }
   const runtime = await startRunner({ machine, disableLink: true, disableShared: true, disableR2: true });
   const { store, router } = runtime;
+  // Discovery also creates directory placeholders for missing files. A successful
+  // read (including an empty transcript) or a live turn supersedes imported data.
+  function hasTranscript(id: string): boolean {
+    const s = store.sessions.get(id);
+    return Boolean(s && (s.dbStamp !== null || s.dbItems.length || s.pending.length || s.turn || s.working));
+  }
   store.notifications.pushViaSwarmd = false;
   const link = new Link(store, router, { machine, enableR2: false, enableMirror: false });
   let unsubscribe: (() => void) | undefined;
@@ -65,15 +74,29 @@ export async function open(): Promise<LocalEngine> {
     return {
       machine,
       hello: { ...hello, default: true, on_demand: false },
-      summaries() {
-        return new Map([...store.sessions].map(([id, s]) => [id, s.summary()]));
+      hasTranscript,
+      *summaries() {
+        for (const [id, s] of store.sessions) if (hasTranscript(id)) yield [id, s.summary()];
+      },
+      messages(id) {
+        const s = store.sessions.get(id);
+        if (!s || !hasTranscript(id)) return;
+        // Apply the same explicit-message cutoff and commentary rules as chat.
+        // Walk committed items backwards without touching live queues.
+        const rows = s.chatItems(dropMidTurnNoReply(s.dbItems));
+        return (function* () {
+          for (let i = rows.length - 1; i >= 0; i--) if (!rows[i].live) yield rows[i];
+        })();
+      },
+      artifacts(id) {
+        return store.artifacts.scanSession(id, null, true);
       },
       summary(id) {
-        return store.sessions.get(id)?.summary();
+        return hasTranscript(id) ? store.sessions.get(id)?.summary() : undefined;
       },
       items(id, workspace) {
         const s = store.sessions.get(id);
-        if (!s) return;
+        if (!s || !hasTranscript(id)) return;
         // Use the same visibility rules as chat pages without pruning queues or touching live tails.
         const items = s.chatItems(dropMidTurnNoReply(s.dbItems)).filter(it => !it.live)
           .sort((a, b) => (a.ord ?? 0) - (b.ord ?? 0));

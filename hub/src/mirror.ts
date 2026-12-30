@@ -537,16 +537,13 @@ export class Mirror {
     if (!terms.length || limit <= 0) return [];
     const hits: SearchHit[] = [];
     const seen = new Set<string>();
-    // Exclude superseded rows before applying either scan budget.
-    const excluded = excludeIds?.size ? [JSON.stringify([...excludeIds])] : [];
-    const skip = excluded.length ? "NOT IN (SELECT value FROM json_each(?))" : "";
     const titled = this.all(
-      `SELECT id, summary FROM sessions WHERE ${skip ? "id " + skip + " AND " : ""}${terms.map(() => "summary LIKE ? ESCAPE '\\'").join(" AND ")} ORDER BY sort DESC LIMIT ?`,
-      ...excluded, ...terms.map((t) => `%${escapeLike(t)}%`), limit * 4,
+      `SELECT id, summary FROM sessions WHERE ${terms.map(() => "summary LIKE ? ESCAPE '\\'").join(" AND ")} ORDER BY sort DESC LIMIT ?`,
+      ...terms.map((t) => `%${escapeLike(t)}%`), limit * 4,
     );
     for (const r of titled) {
       const sid = String(r.id || "");
-      if (!sid) continue;
+      if (!sid || excludeIds?.has(sid)) continue;
       let sum: Row;
       try { sum = JSON.parse(String(r.summary || "{}")); } catch { continue; }
       const title = typeof sum.title === "string" ? sum.title.trim() : "";
@@ -563,14 +560,14 @@ export class Mirror {
       `SELECT i.session, i.body, s.summary, s.sort
        FROM items i
        JOIN sessions s ON s.id = i.session
-       WHERE ${skip ? "i.session " + skip + " AND " : ""}${where}
+       WHERE ${where}
        ORDER BY s.sort DESC, i.ord DESC
        LIMIT ?`,
-      ...excluded, ...bindings,
+      ...bindings,
     );
     for (const r of rows) {
       const sid = String(r.session || "");
-      if (!sid || seen.has(sid)) continue;
+      if (!sid || seen.has(sid) || excludeIds?.has(sid)) continue;
       let item: Row | null;
       try { item = JSON.parse(String(r.body || "{}")); } catch { continue; }
       if (!item) continue;

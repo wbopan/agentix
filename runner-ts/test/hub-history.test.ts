@@ -18,8 +18,13 @@ it("searches current and archived history and reads the workspace without sync",
       type: "tool_use", id: "read", name: "Read", input: { file_path: join(f.home, "notes.txt") },
     }, {
       type: "tool_use", id: "private", name: "Read", input: { file_path: join(f.home, ".env") },
+    }, {
+      type: "tool_use", id: "write", name: "Write", input: { file_path: join(f.home, ".env") },
+    }, {
+      type: "tool_use", id: "edit", name: "Edit", input: { file_path: "/other/repo/outside.txt" },
     }] } }) + "\n");
-  writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home } }));
+  writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home }, missing: { cwd: f.home }, blank: { cwd: f.home } }));
+  writeFileSync(join(dir, "blank.jsonl"), "");
   writeFileSync(join(f.home, ".config/agentix/machine"), "m1");
   mkdirSync(join(f.home, "runner-ts"));
   symlinkSync(dist, join(f.home, "runner-ts/dist"));
@@ -57,4 +62,39 @@ it("searches current and archived history and reads the workspace without sync",
     expect(await get("search?q=update%20%25_")).toMatchObject({ hits: [{ id: "chat", snippet: "fresh %_ update" }] });
   }, { timeout: 8000 });
   expect(db.prepare("SELECT count(*) AS n FROM items").get()?.n).toBe(1);
+
+  // Imported data is authoritative only while the local transcript is missing.
+  const now = Math.floor(Date.now() / 1000);
+  for (const id of ["missing", "blank", "other"]) {
+    const summary = JSON.stringify({ id, title: id, updated: now, unread_at: now - 10 });
+    db.prepare("INSERT INTO sessions(id,machine,summary,detail,archived,worker,sort,stamp) VALUES (?,'m1',?,?,0,0,?,'')")
+      .run(id, summary, summary, now);
+    db.prepare("INSERT INTO items VALUES (?,'a',1,?)").run(id, JSON.stringify({ kind: "user", text: "legacy" }));
+  }
+  for (const id of ["parent", "missing", "other", "chat"]) {
+    db.prepare("INSERT INTO agents(name,session_id,channel,token,machine,cwd,engine,model,delivered,created,spawned_by) VALUES (?,?,?,?,'m1','','claude','test',0,?,?)")
+      .run(id, id, id, id, now * 1000, id === "parent" ? null : "parent");
+  }
+  const artifacts = join(f.home, "artifacts/chat");
+  mkdirSync(artifacts, { recursive: true });
+  writeFileSync(join(artifacts, "draft.md"), "pending");
+  writeFileSync(join(artifacts, "draft.md.metadata.json"), JSON.stringify({ userFacing: true, requestFeedback: true }));
+  expect(await get("sessions/chat/overview")).toMatchObject({ deliverables: [expect.objectContaining({ needs_review: true })] });
+  expect(await get("sessions/parent/overview")).toMatchObject({ tracks: expect.arrayContaining([
+    expect.objectContaining({ name: "missing", unread: true, status: "ready" }),
+    expect.objectContaining({ name: "other", unread: true, status: "ready" }),
+    expect.objectContaining({ name: "chat", status: "needs_input", status_reason: "approval" }),
+  ]) });
+  db.prepare("INSERT INTO artifact_approvals VALUES ('chat','draft.md',?,0,'')").run(now);
+  expect(await get("sessions/chat/overview")).toMatchObject({ deliverables: [expect.objectContaining({ needs_review: false })] });
+  expect(await get("sessions/missing")).toMatchObject({ session: { can_send: false, items: [{ text: "legacy" }] } });
+  expect(await get("sessions/blank")).toMatchObject({ session: { items: [] } });
+  for (let i = 2; i < 215; i++) {
+    db.prepare("INSERT INTO items VALUES ('other',?,?,?)").run(String(i), i, JSON.stringify({ kind: "user", text: "legacy" }));
+  }
+  const matches = await get("search?q=legacy") as { hits: { id: string }[] };
+  expect(matches.hits.map(h => h.id).sort()).toEqual(["missing", "other"]);
+  expect(await get("search?q=legacy&limit=1.1")).toMatchObject({ hits: [expect.objectContaining({ id: expect.any(String) })] });
+  db.exec(`INSERT INTO items VALUES ('other','before',0,'{"kind":"user","text":"deep match"}')`);
+  expect(await get("search?q=deep")).toMatchObject({ hits: [{ id: "other", snippet: "deep match" }] });
 });

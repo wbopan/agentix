@@ -13,9 +13,9 @@ import type {
 import { extractArtifactKeysFromItems } from "../artifacts";
 import { SYSTEM, WORK, type Row } from "../board";
 import { person } from "../text";
-import { artifactKeysFor, collectLiveUnread, resolveSessionUnread } from "./base";
+import { collectLiveUnread, resolveSessionUnread } from "./base";
 import type { Hub } from "./hub";
-import { sessionItems, sessionSummary, workspaceOf } from "./history";
+import { overviewArtifacts, sessionItems, sessionSummary, workspaceOf } from "./history";
 import {
   basenameOf,
   cardHasActionButtons,
@@ -288,11 +288,9 @@ async function collectForAgent(
     }
   }
 
-  // 2) R2 / durable artifacts stored on Hub (strictly read-only check of approval state).
-  if (opts.includeR2 && opts.sessionId && h.env.STATE) {
-    const keys = artifactKeysFor(h, opts.sessionId);
-    const items = sessionItems(h, opts.sessionId);
-    const arts = await h.artifacts.listArtifacts(opts.sessionId, keys, items, { readOnly: true });
+  // 2) Local or imported files. Checking approvals must never modify them.
+  if (opts.includeR2 && opts.sessionId && (h.local || h.env.STATE)) {
+    const arts = await overviewArtifacts(h, opts.sessionId);
     for (const a of arts) {
       if (!a.userFacing) continue;
       const needsReview = Boolean(a.requestFeedback && !a.approved);
@@ -583,7 +581,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     const pose = isAsking ? "asking" : (sid && poses.get(sid)) || (isWorking ? "working" : "idle");
 
     const sum = sid ? sessionSummary(h, sid) : null;
-    const [unreadAt, readAt] = (sid ? resolveSessionUnread(sid, machine, liveUnread, sum) : null) ?? [0, 0];
+    const [unreadAt, readAt] = (sid ? resolveSessionUnread(sid, machine, liveUnread, sum, h.local) : null) ?? [0, 0];
     const rawUnread = unreadAt > readAt;
 
     const collected = await collectForAgent(h, {
@@ -760,7 +758,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
   for (const row of statusRows) {
     const sid = row.session_id ? String(row.session_id) : "";
     const machine = row.machine ? String(row.machine) : null;
-    const [uAt, rAt] = (sid && resolveSessionUnread(sid, machine, liveUnread, mirrorBySid.get(sid))) || [0, 0];
+    const [uAt, rAt] = (sid && resolveSessionUnread(sid, machine, liveUnread, h.local?.summary(sid) ?? mirrorBySid.get(sid), h.local)) || [0, 0];
     if (uAt > rAt && (nowSec - uAt) <= expirySeconds) {
       unreadSessions.add(sid);
     }

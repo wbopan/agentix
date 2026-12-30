@@ -277,7 +277,7 @@ export class ArtifactsManager {
     return [...found.entries()];
   }
 
-  scanSession(sid: string, source?: string | null): Item[] {
+  scanSession(sid: string, source?: string | null, readOnly = false): Item[] {
     if (!validSid(sid)) return [];
     const ownDir = this.artifactsDirFor(sid);
     const own = this.ownArtifacts(sid);
@@ -325,7 +325,7 @@ export class ArtifactsManager {
     }
 
     if (!entries.size) {
-      if (this.bySession.get(sid)?.length) this.bySession.set(sid, []);
+      if (!readOnly && this.bySession.get(sid)?.length) this.bySession.set(sid, []);
       return [];
     }
 
@@ -385,6 +385,7 @@ export class ArtifactsManager {
     }
     out.sort((a, b) => b[0] - a[0] || String(a[1].relPath).localeCompare(String(b[1].relPath)));
     const final = out.slice(0, 50).map(([, item]) => item);
+    if (readOnly) return final;
     const prev = this.bySession.get(sid);
     if (JSON.stringify(prev) !== JSON.stringify(final)) this.bySession.set(sid, final);
     if (approvalsChanged) {

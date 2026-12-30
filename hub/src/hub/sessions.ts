@@ -61,8 +61,8 @@ export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[],
       if (id && !summaryById.has(id)) summaryById.set(id, row);
     }
   }
-  for (const [id, sum] of h.mirror.allSummaries(answered)) {
-    if (!summaryById.has(id)) summaryById.set(id, sum);
+  for (const [id, sum] of h.mirror.allSummaries(h.local ? [] : answered)) {
+    if (!summaryById.has(id) || (h.local && !h.local.hasTranscript(id))) summaryById.set(id, sum);
   }
 
   const home = h.appState.homeAgent();
@@ -255,7 +255,7 @@ export async function sessionPeers(h: Hub, id: string): Promise<PeerAgent[]> {
       p.pose = poses.get(p.session)!;
     }
     const owner = h.board.machineOf(p.session) ?? h.found.get(p.session);
-    const pair = resolveSessionUnread(p.session, owner, liveUnread, sessionSummary(h, p.session));
+    const pair = resolveSessionUnread(p.session, owner, liveUnread, sessionSummary(h, p.session), h.local);
     if (pair) {
       p.unread_at = pair[0];
       p.read_at = pair[1];
@@ -738,10 +738,9 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
     return fallbackResponse ?? copied();
   };
 
-  // When a session's owning machine is known and currently offline (e.g. during a runner
-  // hot-restart), skip probing unrelated online machines and fall back directly (Mirror for
-  // reads/organize/read, or fast retryable 503 for writes; app-bugs#505).
-  if (isSession && hint && hint !== "external" && !h.live(hint)) return mirrorFallback();
+  // Skip unrelated machines and local placeholders when only an imported copy is available.
+  const imported = isSession && h.local && !h.local.hasTranscript(id) && h.mirror.owner(id);
+  if (imported || (isSession && hint && hint !== "external" && !h.live(hint))) return mirrorFallback();
   if (!sockets.length) return mirrorFallback();
   const fileHeaders = isSession && request.method === "GET" && parts[3] === "brain" ? request.headers : undefined;
   let response: Response | undefined;
