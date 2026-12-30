@@ -409,7 +409,7 @@ struct TraceItemReader: View {
                     Rectangle().fill(Color.cardHairline).frame(height: 0.5)
                     Button {
                         withAnimation(Motion.quick) {
-                            expandedIDs.insert(prop.id)
+                            _ = expandedIDs.insert(prop.id)
                         }
                     } label: {
                         HStack(spacing: 5) {
