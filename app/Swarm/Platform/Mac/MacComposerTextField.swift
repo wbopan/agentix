@@ -23,6 +23,9 @@ struct MacComposerTextField: NSViewRepresentable {
 
         let contentSize = scroll.contentSize
         let tv = MacComposerTextView(frame: NSRect(origin: .zero, size: contentSize))
+        // Eagerly bind TextKit 1 before any IME composition: lazy TextKit 2 -> TextKit 1 fallback
+        // on the first `layoutManager` access (e.g. inside `recomputeHeight()`) wipes `markedRange`.
+        _ = tv.layoutManager
         tv.state = state
         tv.delegate = context.coordinator
         tv.isRichText = false
@@ -95,7 +98,12 @@ struct MacComposerTextField: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? MacComposerTextView else { return }
+            if tv.isProgrammaticTextChange {
+                tv.syncMarkedTextState()
+                return
+            }
             state.text = tv.string
+            tv.syncMarkedTextState()
             tv.recomputeHeight()
             if !tv.hasMarkedText() {
                 state.onTextEdited?(tv.string, pendingInsert)
@@ -117,8 +125,89 @@ struct MacComposerTextField: NSViewRepresentable {
 @MainActor
 final class MacComposerTextView: NSTextView {
     weak var state: MacComposerState?
+    private(set) var isProgrammaticTextChange = false
     private var bodyAttributes: [NSAttributedString.Key: Any] = [:]
     private var pendingDeferredHeight = false
+    private var imeUpdateDepth = 0
+
+    /// Keeps `state.hasMarkedText` (and committed text after silent IME cancellations such as
+    /// select-all -> `setMarkedText` -> `setMarkedText("")`) synchronized across the IME lifecycle.
+    func syncMarkedTextState() {
+        guard imeUpdateDepth == 0, let state else { return }
+        let marked = hasMarkedText()
+        if !marked, !isProgrammaticTextChange, state.voicePhase == .idle, state.text != string {
+            state.text = string
+            state.onTextEdited?(string, nil)
+        }
+        if state.hasMarkedText != marked {
+            state.hasMarkedText = marked
+        }
+    }
+
+    func discardMarkedTextIfNeeded() {
+        guard hasMarkedText() else { return }
+        let wasProgrammatic = isProgrammaticTextChange
+        isProgrammaticTextChange = true
+        imeUpdateDepth += 1
+        inputContext?.discardMarkedText()
+        if hasMarkedText() {
+            unmarkText()
+        }
+        imeUpdateDepth -= 1
+        syncMarkedTextState()
+        isProgrammaticTextChange = wasProgrammatic
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        imeUpdateDepth += 1
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 {
+            syncMarkedTextState()
+            if !isProgrammaticTextChange { recomputeHeight() }
+        }
+    }
+
+    override func unmarkText() {
+        imeUpdateDepth += 1
+        super.unmarkText()
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 {
+            syncMarkedTextState()
+            if !isProgrammaticTextChange { recomputeHeight() }
+        }
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        imeUpdateDepth += 1
+        super.insertText(string, replacementRange: replacementRange)
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 {
+            syncMarkedTextState()
+            if !isProgrammaticTextChange { recomputeHeight() }
+        }
+    }
+
+    override func doCommand(by selector: Selector) {
+        imeUpdateDepth += 1
+        super.doCommand(by: selector)
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 {
+            syncMarkedTextState()
+            if !isProgrammaticTextChange { recomputeHeight() }
+        }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        imeUpdateDepth += 1
+        let ok = super.resignFirstResponder()
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 {
+            syncMarkedTextState()
+            if !isProgrammaticTextChange { recomputeHeight() }
+        }
+        return ok
+    }
 
     func applyTextStyle(deferStateNotify: Bool = false) {
         let m = ComposerMetrics.self
@@ -172,6 +261,7 @@ final class MacComposerTextView: NSTextView {
         if string != text {
             setProgrammaticText(text, scrollToCaret: scrollToCaret)
         } else {
+            syncMarkedTextState()
             recomputeHeight()
             if let caret = scrollToCaret {
                 revealCaret(caret)
@@ -185,7 +275,18 @@ final class MacComposerTextView: NSTextView {
         deferStateNotify: Bool = false,
         notifyHeightChange: Bool = true
     ) {
+        isProgrammaticTextChange = true
+        imeUpdateDepth += 1
+        if hasMarkedText() {
+            inputContext?.discardMarkedText()
+            if hasMarkedText() {
+                unmarkText()
+            }
+        }
         string = value
+        imeUpdateDepth -= 1
+        syncMarkedTextState()
+        isProgrammaticTextChange = false
         if let storage = textStorage, storage.length > 0 {
             storage.beginEditing()
             storage.setAttributes(bodyAttributes, range: NSRange(location: 0, length: storage.length))

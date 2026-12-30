@@ -65,6 +65,7 @@ final class MacComposerState {
     var config = ComposerConfig()
     var page = ComposerPageState()
     var text = ""
+    var hasMarkedText = false
     var annotations: [DraftAnnotation] = []
     var annotationThumbs: [String: NSImage] = [:]
     var inspectedAnnotationID: String?
