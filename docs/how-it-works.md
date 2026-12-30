@@ -256,6 +256,8 @@ There is no built-in orchestrator. A role is a Markdown skill that an agent load
 | `notes-maintainer` | keeps one repository's engineering notes accurate, verified, and concise. |
 | `swarm-maintainer` | reviews what every agent costs and flags waste once a day. |
 | `agentix` | the full index of board tools, for any agent. |
+| `ui-cards` | on-demand syntax and recipes for declarative `<ui-card>` widgets via `post_widget`. |
+| `visualize-widgets` | on-demand light/dark tokens and layout rules for sandboxed HTML/SVG widgets via `post_widget`. |
 
 Because roles are plain text, you can read them, change them or add your own. They live in [`skills/`](../skills),
 and `./agentix up` renders them into each engine's skills folder.

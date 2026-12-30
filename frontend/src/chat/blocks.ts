@@ -59,7 +59,7 @@ function summaryTurn(appState: AppState, lastBlocks: ChatBlock[], flat: ChatBloc
         silent = isNoReply(b.item.text);
         reply = !silent;
       }
-    } else if (b.type === "card" && b.lastMessage) {
+    } else if ((b.type === "card" || b.type === "widget") && b.lastMessage) {
       reply = true;
       silent = false;
     } else if (b.type === "steps" && (b.items || []).some((it) => isExplicitSilentTool(it) || isExplicitUpdateTool(it))) {
@@ -281,11 +281,23 @@ export function buildBlocks(
             if (headPatch.card) card = headPatch.card;
             if (headPatch.cardDesign) cardDesign = headPatch.cardDesign;
           }
+          const widget = msg.widget;
+          const widgetFallback = widget && bubbles.length ? bubbles[0] : "";
           const hText = cardHeaderText(card);
-          if (card && bubbles.length === 1 && hText && bubbles[0].trim() === hText) {
+          const isDecisionCard = Boolean(card && cardDesign && String(cardDesign.layout || "").toLowerCase() === "decision");
+          const matchesDecisionSection = Boolean(
+            isDecisionCard && bubbles.length === 1 && Array.isArray(card?.blocks) &&
+            (card!.blocks as Record<string, unknown>[]).some(
+              (b) => b && b.type === "section" && typeof b.text === "string" && b.text.trim() === bubbles[0].trim(),
+            ),
+          );
+          if (card && bubbles.length === 1 && ((hText && bubbles[0].trim() === hText) || matchesDecisionSection)) {
             bubbles = [];
           }
-          if (!bubbles.length && !card && !msg.attachedOutputs.length) {
+          if (widget && !card && bubbles.length <= 1) {
+            bubbles = [];
+          }
+          if (!bubbles.length && !card && !widget && !msg.attachedOutputs.length) {
             flushBoard();
             run.push(item);
             break;
@@ -314,7 +326,7 @@ export function buildBlocks(
               headId: msg.headId || item.id,
               bubbleIdx: bi,
               bubbleCount: bubbles.length,
-              lastMessage: msg.lastMessage && bi === bubbles.length - 1 && !card,
+              lastMessage: msg.lastMessage && bi === bubbles.length - 1 && !card && !widget,
             });
           }
           if (msg.attachedOutputs.length) {
@@ -357,6 +369,38 @@ export function buildBlocks(
               msgId: cardMsgId,
               card,
               cardDesign,
+              receipt,
+              lastMessage: msg.lastMessage && !widget,
+            });
+          }
+          if (widget) {
+            let receipt: CardReceipt | null = null;
+            for (const cid of targetIds.concat(msg.headId ? [msg.headId] : [])) {
+              const committed = cardReceipts.get(cid);
+              const local = localCardReceipts.get(cid);
+              if (committed) {
+                const localMatch = local && local.actionId === committed.actionId ? local : null;
+                receipt = {
+                  actionId: committed.actionId,
+                  label: committed.label,
+                  doneLabel: (localMatch && localMatch.doneLabel) || committed.label,
+                  style: (localMatch && localMatch.style) || "default",
+                  ts: committed.ts,
+                };
+                break;
+              }
+              if (local) { receipt = local; break; }
+            }
+            flat.push({
+              type: "widget",
+              id: `${item.id}:widget`,
+              item,
+              items: [item],
+              explicit: true,
+              headId: msg.headId || item.id,
+              msgId: cardMsgId,
+              widget,
+              widgetFallback,
               receipt,
               lastMessage: msg.lastMessage,
             });
