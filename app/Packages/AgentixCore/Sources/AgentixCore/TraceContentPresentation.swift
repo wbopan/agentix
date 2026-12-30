@@ -2,9 +2,10 @@ import Foundation
 
 /// Presentation and collapsing policy for multiline values in Agent Detail's property inspector.
 ///
-/// Thinking steps and prose-paragraph-primary content render in full without folding. Long raw
-/// outputs (shell logs, file reads, patches, structured JSON/arrays) fold only once they exceed
-/// roughly half of the reader pane's height so the inspector uses available space generously.
+/// Thinking steps and explicitly prose-paragraph-primary tools render in full without folding.
+/// Everything else (shell logs, file reads/writes, patches, web fetches, searches, structured
+/// arrays, unknown external tools) folds only once it exceeds roughly half of the reader pane's
+/// visible height so the inspector uses available space generously without risking huge raw dumps.
 public enum TraceContentPresentation {
     public struct Style: Equatable, Sendable {
         public let isProse: Bool
@@ -54,30 +55,27 @@ public enum TraceContentPresentation {
         "sequentialthinking", "sequential_thinking",
     ]
 
-    /// Code, shell, file, search, and bulk-capture tools whose multiline payloads are raw
-    /// technical output rather than authored prose paragraphs.
-    private static let rawOutputTools: Set<String> = [
-        "run_command", "bash", "exec", "exec_command", "shell_command", "shell",
-        "container_exec", "node_exec", "terminal_exec", "android_shell",
-        "read_file", "read", "view_file",
-        "write_file", "write",
-        "edit_file", "edit", "apply_patch", "file_edit",
-        "replace_file_content", "multi_replace_file_content",
-        "grep", "grep_search", "glob", "find_by_name", "list_dir",
-        "read_board", "read_conversation",
-        "observe", "screen_text", "node_exec_history",
-        "firecrawl_scrape", "firecrawl_crawl", "firecrawl_map", "firecrawl_parse",
-        "drive_read", "sheets_read",
+    /// Allowlisted collaboration, messaging, and delegation tools whose primary payload consists
+    /// of authored natural-language paragraphs rather than raw external dumps.
+    private static let proseToolNames: Set<String> = [
+        "send_message", "user_message", "update_message",
+        "post", "post_message",
+        "spawn", "swarm",
+        "invoke_subagent", "agent",
+        "ask_question",
+        "no_reply_needed",
+        "report_issue",
+        "feedback",
     ]
 
-    /// Tools whose `response.result` or `response.output` is primarily natural-language prose.
+    /// Subset of `proseToolNames` whose `response.result` or `response.output` is itself
+    /// natural-language prose (e.g., subagent report or user answer).
     private static let proseResultTools: Set<String> = [
-        "invoke_subagent", "agent", "ask_question", "search_web", "websearch",
-        "post", "post_message", "send_message", "user_message", "update_message",
-        "no_reply_needed", "report_issue", "feedback", "spawn", "swarm",
+        "invoke_subagent", "agent", "ask_question", "feedback",
     ]
 
-    /// Leaf property keys (lowercased) that carry natural-language prose paragraphs on non-raw tools.
+    /// Leaf property keys (lowercased) that carry natural-language prose paragraphs on
+    /// allowlisted `proseToolNames`.
     private static let proseLeafKeys: Set<String> = [
         "thinking", "thought", "reasoning", "reflection",
         "text", "content", "cited_from_user",
@@ -95,20 +93,8 @@ public enum TraceContentPresentation {
             || normalizedName.hasSuffix("_thought")
     }
 
-    public static func isRawOutputTool(_ normalizedName: String) -> Bool {
-        if rawOutputTools.contains(normalizedName) { return true }
-        if normalizedName.hasPrefix("read_")
-            || normalizedName.hasSuffix("_read")
-            || normalizedName.contains("_read_")
-            || normalizedName.hasSuffix("_exec")
-            || normalizedName.hasSuffix("_shell")
-            || normalizedName.hasSuffix("_scrape")
-            || normalizedName.hasSuffix("_crawl")
-            || normalizedName.hasSuffix("_transcript")
-            || normalizedName.hasSuffix("_history") {
-            return true
-        }
-        return false
+    public static func isProseTool(_ normalizedName: String) -> Bool {
+        proseToolNames.contains(normalizedName)
     }
 
     /// Classifies how a multiline property row should be styled and whether it should bypass folding.
@@ -134,7 +120,8 @@ public enum TraceContentPresentation {
         if isThinkingTool(toolName) {
             return Style(isProse: true, neverCollapse: true)
         }
-        if isRawOutputTool(toolName) {
+
+        guard isProseTool(toolName) else {
             return Style(isProse: false, neverCollapse: false)
         }
 
@@ -149,6 +136,29 @@ public enum TraceContentPresentation {
         }
 
         return Style(isProse: false, neverCollapse: false)
+    }
+
+    /// Bounded check for whether a string should render in a multiline property block without
+    /// scanning megabytes of single-line text.
+    public static func isMultiline(_ text: String, threshold: Int = 72) -> Bool {
+        if text.index(text.startIndex, offsetBy: threshold, limitedBy: text.endIndex) != nil {
+            return true
+        }
+        return text.contains(where: \.isNewline)
+    }
+
+    /// Compact count badge label for clamped content without doing full grapheme scans on huge
+    /// single-line payloads.
+    public static func countLabel(for text: String, lineCount: Int) -> String {
+        if lineCount > 1 {
+            return "\(lineCount) lines"
+        }
+        let bytes = text.utf8.count
+        if bytes > 20_000 {
+            let kb = max(1, (Double(bytes) / 1024.0).rounded())
+            return "\(Int(kb)) KB"
+        }
+        return "\(text.count) chars"
     }
 
     /// Computes a collapsed preview budget sized to roughly half of the reader's visible height.
@@ -184,75 +194,92 @@ public enum TraceContentPresentation {
         )
     }
 
-    /// Clamps raw multiline text to the estimated visual-line budget without allocating an array
-    /// of all lines on large outputs.
+    /// Single-pass streaming clamp that handles LF (`\n`), CRLF (`\r\n`), and CR (`\r`), ignores a
+    /// single trailing newline so standard shell/file output does not mis-clamp at the exact
+    /// boundary, and exits immediately once the visual-line budget is exceeded (`O(budget)` work).
     public static func clamp(text: String, budget: ClampBudget) -> ClampResult {
-        let lineCount = text.utf8.reduce(1) { $0 + ($1 == 0x0A ? 1 : 0) }
         let maxLines = max(1, budget.maxVisualLines)
         let colsPerLine = max(16, budget.colsPerLine)
 
-        var usedVisualLines = 0
-        var lineStart = text.startIndex
-        var keptChunks: [Substring] = []
+        var visualLines = 0
+        var colInRow = 0
+        var idx = text.startIndex
 
-        while lineStart <= text.endIndex {
-            let newlineIdx = text[lineStart...].firstIndex(of: "\n")
-            let lineEnd = newlineIdx ?? text.endIndex
-            let line = text[lineStart..<lineEnd]
+        while idx < text.endIndex {
+            let ch = text[idx]
+            let next = text.index(after: idx)
 
-            let lineCols = displayColumnWidth(of: line)
-            let wrappedRows = max(1, (lineCols + colsPerLine - 1) / colsPerLine)
-
-            if usedVisualLines + wrappedRows <= maxLines {
-                keptChunks.append(line)
-                usedVisualLines += wrappedRows
-            } else {
-                let remainingRows = maxLines - usedVisualLines
-                if remainingRows > 0 {
-                    let maxCols = max(1, remainingRows * colsPerLine - 1)
-                    let clipped = prefixByDisplayColumns(line, maxCols: maxCols)
-                    keptChunks.append(clipped)
-                    let joined = keptChunks.joined(separator: "\n")
-                    return ClampResult(text: joined + "…", isClamped: true, lineCount: lineCount)
-                } else {
-                    let joined = keptChunks.joined(separator: "\n")
+            if ch.isNewline {
+                // Ignore a single trailing newline at the very end of the text.
+                if next == text.endIndex {
+                    break
+                }
+                visualLines += 1
+                colInRow = 0
+                if visualLines >= maxLines {
+                    let prefix = text[..<idx]
+                    let rendered = prefix.isEmpty ? "…" : "\(prefix)\n…"
                     return ClampResult(
-                        text: joined.isEmpty ? "…" : joined + "\n…",
+                        text: rendered,
                         isClamped: true,
-                        lineCount: lineCount
+                        lineCount: logicalLineCount(of: text)
                     )
+                }
+            } else {
+                let w = displayColumns(of: ch)
+                if colInRow > 0 && colInRow + w > colsPerLine {
+                    visualLines += 1
+                    if visualLines >= maxLines {
+                        // Keep the ellipsis on the last visible row if it was completely filled.
+                        let cutIdx = (colInRow + 1 > colsPerLine && idx > text.startIndex)
+                            ? text.index(before: idx)
+                            : idx
+                        return ClampResult(
+                            text: "\(text[..<cutIdx])…",
+                            isClamped: true,
+                            lineCount: logicalLineCount(of: text)
+                        )
+                    }
+                    colInRow = w
+                } else {
+                    colInRow += w
                 }
             }
 
-            if let nl = newlineIdx {
-                lineStart = text.index(after: nl)
+            idx = next
+        }
+
+        return ClampResult(
+            text: text,
+            isClamped: false,
+            lineCount: logicalLineCount(of: text)
+        )
+    }
+
+    /// Fast byte-level logical line count handling LF, CRLF, and bare CR while ignoring a single
+    /// trailing newline so `"a\nb\n"` reports 2 lines.
+    public static func logicalLineCount(of text: String) -> Int {
+        let bytes = text.utf8
+        guard !bytes.isEmpty else { return 1 }
+        var lines = 1
+        var i = bytes.startIndex
+        while i < bytes.endIndex {
+            let b = bytes[i]
+            let next = bytes.index(after: i)
+            if b == 0x0A { // \n
+                if next < bytes.endIndex { lines += 1 }
+                i = next
+            } else if b == 0x0D { // \r or \r\n
+                let after = (next < bytes.endIndex && bytes[next] == 0x0A)
+                    ? bytes.index(after: next)
+                    : next
+                if after < bytes.endIndex { lines += 1 }
+                i = after
             } else {
-                break
+                i = next
             }
         }
-
-        return ClampResult(text: text, isClamped: false, lineCount: lineCount)
-    }
-
-    private static func displayColumnWidth(of text: Substring) -> Int {
-        var cols = 0
-        for ch in text {
-            cols += displayColumns(of: ch)
-        }
-        return cols
-    }
-
-    private static func prefixByDisplayColumns(_ text: Substring, maxCols: Int) -> Substring {
-        var cols = 0
-        var idx = text.startIndex
-        while idx < text.endIndex {
-            let ch = text[idx]
-            let w = displayColumns(of: ch)
-            if cols + w > maxCols { break }
-            cols += w
-            idx = text.index(after: idx)
-        }
-        return text[..<idx]
+        return lines
     }
 
     private static func displayColumns(of ch: Character) -> Int {

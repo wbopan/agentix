@@ -301,7 +301,7 @@ struct TraceItemReader: View {
     @ViewBuilder
     private func propertyRow(_ prop: TraceFlatProperty, item: Item, mutedKey: Bool) -> some View {
         switch prop.value {
-        case .string(let text) where text.contains("\n") || text.count > 72:
+        case .string(let text) where TraceContentPresentation.isMultiline(text):
             multilinePropertyRow(prop: prop, item: item, text: text, mutedKey: mutedKey)
         case .stringArray(let list) where prop.leafKey.lowercased() == "bubbles" && !list.isEmpty:
             multilinePropertyRow(prop: prop, item: item, text: list.joined(separator: "\n\n"), mutedKey: mutedKey)
@@ -365,7 +365,9 @@ struct TraceItemReader: View {
         }()
         let needsClamp = clamped.isClamped
         let shownText = (!needsClamp || isExpanded) ? text : clamped.text
-        let countLabel = clamped.lineCount == 1 ? "\(text.count) chars" : "\(clamped.lineCount) lines"
+        let countLabel = needsClamp
+            ? TraceContentPresentation.countLabel(for: text, lineCount: clamped.lineCount)
+            : ""
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {

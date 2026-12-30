@@ -124,11 +124,11 @@ public enum TraceWireProperties {
     }
 
     public static func stripMcpPrefix(_ raw: String) -> String {
-        if let range = raw.range(of: #"^mcp_[^_]+_[^_]+_"#, options: .regularExpression) {
+        if let range = raw.range(of: #"^mcp__.+?__"#, options: .regularExpression) {
             let trimmed = String(raw[range.upperBound...])
             if !trimmed.isEmpty { return trimmed }
         }
-        if let range = raw.range(of: #"^mcp__[^_]+__"#, options: .regularExpression) {
+        if let range = raw.range(of: #"^mcp_[^_]+_[^_]+_"#, options: .regularExpression) {
             let trimmed = String(raw[range.upperBound...])
             if !trimmed.isEmpty { return trimmed }
         }
@@ -304,6 +304,7 @@ public enum TraceWireProperties {
                 default: return false
                 }
             }) {
+                let preserveFullElements = path.first == "arguments" && path.last?.lowercased() == "bubbles"
                 var strings: [String] = []
                 var totalChars = 0
                 var omitted = 0
@@ -318,6 +319,10 @@ public enum TraceWireProperties {
                     case .int(let i): raw = String(i)
                     case .double(let d): raw = String(d)
                     default: raw = ""
+                    }
+                    if preserveFullElements {
+                        strings.append(raw)
+                        continue
                     }
                     let clipped = raw.count > maxArrayElementChars
                         ? String(raw.prefix(maxArrayElementChars)) + "…"

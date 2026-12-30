@@ -87,11 +87,24 @@ const PROSE_TOOLS = new Set([
   "sequentialthinking", "sequential_thinking",
   "send_message", "user_message", "update_message",
   "post", "post_message", "no_reply_needed", "report_issue",
-  "ask_question", "feedback", "spawn", "swarm", "invoke_subagent",
+  "ask_question", "feedback", "spawn", "swarm", "invoke_subagent", "agent",
 ]);
 
 function stripMcpPrefix(name: string): string {
-  return name.replace(/^mcp_[^_]+_[^_]+_/, "").replace(/^mcp__[^_]+__/, "");
+  return name.replace(/^mcp__.+?__/, "").replace(/^mcp_[^_]+_[^_]+_/, "");
+}
+
+function rawToolName(it: ShellItem): string {
+  const name = String(it.tool?.name || "");
+  if (name === "call_mcp_tool" && typeof it.tool?.args === "string") {
+    try {
+      const parsed = JSON.parse(it.tool.args) as Record<string, unknown>;
+      if (typeof parsed?.ToolName === "string" && parsed.ToolName) {
+        return parsed.ToolName;
+      }
+    } catch (_) { /* fall back to outer name */ }
+  }
+  return name;
 }
 
 /** Whether a step is thinking or prose-paragraph-primary and should render in full without folding. */
@@ -99,8 +112,7 @@ export function isProseStep(it: ShellItem | null | undefined): boolean {
   if (!it) return false;
   if (PROSE_KINDS.has(it.kind)) return true;
   if (it.kind !== "tool") return false;
-  const raw = String(it.tool?.name || "");
-  const name = stripMcpPrefix(raw).toLowerCase();
+  const name = stripMcpPrefix(rawToolName(it)).toLowerCase();
   if (PROSE_TOOLS.has(name)) return true;
   return name.startsWith("think_") || name.endsWith("_thinking") || name.endsWith("_thought");
 }

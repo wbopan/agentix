@@ -476,5 +476,6 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
 .ad-step-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ad-step-meta { flex: none; font-size: 10.5px; color: var(--ink2); font-variant-numeric: tabular-nums; }
 .ad-step-pre { margin: 8px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--field); font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-height: 50vh; overflow-y: auto; }
-.ad-step-pre.ad-step-prose { font-family: inherit; font-size: 13px; line-height: 1.55; max-height: none; overflow-y: visible; }
+.ad-step-pre.ad-step-prose { font-family: inherit; font-size: 13px; line-height: 1.55; max-height: none; }
+.ad-step-pre.ad-step-prose:not(.ad-pane-pre) { overflow-y: visible; }
 .ad-empty { text-align: center; padding: 36px 0; color: var(--ink2); font-size: 13px; }

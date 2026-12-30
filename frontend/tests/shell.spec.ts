@@ -807,11 +807,20 @@ test("Agent Detail renders thinking uncollapsed and gives raw tool output half-s
   const s = hub.sessions.get(id)!;
   const longThought = "Thinking paragraph.\n".repeat(520) + "TAIL-THOUGHT-MARKER";
   const longOutput = "raw stdout line\n".repeat(120) + "TAIL-RAW-MARKER";
+  const longPluginPost = "Plugin prose paragraph.\n".repeat(40) + "TAIL-PLUGIN-PROSE";
   s.items.push(
-    { id: `${id}-th1`, ord: 5, kind: "thought", text: longThought, ts: now - 10 },
+    { id: `${id}-th1`, ord: 5, kind: "thought", text: longThought, ts: now - 15 },
+    {
+      id: `${id}-plugin-prose`,
+      ord: 6,
+      kind: "tool",
+      text: "",
+      ts: now - 10,
+      tool: { name: "mcp__plugin_demo_board__post", status: "done", post: longPluginPost },
+    },
     {
       id: `${id}-tool1`,
-      ord: 6,
+      ord: 7,
       kind: "tool",
       text: "",
       ts: now - 5,
@@ -819,7 +828,7 @@ test("Agent Detail renders thinking uncollapsed and gives raw tool output half-s
     },
   );
 
-  // Narrow mode: thinking shows in full with no max-height; raw tool gets ~half-screen (50vh).
+  // Narrow mode: thinking and plugin-prefixed prose tools show in full with no max-height; raw tool gets ~half-screen (50vh).
   await page.setViewportSize({ width: 640, height: 840 });
   await signIn(page, `#/chat/${id}`);
   await page.locator("#bar-mark").click();
@@ -832,15 +841,41 @@ test("Agent Detail renders thinking uncollapsed and gives raw tool output half-s
   await expect(thoughtPre).toContainText("TAIL-THOUGHT-MARKER");
   expect(await thoughtPre.evaluate((el) => getComputedStyle(el).maxHeight)).toBe("none");
 
+  await dialog.locator(".ad-step", { hasText: "Plugin prose paragraph." }).click();
+  const pluginPre = dialog.locator(".ad-step-pre.ad-step-prose");
+  await expect(pluginPre).toContainText("TAIL-PLUGIN-PROSE");
+  expect(await pluginPre.evaluate((el) => getComputedStyle(el).maxHeight)).toBe("none");
+
   await dialog.locator(".ad-step", { hasText: "npm test" }).click();
   const rawPre = dialog.locator(".ad-step-pre:not(.ad-step-prose)");
   await expect(rawPre).toContainText("TAIL-RAW-MARKER");
   const rawMaxH = await rawPre.evaluate((el) => parseFloat(getComputedStyle(el).maxHeight));
   expect(rawMaxH).toBeGreaterThanOrEqual(400);
 
-  // Wide mode: split detail pane never gets capped by the narrow .ad-step-pre rule.
+  // Wide mode: split detail pane never gets capped by narrow .ad-step-pre and keeps .ad-reader-head pinned on long prose.
   await page.setViewportSize({ width: 1280, height: 860 });
-  const panePre = dialog.locator(".ad-pane-pre");
+  await dialog.locator(".ad-step", { hasText: "Thinking paragraph." }).click();
+  const panePre = dialog.locator(".ad-pane-pre.ad-step-prose");
   await expect(panePre).toBeVisible();
-  expect(await panePre.evaluate((el) => getComputedStyle(el).maxHeight)).toBe("none");
+  const wideMetrics = await dialog.evaluate(() => {
+    const head = document.querySelector("#agent-detail-modal .ad-reader-head") as HTMLElement;
+    const pre = document.querySelector("#agent-detail-modal .ad-pane-pre") as HTMLElement;
+    const col = document.querySelector("#agent-detail-modal .ad-detail-col") as HTMLElement;
+    const beforeTop = head.getBoundingClientRect().top;
+    pre.scrollTop = 400;
+    const afterTop = head.getBoundingClientRect().top;
+    const cs = getComputedStyle(pre);
+    return {
+      maxHeight: cs.maxHeight,
+      overflowY: cs.overflowY,
+      scrolledPre: pre.scrollTop,
+      colScrollTop: col.scrollTop,
+      headDelta: Math.abs(afterTop - beforeTop),
+    };
+  });
+  expect(wideMetrics.maxHeight).toBe("none");
+  expect(wideMetrics.overflowY).toBe("auto");
+  expect(wideMetrics.scrolledPre).toBeGreaterThan(0);
+  expect(wideMetrics.colScrollTop).toBe(0);
+  expect(wideMetrics.headDelta).toBe(0);
 });
