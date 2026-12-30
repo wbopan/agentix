@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Run Agentix on this machine: the hub (the board, on Node) and the runner (which hosts the agents).
+"""Run Agentix on this machine with one Node Hub for the board and local agents.
 
-    ./agentix up [--port 41100] [--user ada --name Ada --pronoun she --lang en]   start both, or restart them
+    ./agentix up [--port 41100] [--user ada --name Ada --pronoun she --lang en]   start or restart the Hub
     ./agentix up --expose tailscale|cloudflare              ... and reach the web client from a phone
-    ./agentix down                                          stop both
+    ./agentix down                                          stop the Hub and its engines
     ./agentix status                                        what runs, which engines it found, where to connect
 
 The hub also serves the web client: open the address `up` prints (it carries the token, which the browser keeps as
@@ -11,9 +11,8 @@ a cookie). `--expose tailscale` serves it over HTTPS to your tailnet (`tailscale
 through a temporary public HTTPS address (`cloudflared tunnel`); either prints the address with the token and a QR
 code to scan with the phone, and `down` takes it away again. `--host 0.0.0.0` listens on the local network instead.
 
-The hub keeps its data in ~/.agentix/hub (the board's SQLite and the token every client presents) and both write
-their logs to ~/.agentix/logs. The runner keeps its own state in ~/.local/share/agentix and finds the hub through
-~/.config/agentix/hub, runner.key (the token) and machine (this machine's name), which `up` writes.
+The Hub keeps its board and token in ~/.agentix/hub, engine state in ~/.local/share/agentix and logs in
+~/.agentix/logs. The local tools use the same ~/.config/agentix/hub, runner.key and machine files as before.
 
 An engine is used when it is installed: Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`). `up` installs
 the ACP adapter each one needs into ~/.local/share/agentix with npm.
@@ -51,6 +50,7 @@ HUB_DIR = next(d for d in (os.path.join(ROOT, "hub"), os.path.join(ROOT, "swarmd
 WEB_DIRS = [os.path.join(ROOT, "web"), os.path.join(ROOT, "ios", "Swarm", "Web")]
 RUNNER_DIR = os.path.join(ROOT, "runner-ts")
 RUNNER = os.path.join(RUNNER_DIR, "dist", "runner.mjs")
+LOCAL = os.path.join(RUNNER_DIR, "dist", "local.mjs")
 AGYHOST = os.path.join(RUNNER_DIR, "dist", "agyhost.mjs")
 HOME = os.path.expanduser("~")
 DATA = os.path.join(HOME, ".agentix")
@@ -107,9 +107,9 @@ def need_tools():
     m = re.match(r"v(\d+)\.(\d+)", version)
     ver = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
     if ver < (22, 13):
-        fail("Node.js 22.13 or newer is needed (found %s): the hub and runner use node:sqlite" % version)
+        fail("Node.js 22.13 or newer is needed (found %s): the Hub uses node:sqlite" % version)
     if not shutil.which("perl"):
-        fail("Perl is needed for the runner process lock")
+        fail("Perl is needed for the engine state lock")
 
 
 def newest(path):
@@ -146,7 +146,7 @@ def build_hub():
 
 
 def build_runner():
-    """Bundle the Node 22 runner and engine host when their sources are newer than the bundles."""
+    """Bundle the local runtime, CLI and engine host when their sources are newer than the bundles."""
     ensure_packages()
     inputs = [
         os.path.join(RUNNER_DIR, "src"),
@@ -157,9 +157,8 @@ def build_runner():
         os.path.join(ROOT, "node_modules", ".package-lock.json"),
     ]
     latest = max(newest(p) for p in inputs)
-    if (not os.path.exists(RUNNER) or not os.path.exists(AGYHOST)
-            or min(os.path.getmtime(RUNNER), os.path.getmtime(AGYHOST)) < latest):
-        say("Building the runner ...")
+    if any(not os.path.exists(path) or os.path.getmtime(path) < latest for path in (RUNNER, AGYHOST, LOCAL)):
+        say("Building the local runtime ...")
         run(["npm", "run", "build"], cwd=RUNNER_DIR)
 
 
@@ -377,16 +376,20 @@ def register_repos(hub, token):
     return sorted(listed - {None} | {r["name"] for r in new})
 
 
-def wait(what, check, seconds, log):
-    deadline = time.time() + seconds
-    while time.time() < deadline:
+def wait_for_hub(proc, hub, token, machine):
+    # Directory discovery can take up to a minute before the public listener opens.
+    deadline = time.monotonic() + 80
+    while time.monotonic() < deadline and proc.poll() is None:
         try:
-            if check():
+            if (read(os.path.join(STATE, "runner.lock")) == str(proc.pid)
+                    and get(hub + "/health", "").startswith("agentix")
+                    and machine in json.loads(get(hub + "/api/machines", token))
+                    and proc.poll() is None):
                 return
         except OSError:
             pass
         time.sleep(0.3)
-    fail("%s did not come up in %d s; see %s" % (what, seconds, os.path.join(LOGS, log)))
+    fail("Hub startup failed. See %s" % os.path.join(LOGS, "hub.log"))
 
 
 EXPOSE = os.path.join(DATA, "expose.json")
@@ -575,6 +578,8 @@ def unexpose():
 
 
 def up(args):
+    if os.environ.get("AGENTIX_STATE") == "r2" or os.environ.get("RUNNER_NO_AGY"):
+        fail("The local Hub needs writable local state. Use the legacy runtime for R2 or inspection mode.")
     need_tools()
     # What --expose needs, before anything restarts.
     if args.expose == "cloudflare" and not shutil.which("cloudflared"):
@@ -593,22 +598,25 @@ def up(args):
              % os.path.join(HUB_DATA, "token"))
     machine = read(os.path.join(CONFIG, "machine"))
     unexpose()
-    stop("runner")
+    stop("runner")  # A previous launcher may still own a separate process.
     stop("hub")
     try:
-        spawn("hub", ["node", BUNDLE, "--port", str(args.port), "--host", args.host, "--data", HUB_DATA,
-                      "--user", who["user"], "--name", who["name"], "--pronoun", who["pronoun"], "--lang", who["lang"],
-                      "--ablate", ",".join(off)], HUB_DIR)
-        wait("The hub", lambda: get(hub + "/health", token).startswith("agentix"), 20, "hub.log")
+        mcp_url = "%s/mcp/%s" % (hub.rstrip("/"), token)
+        proc = spawn("hub", ["node", BUNDLE, "--local", "--port", str(args.port), "--host", args.host,
+                             "--data", HUB_DATA, "--user", who["user"], "--name", who["name"],
+                             "--pronoun", who["pronoun"], "--lang", who["lang"], "--ablate", ",".join(off)],
+                     ROOT, extra_env={"AGENTIX_MCP_URL": mcp_url})
+        wait_for_hub(proc, hub, token, machine)
+    except (Exception, SystemExit, KeyboardInterrupt):
+        # Another service may own the engine lock. Never sweep its hosts or sockets.
+        stop("hub")
+        raise
+    try:
         repos = register_repos(hub, token)
         say("Repos   %s" % (", ".join(repos) or "none: clone a repository into ~/projects and run up again"))
         if off:
             say("Ablate  %s" % ", ".join(off))
         say("Sandbox %s" % box)
-        mcp_url = "%s/mcp/%s" % (hub.rstrip("/"), token)
-        spawn("runner", ["node", RUNNER], ROOT, extra_env={"AGENTIX_MCP_URL": mcp_url})
-        connected = lambda: machine in json.loads(get(hub + "/api/machines", token))  # noqa: E731
-        wait("The runner", connected, 60, "runner.log")
         addresses = []
         if args.host in ANY and lan_address():
             addresses.append({"kind": "lan", "url": "http://%s:%d" % (url_host(lan_address()), args.port)})
@@ -621,8 +629,8 @@ def up(args):
                 say("Note    %s does not answer from this machine yet; try it from the phone in a minute" % addresses[-1]["url"])
         elif addresses:
             write(EXPOSE, json.dumps({"addresses": addresses}))
-    except (SystemExit, KeyboardInterrupt):
-        down(args)  # nothing half up: the hub, the runner and their engines stop if startup or expose fails
+    except (Exception, SystemExit, KeyboardInterrupt):
+        down(args)  # Stop the Hub and its engines if startup or exposure fails.
         raise
     status(args, show_token=True)
 
@@ -669,7 +677,7 @@ def status(args, show_token=False):
     show = show_token or getattr(args, "show_token", False)
     hub, token = read(os.path.join(CONFIG, "hub")), read(os.path.join(HUB_DATA, "token"))
     say("Hub     %s (%s)" % (hub or "-", "running" if pid_of("hub") else "stopped"))
-    say("Runner  %s (%s)" % (read(os.path.join(CONFIG, "machine")) or "-", "running" if pid_of("runner") else "stopped"))
+    say("Machine %s" % (read(os.path.join(CONFIG, "machine")) or "-"))
     say("Sandbox %s" % (read(os.path.join(CONFIG, "sandbox")) or "direct"))
     found = engines()
     names = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
@@ -709,7 +717,7 @@ def status(args, show_token=False):
 def main():
     ap = argparse.ArgumentParser(prog="agentix", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
-    p = sub.add_parser("up", help="start the hub and the runner, or restart them")
+    p = sub.add_parser("up", help="start or restart the Hub")
     p.add_argument("--port", type=int, default=41100)
     p.add_argument("--host", default="127.0.0.1",
                    help="where the hub listens; 0.0.0.0 reaches it from the local network (default 127.0.0.1)")
@@ -724,7 +732,7 @@ def main():
     p.add_argument("--sandbox", choices=("auto", "bwrap", "seatbelt", "direct"),
                    help="run engines in a sandbox of their thread; default the last choice, else direct")
     p.set_defaults(run=up)
-    sub.add_parser("down", help="stop both").set_defaults(run=down)
+    sub.add_parser("down", help="stop the Hub and its engines").set_defaults(run=down)
     st = sub.add_parser("status", help="what runs and where to connect")
     st.add_argument("--show-token", action="store_true", help="include the sign-in token and QR code in the output")
     st.set_defaults(run=status)

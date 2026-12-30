@@ -26,9 +26,15 @@ Include the watch service if enabled. Keep the data directories intact.
 Without either service manager, use `runtime/install.sh --manager none`, then run
 `runtime/keep.sh hub` and `runtime/keep.sh runner` in separate foreground sessions.
 
-## Test the single-process Hub
+## Run the single-process Hub in the foreground
 
-In an isolated account with a local machine identity from `./agentix up`, run `./agentix down` first.
+`./agentix up` starts the single-process Hub by default. It reuses the local machine identity, board,
+token and engine state, and stops any separate runner started by an earlier launcher. It rejects
+`AGENTIX_STATE=r2` and `RUNNER_NO_AGY` before stopping anything. The service installer still uses
+separate processes. Keep an existing distributed deployment on its current entry point until its
+data and remote sessions have been migrated.
+
+To run manually after setting up the local identity with `./agentix up`, run `./agentix down` first.
 From the checkout, build both workspaces and run the Hub in the foreground:
 
 ```sh
@@ -43,8 +49,7 @@ push delivery and event subscriptions in process. Remote execution, state upload
 endpoints are unavailable. Search and Overview read local transcripts directly. Imported history remains a
 read-only fallback when a transcript is missing. A successfully loaded empty file takes precedence.
 Search returns title matches first, then one matching message per conversation. A search that exceeds
-45 seconds returns HTTP 504. Use a test home only. The launcher and service installer still start
-the previous two-process setup while migration is in progress.
+45 seconds returns HTTP 504.
 
 ## Diagnose a slow request
 

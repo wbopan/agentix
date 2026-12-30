@@ -21,9 +21,9 @@ the sign-in token and QR code again.
 | Path | Contents |
 |---|---|
 | `~/.agentix/hub` | The board's SQLite database and its sign-in token. |
-| `~/.agentix/logs` | Hub and runner logs. |
+| `~/.agentix/logs` | Hub log (`hub.log`) and optional tunnel log. |
 | `~/.config/agentix` | This machine's name, the hub it uses, its token, and the saved person and sandbox settings. |
-| `~/.local/share/agentix` | Runner state, rendered role skills and the engines' ACP adapters. |
+| `~/.local/share/agentix` | Local session state, rendered role skills and the engines' ACP adapters. |
 | `~/AGENTS.md`, `~/PRINCIPLES.md`, `~/MEMORY-RULES.md` | What every agent reads. Written once, then yours to edit. |
 | `~/.codex/CODEX.md`, `~/.gemini/AGENTS.md` | Engine instructions for Codex and Antigravity, respectively. |
 | `~/personal-wiki` | The shared memory. |
@@ -63,15 +63,16 @@ The event stream reports row edits as `state` and directory membership changes a
 Fetch the current list from `/v1/sessions` on a `list` event. Engine startup failures,
 including initialization and authentication errors, no longer trigger a global refresh.
 
-During startup, the Node runner serves metadata and connects to the hub while it loads
-conversation history. The session list waits for directory discovery. The runner scans
+The local Hub waits for initial session discovery before opening the board listener.
+It fails startup if discovery is still pending after a minute. The loopback CLI can serve
+metadata while history loads. The session list waits for directory discovery. The runner scans
 complete JSONL records past long instruction headers and stops once it finds a visible
 item. It reads the full history when visibility is unclear or pending messages need
 reconciliation. If a locked SQLite database prevents discovery, the runner returns
 HTTP 503 with `Retry-After` for the list and retries in the background. A locked
 conversation does not block reads of other conversations. Previews and sort order
 can change as transcripts load. Opening a conversation loads its history immediately.
-The runner sends a reset event after the initial scan and only then starts periodic mirroring.
+Only a separate runner starts periodic mirroring after its initial scan.
 
 After an OS account change, Antigravity may retain absolute paths in its conversation index.
 For board conversations, the Node runner maps an inaccessible former home or its `workspace`
@@ -81,7 +82,10 @@ If that destination is missing or redirected, sending fails with HTTP 409 instea
 opening the conversation in another folder. The runner leaves readable paths and the
 original index unchanged.
 
-## Node runner networking
+## Legacy runner networking
+
+These connection and sync options apply to separate runners. The default launcher uses
+in-process calls and leaves the remote execution and sync endpoints disabled.
 
 On reconnect, the hub requests missing conversation titles and the Node runner sends
 them in batches. Older hubs receive individual updates for their current sessions.
