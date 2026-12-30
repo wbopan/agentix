@@ -4,6 +4,7 @@ import SwiftUI
 // MARK: - Group 3: Mechanisms (Context & Lifecycle, Coordination, Memory & Rules)
 
 struct ContextLifecyclePane: View {
+    @Environment(AppModel.self) private var model
     let data: SettingsData
 
     var body: some View {
@@ -11,65 +12,81 @@ struct ContextLifecyclePane: View {
         let d = data.policiesDefaults
         let recycleOn = p.effectiveRecycleEnabled(defaults: d)
         let idleMin = p.effectiveRecycleIdleMinutes(defaults: d)
-        let tokensK = p.effectiveRecycleTokenThresholdK(defaults: d)
-        let compactK = p.effectiveAutoCompactThresholdK(defaults: d)
-        let resumeOn = p.effectiveRestartAutoResumeEnabled(defaults: d)
+        let tokens = p.recycleTokens ?? d?.recycleTokens ?? SettingsDefaults.recycleTokens
+        let compactTok = p.compactTokens ?? d?.compactTokens ?? SettingsDefaults.compactTokens
         let resumeMax = p.effectiveRestartAutoResumeMax(defaults: d)
 
         SettingsCardSection(title: "Idle Session Recycle", scope: "Hub policy / 50-ver history") {
-            let recycleMod = recycleOn != (d?.recycleEnabled ?? SettingsDefaults.recycleEnabled)
-            SettingsPolicyDisplayRow(
+            let recycleMod = p.recycleEnabled != nil
+                && recycleOn != (d?.recycleEnabled ?? SettingsDefaults.recycleEnabled)
+            SettingsPolicyToggleRow(
                 title: "Cold-Boundary Auto-Recycle",
                 subtitle: "Starts a fresh session with structured handoff when idle and large",
-                value: recycleOn ? "Enabled" : "Off",
-                statusLabel: data.policyStatusLabel(isModified: recycleMod),
-                isModified: recycleMod
+                value: recycleOn,
+                isModified: recycleMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.recycleEnabled = val } },
+                onReset: { data.savePolicy(model) { $0.recycleEnabled = nil } }
             )
             SettingsRowDivider()
-            let idleMod = idleMin != (d?.recycleIdleMinutes ?? SettingsDefaults.recycleIdleMinutes)
-            SettingsPolicyDisplayRow(
+            let idleMod = p.recycleIdleMinutes != nil
+                && idleMin != (d?.recycleIdleMinutes ?? SettingsDefaults.recycleIdleMinutes)
+            SettingsPolicyIntRow(
                 title: "Idle Threshold",
                 subtitle: "Minimum quiet time before recycling a session",
-                value: "\(idleMin)m",
-                statusLabel: data.policyStatusLabel(isModified: idleMod),
-                isModified: idleMod
+                value: idleMin,
+                presets: [15, 30, 60, 120, 240, 480],
+                format: { $0 >= 60 && $0 % 60 == 0 ? "\($0 / 60)h (\($0)m)" : "\($0)m" },
+                isModified: idleMod,
+                editable: data.policiesBackendAvailable,
+                disabled: !recycleOn,
+                onChange: { val in data.savePolicy(model) { $0.recycleIdleMinutes = val } },
+                onReset: { data.savePolicy(model) { $0.recycleIdleMinutes = nil } }
             )
             SettingsRowDivider()
-            let tokensMod = tokensK != ((d?.recycleTokens ?? SettingsDefaults.recycleTokens) / 1_000)
-            SettingsPolicyDisplayRow(
+            let tokensMod = p.recycleTokens != nil
+                && tokens != (d?.recycleTokens ?? SettingsDefaults.recycleTokens)
+            SettingsPolicyIntRow(
                 title: "Context Size Threshold",
                 subtitle: "Sessions smaller than this stay warm without recycling",
-                value: "\(tokensK)K",
-                statusLabel: data.policyStatusLabel(isModified: tokensMod),
-                isModified: tokensMod
+                value: tokens,
+                presets: [80_000, 120_000, 180_000, 250_000, 350_000, 500_000],
+                format: { "\($0 / 1_000)K" },
+                isModified: tokensMod,
+                editable: data.policiesBackendAvailable,
+                disabled: !recycleOn,
+                onChange: { val in data.savePolicy(model) { $0.recycleTokens = val } },
+                onReset: { data.savePolicy(model) { $0.recycleTokens = nil } }
             )
         }
 
         SettingsCardSection(title: "Compaction & Recovery", scope: "All 3 engines") {
-            let compactMod = compactK != ((d?.compactTokens ?? SettingsDefaults.compactTokens) / 1_000)
-            SettingsPolicyDisplayRow(
+            let compactMod = p.compactTokens != nil
+                && compactTok != (d?.compactTokens ?? SettingsDefaults.compactTokens)
+            SettingsPolicyIntRow(
                 title: "Global Auto-Compaction Limit",
                 subtitle: "Default threshold inherited by engines; smaller windows cap at 80%",
-                value: "\(compactK)K",
-                statusLabel: data.policyStatusLabel(isModified: compactMod),
-                isModified: compactMod
+                value: compactTok,
+                presets: [200_000, 300_000, 400_000, 500_000, 750_000, 1_000_000],
+                format: { $0 >= 1_000_000 && $0 % 1_000_000 == 0 ? "\($0 / 1_000_000)M" : "\($0 / 1_000)K" },
+                isModified: compactMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.compactTokens = val } },
+                onReset: { data.savePolicy(model) { $0.compactTokens = nil } }
             )
             SettingsRowDivider()
-            let resumeMod = resumeMax != (d?.autoResumeMax ?? SettingsDefaults.restartAutoResumeMax)
-            SettingsPolicyDisplayRow(
+            let resumeMod = p.autoResumeMax != nil
+                && resumeMax != (d?.autoResumeMax ?? SettingsDefaults.restartAutoResumeMax)
+            SettingsPolicyIntRow(
                 title: "Restart Auto-Resume",
-                subtitle: "Automatically continues turns interrupted by a runner or host restart",
-                value: resumeOn ? "Enabled" : "Off",
-                statusLabel: data.policyStatusLabel(isModified: resumeMod),
-                isModified: resumeMod
-            )
-            SettingsRowDivider()
-            SettingsPolicyDisplayRow(
-                title: "Max Auto-Resumes",
-                subtitle: "Rolling 30-minute window; manual Stop keeps a 30s protection guard",
-                value: "\(resumeMax)x / 30m",
-                statusLabel: data.policyStatusLabel(isModified: resumeMod),
-                isModified: resumeMod
+                subtitle: "Automatically resumes turns interrupted by restarts (rolling 30m window; 0 disables)",
+                value: resumeMax,
+                presets: [0, 1, 2, 3, 5, 10],
+                format: { $0 == 0 ? "Off" : "\($0)x / 30m" },
+                isModified: resumeMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.autoResumeMax = val } },
+                onReset: { data.savePolicy(model) { $0.autoResumeMax = nil } }
             )
         }
 
@@ -124,70 +141,124 @@ struct CoordinationPane: View {
             }
 
             SettingsRowDivider()
-            let bubblesOn = p.effectiveBubbleSplittingEnabled(defaults: d)
             let maxBubbles = p.effectiveBubbleSplitMax(defaults: d)
-            let bubblesMod = maxBubbles != (d?.maxBubbles ?? SettingsDefaults.bubbleSplitMax)
-            SettingsPolicyDisplayRow(
+            let bubblesMod = p.maxBubbles != nil
+                && maxBubbles != (d?.maxBubbles ?? SettingsDefaults.bubbleSplitMax)
+            SettingsPolicyIntRow(
                 title: "Smart Bubble Splitting",
                 subtitle: "Splits multi-paragraph conversational replies into readable short bubbles",
-                value: bubblesOn ? "Max \(maxBubbles)" : "Off",
-                statusLabel: data.policyStatusLabel(isModified: bubblesMod),
-                isModified: bubblesMod
+                value: maxBubbles,
+                presets: [1, 2, 3, 4, 5, 6],
+                format: { $0 == 1 ? "Off (1 bubble)" : "Max \($0)" },
+                isModified: bubblesMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.maxBubbles = val } },
+                onReset: { data.savePolicy(model) { $0.maxBubbles = nil } }
             )
             SettingsRowDivider()
-            let replyGateOn = p.effectiveReplyGateEnabled(defaults: d)
             let bounceMax = p.effectiveReplyGateUserBounceMax(defaults: d)
-            let replyGateMod = bounceMax != (d?.replyGateMax ?? SettingsDefaults.replyGateUserBounceMax)
-            SettingsPolicyDisplayRow(
+            let replyGateMod = p.replyGateMax != nil
+                && bounceMax != (d?.replyGateMax ?? SettingsDefaults.replyGateUserBounceMax)
+            SettingsPolicyIntRow(
                 title: "Reply Gate (Missed-Reply Bounce)",
                 subtitle: "Bounces silent turns back when explicit send_message or no_reply_needed is missing",
-                value: replyGateOn ? "\(bounceMax)x bounce" : "Off",
-                statusLabel: data.policyStatusLabel(isModified: replyGateMod),
-                isModified: replyGateMod
+                value: bounceMax,
+                presets: [0, 1, 2, 3, 5],
+                format: { $0 == 0 ? "Off" : "\($0)x bounce" },
+                isModified: replyGateMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.replyGateMax = val } },
+                onReset: { data.savePolicy(model) { $0.replyGateMax = nil } }
             )
             SettingsRowDivider()
             let nudge = p.effectiveProgressNudge(defaults: d)
-            let nudgeMod = nudge != (d?.progressNudge ?? SettingsDefaults.progressNudge)
-            SettingsPolicyDisplayRow(
+            let nudgeMod = p.progressNudge != nil
+                && nudge != (d?.progressNudge ?? SettingsDefaults.progressNudge)
+            SettingsPolicyChoiceRow(
                 title: "Long-Turn Progress Nudge",
-                subtitle: "Cadence for reminding quiet turns to post a short progress update (Off, Active, Standard, Relaxed)",
-                value: SettingsPolicies.formatProgressNudge(nudge),
-                statusLabel: data.policyStatusLabel(isModified: nudgeMod),
-                isModified: nudgeMod
+                subtitle: "Cadence for reminding quiet turns to post a short progress update",
+                value: nudge,
+                displayValue: SettingsPolicies.formatProgressNudge(nudge),
+                options: [
+                    ("off", "Off"),
+                    ("active", "Active"),
+                    ("standard", "Standard"),
+                    ("relaxed", "Relaxed"),
+                ],
+                isModified: nudgeMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.progressNudge = val } },
+                onReset: { data.savePolicy(model) { $0.progressNudge = nil } }
             )
         }
 
         SettingsCardSection(title: "Swarm Guards", scope: "Hub enforced") {
             let loopLimit = p.effectiveSubscriptionLoopLimit(defaults: d)
-            let loopMod = loopLimit != (d?.subscriptionWakeLimit ?? SettingsDefaults.subscriptionLoopLimit)
-            SettingsPolicyDisplayRow(
+            let loopMod = p.subscriptionWakeLimit != nil
+                && loopLimit != (d?.subscriptionWakeLimit ?? SettingsDefaults.subscriptionLoopLimit)
+            SettingsPolicyIntRow(
                 title: "Subscription Loop Breaker",
                 subtitle: "Auto-unsubscribes peer loops exceeding non-user wake limit in 5 minutes",
-                value: "\(loopLimit) / 5m",
-                statusLabel: data.policyStatusLabel(isModified: loopMod),
-                isModified: loopMod
+                value: loopLimit,
+                presets: [4, 6, 8, 12, 20, 50],
+                format: { "\($0) / 5m" },
+                isModified: loopMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.subscriptionWakeLimit = val } },
+                onReset: { data.savePolicy(model) { $0.subscriptionWakeLimit = nil } }
             )
             SettingsRowDivider()
             let autoAttach = p.effectiveAutoAttachUserMessage(defaults: d)
-            let autoAttachMod = autoAttach != (d?.autoAttach ?? SettingsDefaults.autoAttachUserMessage)
-            SettingsPolicyDisplayRow(
+            let autoAttachMod = p.autoAttach != nil
+                && autoAttach != (d?.autoAttach ?? SettingsDefaults.autoAttachUserMessage)
+            SettingsPolicyToggleRow(
                 title: "Auto-Attach User Message on Handoff",
                 subtitle: "Server-verified citation on spawn and immediate peer posts",
-                value: autoAttach ? "Enabled" : "Off",
-                statusLabel: data.policyStatusLabel(isModified: autoAttachMod),
-                isModified: autoAttachMod
+                value: autoAttach,
+                isModified: autoAttachMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.autoAttach = val } },
+                onReset: { data.savePolicy(model) { $0.autoAttach = nil } }
             )
             SettingsRowDivider()
             let quietMin = p.effectiveHoldingQuietMinutes(defaults: d)
+            let quietMod = p.holdingQuietMinutes != nil
+                && quietMin != (d?.holdingQuietMinutes ?? SettingsDefaults.holdingQuietMinutes)
+            SettingsPolicyIntRow(
+                title: "Holding Updates Quiet Window",
+                subtitle: "Quiet period before waking a coordinator with batched peer updates",
+                value: quietMin,
+                presets: [1, 2, 5, 10, 15],
+                format: { "\($0)m" },
+                isModified: quietMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in
+                    data.savePolicy(model) { pol in
+                        pol.holdingQuietMinutes = val
+                        if let curMax = pol.holdingMaxMinutes, curMax < val { pol.holdingMaxMinutes = val }
+                    }
+                },
+                onReset: { data.savePolicy(model) { $0.holdingQuietMinutes = nil } }
+            )
+            SettingsRowDivider()
             let maxMin = p.effectiveHoldingMaxMinutes(defaults: d)
-            let holdMod = quietMin != (d?.holdingQuietMinutes ?? SettingsDefaults.holdingQuietMinutes)
-                || maxMin != (d?.holdingMaxMinutes ?? SettingsDefaults.holdingMaxMinutes)
-            SettingsPolicyDisplayRow(
-                title: "Coordinator Holding Updates",
-                subtitle: "Batches peer updates until quiet period or max wait expires",
-                value: "\(quietMin)m / \(maxMin)m",
-                statusLabel: data.policyStatusLabel(isModified: holdMod),
-                isModified: holdMod
+            let maxMod = p.holdingMaxMinutes != nil
+                && maxMin != (d?.holdingMaxMinutes ?? SettingsDefaults.holdingMaxMinutes)
+            SettingsPolicyIntRow(
+                title: "Holding Updates Max Wait",
+                subtitle: "Upper bound before forcing a coordinator wake for held peer updates",
+                value: maxMin,
+                presets: [5, 10, 15, 30, 60],
+                format: { "\($0)m" },
+                isModified: maxMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in
+                    data.savePolicy(model) { pol in
+                        pol.holdingMaxMinutes = val
+                        if let curQuiet = pol.holdingQuietMinutes, curQuiet > val { pol.holdingQuietMinutes = val }
+                    }
+                },
+                onReset: { data.savePolicy(model) { $0.holdingMaxMinutes = nil } }
             )
         }
 
@@ -201,6 +272,7 @@ struct CoordinationPane: View {
 }
 
 struct MemoryRulesPane: View {
+    @Environment(AppModel.self) private var model
     let data: SettingsData
     let onEditRule: (InstructionRuleItem) -> Void
 
@@ -223,17 +295,48 @@ struct MemoryRulesPane: View {
 
         SettingsCardSection(title: "Wiki Automation & Recall", scope: "Runner host") {
             let watcherOn = p.effectiveMemoryWatcherEnabled(defaults: d)
+            let watcherOnMod = p.memoryWatcherEnabled != nil
+                && watcherOn != (d?.memoryWatcherEnabled ?? SettingsDefaults.memoryWatcherEnabled)
+            SettingsPolicyToggleRow(
+                title: "Wiki Memory Watcher",
+                subtitle: "Scans new conversations every 60s and wakes memory maintenance",
+                value: watcherOn,
+                isModified: watcherOnMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.memoryWatcherEnabled = val } },
+                onReset: { data.savePolicy(model) { $0.memoryWatcherEnabled = nil } }
+            )
+            SettingsRowDivider()
             let msgs = p.effectiveMemoryWatcherMessages(defaults: d)
+            let msgsMod = p.memoryBatchSize != nil
+                && msgs != (d?.memoryBatchSize ?? SettingsDefaults.memoryWatcherMessages)
+            SettingsPolicyIntRow(
+                title: "Watcher Batch Size",
+                subtitle: "New user/assistant messages required to trigger an immediate sync",
+                value: msgs,
+                presets: [5, 10, 20, 30, 50],
+                format: { "\($0) msgs" },
+                isModified: msgsMod,
+                editable: data.policiesBackendAvailable,
+                disabled: !watcherOn,
+                onChange: { val in data.savePolicy(model) { $0.memoryBatchSize = val } },
+                onReset: { data.savePolicy(model) { $0.memoryBatchSize = nil } }
+            )
+            SettingsRowDivider()
             let quiet = p.effectiveMemoryWatcherQuietMinutes(defaults: d)
-            let watcherMod = watcherOn != (d?.memoryWatcherEnabled ?? SettingsDefaults.memoryWatcherEnabled)
-                || msgs != (d?.memoryBatchSize ?? SettingsDefaults.memoryWatcherMessages)
-                || quiet != (d?.memoryQuietMinutes ?? SettingsDefaults.memoryWatcherQuietMinutes)
-            SettingsPolicyDisplayRow(
-                title: "Memory Watcher Batch Trigger",
-                subtitle: "Scans every 60s and wakes memory maintenance, plus daily 04:00 Dream",
-                value: watcherOn ? "\(msgs) msgs / \(quiet)m" : "Off",
-                statusLabel: data.policyStatusLabel(isModified: watcherMod),
-                isModified: watcherMod
+            let quietMod = p.memoryQuietMinutes != nil
+                && quiet != (d?.memoryQuietMinutes ?? SettingsDefaults.memoryWatcherQuietMinutes)
+            SettingsPolicyIntRow(
+                title: "Watcher Quiet Window",
+                subtitle: "Idle minutes before flushing smaller pending batches to Wiki maintenance",
+                value: quiet,
+                presets: [5, 10, 12, 20, 30, 60],
+                format: { "\($0)m" },
+                isModified: quietMod,
+                editable: data.policiesBackendAvailable,
+                disabled: !watcherOn,
+                onChange: { val in data.savePolicy(model) { $0.memoryQuietMinutes = val } },
+                onReset: { data.savePolicy(model) { $0.memoryQuietMinutes = nil } }
             )
             SettingsRowDivider()
             SettingsPolicyDisplayRow(

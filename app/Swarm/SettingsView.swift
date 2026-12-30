@@ -113,8 +113,26 @@ final class SettingsData {
     var policiesDefaults: SettingsPolicies?
     var policiesVersion: Int = 0
     var policiesBackendAvailable = false
+    var resettingEgressGuard = false
+    var toastMessage: String?
 
     @ObservationIgnored private var loadedExtras = false
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var confirmedPolicies: SettingsPolicies = .empty
+    @ObservationIgnored private var pendingPolicyMutations: [@Sendable (inout SettingsPolicies) -> Void] = []
+    @ObservationIgnored private var isFlushingPolicies = false
+
+    var activeToast: String? { toastMessage ?? runtime.toastMessage }
+
+    func showToast(_ message: String) {
+        toastTask?.cancel()
+        toastMessage = message
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3.2))
+            guard !Task.isCancelled else { return }
+            self?.toastMessage = nil
+        }
+    }
 
     func loadOnce(_ model: AppModel) async {
         await load(model, refresh: false)
@@ -165,33 +183,134 @@ final class SettingsData {
     private func loadPolicies(_ model: AppModel, refresh: Bool) async {
         if !refresh, policiesBackendAvailable { return }
         do {
-            let raw = try await model.api.data("/v1/configs/policies", timeout: 15)
-            struct PolicyEnvelope: Decodable {
-                var version: Int?
-                var body: SettingsPolicies?
-                var defaults: SettingsPolicies?
-            }
-            if let env = try? JSONDecoder().decode(PolicyEnvelope.self, from: raw) {
-                policiesVersion = env.version ?? 0
-                policies = env.body ?? .empty
-                policiesDefaults = env.defaults
-                policiesBackendAvailable = true
-            } else {
-                resetPoliciesState()
-            }
+            let env = try await model.api.policies()
+            policiesVersion = env.version
+            policies = env.body
+            confirmedPolicies = env.body
+            policiesDefaults = env.defaults
+            policiesBackendAvailable = true
+            model.overviewExpiryHours = policies.effectiveOverviewSignalExpiryHours(defaults: policiesDefaults)
         } catch {
             // Backend policies endpoint not yet enabled or unset; clear any stale values from another Hub.
             if !isCancellation(error) {
                 resetPoliciesState()
+                model.overviewExpiryHours = SettingsDefaults.overviewSignalExpiryHours
             }
         }
     }
 
     private func resetPoliciesState() {
         policies = .empty
+        confirmedPolicies = .empty
+        pendingPolicyMutations.removeAll()
         policiesDefaults = nil
         policiesVersion = 0
         policiesBackendAvailable = false
+    }
+
+    /// Persists a policy override mutation via `PUT /v1/configs/policies` with optimistic version locking
+    /// and FIFO coalescing so rapid edits never race against stale versions.
+    func savePolicy(_ model: AppModel, _ mutate: @escaping @Sendable (inout SettingsPolicies) -> Void) {
+        guard policiesBackendAvailable else { return }
+        var optimistic = policies
+        mutate(&optimistic)
+        let normalizedOptimistic = optimistic.normalizedForWire(defaults: policiesDefaults)
+        policies = normalizedOptimistic
+        model.overviewExpiryHours = normalizedOptimistic.effectiveOverviewSignalExpiryHours(defaults: policiesDefaults)
+        pendingPolicyMutations.append(mutate)
+        guard !isFlushingPolicies else { return }
+        isFlushingPolicies = true
+        Task { await flushPolicyMutations(model) }
+    }
+
+    private func flushPolicyMutations(_ model: AppModel) async {
+        defer { isFlushingPolicies = false }
+        while !pendingPolicyMutations.isEmpty {
+            let batch = pendingPolicyMutations
+            pendingPolicyMutations.removeAll()
+            let version = policiesVersion
+            var draft = confirmedPolicies
+            for mutate in batch { mutate(&draft) }
+            let normalized = draft.normalizedForWire(defaults: policiesDefaults)
+            do {
+                let saved = try await model.api.savePolicies(version: version, body: normalized)
+                confirmedPolicies = saved.body
+                policiesVersion = saved.version
+                if let d = saved.defaults { policiesDefaults = d }
+                if pendingPolicyMutations.isEmpty {
+                    policies = saved.body
+                } else {
+                    var replayed = saved.body
+                    for pending in pendingPolicyMutations { pending(&replayed) }
+                    policies = replayed.normalizedForWire(defaults: policiesDefaults)
+                }
+                model.overviewExpiryHours = policies.effectiveOverviewSignalExpiryHours(defaults: policiesDefaults)
+            } catch APIError.status(409, _) {
+                pendingPolicyMutations.removeAll()
+                await loadPolicies(model, refresh: true)
+                showToast("Policies changed elsewhere. Reloaded v\(policiesVersion).")
+                return
+            } catch {
+                pendingPolicyMutations.removeAll()
+                if !isCancellation(error) {
+                    policies = confirmedPolicies
+                    model.overviewExpiryHours = confirmedPolicies.effectiveOverviewSignalExpiryHours(defaults: policiesDefaults)
+                    showToast(error.localizedDescription)
+                }
+                return
+            }
+        }
+    }
+
+    /// Clears all Hub policy overrides (`body: {}`), inheriting deployment defaults.
+    func resetAllPolicies(_ model: AppModel) {
+        savePolicy(model) { $0.resetAll() }
+    }
+
+    /// Updates the host process sandbox choice via `POST /v1/settings { sandbox }` (applied on next runner restart).
+    func saveSandbox(_ model: AppModel, choice: String) {
+        let previous = config.value?.runtime?.sandbox?.configured
+        if var cur = config.value, var rt = cur.runtime, var sb = rt.sandbox {
+            sb.configured = choice
+            rt.sandbox = sb
+            cur.runtime = rt
+            config.value = cur
+        }
+        Task {
+            do {
+                config.value = try await model.api.setSandbox(choice)
+                config.error = nil
+                showToast("Sandbox set to \(choice). Restart runner to apply.")
+            } catch {
+                if !isCancellation(error) {
+                    if let previous, var cur = config.value, var rt = cur.runtime, var sb = rt.sandbox {
+                        sb.configured = previous
+                        rt.sandbox = sb
+                        cur.runtime = rt
+                        config.value = cur
+                    }
+                    showToast(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    /// Resets the egress circuit breaker lock via `POST /v1/settings { resetEgressGuard: true }`.
+    func resetEgressGuard(_ model: AppModel) {
+        guard !resettingEgressGuard else { return }
+        resettingEgressGuard = true
+        Task {
+            defer { resettingEgressGuard = false }
+            do {
+                config.value = try await model.api.resetEgressGuard()
+                config.error = nil
+                showToast("Egress guard reset.")
+            } catch {
+                if !isCancellation(error) {
+                    showToast(error.localizedDescription)
+                }
+            }
+        }
     }
 
     func policyStatusLabel(isModified: Bool) -> String {
@@ -364,7 +483,7 @@ final class SettingsData {
         case "antigravity-policies":
             return p.effectiveAgyReviewPermissions(defaults: d) ? "Ask User" : "Bypassed"
         case "plugin-canary-telemetry":
-            return "\(p.effectivePluginCheckMinutes(defaults: d))m / 7d"
+            return "\(p.effectivePluginCheckMinutes(defaults: d))m / 90d"
         case "dynamic-asr-hotwords":
             let count = p.asrHotwords?.count ?? 0
             if !p.effectiveAsrDynamic(defaults: d) { return count > 0 ? "\(count) fixed" : "Off" }
@@ -495,7 +614,7 @@ struct SettingsView: View {
             .environment(model)
         }
         .overlay(alignment: .bottom) {
-            if let toast = data.runtime.toastMessage {
+            if let toast = data.activeToast {
                 Text(toast)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)
@@ -506,7 +625,7 @@ struct SettingsView: View {
                     .transition(.opacity)
             }
         }
-        .animation(Motion.quick, value: data.runtime.toastMessage)
+        .animation(Motion.quick, value: data.activeToast)
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
     }
@@ -749,28 +868,33 @@ struct MacSettingsWindow: View {
                                 Button {
                                     selectPane(hit.pane)
                                 } label: {
-                                    HStack(spacing: 8) {
+                                    HStack(alignment: .top, spacing: 8) {
                                         SettingsIconSquare(symbol: hit.pane.symbol, tint: hit.pane.tint.color, size: 18)
-                                        VStack(alignment: .leading, spacing: 1) {
+                                            .padding(.top, 1)
+                                        VStack(alignment: .leading, spacing: 3) {
                                             Text(hit.title)
                                                 .font(.caption.weight(.medium))
                                                 .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            Text(hit.subtitle)
-                                                .font(.caption2)
-                                                .foregroundStyle(Color.ink2)
-                                                .lineLimit(1)
+                                                .lineLimit(2)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            HStack(spacing: 6) {
+                                                Text(hit.subtitle)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(Color.ink2)
+                                                    .lineLimit(1)
+                                                if let badge = hit.valueBadge {
+                                                    Spacer(minLength: 4)
+                                                    Text(badge)
+                                                        .font(.caption2.monospaced())
+                                                        .foregroundStyle(Color.ink2)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1)
+                                                        .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Corner.mark))
+                                                        .lineLimit(1)
+                                                }
+                                            }
                                         }
-                                        Spacer(minLength: 4)
-                                        if let badge = hit.valueBadge {
-                                            Text(badge)
-                                                .font(.caption2.monospaced())
-                                                .foregroundStyle(Color.ink2)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 2)
-                                                .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Corner.mark))
-                                                .lineLimit(1)
-                                        }
+                                        Spacer(minLength: 0)
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 5)
@@ -903,7 +1027,7 @@ struct MacSettingsWindow: View {
         .ignoresSafeArea(.container, edges: .top)
         .background(Color.toolsCanvas)
         .overlay(alignment: .bottom) {
-            if let toast = data.runtime.toastMessage {
+            if let toast = data.activeToast {
                 Text(toast)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)
@@ -914,7 +1038,7 @@ struct MacSettingsWindow: View {
                     .transition(.opacity)
             }
         }
-        .animation(Motion.quick, value: data.runtime.toastMessage)
+        .animation(Motion.quick, value: data.activeToast)
     }
 }
 #endif

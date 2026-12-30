@@ -161,4 +161,102 @@ final class SettingsCatalogTests: XCTestCase {
         )
         XCTAssertEqual(effect, .consumeAndArm(target: .mainComposer, delay: 0.40))
     }
+
+    func testPolicyUpdatePayloadOmitsResetKeysAndNormalizesInvariants() throws {
+        var policies = SettingsPolicies(
+            recycleIdleMinutes: 120,
+            holdingQuietMinutes: 20,
+            holdingMaxMinutes: 10,
+            asrHotwords: ["  Agentix  ", "Agentix", "", "Swarm", String(repeating: "x", count: 80)]
+        )
+        let normalized = policies.normalizedForWire()
+        XCTAssertEqual(normalized.holdingQuietMinutes, 10)
+        XCTAssertEqual(normalized.holdingMaxMinutes, 10)
+        XCTAssertEqual(normalized.asrHotwords, ["Agentix", "Swarm"])
+
+        // Deleting a key (`nil`) omits it from PUT /v1/configs/policies payload so the Hub inherits defaults.
+        policies.recycleIdleMinutes = nil
+        policies.holdingQuietMinutes = nil
+        policies.holdingMaxMinutes = nil
+        policies.asrHotwords = []
+        let cleared = policies.normalizedForWire()
+        let payload = SettingsPoliciesUpdatePayload(version: 4, body: cleared)
+        let data = try JSONEncoder().encode(payload)
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(obj["version"] as? Int, 4)
+        let body = try XCTUnwrap(obj["body"] as? [String: Any])
+        XCTAssertTrue(body.isEmpty)
+
+        // Envelope decoding handles version + body + defaults cleanly.
+        let envelopeJSON = """
+        {"version":7,"body":{"progressNudge":"active"},"defaults":{"worktreeDays":14,"overviewExpiryHours":24}}
+        """
+        let env = try JSONDecoder().decode(SettingsPoliciesEnvelope.self, from: Data(envelopeJSON.utf8))
+        XCTAssertEqual(env.version, 7)
+        XCTAssertEqual(env.body.progressNudge, "active")
+        XCTAssertEqual(env.body.effectiveCleanWorktreeDays(defaults: env.defaults), 14)
+
+        // Claude default model validator matches protocol/src/policies.ts rules.
+        XCTAssertTrue(SettingsPolicies.isValidClaudeDefaultModel("opus@medium"))
+        XCTAssertTrue(SettingsPolicies.isValidClaudeDefaultModel("sonnet@high"))
+        XCTAssertTrue(SettingsPolicies.isValidClaudeDefaultModel("haiku"))
+        XCTAssertFalse(SettingsPolicies.isValidClaudeDefaultModel("default"))
+        XCTAssertFalse(SettingsPolicies.isValidClaudeDefaultModel("default@high"))
+        XCTAssertFalse(SettingsPolicies.isValidClaudeDefaultModel("opus@max"))
+        XCTAssertFalse(SettingsPolicies.isValidClaudeDefaultModel("opus@ultra"))
+        XCTAssertFalse(SettingsPolicies.isValidClaudeDefaultModel("opus@persistent"))
+        XCTAssertFalse(SettingsPolicies.isValidClaudeDefaultModel("haiku@high"))
+        XCTAssertFalse(SettingsPolicies.isValidClaudeDefaultModel("claude-opus-5@high"))
+    }
+
+    func testAgyConfigRuntimeAndMetaModelCatalogDecoding() throws {
+        let settingsJSON = """
+        {
+          "version": "1.19.4",
+          "trusted": ["/home/ada/workspace"],
+          "settings": [],
+          "runtime": {
+            "claudeVersion": "2.1.14",
+            "codexVersion": "0.48.2",
+            "gatewayPlugins": ["agentix", "web-fetch"],
+            "claudeGateways": [{"slot": "claude-kimi", "model": "kimi-k2.5", "context": 1000000}],
+            "sandbox": {"configured": "auto", "effective": "bwrap", "available": ["bwrap", "direct"]},
+            "egress_guard": {"available": true, "locked": true},
+            "services": [{"name": "memory-watcher", "running": true}],
+            "drive": {"mounted": true}
+          }
+        }
+        """
+        let cfg = try JSONDecoder().decode(AgyConfig.self, from: Data(settingsJSON.utf8))
+        let rt = try XCTUnwrap(cfg.runtime)
+        XCTAssertEqual(rt.claudeVersion, "2.1.14")
+        XCTAssertEqual(rt.codexVersion, "0.48.2")
+        XCTAssertEqual(rt.gatewayPlugins, ["agentix", "web-fetch"])
+        XCTAssertEqual(rt.claudeGateways?.first?.slot, "claude-kimi")
+        XCTAssertEqual(rt.sandbox?.configured, "auto")
+        XCTAssertEqual(rt.sandbox?.effective, "bwrap")
+        XCTAssertEqual(rt.sandbox?.selectableChoices, ["auto", "bwrap", "direct"])
+        XCTAssertEqual(rt.egressGuard?.available, true)
+        XCTAssertEqual(rt.egressGuard?.locked, true)
+        XCTAssertEqual(rt.services?.first?.name, "memory-watcher")
+        XCTAssertEqual(rt.services?.first?.running, true)
+        XCTAssertEqual(rt.drive?.mounted, true)
+
+        // Legacy Hub without `runtime` decodes cleanly with runtime == nil.
+        let legacyJSON = #"{"version":"1.18.0","trusted":[],"settings":[]}"#
+        let legacy = try JSONDecoder().decode(AgyConfig.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(legacy.runtime)
+
+        // Meta decodes curated claudeModels & codexModels catalogs directly.
+        let metaJSON = """
+        {
+          "models": [{"id": "gemini-4-neon-high", "label": "Gemini Neon (High)"}],
+          "claudeModels": [{"id": "opus@high", "label": "Opus (High)"}, {"id": "sonnet@medium", "label": "Sonnet (Medium)"}],
+          "codexModels": [{"id": "gpt-6.3-astra@high", "label": "Astra (High)"}]
+        }
+        """
+        let meta = try JSONDecoder().decode(Meta.self, from: Data(metaJSON.utf8))
+        XCTAssertEqual(meta.resolvedClaudeModelCatalog.map(\.id), ["opus@high", "sonnet@medium"])
+        XCTAssertEqual(meta.resolvedCodexModelCatalog.map(\.id), ["gpt-6.3-astra@high"])
+    }
 }

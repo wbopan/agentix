@@ -172,9 +172,16 @@ extension AppModel {
     }
 
     private func refreshMeta() async {
-        if let m = try? await api.meta() {
+        async let metaFetch = try? api.meta()
+        async let policiesFetch = try? api.policies()
+        if let m = await metaFetch {
             meta = m
             API.mainMachine = m.machine
+        }
+        if let env = await policiesFetch {
+            overviewExpiryHours = env.body.effectiveOverviewSignalExpiryHours(defaults: env.defaults)
+        } else {
+            overviewExpiryHours = SettingsDefaults.overviewSignalExpiryHours
         }
     }
 
@@ -795,10 +802,10 @@ extension AppModel {
                 }
             }
         }
-        // Defensively expire stale >24h non-live signals before live-SSE working overlay so a
-        // track woken over SSE against an older Hub is never overwritten back to `.idle`.
+        // Defensively expire stale non-live signals beyond `overviewStaleSignalWindow` before live-SSE working overlay
+        // so a track woken over SSE against an older Hub is never overwritten back to `.idle`.
         if next.status == .ready || (next.status == .needsInput && next.statusReason != .question) {
-            if next.stableTs > 0 && (now - next.stableTs) > OverviewGrouping.staleSignalWindow {
+            if next.stableTs > 0 && (now - next.stableTs) > overviewStaleSignalWindow {
                 next.status = .idle
                 next.statusReason = nil
                 next.unread = false

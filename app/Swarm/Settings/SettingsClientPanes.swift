@@ -4,6 +4,7 @@ import SwiftUI
 // MARK: - Group 1: Client (Display & Chat, Voice & Input, Notifications)
 
 struct DisplayChatPane: View {
+    @Environment(AppModel.self) private var model
     let data: SettingsData
     @AppStorage(Prefs.appearance) private var appearance = SettingsDefaults.appearance
     @AppStorage(Prefs.textScale) private var textScale = SettingsDefaults.textScale
@@ -93,7 +94,25 @@ struct DisplayChatPane: View {
             )
         }
 
-        let overviewHours = data.policies.effectiveOverviewSignalExpiryHours(defaults: data.policiesDefaults)
+        let p = data.policies
+        let d = data.policiesDefaults
+        let overviewHours = p.effectiveOverviewSignalExpiryHours(defaults: d)
+        let overviewMod = p.overviewExpiryHours != nil
+            && overviewHours != (d?.overviewExpiryHours ?? SettingsDefaults.overviewSignalExpiryHours)
+        SettingsCardSection(title: "Overview Signals", scope: "Board-wide policy") {
+            SettingsPolicyIntRow(
+                title: "Attention Signal Expiry",
+                subtitle: "Unanswered cards and unread replies drop to Idle after this window",
+                value: overviewHours,
+                presets: [6, 12, 24, 48, 72, 168],
+                format: { $0 >= 24 && $0 % 24 == 0 ? "\($0 / 24)d (\($0)h)" : "\($0)h" },
+                isModified: overviewMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.overviewExpiryHours = val } },
+                onReset: { data.savePolicy(model) { $0.overviewExpiryHours = nil } }
+            )
+        }
+
         SettingsGuardsDisclosure(items: [
             SettingsGuardItem(id: "err-collapse", name: "Consecutive error collapsing", value: "xN badge"),
             SettingsGuardItem(id: "conn-soft", name: "Network disconnect softening", value: "Muted row"),
@@ -105,6 +124,7 @@ struct DisplayChatPane: View {
 }
 
 struct VoiceInputPane: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     let data: SettingsData
     private var voiceInputs: VoiceInputDeviceManager { VoiceInputDeviceManager.shared }
@@ -224,24 +244,24 @@ struct VoiceInputPane: View {
         SettingsCardSection(title: "Speech Recognition Context", scope: "Runner policy") {
             let p = data.policies
             let d = data.policiesDefaults
-            let hotwordCount = p.asrHotwords?.count ?? 0
-            SettingsPolicyDisplayRow(
-                title: "Custom ASR Hotwords",
-                subtitle: "Merged with dynamic conversation vocabulary mining (up to 100 words)",
-                value: hotwordCount > 0 ? "\(hotwordCount) custom" : "Auto (100 max)",
-                statusLabel: data.policyStatusLabel(isModified: hotwordCount > 0),
-                isModified: hotwordCount > 0
-            )
-            SettingsRowDivider()
             let asrDyn = p.effectiveAsrDynamic(defaults: d)
             let asrDynMod = p.asrDynamic != nil && asrDyn != (d?.asrDynamic ?? SettingsDefaults.asrDynamic)
-            SettingsPolicyDisplayRow(
+            SettingsPolicyToggleRow(
                 title: "Dynamic Conversation Vocabulary",
                 subtitle: "Automatically mines recent conversation terms into streaming ASR context",
-                value: asrDyn ? "Enabled" : "Off",
-                statusLabel: data.policyStatusLabel(isModified: asrDynMod),
-                isModified: asrDynMod
+                value: asrDyn,
+                isModified: asrDynMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.asrDynamic = val } },
+                onReset: { data.savePolicy(model) { $0.asrDynamic = nil } }
             )
+            SettingsRowDivider()
+            SettingsAsrHotwordsRow(
+                words: p.asrHotwords ?? [],
+                editable: data.policiesBackendAvailable
+            ) { words in
+                data.savePolicy(model) { $0.asrHotwords = words }
+            }
             SettingsRowDivider()
             SettingsPolicyDisplayRow(
                 title: "Silence Utterance Window",
@@ -292,33 +312,44 @@ struct NotificationsPane: View {
             let p = data.policies
             let d = data.policiesDefaults
             let delay = p.effectiveActiveNotificationDelaySeconds(defaults: d)
-            let delayModified = delay != (d?.notificationDelaySeconds ?? SettingsDefaults.activeNotificationDelaySeconds)
-            SettingsPolicyDisplayRow(
+            let delayModified = p.notificationDelaySeconds != nil
+                && delay != (d?.notificationDelaySeconds ?? SettingsDefaults.activeNotificationDelaySeconds)
+            SettingsPolicyIntRow(
                 title: "Active-App Notification Delay",
                 subtitle: "Delays ordinary replies while you are viewing another chat to avoid alert bursts",
-                value: "\(delay)s",
-                statusLabel: data.policyStatusLabel(isModified: delayModified),
-                isModified: delayModified
+                value: delay,
+                presets: [0, 30, 60, 90, 120, 180, 240],
+                format: { $0 == 0 ? "Immediate (0s)" : "\($0)s" },
+                isModified: delayModified,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.notificationDelaySeconds = val } },
+                onReset: { data.savePolicy(model) { $0.notificationDelaySeconds = nil } }
             )
             SettingsRowDivider()
             let notifyChildren = p.effectiveNotifyChildren(defaults: d)
-            let notifyChildrenMod = notifyChildren != (d?.notifyChildren ?? SettingsDefaults.notifyChildren)
-            SettingsPolicyDisplayRow(
-                title: "Visible Pinned Thread Filter",
-                subtitle: "Controls whether expanded child threads under a pinned coordinator also push",
-                value: notifyChildren ? "Pinned & children" : "Top-level only",
-                statusLabel: data.policyStatusLabel(isModified: notifyChildrenMod),
-                isModified: notifyChildrenMod
+            let notifyChildrenMod = p.notifyChildren != nil
+                && notifyChildren != (d?.notifyChildren ?? SettingsDefaults.notifyChildren)
+            SettingsPolicyToggleRow(
+                title: "Notify Expanded Child Threads",
+                subtitle: "Also sends push alerts and counts badges for unfolded children under pinned agents",
+                value: notifyChildren,
+                isModified: notifyChildrenMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.notifyChildren = val } },
+                onReset: { data.savePolicy(model) { $0.notifyChildren = nil } }
             )
             SettingsRowDivider()
             let timeSensitive = p.effectiveTimeSensitiveQuestions(defaults: d)
-            let timeSensitiveMod = timeSensitive != (d?.timeSensitiveQuestions ?? SettingsDefaults.timeSensitiveQuestions)
-            SettingsPolicyDisplayRow(
-                title: "Questions Delivery Level",
-                subtitle: "Blocking agent questions deliver as Time-Sensitive alerts when enabled",
-                value: timeSensitive ? "Time-Sensitive" : "Standard",
-                statusLabel: data.policyStatusLabel(isModified: timeSensitiveMod),
-                isModified: timeSensitiveMod
+            let timeSensitiveMod = p.timeSensitiveQuestions != nil
+                && timeSensitive != (d?.timeSensitiveQuestions ?? SettingsDefaults.timeSensitiveQuestions)
+            SettingsPolicyToggleRow(
+                title: "Time-Sensitive Questions",
+                subtitle: "Delivers blocking agent questions at Time-Sensitive priority",
+                value: timeSensitive,
+                isModified: timeSensitiveMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.timeSensitiveQuestions = val } },
+                onReset: { data.savePolicy(model) { $0.timeSensitiveQuestions = nil } }
             )
         }
 

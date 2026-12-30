@@ -166,6 +166,13 @@ final class AppModel {
 
     var archivedSessions: Set<String> = []
 
+    /// Live Overview attention-signal expiry window (hours), synced from Hub `configs("policies").overviewExpiryHours`.
+    var overviewExpiryHours: Int = SettingsDefaults.overviewSignalExpiryHours
+
+    var overviewStaleSignalWindow: TimeInterval {
+        OverviewGrouping.staleSignalWindow(expiryHours: overviewExpiryHours)
+    }
+
     /// Board id of each conversation that is an agent on the board, by conversation id: what agents
     /// address it by, so what Copy ID copies.
     var boardIDs: [String: String] = [:] {
@@ -374,10 +381,10 @@ final class AppModel {
         return st.unreadAt > st.readAt
     }
 
-    /// True when a conversation (pinned or unpinned) has a fresh (`<= 24h`) unread reply.
+    /// True when a conversation (pinned or unpinned) has a fresh unread reply within `overviewStaleSignalWindow`.
     func hasFreshUnread(_ id: String, now: Double = Date().timeIntervalSince1970) -> Bool {
         guard !archivedSessions.contains(id), !id.isEmpty, let st = readStates[id] else { return false }
-        return st.unreadAt > st.readAt && (now - st.unreadAt) <= OverviewGrouping.staleSignalWindow
+        return st.unreadAt > st.readAt && (now - st.unreadAt) <= overviewStaleSignalWindow
     }
 
     func isUnread(_ s: SessionSummary) -> Bool {

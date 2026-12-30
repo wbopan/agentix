@@ -328,6 +328,14 @@ struct API {
     }
 
     @discardableResult
+    func putEncodable<T: Encodable>(_ path: String, _ body: T, timeout: TimeInterval = 30) async throws -> Data {
+        let payload = try JSONEncoder().encode(body)
+        let (data, response) = try await load(request(path, method: "PUT", body: payload, timeout: timeout))
+        try Self.check(data, response)
+        return data
+    }
+
+    @discardableResult
     func delete(_ path: String, timeout: TimeInterval = 30) async throws -> Data {
         let (data, response) = try await load(request(path, method: "DELETE", timeout: timeout))
         try Self.check(data, response)
@@ -661,6 +669,27 @@ struct API {
     func setConfig(_ key: String, _ value: Any) async throws -> AgyConfig {
         let data = try await post("/v1/settings", [key: value])
         return try await Self.decode(AgyConfig.self, from: data)
+    }
+
+    func setSandbox(_ choice: String) async throws -> AgyConfig {
+        let data = try await post("/v1/settings", ["sandbox": choice], timeout: 20)
+        return try await Self.decode(AgyConfig.self, from: data)
+    }
+
+    func resetEgressGuard() async throws -> AgyConfig {
+        let data = try await post("/v1/settings", ["resetEgressGuard": true], timeout: 20)
+        return try await Self.decode(AgyConfig.self, from: data)
+    }
+
+    func policies() async throws -> SettingsPoliciesEnvelope {
+        let raw = try await data("/v1/configs/policies", timeout: 15)
+        return try await Self.decode(SettingsPoliciesEnvelope.self, from: raw)
+    }
+
+    func savePolicies(version: Int, body: SettingsPolicies) async throws -> SettingsPoliciesEnvelope {
+        let payload = SettingsPoliciesUpdatePayload(version: version, body: body)
+        let raw = try await putEncodable("/v1/configs/policies", payload, timeout: 20)
+        return try await Self.decode(SettingsPoliciesEnvelope.self, from: raw)
     }
 
     func setPrefs(_ prefs: [String: Any]) async throws {

@@ -642,6 +642,81 @@ public struct SettingsPolicies: Codable, Equatable, Sendable {
     public mutating func resetAll() {
         self = .empty
     }
+
+    /// Validates whether a Claude model ID is accepted by `PoliciesConfig.claudeDefaultModel`
+    /// (rejects `default*`, `@max`/`@ultra`/`@persistent`, and `haiku@*` / `claude-opus-5@*`).
+    public static func isValidClaudeDefaultModel(_ id: String) -> Bool {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 160 else { return false }
+        let lower = trimmed.lowercased()
+        if lower == "default" || lower.hasPrefix("default@") { return false }
+        if lower.hasSuffix("@max") || lower.hasSuffix("@ultra") || lower.hasSuffix("@persistent") { return false }
+        if lower.contains("haiku@") || lower.hasPrefix("claude-opus-5@") { return false }
+        return true
+    }
+
+    /// Normalizes a policy snapshot before `PUT /v1/configs/policies`:
+    /// - Keeps `holdingQuietMinutes <= holdingMaxMinutes` against effective defaults.
+    /// - Trims and deduplicates `asrHotwords` (capped at 100 entries, <= 64 chars each).
+    public func normalizedForWire(defaults: SettingsPolicies? = nil) -> SettingsPolicies {
+        var copy = self
+        if let words = copy.asrHotwords {
+            var seen = Set<String>()
+            var cleaned: [String] = []
+            for raw in words {
+                let w = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !w.isEmpty, w.count <= 64,
+                      w.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
+                      seen.insert(w).inserted else { continue }
+                cleaned.append(w)
+                if cleaned.count >= 100 { break }
+            }
+            copy.asrHotwords = cleaned.isEmpty ? nil : cleaned
+        }
+        let quiet = copy.effectiveHoldingQuietMinutes(defaults: defaults)
+        let maxWait = copy.effectiveHoldingMaxMinutes(defaults: defaults)
+        if quiet > maxWait {
+            if copy.holdingQuietMinutes != nil && copy.holdingMaxMinutes == nil {
+                copy.holdingMaxMinutes = quiet
+            } else {
+                copy.holdingQuietMinutes = maxWait
+            }
+        }
+        return copy
+    }
+}
+
+/// Wire envelope returned by `GET /v1/configs/policies` and `PUT /v1/configs/policies`.
+public struct SettingsPoliciesEnvelope: Codable, Equatable, Sendable {
+    public var version: Int
+    public var body: SettingsPolicies
+    public var defaults: SettingsPolicies?
+
+    public init(version: Int = 0, body: SettingsPolicies = .empty, defaults: SettingsPolicies? = nil) {
+        self.version = version
+        self.body = body
+        self.defaults = defaults
+    }
+
+    private enum CodingKeys: String, CodingKey { case version, body, defaults }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = (try? c.decodeIfPresent(Int.self, forKey: .version)) ?? 0
+        body = (try? c.decodeIfPresent(SettingsPolicies.self, forKey: .body)) ?? .empty
+        defaults = try? c.decodeIfPresent(SettingsPolicies.self, forKey: .defaults)
+    }
+}
+
+/// Request payload for `PUT /v1/configs/policies`.
+public struct SettingsPoliciesUpdatePayload: Codable, Equatable, Sendable {
+    public var version: Int
+    public var body: SettingsPolicies
+
+    public init(version: Int, body: SettingsPolicies) {
+        self.version = version
+        self.body = body
+    }
 }
 
 // MARK: - 52-Item Built-in & Configurable Mechanisms Catalog

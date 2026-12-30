@@ -622,4 +622,46 @@ final class OverviewTests: XCTestCase {
         XCTAssertTrue(poisonedSmallThreeTab.showInToolbar)
         XCTAssertGreaterThanOrEqual(poisonedSmallThreeTab.pickerWidth, 297)
     }
+
+    func testCustomOverviewExpiryHoursControlsStaleSignalPartitioning() {
+        let now: Double = 3_000_000
+        let sixteenHoursAgo = now - (16 * 3600)
+        let thirtySixHoursAgo = now - (36 * 3600)
+        let tracks = [
+            OverviewTrack(
+                name: "reply-16h",
+                displayName: "Reply 16h",
+                status: .ready,
+                statusReason: .unread,
+                lastTs: sixteenHoursAgo,
+                unread: true
+            ),
+            OverviewTrack(
+                name: "reply-36h",
+                displayName: "Reply 36h",
+                status: .ready,
+                statusReason: .unread,
+                lastTs: thirtySixHoursAgo,
+                unread: true
+            ),
+        ]
+
+        // 12h expiry drops both 16h and 36h signals to Idle.
+        let strict = OverviewGrouping.partitionTrackSections(
+            tracks,
+            now: now,
+            staleSignalWindow: OverviewGrouping.staleSignalWindow(expiryHours: 12)
+        )
+        XCTAssertEqual(strict.needsAttention, [])
+        XCTAssertEqual(Set(strict.idle.map(\.name)), ["reply-16h", "reply-36h"])
+
+        // 48h expiry keeps both 16h and 36h signals in Needs Attention.
+        let relaxed = OverviewGrouping.partitionTrackSections(
+            tracks,
+            now: now,
+            staleSignalWindow: OverviewGrouping.staleSignalWindow(expiryHours: 48)
+        )
+        XCTAssertEqual(Set(relaxed.needsAttention.map(\.name)), ["reply-16h", "reply-36h"])
+        XCTAssertEqual(relaxed.idle, [])
+    }
 }
