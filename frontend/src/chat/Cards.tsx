@@ -116,6 +116,12 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
   const layout = String(design.layout || "").toLowerCase();
   const accent = String(design.accent || design.theme || "").toLowerCase();
   const isDecision = layout === "decision" || accent === "warn" || accent === "attention" || accent === "warm";
+  const answersModeRaw = String(design.answers || "rows").toLowerCase();
+  const answersMode = ["rows", "chips", "one_by_one", "buttons"].includes(answersModeRaw) ? answersModeRaw : "rows";
+  const designDate = typeof design.date === "string" ? design.date.trim() : "";
+  const answersHeading = typeof design.answers_heading === "string"
+    ? design.answers_heading.trim()
+    : (typeof design.answersHeading === "string" ? design.answersHeading.trim() : "");
 
   const receipt = block.receipt || null;
   const matchedBtn = receipt ? findCardButton(card, receipt.actionId, design, ctx.lang) : null;
@@ -125,6 +131,18 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
   const bodyParts: ReactNode[] = [];
   const tailParts: ReactNode[] = [];
   let seenActions = false;
+
+  if (designDate) {
+    bodyParts.push(<div key="d-date" className="icard-date-eyebrow">{designDate}</div>);
+  }
+
+  const sectionIndices = layout === "decision"
+    ? blocks.reduce<number[]>((acc, b, idx) => {
+        if (b && typeof b === "object" && String(b.type || "") === "section") acc.push(idx);
+        return acc;
+      }, [])
+    : [];
+  const decisionQuestionIdx = sectionIndices.length ? sectionIndices[sectionIndices.length - 1] : -1;
 
   blocks.forEach((b, idx) => {
     if (!b || typeof b !== "object") return;
@@ -139,8 +157,11 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
       );
     } else if (type === "section") {
       const acc = b.accessory ? <CardAccessory acc={b.accessory} answeredTone={answeredStyle} ctx={ctx} /> : null;
+      const roleCls = layout === "decision"
+        ? (idx === decisionQuestionIdx ? " is-decision-q" : " is-decision-ctx")
+        : "";
       bodyParts.push(
-        <div key={idx} className="icard-section">
+        <div key={idx} className={`icard-section${roleCls}`}>
           <div className="icard-section-body md" dangerouslySetInnerHTML={{ __html: window.SwarmMarkdown.render(String(b.text || "")) }} />
           {acc ? <div className="icard-acc">{acc}</div> : null}
         </div>,
@@ -344,49 +365,188 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
     ? (design.options as Record<string, unknown>[]).filter((o) => o && typeof o === "object")
     : [];
   if (designOpts.length && !receipt) {
-    const pickDefault = String(design.pick_button_id || design.pick || "");
+    const pickDefault = String(design.pick_button_id || design.pickButtonId || design.pick || "");
     const normOpts = designOpts.map((o, i) => ({
       id: String(o.button_id || o.button || o.id || `opt_${i + 1}`),
       label: String(o.label || o.title || o.text || ""),
-      note: String(o.line || o.note || "").trim(),
+      note: String(o.consequence || o.line || o.note || "").trim(),
       tradeoff: String(o.tradeoff || o.callout || "").trim(),
+      notes: Array.isArray(o.notes)
+        ? (o.notes as Record<string, unknown>[]).filter((n) => n && typeof n === "object" && n.text).map((n) => ({
+            kind: String(n.kind || "note").toLowerCase(),
+            text: String(n.text || "").trim(),
+          }))
+        : [],
     })).filter((o) => o.label);
     if (normOpts.length) {
       const savedId = block.msgId ? ctx.localCardChoices.get(block.msgId) : undefined;
-      const active = normOpts.find((o) => o.id === savedId) || normOpts.find((o) => o.id === pickDefault) || normOpts[0];
-      if (active.note) bodyParts.push(<div key="d-sub" className="icard-sub" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.note) }} />);
-      if (active.tradeoff) {
-        bodyParts.push(
-          <div key="d-trade" className="icard-callout">
-            <strong>{L(ctx.lang, "Trade-off", "取舍")}</strong>
-            <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.tradeoff) }} />
-          </div>,
-        );
+      const activeIdx = Math.max(0, normOpts.findIndex((o) => o.id === savedId || (!savedId && o.id === pickDefault)));
+      const active = normOpts[activeIdx] || normOpts[0];
+      const recLabel = L(ctx.lang, "Recommended", "推荐");
+      const confirmLbl = String(design.confirm_label || design.confirmLabel || L(ctx.lang, "Confirm", "就这个"));
+      const dismissLbl = String(design.dismiss_label || design.dismissLabel || L(ctx.lang, "Later", "稍后再说"));
+
+      if (answersHeading) {
+        bodyParts.push(<div key="d-heading" className="icard-answers-heading">{answersHeading}</div>);
       }
-      bodyParts.push(
-        <div key="d-radios" className="icard-radios" role="radiogroup">
-          {normOpts.map((o) => (
-            <button key={o.id} className="icard-radio" type="button" role="radio"
-              aria-checked={o.id === active.id ? "true" : "false"}
-              data-icard-choice-msg={block.msgId} data-icard-choice-id={o.id}
-              data-opt-label={o.label} data-opt-note={o.note} data-opt-tradeoff={o.tradeoff}>
-              <span className="icard-radio-ring" />
-              <span dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(o.label, { interactive: false }) }} />
-            </button>
-          ))}
-        </div>,
-      );
-      if (!seenActions) {
-        const confirmLbl = String(design.confirm_label || L(ctx.lang, "Confirm", "就这个"));
-        const dismissLbl = String(design.dismiss_label || L(ctx.lang, "Later", "稍后再说"));
-        tailParts.push(
-          <div key="d-acts" className="icard-actions">
-            <button className="icard-btn quiet" type="button" data-icard-msg={block.msgId} data-icard-action="dismiss"
-              data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{dismissLbl}</button>
-            <button className="icard-btn primary" type="button" data-icard-msg={block.msgId} data-icard-action={active.id}
-              data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{confirmLbl}</button>
+
+      if (answersMode === "buttons") {
+        if (!seenActions) {
+          seenActions = true;
+          tailParts.push(
+            <div key="d-btn-acts" className="icard-actions">
+              {normOpts.slice(0, 4).map((o) => {
+                const isPick = Boolean(pickDefault && o.id === pickDefault);
+                const style = isPick ? "primary" : "default";
+                return (
+                  <button key={o.id} className={`icard-btn ${style}`} type="button"
+                    data-icard-msg={block.msgId} data-icard-action={o.id}
+                    data-icard-label={o.label} data-icard-done={L(ctx.lang, `Selected ${o.label}`, `已选择 ${o.label}`)}
+                    data-icard-style={style}>
+                    {o.label}
+                  </button>
+                );
+              })}
+            </div>,
+          );
+        }
+      } else if (answersMode === "one_by_one") {
+        const prevIdx = (activeIdx - 1 + normOpts.length) % normOpts.length;
+        const nextIdx = (activeIdx + 1) % normOpts.length;
+        const isPick = Boolean(pickDefault && active.id === pickDefault);
+        bodyParts.push(
+          <div key="d-step" className="icard-stepper">
+            <div className="icard-step-head">
+              <div className="icard-step-title">
+                <span dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.label, { interactive: false }) }} />
+                {isPick ? <span className="icard-rec-pill">{recLabel}</span> : null}
+              </div>
+              {normOpts.length > 1 ? (
+                <div className="icard-step-nav">
+                  <button type="button" className="icard-radio icard-step-btn"
+                    aria-label={L(ctx.lang, "Previous option", "上一个选项")}
+                    data-icard-choice-msg={block.msgId} data-icard-choice-id={normOpts[prevIdx].id}>‹</button>
+                  <span className="icard-step-count">{activeIdx + 1} / {normOpts.length}</span>
+                  <button type="button" className="icard-radio icard-step-btn"
+                    aria-label={L(ctx.lang, "Next option", "下一个选项")}
+                    data-icard-choice-msg={block.msgId} data-icard-choice-id={normOpts[nextIdx].id}>›</button>
+                </div>
+              ) : null}
+            </div>
+            {active.note ? <div className="icard-step-note" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.note) }} /> : null}
+            {active.tradeoff ? (
+              <div className="icard-callout">
+                <strong>{L(ctx.lang, "Trade-off", "取舍")}</strong>
+                <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.tradeoff) }} />
+              </div>
+            ) : null}
           </div>,
         );
+        if (!seenActions) {
+          tailParts.push(
+            <div key="d-acts" className="icard-actions">
+              <button className="icard-btn quiet" type="button" data-icard-msg={block.msgId} data-icard-action="dismiss"
+                data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{dismissLbl}</button>
+              <button className="icard-btn primary" type="button" data-icard-msg={block.msgId} data-icard-action={active.id}
+                data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{confirmLbl}</button>
+            </div>,
+          );
+        }
+      } else if (answersMode === "chips") {
+        bodyParts.push(
+          <div key="d-chips" className="icard-chips" role="radiogroup">
+            {normOpts.map((o) => {
+              const isPick = Boolean(pickDefault && o.id === pickDefault);
+              return (
+                <button key={o.id} className="icard-radio icard-chip-opt" type="button" role="radio"
+                  aria-checked={o.id === active.id ? "true" : "false"}
+                  data-icard-choice-msg={block.msgId} data-icard-choice-id={o.id}
+                  data-opt-label={o.label} data-opt-note={o.note} data-opt-tradeoff={o.tradeoff}>
+                  <span dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(o.label, { interactive: false }) }} />
+                  {isPick ? <span className="icard-rec-dot" aria-label={recLabel} /> : null}
+                </button>
+              );
+            })}
+          </div>,
+        );
+        if (active.note) bodyParts.push(<div key="d-sub" className="icard-sub" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.note) }} />);
+        if (active.tradeoff) {
+          bodyParts.push(
+            <div key="d-trade" className="icard-callout">
+              <strong>{L(ctx.lang, "Trade-off", "取舍")}</strong>
+              <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.tradeoff) }} />
+            </div>,
+          );
+        }
+        if (!seenActions) {
+          tailParts.push(
+            <div key="d-acts" className="icard-actions">
+              <button className="icard-btn quiet" type="button" data-icard-msg={block.msgId} data-icard-action="dismiss"
+                data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{dismissLbl}</button>
+              <button className="icard-btn primary" type="button" data-icard-msg={block.msgId} data-icard-action={active.id}
+                data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{confirmLbl}</button>
+            </div>,
+          );
+        }
+      } else {
+        const inlineConsequence = layout === "decision";
+        if (!inlineConsequence && active.note) {
+          bodyParts.push(<div key="d-sub" className="icard-sub" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.note) }} />);
+        }
+        if (active.tradeoff) {
+          bodyParts.push(
+            <div key="d-trade" className="icard-callout">
+              <strong>{L(ctx.lang, "Trade-off", "取舍")}</strong>
+              <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.tradeoff) }} />
+            </div>,
+          );
+        }
+        bodyParts.push(
+          <div key="d-radios" className={`icard-radios${inlineConsequence ? " is-decision" : ""}`} role="radiogroup">
+            {normOpts.map((o, oi) => {
+              const isPick = Boolean(pickDefault && o.id === pickDefault);
+              const letter = String.fromCharCode(65 + oi);
+              return (
+                <button key={o.id} className={`icard-radio${inlineConsequence ? " is-decision" : ""}`} type="button" role="radio"
+                  aria-checked={o.id === active.id ? "true" : "false"}
+                  data-icard-choice-msg={block.msgId} data-icard-choice-id={o.id}
+                  data-opt-label={o.label} data-opt-note={o.note} data-opt-tradeoff={o.tradeoff}>
+                  {inlineConsequence ? (
+                    <span className="icard-decision-key">{letter}</span>
+                  ) : (
+                    <span className="icard-radio-ring" />
+                  )}
+                  <span className="icard-radio-content">
+                    <span className="icard-radio-head">
+                      <span className="icard-radio-label" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(o.label, { interactive: false }) }} />
+                      {isPick ? <span className="icard-rec-pill">{recLabel}</span> : null}
+                    </span>
+                    {inlineConsequence && o.note ? (
+                      <span className="icard-radio-conseq" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(o.note, { interactive: false }) }} />
+                    ) : null}
+                    {inlineConsequence && o.notes.length ? (
+                      <span className="icard-radio-tags">
+                        {o.notes.slice(0, 3).map((n, ni) => (
+                          <span key={ni} className={`icard-note-tag kind-${n.kind}`}>{n.text}</span>
+                        ))}
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+              );
+            })}
+          </div>,
+        );
+        if (!seenActions) {
+          tailParts.push(
+            <div key="d-acts" className="icard-actions">
+              <button className="icard-btn quiet" type="button" data-icard-msg={block.msgId} data-icard-action="dismiss"
+                data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{dismissLbl}</button>
+              <button className="icard-btn primary" type="button" data-icard-msg={block.msgId} data-icard-action={active.id}
+                data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{confirmLbl}</button>
+            </div>,
+          );
+        }
       }
     }
   } else if (designOpts.length && receipt && !seenActions) {

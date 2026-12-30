@@ -15,7 +15,6 @@ export const S = {
   tl: null as Any, tlVersion: 0, born: {} as Record<string, Map<string, string>>, files: null as Any[] | null,
   rules: [] as Rule[], instr: {} as Record<string, Instr>, instrError: null as string | null,
   drafts: {} as Record<string, Draft>, memError: null as string | null,
-  status: null as Any, statusError: null as string | null, dreamTriggering: false,
   range: null as [string, string] | null, pick: null as string | null, open: new Set<string>(), query: "", searching: false,
   newFile: null as string | null, newRule: null as { name: string; engines: string[] } | null,
   // plugins

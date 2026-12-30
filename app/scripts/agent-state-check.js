@@ -1986,3 +1986,38 @@ if (bad) process.exit(1);
   }
   console.log("macOS Command Center focus lint: PASSED");
 }
+
+// Settings Option A (4x3 navigation, equal 3 engines, 52-mechanism catalog, no Runtime Settings tab,
+// no retired Wiki Sidecar row).
+{
+  const settingsSrc = fs.readFileSync(swiftPath("SettingsView.swift"), "utf8");
+  const catalogSrc = fs.readFileSync(swiftPath("SettingsCatalog.swift"), "utf8");
+  const runtimeSrc = fs.readFileSync(swiftPath("Runtime/RuntimeView.swift"), "utf8");
+  const wikiPath = path.resolve(dir, "../../frontend/src/pages/Wiki.tsx");
+  const problems = [];
+
+  if (!settingsSrc.includes("NavigationSplitView") || settingsSrc.includes("TabView(selection:")) {
+    problems.push("SettingsView.swift: MacSettingsWindow must use Option A NavigationSplitView, not legacy TabView");
+  }
+  if (!settingsSrc.includes(".searchable(text:")) {
+    problems.push("SettingsView.swift: iOS SettingsView must provide .searchable across settings and mechanisms");
+  }
+  if (runtimeSrc.includes("RuntimeSettingsView") || /Text\("Settings"\)\.tag\("settings"\)/.test(runtimeSrc)) {
+    problems.push("RuntimeView.swift: Settings tab is retired from Runtime and lives in main Settings > Environment");
+  }
+  const mechCount = (catalogSrc.match(/SettingsMechanism\(/g) || []).length;
+  if (mechCount !== 52) {
+    problems.push(`SettingsCatalog.swift: expected 52 mechanisms in catalog, found ${mechCount}`);
+  }
+  if (fs.existsSync(wikiPath)) {
+    const wikiSrc = fs.readFileSync(wikiPath, "utf8");
+    if (/name="Sidecar"|v=\{SIDECAR\}/.test(wikiSrc)) {
+      problems.push("frontend/src/pages/Wiki.tsx: retired Sidecar row must remain removed");
+    }
+  }
+  if (problems.length) {
+    console.error("settings option A guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("settings option A lint: PASSED");
+}

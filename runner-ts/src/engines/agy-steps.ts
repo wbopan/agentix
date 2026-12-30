@@ -228,6 +228,10 @@ export function stepItems(
       tool.member = String(args.name || "");
       tool.post = clipText(String(args.brief || ""), Math.max(limit, BOARD_POST_MAX));
     }
+    if (error) {
+      tool.output = clipText(error, limit);
+      tool.status = "failed";
+    }
     if (board) boardResult(board[0], tool, args, String(tool.output || ""), Math.max(limit, BOARD_POST_MAX));
     if (["write_file", "edit_file", "Write", "Edit"].includes(baseName)) {
       const fpath = args.Path || args.path || args.file_path || args.TargetFile;
@@ -266,10 +270,6 @@ export function stepItems(
       tool.doing = tools.sentence(r);
       tool.done = tools.sentence(r);
     } catch { /* fallback to agy's verb & summary */ }
-    if (error) {
-      tool.output = clipText(error, limit);
-      tool.status = "failed";
-    }
     return [{ ...base, id: `s${idx}`, kind: "tool", text: "", tool }];
   }
 

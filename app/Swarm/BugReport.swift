@@ -608,6 +608,9 @@ final class ShakeMonitor {
         center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { ShakeMonitor.shared.setForeground(false) }
         }
+        center.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ShakeMonitor.shared.update() }
+        }
         setForeground(UIApplication.shared.applicationState == .active)
     }
 
@@ -617,7 +620,8 @@ final class ShakeMonitor {
     }
 
     private func update() {
-        let listen = foreground && !paused && motion.isDeviceMotionAvailable
+        let userEnabled = Prefs.bool(Prefs.shakeToReportBug, default: SettingsDefaults.shakeToReportBug)
+        let listen = userEnabled && foreground && !paused && motion.isDeviceMotionAvailable
         guard listen != listening else { return }
         listening = listen
         if listen {

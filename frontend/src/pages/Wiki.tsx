@@ -4,14 +4,14 @@
 import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
 import { post } from "../shared/page-bridge";
 import { Editor, focusEditor } from "./editor";
-import { agoShort, dayName, durShort, keyDate, kfmt, md, MON, rangeName, short, toDate, tokensOf, utf8, WD } from "./format";
+import { dayName, keyDate, kfmt, MON, rangeName, tokensOf, utf8, WD } from "./format";
 import { Ic } from "./Icon";
 import { popDetail } from "./nav";
 import { render, S, type Any, type Rule } from "./state";
 import { confirmDlg, menu, motion } from "./ui";
 import {
   CHANGES, countsByPath, createFile, createRule, deleteRuleItem, fileAt, fileDraft, frontmatter, inRange, isNew, libraryBytes,
-  pick, prettyName, rangeItems, revertFileDraft, revertInstr, ruleOf, SIDECAR, sizeDelta, triggerDream, writeFile,
+  pick, prettyName, rangeItems, revertFileDraft, revertInstr, ruleOf, sizeDelta, writeFile,
 } from "./wiki-data";
 import { Empty, Loading } from "./common";
 
@@ -109,19 +109,6 @@ export function TimelineCard() {
 }
 
 // ---- Tree -------------------------------------------------------------------------------------
-function sidecarSummary() {
-  const st = S.status;
-  if (!st) return { dot: "quiet", label: "", bad: false, dreaming: false };
-  const r = st.runner || {};
-  const pending = (st.inbox && st.inbox.pending) || 0;
-  const failing = (r.failing && r.failing.length) || 0;
-  const dreaming = !!(r.dream && r.dream.running) || st.dream_requested > 0;
-  if (st.stale) return { dot: "bad", label: pending ? `${pending} queued` : "Offline", bad: true, dreaming: false };
-  if (failing || pending >= 20) return { dot: "bad", label: pending ? `${pending} stuck` : "Error", bad: true, dreaming };
-  if (dreaming) return { dot: "ok", label: "Dreaming", bad: false, dreaming: true };
-  return { dot: "ok", label: agoShort(r.last_pass_at), bad: false, dreaming: false };
-}
-
 function Row({ act, v, icon, name, right, kid, twisty }: { act: "pick" | "folder"; v: string; icon: ReactNode; name: string; right: ReactNode; kid?: boolean; twisty?: boolean | null }) {
   const on = S.pick === v && !S.narrow;
   const click = act === "pick" ? () => pick(v) : () => toggleFolder(v);
@@ -177,13 +164,6 @@ function TreeRows() {
   const sz = S.narrow ? 18 : 15;
   const out: ReactNode[] = [];
   if (!q) out.push(<Row key="r:changes" act="pick" v={CHANGES} icon={<span className="ti"><Ic name="clock" size={sz} color="var(--blue)" sw={1.8} /></span>} name="Changes" right={<Badge c={total} />} />);
-  if (!q || "sidecar dream".includes(q)) {
-    const sc = sidecarSummary();
-    const icon = <span className={`imark sidecar${sc.bad ? " bad" : ""}`}><span className={`dot ${sc.dot}`} /></span>;
-    const right = sc.dreaming ? <span className="v"><span className="spinner sm" /></span>
-      : sc.label ? <span className={`v num${sc.bad ? " bad" : ""}`}>{sc.label}</span> : null;
-    out.push(<Row key="r:sidecar" act="pick" v={SIDECAR} icon={icon} name="Sidecar" right={right} />);
-  }
   const matchedRules = S.rules.filter((r) => {
     const it = S.instr[r.key] || ({} as Any);
     const text = it.draft ?? it.text ?? "";
@@ -468,71 +448,8 @@ function InstrDetail({ k }: { k: string }) {
   );
 }
 
-// ---- Sidecar ----------------------------------------------------------------------------------
-function Sidecar() {
-  if (!S.status) return S.statusError ? <Empty title="Sidecar Unavailable" sub={S.statusError} /> : <Loading />;
-  const st = S.status;
-  const r = st.runner || {};
-  const inbox = st.inbox || { pending: 0, oldest_at: null, sessions: [] };
-  const dream = r.dream || {};
-  const cad = r.cadence || { every_n: 5, idle_s: 120, dream_hours: 168, dream_sessions: 5, auto_dream: true };
-  const counts = r.counts_24h || { fed: 0, skipped: 0, writes: 0, errors: 0 };
-  const failing: Any[] = r.failing || [];
-  const sc = sidecarSummary();
-  const isDreaming = !!dream.running || st.dream_requested > 0 || S.dreamTriggering;
-  const stateWord = st.stale ? "Offline" : sc.bad ? `Stuck, ${inbox.pending} queued` : isDreaming ? "Dreaming" : "Running";
-  const whenText = st.stale
-    ? (st.reported_at ? `Last seen ${agoShort(st.reported_at / 1000)}` : "No heartbeat")
-    : (r.last_pass_at ? `Last pass ${agoShort(r.last_pass_at)}` : "Waiting for turns");
-  const stripArr: number[] = Array.isArray(r.strip) && r.strip.length === 48 ? r.strip : Array(48).fill(0);
-  const errText = (r.last_error && r.last_error.detail) ? `${r.last_error.session || "runner"} ${short(r.last_error.at)}: ${r.last_error.detail}` : "";
-  const oldestWait = inbox.oldest_at ? `, oldest ${agoShort(inbox.oldest_at / 1000)}` : "";
-  const pendingVal = inbox.pending ? `${inbox.pending}${oldestWait}` : "0";
-  const h24 = `${counts.fed} fed, ${counts.skipped} skipped, ${counts.writes} writes${counts.errors ? `, ${counts.errors} errors` : ""}`;
-  const idleMin = Math.round((cad.idle_s || 120) / 60);
-  const dreamDays = Math.round((cad.dream_hours || 168) / 24);
-  const dreamLast = dream.last_at ? `${short(dream.last_at)}${dream.last_secs ? `, ${durShort(dream.last_secs)}` : ""}` : "Never";
-  const dreamNext = dream.next_due_at ? `${md(toDate(dream.next_due_at))}, ${dream.reviewed_since || 0} of ${cad.dream_sessions || 5} sessions` : `${dream.reviewed_since || 0} of ${cad.dream_sessions || 5} sessions`;
-  const recent: Any[] = (r.recent || []).slice(0, 20);
-  const sub = [r.host, r.model].filter(Boolean).join(", ");
-  return (
-    <div className="scroll"><div className="sc-body">
-      <div className="sc-head">
-        <div className="c-head" style={{ paddingRight: 0 }}><div className="c-title">Sidecar</div>{sub && <div className="c-sub">{sub}</div>}</div>
-        <button className="pbtn small" data-act="run-dream" disabled={isDreaming} onClick={() => triggerDream()}>{isDreaming ? <><span className="spinner sm" />Dreaming</> : "Run Dream"}</button>
-      </div>
-      <div className="tcard">
-        <div className="st-l1"><span className={`dot ${sc.dot}`} /><b className={sc.bad ? "bad" : ""}>{stateWord}</b><span className="st-when num">{whenText}</span></div>
-        <div className="strip" aria-label="Sidecar activity in the last 24 hours">{stripArr.map((v, i) => <span key={i} className={v === 2 ? "bad" : v === 1 ? "" : "none"} />)}</div>
-        {(sc.bad || counts.errors > 0) && errText && <div className="sc-err sel-text">{errText}</div>}
-      </div>
-      <div className="tcard">
-        <div className="tcard-h"><b>Inbox and Cadence</b><span>Every {cad.every_n || 5} turns or {idleMin}m idle</span></div>
-        <div className="kv"><span className="k">Pending turns</span><span className={`v num${sc.bad ? " bad" : ""}`}>{pendingVal}</span></div>
-        <div className="kv"><span className="k">Last 24 hours</span><span className="v num">{h24}</span></div>
-        {failing.length > 0 && <div className="kv"><span className="k">Backing off</span><span className="v num bad">{failing.map((f) => `${f.session} (${f.failures})`).join(", ")}</span></div>}
-      </div>
-      <div className="tcard">
-        <div className="tcard-h"><b>Weekly Consolidation</b><span>{cad.auto_dream ? `Auto every ${dreamDays} days` : "Manual"}</span></div>
-        <div className="kv"><span className="k">Last run</span><span className="v num">{dreamLast}</span></div>
-        <div className="kv"><span className="k">Next due</span><span className="v num">{dreamNext}</span></div>
-        {dream.last_status && dream.last_status !== "ok" && <div className="sc-err sel-text">{dream.last_status}</div>}
-        {dream.last_summary && <div className="sc-sum sel-text">{dream.last_summary}</div>}
-      </div>
-      <div className="tcard">
-        <div className="tcard-h"><b>Recent Passes</b><span>Last 24 hours</span></div>
-        {recent.length ? recent.map((e, i) => {
-          const cls = e.outcome === "wrote" ? "wrote" : e.outcome === "skipped" ? "skip" : e.outcome === "error" ? "err" : "";
-          return <div key={i} className="sc-pass"><span className="tm num">{short(e.at)}</span><span className="sid">{e.session || ""}</span><span className={`out ${cls} sel-text`}>{e.detail || (e.outcome === "skipped" ? "Skipped" : "Nothing to save")}</span></div>;
-        }) : <div className="tnote">No passes recorded yet</div>}
-      </div>
-    </div></div>
-  );
-}
-
 export function MemoryDetail() {
   if (!S.tl || !S.files) return S.narrow || S.memError ? null : <Loading />;
-  if (S.pick === SIDECAR) return <Sidecar />;
   if (ruleOf(S.pick)) return <InstrDetail k={S.pick!} />;
   if (S.pick && S.pick !== CHANGES) return <FileDetail />;
   return <Changes />;

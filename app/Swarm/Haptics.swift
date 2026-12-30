@@ -1,3 +1,4 @@
+import AgentixCore
 import Foundation
 #if os(macOS)
 import AppKit
@@ -32,12 +33,17 @@ enum Haptics {
     private static let softImpact = UIImpactFeedbackGenerator(style: .soft)
     private static let selectionGenerator = UISelectionFeedbackGenerator()
     private static let notificationGenerator = UINotificationFeedbackGenerator()
+
+    private static var isEnabled: Bool {
+        Prefs.bool(Prefs.hapticsEnabled, default: SettingsDefaults.hapticsEnabled)
+    }
 #endif
 
     /// Pre-warms Taptic Engine generators at the beginning of a continuous touch gesture
     /// (voice hold, drawer drag, sidebar pin drag) so threshold detents fire without latency.
     static func prepareGesture() {
 #if os(iOS)
+        guard isEnabled else { return }
         softImpact.prepare()
         selectionGenerator.prepare()
 #endif
@@ -49,6 +55,7 @@ enum Haptics {
 #if os(macOS)
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
 #else
+        guard isEnabled else { return }
         softImpact.impactOccurred(intensity: SoftIntensity.threshold)
 #endif
     }
@@ -59,6 +66,7 @@ enum Haptics {
 #if os(macOS)
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
 #else
+        guard isEnabled else { return }
         selectionGenerator.selectionChanged()
 #endif
     }
@@ -67,6 +75,7 @@ enum Haptics {
     /// confirmed failed-message discard), or deliberate shake triggering Bug Report.
     static func interrupt() {
 #if os(iOS)
+        guard isEnabled else { return }
         softImpact.impactOccurred(intensity: SoftIntensity.interrupt)
 #endif
     }
@@ -74,6 +83,7 @@ enum Haptics {
     /// Voice dictation starting (both press-and-hold activation and hands-free tap).
     static func voiceStart() {
 #if os(iOS)
+        guard isEnabled else { return }
         softImpact.impactOccurred(intensity: SoftIntensity.voiceStart)
         selectionGenerator.prepare()
         softImpact.prepare()
@@ -83,6 +93,7 @@ enum Haptics {
     /// Press-and-hold voice gesture snapping between Stop and Send zones.
     static func voiceSnap() {
 #if os(iOS)
+        guard isEnabled else { return }
         selectionGenerator.selectionChanged()
 #endif
     }
@@ -90,6 +101,7 @@ enum Haptics {
     /// Voice dictation stopping into the draft editor (sending stays silent).
     static func voiceStop() {
 #if os(iOS)
+        guard isEnabled else { return }
         softImpact.impactOccurred(intensity: SoftIntensity.subtle)
 #endif
     }
@@ -97,6 +109,7 @@ enum Haptics {
     /// Voice dictation cancelling or entering the outside cancel zone.
     static func voiceCancel() {
 #if os(iOS)
+        guard isEnabled else { return }
         softImpact.impactOccurred(intensity: SoftIntensity.subtle)
 #endif
     }
@@ -105,6 +118,7 @@ enum Haptics {
     /// pin drag moving over a new slot/host).
     static func selection() {
 #if os(iOS)
+        guard isEnabled else { return }
         selectionGenerator.selectionChanged()
 #endif
     }
@@ -112,6 +126,7 @@ enum Haptics {
     /// Subtle confirmation for copy actions, quote injection, or committing a pin reorder drop.
     static func copied() {
 #if os(iOS)
+        guard isEnabled else { return }
         softImpact.impactOccurred(intensity: SoftIntensity.subtle)
 #endif
     }
@@ -120,6 +135,7 @@ enum Haptics {
     /// bug report submitted, unarchive restored).
     static func success() {
 #if os(iOS)
+        guard isEnabled else { return }
         softImpact.impactOccurred(intensity: SoftIntensity.confirm)
 #endif
     }
@@ -127,6 +143,7 @@ enum Haptics {
     /// Caution state before a destructive second tap (arming failed-message Delete).
     static func warning() {
 #if os(iOS)
+        guard isEnabled else { return }
         notificationGenerator.notificationOccurred(.warning)
 #endif
     }
@@ -134,6 +151,7 @@ enum Haptics {
     /// User-visible failure (composer error, stop failure, archive error, bug report upload failure).
     static func error() {
 #if os(iOS)
+        guard isEnabled else { return }
         notificationGenerator.notificationOccurred(.error)
 #endif
     }

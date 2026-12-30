@@ -91,9 +91,10 @@ export function parseLook(raw: unknown): { shape: string | null; color: string |
   }
 }
 
-export function cardHasActionButtons(rawCard: unknown): boolean {
+export function cardHasActionButtons(rawCard: unknown, design?: unknown): boolean {
   if (typeof rawCard !== "string" || !rawCard.trim()) return false;
   try {
+    if (typeof design === "string" && design && JSON.parse(design)?.options?.length) return true;
     const parsed = JSON.parse(rawCard) as { blocks?: Array<{ type?: unknown; elements?: unknown }> };
     if (!Array.isArray(parsed?.blocks)) return false;
     return parsed.blocks.some(

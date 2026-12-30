@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// Native SwiftUI Runtime control panel (Usage, Plugins, Processes, Settings).
-/// Keeps pure control-panel interactions in native SwiftUI while `PagesWeb.swift` narrows to
-/// rich document/diagram WebViews (Wiki Markdown editor and Channels SVG sequence diagram).
+/// Native SwiftUI Runtime control panel (Usage, Plugins, Processes).
+/// Configuration and environment editing live in main Settings (`Environment` / `Network & Services`).
 struct EnvironmentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -39,7 +38,6 @@ struct EnvironmentView: View {
             Text("Usage").tag("usage")
             Text("Plugins").tag("plugins")
             Text("Processes").tag("processes")
-            Text("Settings").tag("settings")
         }
         .labelsHidden()
         .pickerStyle(.segmented)
@@ -57,8 +55,6 @@ struct EnvironmentView: View {
                         RuntimePluginsView(store: store)
                     case "processes":
                         RuntimeProcessesView(store: store)
-                    case "settings":
-                        RuntimeSettingsView(store: store)
                     default:
                         RuntimeUsageView(store: store)
                     }
@@ -114,10 +110,6 @@ struct EnvironmentView: View {
                             checkAllTask?.cancel()
                             checkAllTask = Task { await store.runAllChecks(api: model.api) }
                         }
-                    } else if tab == "settings" {
-                        Button("Add Repository", systemImage: "plus") {
-                            store.addingRepo = true
-                        }
                     } else {
                         Button("Refresh", systemImage: "arrow.clockwise") {
                             refreshToken += 1
@@ -128,7 +120,7 @@ struct EnvironmentView: View {
         }
         .onAppear {
             if let v = UserDefaults.standard.string(forKey: "envTab"), tab != v { tab = v }
-            if tab == "repos" { tab = "settings" }
+            if tab == "repos" || tab == "settings" { tab = "usage" }
         }
         .onChange(of: tab) { _, _ in
             store.resetTransientUI()
@@ -153,9 +145,6 @@ struct EnvironmentView: View {
             if !Task.isCancelled, store.envConfig == nil { await store.loadEnv(api: api) }
         case "processes":
             await store.loadProcesses(api: api)
-        case "settings":
-            await store.loadEnv(api: api)
-            if !Task.isCancelled, store.plugins == nil { await store.loadPlugins(api: api) }
         default:
             await store.loadUsage(api: api)
             if !Task.isCancelled, store.plugins == nil { await store.loadPlugins(api: api) }

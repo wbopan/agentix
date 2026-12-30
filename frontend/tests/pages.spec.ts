@@ -458,7 +458,7 @@ async function runMemoryPageTest(browser, baseUrl) {
   assert(wide.border === "0px", `no line between the tree and the content: ${wide.border}`);
   assert(wide.radii.every((r) => r === "18px"), `the three areas are macOS cards: ${wide.radii}`);
   assert(wide.rowBox[0] === 28 && wide.rowBox[1] === "6px", `tree rows keep their own style (no class shared with Tools): ${wide.rowBox}`);
-  assert(JSON.stringify(wide.rows) === JSON.stringify(["Changes", "Sidecar", "AGENTS.md", "PRINCIPLES.md", ".gemini/AGENTS.md", "guide.md", "CLAUDE.md", "Preferences", "Areas"]), `tree order: ${wide.rows}`);
+  assert(JSON.stringify(wide.rows) === JSON.stringify(["Changes", "AGENTS.md", "PRINCIPLES.md", ".gemini/AGENTS.md", "guide.md", "CLAUDE.md", "Preferences", "Areas", "Swarm"]), `tree order: ${wide.rows}`);
   assert(!/[·|｜]/.test(wide.text), "no middle dot or bar between values");
 
   // Drag from Dec 1 to today: one range, three days on, counts for it.
@@ -475,17 +475,8 @@ async function runMemoryPageTest(browser, baseUrl) {
   assert(ranged.folder === "+2" && ranged.detail === "Dec 1 – Today", `the tree and the content follow the range: ${JSON.stringify(ranged)}`);
   assert(await page.evaluate(() => !!document.querySelector(".ent.chg del") && !!document.querySelector(".ent.chg ins")), "an edit shows what was removed and added");
 
-  // Sidecar & Weekly Consolidation status view + Run Dream button.
-  await page.click('.frow[data-v="sidecar"]');
-  const sc = await page.evaluate(() => ({
-    title: document.querySelector(".c-title")?.textContent,
-    bars: document.querySelectorAll(".strip span").length,
-    text: document.querySelector("#detail").innerText,
-  }));
-  assert(sc.title === "Sidecar" && sc.bars === 48 && /Weekly Consolidation/.test(sc.text) && /Updated topics\/infra\.md/.test(sc.text), `sidecar view: ${JSON.stringify(sc)}`);
-  assert(!/[·|｜]/.test(sc.text), "no middle dot or bar in sidecar view");
-  await page.click('[data-act="run-dream"]');
-  await page.waitForFunction(() => window.__dreamRequested === 1);
+  // Retired Sidecar row must not appear in the Wiki tree.
+  assert(await page.evaluate(() => !document.querySelector('.frow[data-v="sidecar"]')), "retired Sidecar row must be absent");
 
   const mod = process.platform === "darwin" ? "Meta" : "Control";
   const replaceEditorText = async (p, sel, text) => {

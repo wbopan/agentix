@@ -17,6 +17,7 @@ import {
   defaultInstructionPaths,
   deleteInstructionRule,
   getInstructions,
+  INSTRUCTIONS_MAX,
   writeInstructions,
 } from "../src/home/instructions";
 
@@ -109,9 +110,19 @@ describe("wiki & home bootstrap", () => {
     installHome(fakeHome, personOf("ada", "Ada", "she", "en"));
     expect(existsSync(join(fakeHome, "AGENTS.md"))).toBe(true);
     expect(existsSync(join(fakeHome, "PRINCIPLES.md"))).toBe(true);
-    expect(readFileSync(join(fakeHome, "AGENTS.md"), "utf8")).toContain("Ada");
-    expect(readFileSync(join(fakeHome, "AGENTS.md"), "utf8")).toContain("Always write step titles in English");
-    expect(readFileSync(join(fakeHome, "AGENTS.md"), "utf8")).toContain("ToolSearch");
+    const agents = readFileSync(join(fakeHome, "AGENTS.md"), "utf8");
+    expect(agents).toContain("Ada");
+    expect(agents).toContain("Always write step titles in English");
+    expect(agents).toContain("ToolSearch");
+    expect(agents).toContain("## Conversation style");
+    expect(agents).toContain("Write to Ada in English");
+    expect(agents).toContain("one to three sentences");
+    expect(agents).toContain("never truncate error stack traces");
+    expect(agents).toContain("Skip unnecessary backticks");
+    expect(Buffer.byteLength(agents, "utf8")).toBeLessThan(INSTRUCTIONS_MAX);
+    for (const mount of [".claude/rules/agentix.md", ".codex/AGENTS.md", ".gemini/config/rules/agentix.md"]) {
+      expect(readFileSync(join(fakeHome, mount), "utf8")).toBe(agents);
+    }
     const skill = (name: string) => readFileSync(join(fakeHome, ".codex/skills", name, "SKILL.md"), "utf8");
     expect(skill("monitor")).toContain('cancel_scheduled(replace_key="watch")');
     expect(skill("monitor")).toContain("private=true");
@@ -134,13 +145,38 @@ describe("wiki & home bootstrap", () => {
     expect(blocks.filter(b => b.text.includes("Reply to Ada in English"))).toHaveLength(1);
     expect(blocks.some(b => b.text.includes("always write step titles in English") && b.text.includes("literal step titles"))).toBe(true);
     const gemini = join(fakeHome, ".gemini", "AGENTS.md");
-    expect(readFileSync(gemini, "utf8")).toContain("Write to Ada in English");
-    expect(readFileSync(gemini, "utf8")).toContain("Always write short step titles in English");
+    const geminiText = readFileSync(gemini, "utf8");
+    expect(geminiText).toContain("# Antigravity on Agentix");
+    expect(geminiText).not.toContain("Conversation style");
+    expect(geminiText).not.toContain("Write to Ada in English");
+    expect(geminiText).toContain("Always write short step titles in English");
     writeFileSync(gemini, "Local instructions");
     writeFileSync(join(root, "SPEC.md"), "Custom format");
     installHome(fakeHome);
     expect(readFileSync(gemini, "utf8")).toBe("Local instructions");
     expect(readFileSync(join(root, "SPEC.md"), "utf8")).toBe("Custom format");
+  });
+
+  it("renders shared conversation style across all engines for zh and en", () => {
+    for (const [lang, expectedLanguage] of [["en", "English"], ["zh", "Chinese"]] as const) {
+      const fakeHome = makeTemp();
+      installHome(fakeHome, personOf("ada", "Ada", "she", lang));
+      const agents = readFileSync(join(fakeHome, "AGENTS.md"), "utf8");
+      expect(agents).toContain("## Conversation style");
+      expect(agents).toContain(`Write to Ada in ${expectedLanguage}`);
+      expect(agents).toContain(`Always write step titles in ${expectedLanguage}`);
+      expect(Buffer.byteLength(agents, "utf8")).toBeLessThan(INSTRUCTIONS_MAX);
+      for (const mount of [".claude/rules/agentix.md", ".codex/AGENTS.md", ".gemini/config/rules/agentix.md"]) {
+        expect(readFileSync(join(fakeHome, mount), "utf8")).toBe(agents);
+      }
+      const gemini = readFileSync(join(fakeHome, ".gemini", "AGENTS.md"), "utf8");
+      expect(gemini).toContain("# Antigravity on Agentix");
+      expect(gemini).toContain(`Always write short step titles in ${expectedLanguage}`);
+      expect(gemini).not.toContain("Conversation style");
+      const codex = readFileSync(join(fakeHome, ".codex", "CODEX.md"), "utf8");
+      expect(codex).toContain(`Reply to Ada in ${expectedLanguage}`);
+      expect(codex).toContain(`always write step titles in ${expectedLanguage}`);
+    }
   });
 });
 

@@ -349,6 +349,46 @@ struct RuntimeEnvConfig: Sendable {
         return list.compactMap(\.stringValue)
     }
 
+    var services: [RuntimeEnvService] {
+        if case .array(let list) = body["services"] {
+            return list.enumerated().compactMap { idx, entry in
+                if case .string(let name) = entry, !name.isEmpty {
+                    return RuntimeEnvService(id: "\(idx):\(name)", name: name, enabled: true, command: nil)
+                }
+                guard case .object(let o) = entry else { return nil }
+                let name = o["name"]?.stringValue ?? o["id"]?.stringValue ?? ""
+                guard !name.isEmpty else { return nil }
+                let enabled: Bool
+                if case .bool(let b) = o["enabled"] { enabled = b } else { enabled = true }
+                return RuntimeEnvService(id: "\(idx):\(name)", name: name, enabled: enabled, command: o["command"]?.stringValue)
+            }
+        }
+        if case .object(let map) = body["services"] {
+            return map.keys.sorted().compactMap { name in
+                guard !name.isEmpty else { return nil }
+                if case .bool(let b) = map[name] {
+                    return RuntimeEnvService(id: name, name: name, enabled: b, command: nil)
+                }
+                if case .object(let o) = map[name] {
+                    let enabled: Bool
+                    if case .bool(let b) = o["enabled"] { enabled = b } else { enabled = true }
+                    return RuntimeEnvService(id: name, name: name, enabled: enabled, command: o["command"]?.stringValue)
+                }
+                return RuntimeEnvService(id: name, name: name, enabled: true, command: nil)
+            }
+        }
+        return []
+    }
+
+    var driveInfo: RuntimeEnvDrive? {
+        guard case .object(let d) = body["drive"] else { return nil }
+        let enabled: Bool
+        if case .bool(let b) = d["enabled"] { enabled = b } else { enabled = true }
+        let remote = d["remote"]?.stringValue ?? d["name"]?.stringValue ?? "Cloud Drive"
+        let mount = d["mount"]?.stringValue ?? d["path"]?.stringValue ?? "~/drive"
+        return RuntimeEnvDrive(enabled: enabled, remote: remote, mount: mount)
+    }
+
     var runtimeKeys: [String] {
         var keys = ["claude_code", "agy", "codex", "node"]
         if case .object(let rt) = body["runtime"] {
@@ -443,6 +483,19 @@ struct RuntimeEnvSecret: Identifiable, Hashable, Sendable {
         if let file, !file.isEmpty { return file }
         return item
     }
+}
+
+struct RuntimeEnvService: Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var enabled: Bool
+    var command: String?
+}
+
+struct RuntimeEnvDrive: Hashable, Sendable {
+    var enabled: Bool
+    var remote: String
+    var mount: String
 }
 
 struct RuntimeRepoStatus: Decodable, Hashable, Sendable {

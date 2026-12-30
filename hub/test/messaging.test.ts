@@ -9,7 +9,7 @@ import { extractSentAtMessageId, splitMessageBubbles, stripHiddenBlocks } from "
 import { isVisiblePageItem, Mirror } from "../src/mirror";
 import { instructions, tools } from "../src/prompts";
 
-function setup(messaging = 2) {
+function setup(messaging = 2, progress = 0) {
   const db = new DatabaseSync(":memory:");
   const sql = {
     exec(query: string, ...bindings: any[]) {
@@ -38,7 +38,7 @@ function setup(messaging = 2) {
     antigravity: { models: ["gemini-4-neon-high"], default: "gemini-4-neon-high" },
     "claude-code": { models: ["opus"], default: "opus" },
   };
-  board.receive("mac", { type: "hello", home: "~", engines, busy: [], messaging });
+  board.receive("mac", { type: "hello", home: "~", engines, busy: [], messaging, progress });
   const end = (agent: string, stop = "end_turn", error?: string, undelivered = false) =>
     board.receive("mac", { type: "turn_end", agent, turn: board.agent(agent)!.turn, stop, error, undelivered });
   const call = (agent: string, tool: string, args: any = {}) => board.call(board.agent(agent)!, tool, args);
@@ -516,6 +516,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(postRes.isError).toBe(false);
     expect(t.board.agent("worker")!.turn_source).toBe("person");
     const wake = t.sent.filter((m) => m.type === "send" && m.agent === "worker").pop();
+    expect(wake.person_turn).toBe(true);
     expect(wake.text).toContain("[Message from Ada]");
     expect(wake.text).toContain("reply to Ada here via send_message(last_message=true)");
     expect(wake.text).toContain("interim send_message");
@@ -578,4 +579,61 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     t.board.receive("mac", { type: "step", agent: "lead", role: "user", text: freshStep, key: "u-dedup-2" });
     expect(t.board.head("lead")).toBe(beforeCount + 2);
   });
+});
+
+it("validates the final card and overlay together on sends and edits", () => {
+  const t = setup();
+  startAgent(t.board, { name: "lead", text: "Choose", model: "claude-code/opus" });
+  const options = [{ id: "a", label: "First" }, { id: "b", label: "Second" }];
+  const card_design = { layout: "decision", answers: "buttons", options, pick_button_id: "a" };
+  const card = { blocks: [{ type: "actions", elements: options }] };
+  const send = (extra: object) => t.call("lead", "send_message", { text: "Choose", ...extra });
+  expect(send({ card_design }).isError).toBe(true);
+  expect(send({ card, card_design }).isError).toBe(false);
+  const edit = (extra: object) => t.call("lead", "update_message", { message_id: "msg_1", ...extra });
+  expect(edit({ card_design: { ...card_design, options: options.slice().reverse() }, card_as_is: true }).isError).toBe(true);
+  expect(t.board.userMessages("lead")[0].card_design).toEqual(card_design);
+  const progress = { type: "progress", value: 1 };
+  const dense = { blocks: [progress, progress] };
+  expect(edit({ card: dense }).text).toContain("multiple data blocks");
+  expect(edit({ card: dense, card_as_is: true }).isError).toBe(false);
+  expect(edit({ text: "New preview" }).isError).toBe(false);
+  expect(send({ card: { blocks: Array(6).fill({ type: "context", text: "detail" }) } }).text).toContain("five content blocks");
+  expect(send({ card: { blocks: Array(13).fill(progress) }, card_as_is: true }).isError).toBe(true);
+  expect(send({ card, card_as_is: "true" }).isError).toBe(true);
+});
+
+it("matches normalized option labels and ids against scalar action fields", () => {
+  const t = setup();
+  startAgent(t.board, { name: "lead", text: "Choose", model: "claude-code/opus" });
+  const options = [{ id: " a ", label: " First " }, { id: "1", label: "1" }];
+  const card = { blocks: [{ type: "actions", elements: [options[0], { id: 1, label: 1 }] }] };
+  expect(t.call("lead", "send_message", { text: "Choose", card, card_design: { options } }).isError).toBe(false);
+});
+
+it("authorizes progress on real inputs and emits only successful send receipts", () => {
+  const t = setup(2, 1);
+  startAgent(t.board, { name: "lead", text: "check", model: "claude-code/opus" });
+  expect(t.sent.at(-1)).toMatchObject({ type: "send", person_turn: true });
+  t.board.receive("mac", { type: "session", agent: "lead", session_id: "main" });
+  const events = () => t.sent.filter(m => m.type === "progress").map(m => m.event);
+  t.board.receive("mac", { type: "step", agent: "lead", role: "tool", tool: "ask_question", text: "which?" });
+  t.board.receive("mac", { type: "step", agent: "lead", role: "assistant", text: "ok" });
+  expect(t.call("lead", "send_message", { text: "" }).isError).toBe(true);
+  expect(events()).toEqual(["held", "resume"]);
+  t.call("lead", "send_message", { text: "working", notify: false });
+  t.call("lead", "send_message", { text: "done", last_message: true });
+  t.end("lead");
+  t.board.say("lead", "[agentix] maintenance");
+  expect(t.sent.at(-1).person_turn).toBeUndefined();
+  t.call("lead", "no_reply_needed");
+  t.end("lead");
+  expect(events()).toEqual(["held", "resume", "interim", "answered"]);
+  t.board.receive("mac", { type: "own_turn", session_id: "main" });
+  const user = { type: "step", session_id: "main", role: "user" } as const;
+  t.board.receive("mac", { ...user, text: "[agentix] <agentix-nudge>hidden</agentix-nudge>" });
+  t.board.receive("mac", { ...user, text: "/compact" });
+  t.board.receive("mac", { ...user, text: "another request" });
+  t.call("lead", "no_reply_needed");
+  expect(events()).toEqual(["held", "resume", "interim", "answered", "person", "no_reply"]);
 });

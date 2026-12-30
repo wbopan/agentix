@@ -96,6 +96,7 @@ export function blockKey(block: ChatBlock): string | null {
   if (block.type === "agent") return `a:${squash(it.text)}`;
   if (block.type === "ref-source") return `rs:${block.headId || ""}|${(block.refs || []).join(",")}`;
   if (block.type === "card") return block.msgId ? `card:${block.msgId}` : null;
+  if (block.type === "widget") return block.msgId ? `widget:${block.msgId}` : null;
   if (block.type === "outputs") return `out:${block.headId || ""}|${(block.outputs || []).map((o) => o.ref).join(",")}`;
   if (block.type === "quick-replies") return `qr:${block.key || ""}|${(block.replies || []).join("\x01")}`;
   if (block.type === "inbox") return `i:${it.sender || ""}|${it.text || ""}`;
@@ -147,6 +148,12 @@ export function blockSignature(
     const picked = block.msgId ? (localCardChoices.get(block.msgId) || "") : "";
     const day = !ctx.afterSource && block.item ? daySep(block.item.ts, ctx.since) : "";
     return `card:${day}|${block.msgId}|${picked}|${r ? `${r.actionId}:${r.doneLabel || r.label}` : ""}|${JSON.stringify(block.card || {})}|${JSON.stringify(block.cardDesign || {})}|${membersKey()}`;
+  }
+  if (block.type === "widget") {
+    const r = block.receipt;
+    const day = !ctx.afterSource && block.item ? daySep(block.item.ts, ctx.since) : "";
+    const w = block.widget;
+    return `widget:${day}|${block.msgId || ""}|${w?.type || ""}|${w?.title || ""}|${w?.widget_code || ""}|${block.widgetFallback || ""}|${r ? `${r.actionId}:${r.doneLabel || r.label}` : ""}`;
   }
   if (block.type === "outputs") {
     return `out:${JSON.stringify(block.outputs || [])}`;
@@ -203,6 +210,8 @@ export function transcriptTailKey(appState: AppState, blocks: ChatBlock[]): stri
     const b = blocks[i];
     if (!b || b.type === "meta" || b.type === "user") continue;
     if (b.type === "agent") return `a:${b.id}:${(b.item && b.item.text ? b.item.text.length : 0)}`;
+    if (b.type === "card") return `c:${b.id}`;
+    if (b.type === "widget") return `w:${b.id}`;
     if (b.type === "failure") return `f:${b.id}:${(b.items || []).length}`;
     if (b.type === "board") return `b:${b.id}:${(b.posts || []).length}`;
     if (b.type === "asked") return `q:${b.id}`;

@@ -38,6 +38,7 @@ import {
 } from "./env-ops";
 import { connectViaProxy, proxyForUrl } from "../env/proxy";
 import { runTunnelRequest, TunnelWindow } from "./tunnel";
+import { Progress } from "./progress";
 import { BoardTitles } from "./titles";
 import { acknowledgeHandoff } from "./handoff";
 import { runUplink } from "./uplink";
@@ -85,6 +86,7 @@ export class Link {
   private handingOff = false;
   private readonly onHandoff?: () => void;
   private swarmdRecycle = false;
+  private progress = new Map<string, Progress>();
   private titles = new BoardTitles();
   private modelsSeen = new Map<string, string>();
   private heldSeen = new Set<string>();
@@ -123,6 +125,7 @@ export class Link {
 
   halt(keepSocket = false): void {
     this.haltedFlag = true;
+    for (const tracker of this.progress.values()) tracker.close();
     this.backlog = [];
     for (const ac of this.carrying.values()) ac.abort();
     this.carrying.clear();
@@ -209,6 +212,7 @@ export class Link {
       always_on: process.platform === "linux",
       default: this.instance === "default",
       on_demand: this.instance === "on_demand",
+      progress: 1,
       messaging: 2,
       recycle: 2,
       message_id: 2,
@@ -438,6 +442,7 @@ export class Link {
         settled = true;
         if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
         if (this.pongTimer) { clearTimeout(this.pongTimer); this.pongTimer = null; }
+        for (const tracker of this.progress.values()) tracker.close();
         resolve(reason);
       };
 
@@ -489,6 +494,7 @@ export class Link {
 
   private handleHubMessage(m: HubMessage): void {
     if (m.type === "http_ack") return this.tunnelWindow.ack();
+    if (m.type === "progress") return this.progress.get(m.session)?.event(m.event);
     if (this.handingOff && m.type !== "cancel" && m.type !== "http_abort") {
       if (m.type === "send") this.sendMessage({ type: "turn_end", agent: m.agent, turn: m.turn,
         stop: "error", error: "Runner is handing off", undelivered: true });
@@ -594,6 +600,7 @@ export class Link {
         if (turn) {
           turn.cancelled = true;
           if (turn.sessionId) {
+            this.progress.get(turn.sessionId)?.close();
             try {
               void this.store.cancel(this.store.get(turn.sessionId)).catch((e) => log("cancel failed", turn!.sessionId, e));
             } catch { /* ignore */ }
@@ -648,21 +655,22 @@ export class Link {
     this.sendMessage(payload as RunnerMessage);
   }
 
-  // ---- Turn following (event-driven, zero HTTP polling) -----------------------------------
+  private async follow(sid: string, seen: Map<string, string>, emit: (msg: Record<string, unknown>) => void,
+    skipUser: string | null = null, person = false): Promise<[string, string | null]> {
+    const tracker = new Progress(this.store, this.store.get(sid), this.stateDir, person);
+    this.progress.set(sid, tracker);
+    try { return await this.followSteps(sid, seen, emit, skipUser, tracker); }
+    finally { tracker.close(); this.progress.delete(sid); }
+  }
 
-  private async follow(
-    sid: string,
-    seen: Map<string, string>,
-    emit: (msg: Record<string, unknown>) => void,
-    opts: { users?: boolean; skipUser?: string | null } = {},
-  ): Promise<[string, string | null]> {
-    const kinds = new Set(["agent", "tool", "error", ...(opts.users ? ["user"] : [])]);
+  private async followSteps(sid: string, seen: Map<string, string>, emit: (msg: Record<string, unknown>) => void,
+    skipUser: string | null, tracker: Progress): Promise<[string, string | null]> {
+    const kinds = new Set(["agent", "tool", "error", "user"]);
     const errors = new Map<string, string>();
     const started = performance.now() / 1000;
     let rested = 0;
     let restStart: number | null = null;
     let said: [string, string] | null = null;
-    let skipUser = opts.skipUser ?? null;
     let page: Record<string, unknown> = { items: [], working: false };
 
     while (rested < 3) {
@@ -671,6 +679,7 @@ export class Link {
       if (this.halted) throw new HaltedError();
       const s = this.store.get(sid);
       s.readDb();
+      tracker.tick();
       page = s.page(40, null)[0];
       const items: Item[] = Array.isArray(page.items) ? page.items : [];
       let emittedThisPass = false;
@@ -787,7 +796,7 @@ export class Link {
         emit(localWakeFrame(sid, opener));
         seen.set(opener.id, stepVersion(opener));
       }
-      [stop, error] = await this.follow(sid, seen, emit, { users: true });
+      [stop, error] = await this.follow(sid, seen, emit);
       if (turn?.cancelled) {
         stop = "cancelled";
         error = null;
@@ -809,14 +818,6 @@ export class Link {
   }
 
   // ---- Board turns (hub `send`) -----------------------------------------------------------
-
-  private resolveTurnCwd(rawPath: string, repo?: string): string {
-    return resolveTurnCwd(rawPath, this.instance, repo);
-  }
-
-  private postEngineFor(eng: string): string | null {
-    return postEngineFor(eng);
-  }
 
   private async runBoardTurn(m: Extract<HubMessage, { type: "send" }>, turn: TurnState): Promise<void> {
     if (this.halted) return;
@@ -848,14 +849,14 @@ export class Link {
           sendText = m.fallback_text || sendText;
           recycleFrom = null;
         } else {
-          const cwd = this.resolveTurnCwd(m.cwd, m.repo);
+          const cwd = resolveTurnCwd(m.cwd, this.instance, m.repo);
           given = true;
           const made = await this.store.newSession({
             text: sendText,
             cwd,
             model: m.model,
             agent: m.agent,
-            engine: this.postEngineFor(m.engine || ""),
+            engine: postEngineFor(m.engine || ""),
             by: m.by ?? null,
             title: m.title ?? null,
             repo: m.repo ?? null,
@@ -890,14 +891,14 @@ export class Link {
         });
         handed = true;
       } else if (!handed) {
-        const cwd = this.resolveTurnCwd(m.cwd, m.repo);
+        const cwd = resolveTurnCwd(m.cwd, this.instance, m.repo);
         given = true;
         const made = await this.store.newSession({
           text: sendText,
           cwd,
           model: m.model,
           agent: m.agent,
-          engine: this.postEngineFor(m.engine || ""),
+          engine: postEngineFor(m.engine || ""),
           by: m.by ?? null,
           title: m.title ?? null,
           repo: m.repo ?? null,
@@ -909,7 +910,7 @@ export class Link {
       }
 
       const skipUser = m.by ? null : (sendText || "").trim();
-      [stop, error] = await this.follow(sid!, seen, emit, { users: true, skipUser });
+      [stop, error] = await this.follow(sid!, seen, emit, skipUser, m.person_turn);
       if (turn.cancelled) {
         stop = "cancelled";
         error = null;

@@ -27,7 +27,7 @@ authority boundaries.
   receipt, or completion of a one-way handoff, mention any non-acting peer as `@id` in the body
   and omit them from `to`. Include the owner if the result unblocks their next step.
 - **Direct decisions with {{name}}:** when a design choice needs {{name}}'s call, present options and your recommendation in
-  your conversation and post full context to the coordinator so it can point {{name}} to you. When {{name}} settles something
+  your conversation (prefer `request_decision` for 2–4 concrete options with trade-offs; load `{{prefix}}ui-cards` or `{{prefix}}visualize-widgets` before calling `post_widget` for structured visual comparisons or diagrams) and post full context to the coordinator so it can point {{name}} to you. When {{name}} settles something
   directly in your thread, act on it without bouncing through the coordinator first, then report the outcome in the
   channel. Set `auto_attach: false` for blind reviews. Otherwise `spawn` and immediate posts
   to peers automatically cite {{his}} triggering direct or cited message. Use `context_message_ids` for multiple or historical messages sent or cited directly to you. Use the original refs and avoid citing back upstream.

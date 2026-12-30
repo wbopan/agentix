@@ -130,7 +130,8 @@ final class VoiceDrafts {
         endCapture(id)
         owned.remove(id)
         guard var draft = drafts[id] else { return }
-        if seconds(id) < Self.keepCancelledSeconds {
+        let threshold = Prefs.voiceKeepCancelledSecondsValue
+        if threshold <= 0 || seconds(id) < threshold {
             remove(id)
             return
         }

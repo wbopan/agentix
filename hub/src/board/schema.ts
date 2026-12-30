@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS user_messages (
   attached_outputs TEXT NOT NULL DEFAULT '[]',
   card TEXT NOT NULL DEFAULT '',
   card_design TEXT NOT NULL DEFAULT '',
+  widget TEXT NOT NULL DEFAULT '',
   last_message INTEGER NOT NULL DEFAULT 0,
   notify INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
@@ -148,6 +149,7 @@ export function migrate(sql: Sql, now = Date.now()): void {
   addCol("agents", "local_busy", "INTEGER NOT NULL DEFAULT 0");
   addCol("agents", "recycle_pending", "TEXT NOT NULL DEFAULT ''");
   addCol("machines", "caps", "TEXT NOT NULL DEFAULT '{}'");
+  addCol("user_messages", "widget", "TEXT NOT NULL DEFAULT ''");
   addCol("posts", "cite_items", "TEXT NOT NULL DEFAULT ''");
   // Index historical structured citations, including any written during a rollback.
   // Free-form legacy quotes and peer-authored context cannot grant forwarding rights.

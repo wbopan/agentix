@@ -145,7 +145,7 @@ enum Cmd {
         $0.nav.openPage(.memory)
         return nil
     }
-    static let environment = make("environment", "Open Runtime", ["运行", "用量", "进程", "内存", "环境", "插件", "仓库", "Usage", "Processes", "Environment", "Plugins", "Repositories"], Page.environment.symbol, .general) {
+    static let environment = make("environment", "Open Runtime", ["运行", "用量", "进程", "内存", "环境", "插件", "Usage", "Processes", "Environment", "Plugins"], Page.environment.symbol, .general) {
         $0.nav.openPage(.environment)
         return nil
     }
@@ -1039,6 +1039,9 @@ extension Nav {
 #if os(macOS)
     @discardableResult
     func handleMacUnfocusedEnter(model: AppModel, window: NSWindow, checkResponder: Bool) -> Bool {
+        guard Prefs.bool(Prefs.unfocusedEnterToSend, default: SettingsDefaults.unfocusedEnterToSend) else {
+            return false
+        }
         let hasModalOrSheet = window.attachedSheet != nil
             || NSApp.modalWindow != nil
             || MacWindows.frontmostModal(for: window) != nil
