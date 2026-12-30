@@ -1,15 +1,10 @@
-// Explicit user-facing messaging helpers for the runner (parity with hub/src/messages.ts and runner/messaging.py).
+// Explicit user-facing messaging helpers for the runner.
 // Normalizes send_message, update_message, and no_reply_needed MCP tool calls into the structured tool.msg wire shape
 // rendered by the Agentix app, formats per-message <sent-at> wrappers, and extracts previews.
 
-import { CardDesign, type Widget } from "@agentix/protocol";
+import { CardDesign, splitMessageBubbles as splitBubbles, type Widget } from "@agentix/protocol";
 import { policies } from "../policies";
 
-const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
-const LIST_LINE_RE = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/;
-const HEADING_RE = /^[ \t]*#{1,6}[ \t]+/;
-const TABLE_LINE_RE = /^[ \t]*\|.*\|[ \t]*$/;
-const QUOTE_LINE_RE = /^[ \t]*>/;
 const SUGGESTED_BAD_RE = /[\r\n<`]|&amp;|\]\(/;
 const MSG_ID_RE = /\bmsg_\d+\b/g;
 const DEVICE_SAFE_RE = /[^A-Za-z0-9 _-]/g;
@@ -51,80 +46,10 @@ function isDict(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function isListBlock(block: string): boolean {
-  const lines = block.split("\n").filter((l) => l.trim());
-  return lines.length > 0 && LIST_LINE_RE.test(lines[0]);
-}
-
-function isHeadingBlock(block: string): boolean {
-  const lines = block.split("\n").filter((l) => l.trim());
-  return lines.length === 1 && HEADING_RE.test(lines[0]);
-}
-
-function isStructuredBlock(block: string): boolean {
-  const lines = block.split("\n").filter((l) => l.trim());
-  if (!lines.length) return false;
-  const first = lines[0];
-  return FENCE_RE.test(first) || TABLE_LINE_RE.test(first) || QUOTE_LINE_RE.test(first);
-}
-
-/** Split a Markdown reply into conversational bubbles (exact parity with hub/src/messages.ts). */
-export function splitMessageBubbles(rawText: unknown, hasCard = false, limit: number = policies.maxBubbles): string[] {
-  if (typeof rawText !== "string") return [];
-  const text = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
-  if (!text) return [];
-  if (hasCard || limit === 1) return [text];
-
-  const rawBlocks: string[] = [];
-  let cur: string[] = [];
-  let fence: string | null = null;
-  for (const line of text.split("\n")) {
-    const fm = FENCE_RE.exec(line);
-    if (fm) {
-      const mark = fm[1];
-      if (fence === null) {
-        fence = mark[0].repeat(mark.length);
-      } else {
-        const trimmedStart = line.trimStart();
-        if (trimmedStart.startsWith(fence) && trimmedStart.slice(fence.length).trim() === "") {
-          fence = null;
-        }
-      }
-      cur.push(line);
-      continue;
-    }
-    if (fence === null && line.trim() === "") {
-      if (cur.length) {
-        rawBlocks.push(cur.join("\n").trim());
-        cur = [];
-      }
-      continue;
-    }
-    cur.push(line);
-  }
-  if (cur.length) rawBlocks.push(cur.join("\n").trim());
-  if (rawBlocks.length <= 1) return rawBlocks;
-
-  const merged: string[] = [];
-  for (const block of rawBlocks) {
-    if (merged.length) {
-      const prev = merged[merged.length - 1];
-      if (isHeadingBlock(prev)) {
-        merged[merged.length - 1] = `${prev}\n\n${block}`;
-        continue;
-      }
-      if (isListBlock(block) && !isListBlock(prev) && !isStructuredBlock(prev)) {
-        merged[merged.length - 1] = `${prev}\n\n${block}`;
-        continue;
-      }
-    }
-    merged.push(block);
-  }
-
-  if (merged.length > limit) {
-    return [...merged.slice(0, limit - 1), merged.slice(limit - 1).join("\n\n")];
-  }
-  return merged;
+export function splitMessageBubbles(
+  rawText: unknown, hasCard = false, limit: number = policies.maxBubbles, receipt?: string,
+): string[] {
+  return typeof rawText === "string" ? splitBubbles(rawText, hasCard, limit, receipt) : [];
 }
 
 export function normalizeReferencedAgentIds(
@@ -208,7 +133,7 @@ export function buildUserMessagePayload(
   const cardDesign = isDict(a.card_design) ? a.card_design : null;
   const ids = parseSendMessageIds(output);
   // Completed sends keep the Hub's original bubble boundaries after policy changes.
-  const bubbles = splitMessageBubbles(a.text ?? "", Boolean(card), ids.length || policies.maxBubbles);
+  const bubbles = splitMessageBubbles(a.text, Boolean(card), ids.length || policies.maxBubbles, ids.length ? output : undefined);
   const payload: UserMessagePayload = {
     ids,
     head_id: ids[0] ?? "",

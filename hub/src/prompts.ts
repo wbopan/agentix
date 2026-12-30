@@ -53,7 +53,7 @@ export function tools(autoAttach = true) {
   return [
   tool(
     "send_message",
-    `Send a visible message to ${P}. Plain text outside tool calls is private scratchpad and never shown. Blank lines split conversational replies into multiple short bubbles (keeping a lead-in line and its list together). Pass \`last_message: true\` on your final reply; for longer work you may send an interim update without \`last_message: true\` first.`,
+    `Send a visible message to ${P}. Plain text outside tool calls is private scratchpad and never shown. Blank lines separate prose paragraphs into bubbles. Lists stay with the paragraphs immediately before and after them. Pass \`last_message: true\` on your final reply; for longer work you may send an interim update without \`last_message: true\` first.`,
     {
       text: str(`The message to show ${P}, in Markdown. With a card, this preview has its own 2048-byte limit. Count only the message body here. Card and design share a separate 32 KiB limit.`),
       last_message: { type: "boolean", description: "Pass true when this is your last message this turn (ends your turn once parallel calls in the same response finish). Omit or pass false to keep the turn open while continuing work." },

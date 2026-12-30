@@ -145,14 +145,8 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
       "- **第二点**：测试已补齐。",
     ].join("\n") + "\n\n还剩一件事需要确认。";
     const withLeadBlank = "查清了，草稿也写好了。\n\n- **第一点**：原因已定位。\n- **第二点**：测试已补齐。\n\n还剩一件事需要确认。";
-    expect(splitMessageBubbles(withLeadBlank)).toEqual([
-      "查清了，草稿也写好了。\n\n- **第一点**：原因已定位。\n- **第二点**：测试已补齐。",
-      "还剩一件事需要确认。",
-    ]);
-    expect(splitMessageBubbles(reply)).toEqual([
-      "查清了，草稿也写好了。\n- **第一点**：原因已定位。\n- **第二点**：测试已补齐。",
-      "还剩一件事需要确认。",
-    ]);
+    expect(splitMessageBubbles(withLeadBlank)).toEqual([withLeadBlank]);
+    expect(splitMessageBubbles(reply)).toEqual([reply]);
     const withFence = "示例：\n\n```python\na = 1\n\nb = 2\n```\n\n收尾一句。";
     expect(splitMessageBubbles(withFence)).toEqual([
       "示例：",
@@ -161,6 +155,16 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     ]);
     expect(splitMessageBubbles("段一\n\n段二", true)).toEqual(["段一\n\n段二"]);
     expect(splitMessageBubbles("1\n\n2\n\n3\n\n4\n\n5\n\n6")).toEqual(["1", "2", "3", "4\n\n5\n\n6"]);
+  });
+
+  it("keeps structured blocks separate from lists and headings attached to their content", () => {
+    const nested = "- item\n\n  + child\n\nSummary";
+    expect(splitMessageBubbles(`${nested}\n\nNext`)).toEqual([nested, "Next"]);
+    for (const block of ["~~~ts\n- example\n\nmore\n~~~", "| A |\n| - |\n| B |", "> quote"]) {
+      expect(splitMessageBubbles(`- item\n\n${block}\n\n1. next`)).toEqual(["- item", block, "1. next"]);
+    }
+    expect(splitMessageBubbles("- item\n\n# Heading\n\nBody\n\nNext")).toEqual(["- item", "# Heading\n\nBody", "Next"]);
+    expect(splitMessageBubbles("# Heading\n\n- item\n\nBody\n\nNext")).toEqual(["# Heading\n\n- item\n\nBody", "Next"]);
   });
 
   it("P1-6: strips <agentix-reminder> and <sent-at> while preserving user-pasted <system-reminder>", () => {

@@ -13,6 +13,7 @@
 
 export * from "./parse";
 export * from "./messaging";
+export * from "./bubbles";
 export * from "./widgets";
 export * from "./board";
 export * from "./sessions";
