@@ -54,17 +54,44 @@ struct AntigravityEnginePane: View {
             title: "Instructions & Rules",
             scope: "24 KB per-file cap",
             rules: agyRules,
+            loaded: data.instructionsLoaded,
             error: data.instructionsError,
             onEditRule: onEditRule
         )
 
         // 3. Execution & Permissions
         SettingsCardSection(title: "Execution & Permissions", scope: "Antigravity only") {
+            let p = data.policies
+            let d = data.policiesDefaults
+            let reviewPerms = p.effectiveAgyReviewPermissions(defaults: d)
+            let reviewPermsMod = reviewPerms != (d?.agyReviewPermissions ?? SettingsDefaults.agyReviewPermissions)
+            SettingsPolicyDisplayRow(
+                title: "Native Tool Permission Review",
+                subtitle: reviewPerms
+                    ? "New hosts omit --dangerously-skip-permissions and prompt you to approve tool calls"
+                    : "Off by default: native tool permissions are skipped on new hosts via --dangerously-skip-permissions",
+                value: reviewPerms ? "Ask User" : "Bypassed",
+                statusLabel: data.policyStatusLabel(isModified: reviewPermsMod),
+                isModified: reviewPermsMod
+            )
+            SettingsRowDivider()
+            let agyCompactOn = p.effectiveAgyCompactEnabled(defaults: d)
+            let agyCompactK = p.effectiveAgyCompactThresholdK(defaults: d)
+            let agyCompactMod = agyCompactOn != (d?.agyCompactEnabled ?? SettingsDefaults.agyCompactEnabled)
+                || agyCompactK != ((d?.agyCompactTokens ?? d?.compactTokens ?? SettingsDefaults.compactTokens) / 1_000)
+            SettingsPolicyDisplayRow(
+                title: "Silent /compact at Context Limit",
+                subtitle: "Triggers between turns with 30m success and 60m failure cooldown",
+                value: agyCompactOn ? "\(agyCompactK)K" : "Off",
+                statusLabel: data.policyStatusLabel(isModified: agyCompactMod),
+                isModified: agyCompactMod
+            )
+
             if let config = data.config.value {
                 let choices = config.settings.filter { agyOnlyKeys.contains($0.key) && $0.options != nil }
                 let toggles = config.settings.filter { agyOnlyKeys.contains($0.key) && $0.options == nil }
-                ForEach(Array(choices.enumerated()), id: \.element.id) { idx, setting in
-                    if idx > 0 { SettingsRowDivider() }
+                ForEach(choices) { setting in
+                    SettingsRowDivider()
                     if let options = setting.options {
                         SettingsControlRow(setting.label) {
                             Picker(setting.label, selection: Binding(
@@ -87,15 +114,6 @@ struct AntigravityEnginePane: View {
                         )
                     )
                 }
-                SettingsRowDivider()
-                let compactK = data.policies.effectiveAutoCompactThresholdK
-                SettingsPolicyDisplayRow(
-                    title: "Silent /compact at Context Limit",
-                    subtitle: "Triggers between turns with 30m success and 60m failure cooldown",
-                    value: "\(compactK)K",
-                    statusLabel: data.policyStatusLabel(isModified: compactK != SettingsDefaults.autoCompactThresholdK),
-                    isModified: compactK != SettingsDefaults.autoCompactThresholdK
-                )
                 if !config.trusted.isEmpty {
                     SettingsRowDivider()
                     VStack(alignment: .leading, spacing: 4) {
@@ -201,12 +219,20 @@ struct ClaudeCodeEnginePane: View {
     }
 
     var body: some View {
-        let compactK = data.policies.effectiveAutoCompactThresholdK
-        let compactModified = compactK != SettingsDefaults.autoCompactThresholdK
+        let p = data.policies
+        let d = data.policiesDefaults
+        let compactK = p.effectiveClaudeCompactThresholdK(defaults: d)
+        let defaultCompactK = (d?.claudeCompactTokens ?? d?.compactTokens ?? SettingsDefaults.compactTokens) / 1_000
+        let compactModified = compactK != defaultCompactK
+        let mode = p.effectiveClaudeMode(defaults: d)
+        let modeMod = mode != (d?.claudeMode ?? SettingsDefaults.claudeMode)
+        let thinking = p.effectiveClaudeThinkingDisplay(defaults: d)
+        let thinkingMod = thinking != (d?.claudeThinkingDisplay ?? SettingsDefaults.claudeThinkingDisplay)
+        let dialogMin = p.effectiveClaudeDialogMinutes(defaults: d)
 
         // 1. Defaults & Accounts
         SettingsCardSection(title: "Defaults & Accounts", scope: "Synced to Hub") {
-            let modelModified = (data.policies.claudeDefaultModel?.isEmpty == false)
+            let modelModified = (p.claudeDefaultModel?.isEmpty == false)
             SettingsPolicyDisplayRow(
                 title: "Default Model & Effort",
                 subtitle: "Applied when spawning new Claude Code sessions without an explicit model",
@@ -236,6 +262,7 @@ struct ClaudeCodeEnginePane: View {
             title: "Instructions & Rules",
             scope: "200 KB budget",
             rules: claudeRules,
+            loaded: data.instructionsLoaded,
             error: data.instructionsError,
             onEditRule: onEditRule
         )
@@ -245,15 +272,17 @@ struct ClaudeCodeEnginePane: View {
             SettingsPolicyDisplayRow(
                 title: "Permission Mode",
                 subtitle: "Applied to new and resumed Claude Code sessions",
-                value: "Bypass Permissions",
-                statusLabel: data.policyStatusLabel(isModified: false)
+                value: SettingsPolicies.formatClaudeMode(mode),
+                statusLabel: data.policyStatusLabel(isModified: modeMod),
+                isModified: modeMod
             )
             SettingsRowDivider()
             SettingsPolicyDisplayRow(
                 title: "Thinking Display",
                 subtitle: "Controls how Claude reasoning blocks appear in transcripts",
-                value: "Summarized",
-                statusLabel: data.policyStatusLabel(isModified: false)
+                value: SettingsPolicies.formatClaudeThinkingDisplay(thinking),
+                statusLabel: data.policyStatusLabel(isModified: thinkingMod),
+                isModified: thinkingMod
             )
             SettingsRowDivider()
             SettingsPolicyDisplayRow(
@@ -275,7 +304,7 @@ struct ClaudeCodeEnginePane: View {
         // 4. Built-in Guards
         SettingsGuardsDisclosure(items: [
             SettingsGuardItem(id: "cl-oauth", name: "OAuth keepalive & renew", value: "6h"),
-            SettingsGuardItem(id: "cl-dialog", name: "Dialog timeout guard", value: "30m"),
+            SettingsGuardItem(id: "cl-dialog", name: "Dialog timeout guard", value: "\(dialogMin)m"),
             SettingsGuardItem(id: "cl-gw", name: "Gateway isolated config home", value: "~/.claude-gw"),
             SettingsGuardItem(id: "cl-wiki", name: "Wiki directory filter", value: "Enforced"),
         ])
@@ -311,9 +340,23 @@ struct CodexEnginePane: View {
     }
 
     var body: some View {
+        let p = data.policies
+        let d = data.policiesDefaults
+        let mode = p.effectiveCodexMode(defaults: d)
+        let modeMod = mode != (d?.codexMode ?? SettingsDefaults.codexMode)
+        let docBytes = p.effectiveCodexProjectDocBytes(defaults: d)
+        let docMod = docBytes != (d?.codexProjectDocBytes ?? SettingsDefaults.codexProjectDocBytes)
+        let compactK = p.effectiveCodexCompactThresholdK(defaults: d)
+        let defaultCompactK = (d?.codexCompactTokens ?? d?.compactTokens ?? SettingsDefaults.compactTokens) / 1_000
+        let compactMod = compactK != defaultCompactK
+        let filterMcp = p.effectiveCodexFilterMcpConflicts(defaults: d)
+        let filterMcpMod = filterMcp != (d?.codexFilterMcpConflicts ?? SettingsDefaults.codexFilterMcpConflicts)
+        let refreshHours = p.effectiveCodexRefreshHours(defaults: d)
+        let cooldownSecs = p.effectiveCodexCooldownSeconds(defaults: d)
+
         // 1. Defaults & Accounts
         SettingsCardSection(title: "Defaults & Accounts", scope: "Synced to Hub") {
-            let modelModified = (data.policies.codexDefaultModel?.isEmpty == false)
+            let modelModified = (p.codexDefaultModel?.isEmpty == false)
             SettingsPolicyDisplayRow(
                 title: "Default Model & Reasoning Effort",
                 subtitle: "Applied when spawning new Codex sessions without an explicit model",
@@ -339,6 +382,7 @@ struct CodexEnginePane: View {
             title: "Instructions & Rules",
             scope: "Shared & Codex rules",
             rules: codexRules,
+            loaded: data.instructionsLoaded,
             error: data.instructionsError,
             onEditRule: onEditRule
         )
@@ -348,15 +392,33 @@ struct CodexEnginePane: View {
             SettingsPolicyDisplayRow(
                 title: "Agent Access Mode",
                 subtitle: "Execution sandbox mode passed to Codex sessions",
-                value: "Full Access",
-                statusLabel: data.policyStatusLabel(isModified: false)
+                value: SettingsPolicies.formatCodexMode(mode),
+                statusLabel: data.policyStatusLabel(isModified: modeMod),
+                isModified: modeMod
+            )
+            SettingsRowDivider()
+            SettingsPolicyDisplayRow(
+                title: "Auto-Compact Threshold",
+                subtitle: "Per-engine compaction target inherited from global policy unless overridden",
+                value: "\(compactK)K",
+                statusLabel: data.policyStatusLabel(isModified: compactMod),
+                isModified: compactMod
             )
             SettingsRowDivider()
             SettingsPolicyDisplayRow(
                 title: "Project Doc Max Size",
                 subtitle: "codex-shared/config.toml project_doc_max_bytes cap",
-                value: "128 KB",
-                statusLabel: data.policyStatusLabel(isModified: false)
+                value: SettingsPolicies.formatBytesKB(docBytes),
+                statusLabel: data.policyStatusLabel(isModified: docMod),
+                isModified: docMod
+            )
+            SettingsRowDivider()
+            SettingsPolicyDisplayRow(
+                title: "Filter MCP Name Conflicts",
+                subtitle: "Strips colliding MCP tool names on new Codex host launches",
+                value: filterMcp ? "Enabled" : "Off",
+                statusLabel: data.policyStatusLabel(isModified: filterMcpMod),
+                isModified: filterMcpMod
             )
             SettingsRowDivider()
             SettingsPolicyDisplayRow(
@@ -369,7 +431,8 @@ struct CodexEnginePane: View {
 
         // 4. Built-in Guards
         SettingsGuardsDisclosure(items: [
-            SettingsGuardItem(id: "cx-401", name: "Gateway 401 token auto-recovery", value: "2m cooldown"),
+            SettingsGuardItem(id: "cx-401", name: "Gateway 401 token auto-recovery", value: "\(cooldownSecs)s cooldown"),
+            SettingsGuardItem(id: "cx-refresh", name: "OAuth token refresh interval", value: "\(refreshHours)h"),
             SettingsGuardItem(id: "cx-auth", name: "Force ChatGPT login (strip API key)", value: "Enforced"),
             SettingsGuardItem(id: "cx-cache", name: "Cached per-model effort map", value: "models_cache"),
             SettingsGuardItem(id: "cx-rules", name: "Deduplicated system prompt rules", value: "Active"),
@@ -415,6 +478,7 @@ struct EngineInstructionsSection: View {
     let title: String
     let scope: String
     let rules: [InstructionRuleItem]
+    let loaded: Bool
     let error: String?
     let onEditRule: (InstructionRuleItem) -> Void
 
@@ -429,8 +493,10 @@ struct EngineInstructionsSection: View {
                 )
             } else if rules.isEmpty {
                 SettingsPolicyDisplayRow(
-                    title: "No instruction files loaded",
-                    subtitle: "Connect to a runner to read and edit instruction files",
+                    title: loaded ? "No engine-specific instruction files" : "No instruction files loaded",
+                    subtitle: loaded
+                        ? "Shared instructions live in Memory & Rules"
+                        : "Connect to a runner to read and edit instruction files",
                     value: "0 files",
                     statusLabel: "Runner"
                 )

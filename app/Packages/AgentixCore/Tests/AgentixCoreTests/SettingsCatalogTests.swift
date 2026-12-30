@@ -68,6 +68,9 @@ final class SettingsCatalogTests: XCTestCase {
         let shakeHits = SettingsCatalog.search("摇一摇")
         XCTAssertTrue(shakeHits.contains(where: { $0.pane == .notifications && $0.id == "mech:blackbox-bug-report" }))
 
+        let nudgeHits = SettingsCatalog.search("进度提醒")
+        XCTAssertTrue(nudgeHits.contains(where: { $0.pane == .coordination && $0.id == "mech:explicit-reply-gate" }))
+
         let claudePanes = SettingsCatalog.matchingPanes(for: "Claude")
         XCTAssertTrue(claudePanes.contains(.claude))
 
@@ -92,7 +95,19 @@ final class SettingsCatalogTests: XCTestCase {
         {
           "recycleIdleMinutes": 120,
           "recycleTokens": 250000,
-          "worktreeDays": 14,
+          "agyReviewPermissions": true,
+          "agyCompactTokens": 350000,
+          "claudeMode": "acceptEdits",
+          "claudeThinkingDisplay": "omitted",
+          "claudeCompactTokens": 300000,
+          "codexMode": "workspace-write",
+          "codexProjectDocBytes": 262144,
+          "progressNudge": "relaxed",
+          "notifyChildren": false,
+          "timeSensitiveQuestions": false,
+          "asrDynamic": false,
+          "overviewExpiryHours": 48,
+          "uploadDays": 14,
           "autoResumeMax": 0,
           "maxBubbles": 1,
           "asrHotwords": ["Agentix", "Swarm"],
@@ -101,13 +116,27 @@ final class SettingsCatalogTests: XCTestCase {
           }
         }
         """
+        let deploymentDefaults = SettingsPolicies(worktreeDays: 14)
         policies = try JSONDecoder().decode(SettingsPolicies.self, from: Data(wireJSON.utf8))
-        XCTAssertEqual(policies.modifiedOverrideCount, 7)
-        XCTAssertEqual(policies.effectiveRecycleIdleMinutes, 120)
-        XCTAssertEqual(policies.effectiveRecycleTokenThresholdK, 250)
-        XCTAssertEqual(policies.effectiveCleanWorktreeDays, 14)
-        XCTAssertFalse(policies.effectiveRestartAutoResumeEnabled)
-        XCTAssertFalse(policies.effectiveBubbleSplittingEnabled)
+        XCTAssertEqual(policies.modifiedOverrideCount, 19)
+        XCTAssertEqual(policies.effectiveRecycleIdleMinutes(defaults: deploymentDefaults), 120)
+        XCTAssertEqual(policies.effectiveRecycleTokenThresholdK(defaults: deploymentDefaults), 250)
+        XCTAssertEqual(policies.effectiveCleanWorktreeDays(defaults: deploymentDefaults), 14)
+        XCTAssertTrue(policies.effectiveAgyReviewPermissions(defaults: deploymentDefaults))
+        XCTAssertEqual(policies.effectiveAgyCompactThresholdK(defaults: deploymentDefaults), 350)
+        XCTAssertEqual(SettingsPolicies.formatClaudeMode(policies.effectiveClaudeMode(defaults: deploymentDefaults)), "Accept Edits")
+        XCTAssertEqual(SettingsPolicies.formatClaudeThinkingDisplay(policies.effectiveClaudeThinkingDisplay(defaults: deploymentDefaults)), "Omitted")
+        XCTAssertEqual(policies.effectiveClaudeCompactThresholdK(defaults: deploymentDefaults), 300)
+        XCTAssertEqual(SettingsPolicies.formatCodexMode(policies.effectiveCodexMode(defaults: deploymentDefaults)), "Workspace Write")
+        XCTAssertEqual(SettingsPolicies.formatBytesKB(policies.effectiveCodexProjectDocBytes(defaults: deploymentDefaults)), "256 KB")
+        XCTAssertEqual(SettingsPolicies.formatProgressNudge(policies.effectiveProgressNudge(defaults: deploymentDefaults)), "Relaxed")
+        XCTAssertFalse(policies.effectiveNotifyChildren(defaults: deploymentDefaults))
+        XCTAssertFalse(policies.effectiveTimeSensitiveQuestions(defaults: deploymentDefaults))
+        XCTAssertFalse(policies.effectiveAsrDynamic(defaults: deploymentDefaults))
+        XCTAssertEqual(policies.effectiveOverviewSignalExpiryHours(defaults: deploymentDefaults), 48)
+        XCTAssertEqual(policies.effectiveUploadDays(defaults: deploymentDefaults), 14)
+        XCTAssertFalse(policies.effectiveRestartAutoResumeEnabled(defaults: deploymentDefaults))
+        XCTAssertFalse(policies.effectiveBubbleSplittingEnabled(defaults: deploymentDefaults))
         XCTAssertEqual(policies.asrHotwords, ["Agentix", "Swarm"])
         XCTAssertEqual(policies.claudeGateways?["claude-fast"]?.context, 200_000)
 

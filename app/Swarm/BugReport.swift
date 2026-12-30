@@ -598,10 +598,6 @@ final class ShakeMonitor {
     /// The report sheet is open (`RootView`). When it closes the detector settles again before it listens.
     var paused = false { didSet { if paused != oldValue { update() } } }
 
-    func refreshEnabled() {
-        update()
-    }
-
     func start() {
         guard motion.isDeviceMotionAvailable else { return }
         motion.deviceMotionUpdateInterval = 1.0 / 30

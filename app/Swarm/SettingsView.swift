@@ -36,15 +36,13 @@ enum Prefs {
     static let shakeToReportBug = "shakeToReportBug"
 
     /// Kept on the runner and shared by every device (AppModel.syncSharedPrefs), where agents can change them too
-    /// (the board's `settings` tool). Local device interaction toggles and microphone stay on each device.
-    static let shared = [appearance, textScale, hideThinking, showEvents, hideRevive, showAgentMessages,
-                         sendAudioAttachment]
+    /// (the board's `settings` tool). Appearance, microphone, and local interaction toggles stay on each device.
+    static let shared = [textScale, hideThinking, showEvents, hideRevive, showAgentMessages, sendAudioAttachment]
 
     /// A shared setting as this device holds it; nil when it was never set here.
     static func value(_ key: String, in defaults: UserDefaults = .standard) -> PrefValue? {
         guard defaults.object(forKey: key) != nil else { return nil }
         switch key {
-        case appearance: return defaults.string(forKey: key).map(PrefValue.string)
         case textScale: return .number(defaults.double(forKey: key))
         default: return .bool(defaults.bool(forKey: key))
         }
@@ -71,12 +69,11 @@ enum Prefs {
 
     @MainActor
     static func resetLocalDefaults(in defaults: UserDefaults = .standard) {
-        let keys = [
-            appearance, textScale, hideThinking, showEvents, hideRevive, showAgentMessages,
-            sendAudioAttachment, holdSpaceToDictate, holdSpaceDelayMs, unfocusedEnterToSend,
+        let localOnlyKeys = [
+            appearance, holdSpaceToDictate, holdSpaceDelayMs, unfocusedEnterToSend,
             voiceTextFade, voiceSpeechGain, voiceKeepCancelledSeconds, hapticsEnabled, shakeToReportBug,
         ]
-        for key in keys { defaults.removeObject(forKey: key) }
+        for key in localOnlyKeys { defaults.removeObject(forKey: key) }
         VoiceInputDeviceManager.shared.select(uid: "")
     }
 
@@ -110,8 +107,10 @@ final class SettingsData {
     let runtime = RuntimeStore()
 
     var instructions: [InstructionRuleItem] = []
+    var instructionsLoaded = false
     var instructionsError: String?
     var policies: SettingsPolicies = .empty
+    var policiesDefaults: SettingsPolicies?
     var policiesVersion: Int = 0
     var policiesBackendAvailable = false
 
@@ -154,6 +153,7 @@ final class SettingsData {
             let resp = try await model.api.instructionsList()
             instructions = resp.list ?? []
             instructionsError = nil
+            instructionsLoaded = true
             loadedExtras = true
         } catch {
             if !isCancellation(error) {
@@ -169,16 +169,29 @@ final class SettingsData {
             struct PolicyEnvelope: Decodable {
                 var version: Int?
                 var body: SettingsPolicies?
+                var defaults: SettingsPolicies?
             }
             if let env = try? JSONDecoder().decode(PolicyEnvelope.self, from: raw) {
                 policiesVersion = env.version ?? 0
                 policies = env.body ?? .empty
+                policiesDefaults = env.defaults
                 policiesBackendAvailable = true
+            } else {
+                resetPoliciesState()
             }
         } catch {
-            // Backend policies endpoint not yet enabled or unset; keep clean built-in defaults.
-            policiesBackendAvailable = false
+            // Backend policies endpoint not yet enabled or unset; clear any stale values from another Hub.
+            if !isCancellation(error) {
+                resetPoliciesState()
+            }
         }
+    }
+
+    private func resetPoliciesState() {
+        policies = .empty
+        policiesDefaults = nil
+        policiesVersion = 0
+        policiesBackendAvailable = false
     }
 
     func policyStatusLabel(isModified: Bool) -> String {
@@ -223,6 +236,8 @@ final class SettingsData {
     /// Computes live modified mechanism IDs across local prefs, runner config, and Hub policies.
     func modifiedMechanismIDs(model: AppModel) -> Set<String> {
         var ids = Set<String>()
+        let p = policies
+        let d = policiesDefaults
         if Prefs.bool(Prefs.sendAudioAttachment, default: SettingsDefaults.sendAudioAttachment) != SettingsDefaults.sendAudioAttachment {
             ids.insert("voice-audio-attachment")
         }
@@ -244,9 +259,9 @@ final class SettingsData {
         if !Prefs.bool(Prefs.shakeToReportBug, default: SettingsDefaults.shakeToReportBug) {
             ids.insert("blackbox-bug-report")
         }
-        let d = UserDefaults.standard
-        if (d.string(forKey: Prefs.appearance) ?? SettingsDefaults.appearance) != SettingsDefaults.appearance
-            || abs((d.object(forKey: Prefs.textScale) != nil ? d.double(forKey: Prefs.textScale) : SettingsDefaults.textScale) - SettingsDefaults.textScale) > 0.001
+        let ud = UserDefaults.standard
+        if (ud.string(forKey: Prefs.appearance) ?? SettingsDefaults.appearance) != SettingsDefaults.appearance
+            || abs((ud.object(forKey: Prefs.textScale) != nil ? ud.double(forKey: Prefs.textScale) : SettingsDefaults.textScale) - SettingsDefaults.textScale) > 0.001
             || Prefs.bool(Prefs.hideThinking, default: SettingsDefaults.hideThinking) != SettingsDefaults.hideThinking
             || Prefs.bool(Prefs.showEvents, default: SettingsDefaults.showEvents) != SettingsDefaults.showEvents
             || Prefs.bool(Prefs.showAgentMessages, default: SettingsDefaults.showAgentMessages) != SettingsDefaults.showAgentMessages
@@ -258,35 +273,102 @@ final class SettingsData {
         } else if model.meta?.steering == false {
             ids.insert("steer-while-working")
         }
-        if policies.effectiveRecycleIdleMinutes != SettingsDefaults.recycleIdleMinutes
-            || policies.effectiveRecycleTokenThresholdK != SettingsDefaults.recycleTokenThresholdK
-            || !policies.effectiveRecycleEnabled {
+        if p.recycleEnabled != nil || p.recycleIdleMinutes != nil || p.recycleTokens != nil {
             ids.insert("idle-recycle")
         }
-        if policies.effectiveAutoCompactThresholdK != SettingsDefaults.autoCompactThresholdK {
+        if p.compactTokens != nil || p.agyCompactEnabled != nil || p.agyCompactTokens != nil
+            || p.claudeCompactTokens != nil || p.codexCompactTokens != nil {
             ids.insert("active-auto-compact")
         }
-        if policies.effectiveCleanWorktreeDays != SettingsDefaults.cleanWorktreeDays
-            || policies.effectiveBuildCacheIdleHours != SettingsDefaults.buildCacheIdleHours
-            || policies.effectiveDiskHighWaterPercent != SettingsDefaults.diskHighWaterPercent {
+        if p.autoResumeMax != nil {
+            ids.insert("restart-auto-resume")
+        }
+        if p.replyGateMax != nil || p.progressNudge != nil {
+            ids.insert("explicit-reply-gate")
+        }
+        if p.maxBubbles != nil {
+            ids.insert("smart-bubble-splitting")
+        }
+        if p.holdingQuietMinutes != nil || p.holdingMaxMinutes != nil {
+            ids.insert("holding-updates")
+        }
+        if p.autoAttach != nil {
+            ids.insert("auto-attach-cite")
+        }
+        if p.subscriptionWakeLimit != nil {
+            ids.insert("subscription-loop-breaker")
+        }
+        if p.memoryWatcherEnabled != nil || p.memoryBatchSize != nil || p.memoryQuietMinutes != nil {
+            ids.insert("memory-watcher")
+        }
+        if p.agyReviewPermissions != nil || p.agyCompactEnabled != nil || p.agyCompactTokens != nil {
+            ids.insert("antigravity-policies")
+        }
+        if p.claudeGateways?.isEmpty == false || p.gatewayPlugins != nil {
+            ids.insert("custom-gateway-slots")
+        }
+        if p.pluginCheckMinutes != nil {
+            ids.insert("plugin-canary-telemetry")
+        }
+        if p.worktreeDays != nil || p.dependencyHours != nil || p.diskHighPercent != nil || p.uploadDays != nil {
             ids.insert("worktree-disk-cleanup")
+        }
+        if p.asrHotwords?.isEmpty == false || p.asrDynamic != nil {
+            ids.insert("dynamic-asr-hotwords")
+        }
+        if p.notificationDelaySeconds != nil || p.notifyChildren != nil || p.timeSensitiveQuestions != nil {
+            ids.insert("smart-push-gating")
+        }
+        if p.effectiveOverviewSignalExpiryHours(defaults: d) != (d?.overviewExpiryHours ?? SettingsDefaults.overviewSignalExpiryHours) {
+            ids.insert("overview-signal-expiry")
         }
         return ids
     }
 
     /// Returns the live status/value pill shown for each of the 52 mechanisms in `All Mechanisms`.
     func liveMechanismValue(for item: SettingsMechanism, model: AppModel) -> String {
+        let p = policies
+        let d = policiesDefaults
         switch item.id {
         case "idle-recycle":
-            return policies.effectiveRecycleEnabled
-                ? "\(policies.effectiveRecycleIdleMinutes)m / \(policies.effectiveRecycleTokenThresholdK)K"
+            return p.effectiveRecycleEnabled(defaults: d)
+                ? "\(p.effectiveRecycleIdleMinutes(defaults: d))m / \(p.effectiveRecycleTokenThresholdK(defaults: d))K"
                 : "Off"
         case "active-auto-compact":
-            return "\(policies.effectiveAutoCompactThresholdK)K"
+            return "\(p.effectiveAutoCompactThresholdK(defaults: d))K"
+        case "restart-auto-resume":
+            let maxR = p.effectiveRestartAutoResumeMax(defaults: d)
+            return maxR > 0 ? "\(maxR)x / 30m" : "Off"
+        case "explicit-reply-gate":
+            let maxB = p.effectiveReplyGateUserBounceMax(defaults: d)
+            let nudge = SettingsPolicies.formatProgressNudge(p.effectiveProgressNudge(defaults: d))
+            let gate = maxB > 0 ? "\(maxB)x" : "Off"
+            return "\(gate) / \(nudge)"
+        case "smart-bubble-splitting":
+            let maxB = p.effectiveBubbleSplitMax(defaults: d)
+            return maxB > 1 ? "Max \(maxB)" : "Off"
+        case "holding-updates":
+            return "\(p.effectiveHoldingQuietMinutes(defaults: d))m / \(p.effectiveHoldingMaxMinutes(defaults: d))m"
+        case "auto-attach-cite":
+            return p.effectiveAutoAttachUserMessage(defaults: d) ? "Auto" : "Off"
+        case "subscription-loop-breaker":
+            return "\(p.effectiveSubscriptionLoopLimit(defaults: d)) / 5m"
         case "steer-while-working":
             let queue = config.value?.settings.first(where: { $0.key == "queuedMessages" })?.choice == "queue"
                 || model.meta?.steering == false
             return queue ? "Queue" : "Steer"
+        case "memory-watcher":
+            return p.effectiveMemoryWatcherEnabled(defaults: d)
+                ? "\(p.effectiveMemoryWatcherMessages(defaults: d)) msgs / \(p.effectiveMemoryWatcherQuietMinutes(defaults: d))m"
+                : "Off"
+        case "antigravity-policies":
+            return p.effectiveAgyReviewPermissions(defaults: d) ? "Ask User" : "Bypassed"
+        case "plugin-canary-telemetry":
+            return "\(p.effectivePluginCheckMinutes(defaults: d))m / 7d"
+        case "dynamic-asr-hotwords":
+            let count = p.asrHotwords?.count ?? 0
+            if !p.effectiveAsrDynamic(defaults: d) { return count > 0 ? "\(count) fixed" : "Off" }
+            return count > 0 ? "\(count) custom" : "Auto / 100"
         case "voice-audio-attachment":
             return Prefs.bool(Prefs.sendAudioAttachment, default: SettingsDefaults.sendAudioAttachment) ? "On" : "Off"
         case "streaming-asr-fallback":
@@ -298,10 +380,31 @@ final class SettingsData {
             return on ? "On / \(ms)ms" : "Off"
         case "unfocused-enter-send":
             return Prefs.bool(Prefs.unfocusedEnterToSend, default: SettingsDefaults.unfocusedEnterToSend) ? "On" : "Off"
+        case "haptics-shortcuts":
+            let fade = Prefs.bool(Prefs.voiceTextFade, default: SettingsDefaults.voiceTextFade)
+            let gain = Prefs.bool(Prefs.voiceSpeechGain, default: SettingsDefaults.voiceSpeechGain)
+            let haptics = Prefs.bool(Prefs.hapticsEnabled, default: SettingsDefaults.hapticsEnabled)
+            if fade && gain && haptics { return "All On" }
+            if !fade && !gain && !haptics { return "All Off" }
+            return "Custom"
+        case "smart-push-gating":
+            return "\(p.effectiveActiveNotificationDelaySeconds(defaults: d))s / 60s"
+        case "chat-sanitization-folding":
+            let ud = UserDefaults.standard
+            var changed = 0
+            if (ud.string(forKey: Prefs.appearance) ?? SettingsDefaults.appearance) != SettingsDefaults.appearance { changed += 1 }
+            if abs((ud.object(forKey: Prefs.textScale) != nil ? ud.double(forKey: Prefs.textScale) : SettingsDefaults.textScale) - SettingsDefaults.textScale) > 0.001 { changed += 1 }
+            if Prefs.bool(Prefs.hideThinking, default: SettingsDefaults.hideThinking) != SettingsDefaults.hideThinking { changed += 1 }
+            if Prefs.bool(Prefs.showEvents, default: SettingsDefaults.showEvents) != SettingsDefaults.showEvents { changed += 1 }
+            if Prefs.bool(Prefs.showAgentMessages, default: SettingsDefaults.showAgentMessages) != SettingsDefaults.showAgentMessages { changed += 1 }
+            if Prefs.bool(Prefs.hideRevive, default: SettingsDefaults.hideRevive) != SettingsDefaults.hideRevive { changed += 1 }
+            return changed > 0 ? "\(changed) custom" : "Default"
+        case "overview-signal-expiry":
+            return "\(p.effectiveOverviewSignalExpiryHours(defaults: d))h / 60 tracks"
         case "blackbox-bug-report":
             return Prefs.bool(Prefs.shakeToReportBug, default: SettingsDefaults.shakeToReportBug) ? "Shake / Cmd" : "Cmd only"
         case "worktree-disk-cleanup":
-            return "\(policies.effectiveBuildCacheIdleHours)h / \(policies.effectiveCleanWorktreeDays)d / \(policies.effectiveDiskHighWaterPercent)%"
+            return "\(p.effectiveBuildCacheIdleHours(defaults: d))h / \(p.effectiveCleanWorktreeDays(defaults: d))d / \(p.effectiveDiskHighWaterPercent(defaults: d))%"
         default:
             return item.defaultSummary
         }
@@ -391,6 +494,19 @@ struct SettingsView: View {
             }
             .environment(model)
         }
+        .overlay(alignment: .bottom) {
+            if let toast = data.runtime.toastMessage {
+                Text(toast)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassPanel(.capsule)
+                    .padding(.bottom, 16)
+                    .transition(.opacity)
+            }
+        }
+        .animation(Motion.quick, value: data.runtime.toastMessage)
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
     }
@@ -419,6 +535,12 @@ struct SettingsView: View {
                                     .foregroundStyle(Color.ink2)
                             }
                             Spacer()
+                            if let badge = hit.valueBadge {
+                                Text(badge)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(Color.ink2)
+                                    .lineLimit(1)
+                            }
                             Image(systemName: "chevron.right")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Color(.tertiaryLabel))
@@ -456,7 +578,7 @@ struct SettingsPaneContent: View {
     var body: some View {
         switch pane {
         case .display:
-            DisplayChatPane()
+            DisplayChatPane(data: data)
         case .voice:
             VoiceInputPane(data: data)
         case .notifications:
@@ -564,32 +686,7 @@ struct MacSettingsWindow: View {
             macDetailPane
                 .navigationTitle("")
                 .toolbar(removing: .title)
-                .toolbar {
-                    ToolbarItem(placement: .navigation) {
-                        HStack(spacing: 8) {
-                            Text(activePane.title)
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.primary)
-                            SettingsScopePill(
-                                text: activePane.scopeBadge,
-                                tint: activePane.isEngine ? activePane.tint.color : nil
-                            )
-                        }
-                        .fixedSize()
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                    ToolbarSpacer(.flexible)
-                    ToolbarItem(placement: .primaryAction) {
-                        if activePane != .mechanismsMap {
-                            Button("All 52 Mechanisms") {
-                                selectPane(.mechanismsMap)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                }
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 800, idealWidth: 846, minHeight: 620, idealHeight: 740)
@@ -665,6 +762,15 @@ struct MacSettingsWindow: View {
                                                 .lineLimit(1)
                                         }
                                         Spacer(minLength: 4)
+                                        if let badge = hit.valueBadge {
+                                            Text(badge)
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(Color.ink2)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 2)
+                                                .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Corner.mark))
+                                                .lineLimit(1)
+                                        }
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 5)
@@ -736,24 +842,65 @@ struct MacSettingsWindow: View {
         }
     }
 
-    private var macDetailPane: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                SettingsPaneContent(
-                    pane: activePane,
-                    data: data,
-                    onNavigate: { target in
-                        selectPane(target)
-                    },
-                    onEditRule: { rule in
-                        editingRule = rule
-                    }
-                )
+    private var macDetailHeader: some View {
+        HStack(spacing: 10) {
+            Text(activePane.title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            SettingsScopePill(
+                text: activePane.scopeBadge,
+                tint: activePane.isEngine ? activePane.tint.color : nil
+            )
+            Spacer(minLength: 10)
+            if activePane != .mechanismsMap {
+                Button {
+                    selectPane(.mechanismsMap)
+                } label: {
+                    Text("All 52 Mechanisms")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.paper, in: .rect(cornerRadius: Corner.row))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Corner.row, style: .continuous)
+                                .strokeBorder(Color.cardHairline, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 16)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
+        .padding(.horizontal, 24)
+        .frame(height: 52)
+        .background(Color.toolsCanvas)
+    }
+
+    private var macDetailPane: some View {
+        VStack(spacing: 0) {
+            macDetailHeader
+            Rectangle()
+                .fill(Color.cardHairline)
+                .frame(height: 0.5)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    SettingsPaneContent(
+                        pane: activePane,
+                        data: data,
+                        onNavigate: { target in
+                            selectPane(target)
+                        },
+                        onEditRule: { rule in
+                            editingRule = rule
+                        }
+                    )
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        }
+        .ignoresSafeArea(.container, edges: .top)
         .background(Color.toolsCanvas)
         .overlay(alignment: .bottom) {
             if let toast = data.runtime.toastMessage {

@@ -8,61 +8,68 @@ struct ContextLifecyclePane: View {
 
     var body: some View {
         let p = data.policies
-        let idleMin = p.effectiveRecycleIdleMinutes
-        let tokensK = p.effectiveRecycleTokenThresholdK
-        let compactK = p.effectiveAutoCompactThresholdK
-        let resumeOn = p.effectiveRestartAutoResumeEnabled
-        let resumeMax = p.effectiveRestartAutoResumeMax
+        let d = data.policiesDefaults
+        let recycleOn = p.effectiveRecycleEnabled(defaults: d)
+        let idleMin = p.effectiveRecycleIdleMinutes(defaults: d)
+        let tokensK = p.effectiveRecycleTokenThresholdK(defaults: d)
+        let compactK = p.effectiveAutoCompactThresholdK(defaults: d)
+        let resumeOn = p.effectiveRestartAutoResumeEnabled(defaults: d)
+        let resumeMax = p.effectiveRestartAutoResumeMax(defaults: d)
 
         SettingsCardSection(title: "Idle Session Recycle", scope: "Hub policy / 50-ver history") {
+            let recycleMod = recycleOn != (d?.recycleEnabled ?? SettingsDefaults.recycleEnabled)
             SettingsPolicyDisplayRow(
                 title: "Cold-Boundary Auto-Recycle",
                 subtitle: "Starts a fresh session with structured handoff when idle and large",
-                value: p.effectiveRecycleEnabled ? "Enabled" : "Off",
-                statusLabel: data.policyStatusLabel(isModified: p.effectiveRecycleEnabled != SettingsDefaults.recycleEnabled),
-                isModified: p.effectiveRecycleEnabled != SettingsDefaults.recycleEnabled
+                value: recycleOn ? "Enabled" : "Off",
+                statusLabel: data.policyStatusLabel(isModified: recycleMod),
+                isModified: recycleMod
             )
             SettingsRowDivider()
+            let idleMod = idleMin != (d?.recycleIdleMinutes ?? SettingsDefaults.recycleIdleMinutes)
             SettingsPolicyDisplayRow(
                 title: "Idle Threshold",
                 subtitle: "Minimum quiet time before recycling a session",
                 value: "\(idleMin)m",
-                statusLabel: data.policyStatusLabel(isModified: idleMin != SettingsDefaults.recycleIdleMinutes),
-                isModified: idleMin != SettingsDefaults.recycleIdleMinutes
+                statusLabel: data.policyStatusLabel(isModified: idleMod),
+                isModified: idleMod
             )
             SettingsRowDivider()
+            let tokensMod = tokensK != ((d?.recycleTokens ?? SettingsDefaults.recycleTokens) / 1_000)
             SettingsPolicyDisplayRow(
                 title: "Context Size Threshold",
                 subtitle: "Sessions smaller than this stay warm without recycling",
                 value: "\(tokensK)K",
-                statusLabel: data.policyStatusLabel(isModified: tokensK != SettingsDefaults.recycleTokenThresholdK),
-                isModified: tokensK != SettingsDefaults.recycleTokenThresholdK
+                statusLabel: data.policyStatusLabel(isModified: tokensMod),
+                isModified: tokensMod
             )
         }
 
         SettingsCardSection(title: "Compaction & Recovery", scope: "All 3 engines") {
+            let compactMod = compactK != ((d?.compactTokens ?? SettingsDefaults.compactTokens) / 1_000)
             SettingsPolicyDisplayRow(
                 title: "Global Auto-Compaction Limit",
                 subtitle: "Default threshold inherited by engines; smaller windows cap at 80%",
                 value: "\(compactK)K",
-                statusLabel: data.policyStatusLabel(isModified: compactK != SettingsDefaults.autoCompactThresholdK),
-                isModified: compactK != SettingsDefaults.autoCompactThresholdK
+                statusLabel: data.policyStatusLabel(isModified: compactMod),
+                isModified: compactMod
             )
             SettingsRowDivider()
+            let resumeMod = resumeMax != (d?.autoResumeMax ?? SettingsDefaults.restartAutoResumeMax)
             SettingsPolicyDisplayRow(
                 title: "Restart Auto-Resume",
                 subtitle: "Automatically continues turns interrupted by a runner or host restart",
                 value: resumeOn ? "Enabled" : "Off",
-                statusLabel: data.policyStatusLabel(isModified: resumeOn != SettingsDefaults.restartAutoResumeEnabled),
-                isModified: resumeOn != SettingsDefaults.restartAutoResumeEnabled
+                statusLabel: data.policyStatusLabel(isModified: resumeMod),
+                isModified: resumeMod
             )
             SettingsRowDivider()
             SettingsPolicyDisplayRow(
                 title: "Max Auto-Resumes",
                 subtitle: "Rolling 30-minute window; manual Stop keeps a 30s protection guard",
                 value: "\(resumeMax)x / 30m",
-                statusLabel: data.policyStatusLabel(isModified: resumeMax != SettingsDefaults.restartAutoResumeMax),
-                isModified: resumeMax != SettingsDefaults.restartAutoResumeMax
+                statusLabel: data.policyStatusLabel(isModified: resumeMod),
+                isModified: resumeMod
             )
         }
 
@@ -87,6 +94,7 @@ struct CoordinationPane: View {
 
     var body: some View {
         let p = data.policies
+        let d = data.policiesDefaults
 
         SettingsCardSection(title: "Messaging & Delivery", scope: "All 3 engines") {
             if let setting = queuedSetting, let options = setting.options {
@@ -116,56 +124,70 @@ struct CoordinationPane: View {
             }
 
             SettingsRowDivider()
-            let bubblesOn = p.effectiveBubbleSplittingEnabled
-            let maxBubbles = p.effectiveBubbleSplitMax
+            let bubblesOn = p.effectiveBubbleSplittingEnabled(defaults: d)
+            let maxBubbles = p.effectiveBubbleSplitMax(defaults: d)
+            let bubblesMod = maxBubbles != (d?.maxBubbles ?? SettingsDefaults.bubbleSplitMax)
             SettingsPolicyDisplayRow(
                 title: "Smart Bubble Splitting",
                 subtitle: "Splits multi-paragraph conversational replies into readable short bubbles",
                 value: bubblesOn ? "Max \(maxBubbles)" : "Off",
-                statusLabel: data.policyStatusLabel(isModified: !bubblesOn || maxBubbles != SettingsDefaults.bubbleSplitMax),
-                isModified: !bubblesOn || maxBubbles != SettingsDefaults.bubbleSplitMax
+                statusLabel: data.policyStatusLabel(isModified: bubblesMod),
+                isModified: bubblesMod
             )
             SettingsRowDivider()
-            let replyGateOn = p.effectiveReplyGateEnabled
-            let bounceMax = p.effectiveReplyGateUserBounceMax
+            let replyGateOn = p.effectiveReplyGateEnabled(defaults: d)
+            let bounceMax = p.effectiveReplyGateUserBounceMax(defaults: d)
+            let replyGateMod = bounceMax != (d?.replyGateMax ?? SettingsDefaults.replyGateUserBounceMax)
             SettingsPolicyDisplayRow(
                 title: "Reply Gate (Missed-Reply Bounce)",
                 subtitle: "Bounces silent turns back when explicit send_message or no_reply_needed is missing",
                 value: replyGateOn ? "\(bounceMax)x bounce" : "Off",
-                statusLabel: data.policyStatusLabel(isModified: !replyGateOn || bounceMax != SettingsDefaults.replyGateUserBounceMax),
-                isModified: !replyGateOn || bounceMax != SettingsDefaults.replyGateUserBounceMax
+                statusLabel: data.policyStatusLabel(isModified: replyGateMod),
+                isModified: replyGateMod
+            )
+            SettingsRowDivider()
+            let nudge = p.effectiveProgressNudge(defaults: d)
+            let nudgeMod = nudge != (d?.progressNudge ?? SettingsDefaults.progressNudge)
+            SettingsPolicyDisplayRow(
+                title: "Long-Turn Progress Nudge",
+                subtitle: "Cadence for reminding quiet turns to post a short progress update (Off, Active, Standard, Relaxed)",
+                value: SettingsPolicies.formatProgressNudge(nudge),
+                statusLabel: data.policyStatusLabel(isModified: nudgeMod),
+                isModified: nudgeMod
             )
         }
 
         SettingsCardSection(title: "Swarm Guards", scope: "Hub enforced") {
-            let loopLimit = p.effectiveSubscriptionLoopLimit
+            let loopLimit = p.effectiveSubscriptionLoopLimit(defaults: d)
+            let loopMod = loopLimit != (d?.subscriptionWakeLimit ?? SettingsDefaults.subscriptionLoopLimit)
             SettingsPolicyDisplayRow(
                 title: "Subscription Loop Breaker",
                 subtitle: "Auto-unsubscribes peer loops exceeding non-user wake limit in 5 minutes",
                 value: "\(loopLimit) / 5m",
-                statusLabel: data.policyStatusLabel(isModified: loopLimit != SettingsDefaults.subscriptionLoopLimit),
-                isModified: loopLimit != SettingsDefaults.subscriptionLoopLimit
+                statusLabel: data.policyStatusLabel(isModified: loopMod),
+                isModified: loopMod
             )
             SettingsRowDivider()
-            let autoAttach = p.effectiveAutoAttachUserMessage
+            let autoAttach = p.effectiveAutoAttachUserMessage(defaults: d)
+            let autoAttachMod = autoAttach != (d?.autoAttach ?? SettingsDefaults.autoAttachUserMessage)
             SettingsPolicyDisplayRow(
                 title: "Auto-Attach User Message on Handoff",
                 subtitle: "Server-verified citation on spawn and immediate peer posts",
                 value: autoAttach ? "Enabled" : "Off",
-                statusLabel: data.policyStatusLabel(isModified: autoAttach != SettingsDefaults.autoAttachUserMessage),
-                isModified: autoAttach != SettingsDefaults.autoAttachUserMessage
+                statusLabel: data.policyStatusLabel(isModified: autoAttachMod),
+                isModified: autoAttachMod
             )
             SettingsRowDivider()
-            let quietMin = p.effectiveHoldingQuietMinutes
-            let maxMin = p.effectiveHoldingMaxMinutes
+            let quietMin = p.effectiveHoldingQuietMinutes(defaults: d)
+            let maxMin = p.effectiveHoldingMaxMinutes(defaults: d)
+            let holdMod = quietMin != (d?.holdingQuietMinutes ?? SettingsDefaults.holdingQuietMinutes)
+                || maxMin != (d?.holdingMaxMinutes ?? SettingsDefaults.holdingMaxMinutes)
             SettingsPolicyDisplayRow(
                 title: "Coordinator Holding Updates",
                 subtitle: "Batches peer updates until quiet period or max wait expires",
                 value: "\(quietMin)m / \(maxMin)m",
-                statusLabel: data.policyStatusLabel(
-                    isModified: quietMin != SettingsDefaults.holdingQuietMinutes || maxMin != SettingsDefaults.holdingMaxMinutes
-                ),
-                isModified: quietMin != SettingsDefaults.holdingQuietMinutes || maxMin != SettingsDefaults.holdingMaxMinutes
+                statusLabel: data.policyStatusLabel(isModified: holdMod),
+                isModified: holdMod
             )
         }
 
@@ -188,22 +210,24 @@ struct MemoryRulesPane: View {
 
     var body: some View {
         let p = data.policies
+        let d = data.policiesDefaults
 
         EngineInstructionsSection(
             title: "Shared Global Instructions",
             scope: "All engines",
             rules: sharedRules,
+            loaded: data.instructionsLoaded,
             error: data.instructionsError,
             onEditRule: onEditRule
         )
 
         SettingsCardSection(title: "Wiki Automation & Recall", scope: "Runner host") {
-            let watcherOn = p.effectiveMemoryWatcherEnabled
-            let msgs = p.effectiveMemoryWatcherMessages
-            let quiet = p.effectiveMemoryWatcherQuietMinutes
-            let watcherMod = !watcherOn
-                || msgs != SettingsDefaults.memoryWatcherMessages
-                || quiet != SettingsDefaults.memoryWatcherQuietMinutes
+            let watcherOn = p.effectiveMemoryWatcherEnabled(defaults: d)
+            let msgs = p.effectiveMemoryWatcherMessages(defaults: d)
+            let quiet = p.effectiveMemoryWatcherQuietMinutes(defaults: d)
+            let watcherMod = watcherOn != (d?.memoryWatcherEnabled ?? SettingsDefaults.memoryWatcherEnabled)
+                || msgs != (d?.memoryBatchSize ?? SettingsDefaults.memoryWatcherMessages)
+                || quiet != (d?.memoryQuietMinutes ?? SettingsDefaults.memoryWatcherQuietMinutes)
             SettingsPolicyDisplayRow(
                 title: "Memory Watcher Batch Trigger",
                 subtitle: "Scans every 60s and wakes memory maintenance, plus daily 04:00 Dream",

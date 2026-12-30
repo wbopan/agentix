@@ -19,6 +19,7 @@ struct EnvironmentSandboxPane: View {
 
     var body: some View {
         let p = data.policies
+        let d = data.policiesDefaults
 
         // 1. Host Sandbox & Worktree Cleanup
         SettingsCardSection(title: "Host Sandbox & Disk Cleanup", scope: "Runner host") {
@@ -30,37 +31,41 @@ struct EnvironmentSandboxPane: View {
                 isModified: false
             )
             SettingsRowDivider()
-            let wtDays = p.effectiveCleanWorktreeDays
+            let wtDays = p.effectiveCleanWorktreeDays(defaults: d)
+            let wtMod = wtDays != (d?.worktreeDays ?? SettingsDefaults.cleanWorktreeDays)
             SettingsPolicyDisplayRow(
                 title: "Clean Worktree Retention",
                 subtitle: "Unified expiry window for clean pushed worktrees",
                 value: "\(wtDays)d",
-                statusLabel: data.policyStatusLabel(isModified: wtDays != SettingsDefaults.cleanWorktreeDays),
-                isModified: wtDays != SettingsDefaults.cleanWorktreeDays
+                statusLabel: data.policyStatusLabel(isModified: wtMod),
+                isModified: wtMod
             )
             SettingsRowDivider()
-            let depsH = p.effectiveBuildCacheIdleHours
+            let depsH = p.effectiveBuildCacheIdleHours(defaults: d)
+            let depsMod = depsH != (d?.dependencyHours ?? SettingsDefaults.buildCacheIdleHours)
             SettingsPolicyDisplayRow(
                 title: "Idle Build Cache Cleanup",
                 subtitle: "Removes node_modules and .venv caches after a worktree sits idle",
                 value: "\(depsH)h",
-                statusLabel: data.policyStatusLabel(isModified: depsH != SettingsDefaults.buildCacheIdleHours),
-                isModified: depsH != SettingsDefaults.buildCacheIdleHours
+                statusLabel: data.policyStatusLabel(isModified: depsMod),
+                isModified: depsMod
             )
             SettingsRowDivider()
-            let diskPct = p.effectiveDiskHighWaterPercent
+            let diskPct = p.effectiveDiskHighWaterPercent(defaults: d)
+            let diskMod = diskPct != (d?.diskHighPercent ?? SettingsDefaults.diskHighWaterPercent)
             SettingsPolicyDisplayRow(
                 title: "High-Water Disk Cleanup",
                 subtitle: "Reclaims oldest clean worktrees older than 1 day above threshold",
                 value: "\(diskPct)%",
-                statusLabel: data.policyStatusLabel(isModified: diskPct != SettingsDefaults.diskHighWaterPercent),
-                isModified: diskPct != SettingsDefaults.diskHighWaterPercent
+                statusLabel: data.policyStatusLabel(isModified: diskMod),
+                isModified: diskMod
             )
         }
 
         // 2. Machine Deployment (migrated from Runtime > Settings)
         if let env = store.envConfig {
             machineSection(env)
+            if !env.accounts.isEmpty { accountsSection(env) }
             reposSection(env)
             if store.plugins != nil { pluginsSection }
             gitSection(env)
@@ -81,12 +86,45 @@ struct EnvironmentSandboxPane: View {
             }
         }
 
+        let uploadDays = p.effectiveUploadDays(defaults: d)
         SettingsGuardsDisclosure(items: [
             SettingsGuardItem(id: "env-orphan", name: "Orphan process tree reaping on exit", value: "Active"),
-            SettingsGuardItem(id: "env-upload", name: "Temporary uploads auto-expiry", value: "7 days"),
+            SettingsGuardItem(id: "env-upload", name: "Temporary uploads auto-expiry", value: "\(uploadDays) days"),
             SettingsGuardItem(id: "env-history", name: "Versioned config history & rollback", value: "50 versions"),
             SettingsGuardItem(id: "env-submod", name: "Worktree auto-heal & submodule init", value: "Active"),
         ])
+    }
+
+    private func accountsSection(_ env: RuntimeEnvConfig) -> some View {
+        let accounts = env.accounts
+        return SettingsCardSection(
+            title: "Engine Accounts",
+            scope: "\(accounts.count) slot\(accounts.count == 1 ? "" : "s")"
+        ) {
+            ForEach(Array(accounts.enumerated()), id: \.element.id) { idx, acct in
+                if idx > 0 { SettingsRowDivider(leadingInset: isMac ? iconSize + 24 : 14) }
+                let meta = RuntimeFormat.engineDisplay(acct.engine)
+                let reported = store.envStatus?.status.secrets?[acct.statusKey]
+                let isErr = reported?.state == "error"
+                let subtitle = isErr ? RuntimeFormat.secretError(reported?.error) : (acct.email ?? acct.item ?? "")
+                HStack(spacing: 10) {
+                    SettingsIconSquare(symbol: "sparkles", tint: meta.color, size: iconSize)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(acct.label)
+                            .font(isMac ? .subheadline : .body)
+                            .foregroundStyle(.primary)
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(isErr ? .red : Color.ink2)
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, isMac ? 14 : 0)
+                .padding(.vertical, isMac ? 8 : 2)
+            }
+        }
     }
 
     private func machineSection(_ env: RuntimeEnvConfig) -> some View {
@@ -590,7 +628,9 @@ struct NetworkServicesPane: View {
             }
         }
 
+        let pluginCheckMin = data.policies.effectivePluginCheckMinutes(defaults: data.policiesDefaults)
         SettingsGuardsDisclosure(items: [
+            SettingsGuardItem(id: "net-canary", name: "Plugin canary health probe interval", value: "\(pluginCheckMin)m"),
             SettingsGuardItem(id: "net-r2", name: "R2 state backup & artifacts cap", value: "50 MB cap"),
             SettingsGuardItem(id: "net-mirror", name: "Offline transcript mirror", value: "Active"),
             SettingsGuardItem(id: "net-sse", name: "SSE (boot, seq) incremental resume", value: "45s / 70s"),
@@ -665,7 +705,7 @@ struct AllMechanismsPane: View {
             ForEach(domains, id: \.0.id) { domain, items in
                 Section("\(domain.title) (\(items.count))") {
                     ForEach(items) { item in
-                        mechanismRow(item)
+                        mechanismRow(item, domain: domain)
                     }
                 }
             }
@@ -701,7 +741,7 @@ struct AllMechanismsPane: View {
                     Text("Reset Local Device Preferences")
                         .font(isMac ? .subheadline : .body)
                         .foregroundStyle(.primary)
-                    Text("Restores local input, voice, and display defaults on this device")
+                    Text("Restores local appearance, input, voice, and feedback defaults on this device")
                         .font(.caption)
                         .foregroundStyle(Color.ink2)
                 }
@@ -721,7 +761,7 @@ struct AllMechanismsPane: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Server connection address, token, and Hub configs will not be changed.")
+            Text("Synced display toggles, server connection, and Hub configs will not be changed.")
         }
     }
 
@@ -793,7 +833,7 @@ struct AllMechanismsPane: View {
 
             VStack(spacing: 0) {
                 ForEach(items) { item in
-                    mechanismRow(item)
+                    mechanismRow(item, domain: domain)
                 }
             }
             .padding(.vertical, 4)
@@ -805,7 +845,7 @@ struct AllMechanismsPane: View {
         )
     }
 
-    private func mechanismRow(_ mechanism: SettingsMechanism) -> some View {
+    private func mechanismRow(_ mechanism: SettingsMechanism, domain: MechanismDomain) -> some View {
         let modified = modifiedIDs.contains(mechanism.id)
         let liveValue = data.liveMechanismValue(for: mechanism, model: model)
         return Button {
@@ -819,8 +859,9 @@ struct AllMechanismsPane: View {
                     Text(mechanism.title)
                         .font(isMac ? .caption.weight(.medium) : .subheadline)
                         .foregroundStyle(.primary)
-                        .lineLimit(isMac ? 1 : 2)
-                    if !isMac {
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !isMac && mechanism.pane.title != domain.title {
                         Text(mechanism.pane.title)
                             .font(.caption2)
                             .foregroundStyle(Color.ink2)

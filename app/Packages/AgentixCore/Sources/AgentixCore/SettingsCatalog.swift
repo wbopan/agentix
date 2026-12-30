@@ -208,8 +208,10 @@ public enum SettingsDefaults {
     public static let claudeThinkingDisplay = "summarized"
     public static let codexFilterMcpConflicts = false
     public static let claudeDialogMinutes = 30
+    public static let codexProjectDocBytes = 131_072
     public static let codexRefreshHours = 6
     public static let codexCooldownSeconds = 120
+    public static let progressNudge = "standard"
     public static let restartAutoResumeEnabled = true
     public static let restartAutoResumeMax = 2
     public static let restartAutoResumeWindowMinutes = 30
@@ -277,6 +279,7 @@ public struct SettingsPolicies: Codable, Equatable, Sendable {
     public var codexProjectDocBytes: Int?
     public var codexRefreshHours: Int?
     public var codexCooldownSeconds: Int?
+    public var progressNudge: String?
     public var autoResumeMax: Int?
     public var maxBubbles: Int?
     public var replyGateMax: Int?
@@ -321,6 +324,7 @@ public struct SettingsPolicies: Codable, Equatable, Sendable {
         codexProjectDocBytes: Int? = nil,
         codexRefreshHours: Int? = nil,
         codexCooldownSeconds: Int? = nil,
+        progressNudge: String? = nil,
         autoResumeMax: Int? = nil,
         maxBubbles: Int? = nil,
         replyGateMax: Int? = nil,
@@ -364,6 +368,7 @@ public struct SettingsPolicies: Codable, Equatable, Sendable {
         self.codexProjectDocBytes = codexProjectDocBytes
         self.codexRefreshHours = codexRefreshHours
         self.codexCooldownSeconds = codexCooldownSeconds
+        self.progressNudge = progressNudge
         self.autoResumeMax = autoResumeMax
         self.maxBubbles = maxBubbles
         self.replyGateMax = replyGateMax
@@ -389,30 +394,201 @@ public struct SettingsPolicies: Codable, Equatable, Sendable {
 
     public static let empty = SettingsPolicies()
 
-    public var effectiveRecycleEnabled: Bool { recycleEnabled ?? SettingsDefaults.recycleEnabled }
-    public var effectiveRecycleIdleMinutes: Int { recycleIdleMinutes ?? SettingsDefaults.recycleIdleMinutes }
-    public var effectiveRecycleTokenThresholdK: Int { (recycleTokens ?? SettingsDefaults.recycleTokens) / 1_000 }
-    public var effectiveAutoCompactThresholdK: Int { (compactTokens ?? SettingsDefaults.compactTokens) / 1_000 }
-    public var effectiveAgyCompactEnabled: Bool { agyCompactEnabled ?? SettingsDefaults.agyCompactEnabled }
-    public var effectiveAgyReviewPermissions: Bool { agyReviewPermissions ?? SettingsDefaults.agyReviewPermissions }
-    public var effectiveRestartAutoResumeMax: Int { autoResumeMax ?? SettingsDefaults.restartAutoResumeMax }
-    public var effectiveRestartAutoResumeEnabled: Bool { effectiveRestartAutoResumeMax > 0 }
-    public var effectiveReplyGateUserBounceMax: Int { replyGateMax ?? SettingsDefaults.replyGateUserBounceMax }
-    public var effectiveReplyGateEnabled: Bool { effectiveReplyGateUserBounceMax > 0 }
-    public var effectiveBubbleSplitMax: Int { maxBubbles ?? SettingsDefaults.bubbleSplitMax }
-    public var effectiveBubbleSplittingEnabled: Bool { effectiveBubbleSplitMax > 1 }
-    public var effectiveHoldingQuietMinutes: Int { holdingQuietMinutes ?? SettingsDefaults.holdingQuietMinutes }
-    public var effectiveHoldingMaxMinutes: Int { holdingMaxMinutes ?? SettingsDefaults.holdingMaxMinutes }
-    public var effectiveAutoAttachUserMessage: Bool { autoAttach ?? SettingsDefaults.autoAttachUserMessage }
-    public var effectiveSubscriptionLoopLimit: Int { subscriptionWakeLimit ?? SettingsDefaults.subscriptionLoopLimit }
-    public var effectiveMemoryWatcherEnabled: Bool { memoryWatcherEnabled ?? SettingsDefaults.memoryWatcherEnabled }
-    public var effectiveMemoryWatcherMessages: Int { memoryBatchSize ?? SettingsDefaults.memoryWatcherMessages }
-    public var effectiveMemoryWatcherQuietMinutes: Int { memoryQuietMinutes ?? SettingsDefaults.memoryWatcherQuietMinutes }
-    public var effectiveCleanWorktreeDays: Int { worktreeDays ?? SettingsDefaults.cleanWorktreeDays }
-    public var effectiveBuildCacheIdleHours: Int { dependencyHours ?? SettingsDefaults.buildCacheIdleHours }
-    public var effectiveDiskHighWaterPercent: Int { diskHighPercent ?? SettingsDefaults.diskHighWaterPercent }
-    public var effectiveActiveNotificationDelaySeconds: Int { notificationDelaySeconds ?? SettingsDefaults.activeNotificationDelaySeconds }
-    public var effectiveOverviewSignalExpiryHours: Int { overviewExpiryHours ?? SettingsDefaults.overviewSignalExpiryHours }
+    public func effectiveRecycleEnabled(defaults: SettingsPolicies? = nil) -> Bool {
+        recycleEnabled ?? defaults?.recycleEnabled ?? SettingsDefaults.recycleEnabled
+    }
+    public func effectiveRecycleIdleMinutes(defaults: SettingsPolicies? = nil) -> Int {
+        recycleIdleMinutes ?? defaults?.recycleIdleMinutes ?? SettingsDefaults.recycleIdleMinutes
+    }
+    public func effectiveRecycleTokenThresholdK(defaults: SettingsPolicies? = nil) -> Int {
+        (recycleTokens ?? defaults?.recycleTokens ?? SettingsDefaults.recycleTokens) / 1_000
+    }
+    public func effectiveAutoCompactThresholdK(defaults: SettingsPolicies? = nil) -> Int {
+        (compactTokens ?? defaults?.compactTokens ?? SettingsDefaults.compactTokens) / 1_000
+    }
+    public func effectiveAgyCompactEnabled(defaults: SettingsPolicies? = nil) -> Bool {
+        agyCompactEnabled ?? defaults?.agyCompactEnabled ?? SettingsDefaults.agyCompactEnabled
+    }
+    public func effectiveAgyCompactThresholdK(defaults: SettingsPolicies? = nil) -> Int {
+        (agyCompactTokens ?? defaults?.agyCompactTokens ?? compactTokens ?? defaults?.compactTokens ?? SettingsDefaults.compactTokens) / 1_000
+    }
+    public func effectiveAgyReviewPermissions(defaults: SettingsPolicies? = nil) -> Bool {
+        agyReviewPermissions ?? defaults?.agyReviewPermissions ?? SettingsDefaults.agyReviewPermissions
+    }
+    public func effectiveClaudeCompactThresholdK(defaults: SettingsPolicies? = nil) -> Int {
+        (claudeCompactTokens ?? defaults?.claudeCompactTokens ?? compactTokens ?? defaults?.compactTokens ?? SettingsDefaults.compactTokens) / 1_000
+    }
+    public func effectiveCodexCompactThresholdK(defaults: SettingsPolicies? = nil) -> Int {
+        (codexCompactTokens ?? defaults?.codexCompactTokens ?? compactTokens ?? defaults?.compactTokens ?? SettingsDefaults.compactTokens) / 1_000
+    }
+    public func effectiveClaudeMode(defaults: SettingsPolicies? = nil) -> String {
+        claudeMode ?? defaults?.claudeMode ?? SettingsDefaults.claudeMode
+    }
+    public func effectiveClaudeThinkingDisplay(defaults: SettingsPolicies? = nil) -> String {
+        claudeThinkingDisplay ?? defaults?.claudeThinkingDisplay ?? SettingsDefaults.claudeThinkingDisplay
+    }
+    public func effectiveClaudeDialogMinutes(defaults: SettingsPolicies? = nil) -> Int {
+        claudeDialogMinutes ?? defaults?.claudeDialogMinutes ?? SettingsDefaults.claudeDialogMinutes
+    }
+    public func effectiveCodexMode(defaults: SettingsPolicies? = nil) -> String {
+        codexMode ?? defaults?.codexMode ?? SettingsDefaults.codexMode
+    }
+    public func effectiveCodexProjectDocBytes(defaults: SettingsPolicies? = nil) -> Int {
+        codexProjectDocBytes ?? defaults?.codexProjectDocBytes ?? SettingsDefaults.codexProjectDocBytes
+    }
+    public func effectiveCodexRefreshHours(defaults: SettingsPolicies? = nil) -> Int {
+        codexRefreshHours ?? defaults?.codexRefreshHours ?? SettingsDefaults.codexRefreshHours
+    }
+    public func effectiveCodexCooldownSeconds(defaults: SettingsPolicies? = nil) -> Int {
+        codexCooldownSeconds ?? defaults?.codexCooldownSeconds ?? SettingsDefaults.codexCooldownSeconds
+    }
+    public func effectiveCodexFilterMcpConflicts(defaults: SettingsPolicies? = nil) -> Bool {
+        codexFilterMcpConflicts ?? defaults?.codexFilterMcpConflicts ?? SettingsDefaults.codexFilterMcpConflicts
+    }
+    public func effectiveProgressNudge(defaults: SettingsPolicies? = nil) -> String {
+        progressNudge ?? defaults?.progressNudge ?? SettingsDefaults.progressNudge
+    }
+    public func effectiveRestartAutoResumeMax(defaults: SettingsPolicies? = nil) -> Int {
+        autoResumeMax ?? defaults?.autoResumeMax ?? SettingsDefaults.restartAutoResumeMax
+    }
+    public func effectiveRestartAutoResumeEnabled(defaults: SettingsPolicies? = nil) -> Bool {
+        effectiveRestartAutoResumeMax(defaults: defaults) > 0
+    }
+    public func effectiveReplyGateUserBounceMax(defaults: SettingsPolicies? = nil) -> Int {
+        replyGateMax ?? defaults?.replyGateMax ?? SettingsDefaults.replyGateUserBounceMax
+    }
+    public func effectiveReplyGateEnabled(defaults: SettingsPolicies? = nil) -> Bool {
+        effectiveReplyGateUserBounceMax(defaults: defaults) > 0
+    }
+    public func effectiveBubbleSplitMax(defaults: SettingsPolicies? = nil) -> Int {
+        maxBubbles ?? defaults?.maxBubbles ?? SettingsDefaults.bubbleSplitMax
+    }
+    public func effectiveBubbleSplittingEnabled(defaults: SettingsPolicies? = nil) -> Bool {
+        effectiveBubbleSplitMax(defaults: defaults) > 1
+    }
+    public func effectiveHoldingQuietMinutes(defaults: SettingsPolicies? = nil) -> Int {
+        holdingQuietMinutes ?? defaults?.holdingQuietMinutes ?? SettingsDefaults.holdingQuietMinutes
+    }
+    public func effectiveHoldingMaxMinutes(defaults: SettingsPolicies? = nil) -> Int {
+        holdingMaxMinutes ?? defaults?.holdingMaxMinutes ?? SettingsDefaults.holdingMaxMinutes
+    }
+    public func effectiveAutoAttachUserMessage(defaults: SettingsPolicies? = nil) -> Bool {
+        autoAttach ?? defaults?.autoAttach ?? SettingsDefaults.autoAttachUserMessage
+    }
+    public func effectiveSubscriptionLoopLimit(defaults: SettingsPolicies? = nil) -> Int {
+        subscriptionWakeLimit ?? defaults?.subscriptionWakeLimit ?? SettingsDefaults.subscriptionLoopLimit
+    }
+    public func effectiveMemoryWatcherEnabled(defaults: SettingsPolicies? = nil) -> Bool {
+        memoryWatcherEnabled ?? defaults?.memoryWatcherEnabled ?? SettingsDefaults.memoryWatcherEnabled
+    }
+    public func effectiveMemoryWatcherMessages(defaults: SettingsPolicies? = nil) -> Int {
+        memoryBatchSize ?? defaults?.memoryBatchSize ?? SettingsDefaults.memoryWatcherMessages
+    }
+    public func effectiveMemoryWatcherQuietMinutes(defaults: SettingsPolicies? = nil) -> Int {
+        memoryQuietMinutes ?? defaults?.memoryQuietMinutes ?? SettingsDefaults.memoryWatcherQuietMinutes
+    }
+    public func effectiveCleanWorktreeDays(defaults: SettingsPolicies? = nil) -> Int {
+        worktreeDays ?? defaults?.worktreeDays ?? SettingsDefaults.cleanWorktreeDays
+    }
+    public func effectiveBuildCacheIdleHours(defaults: SettingsPolicies? = nil) -> Int {
+        dependencyHours ?? defaults?.dependencyHours ?? SettingsDefaults.buildCacheIdleHours
+    }
+    public func effectiveDiskHighWaterPercent(defaults: SettingsPolicies? = nil) -> Int {
+        diskHighPercent ?? defaults?.diskHighPercent ?? SettingsDefaults.diskHighWaterPercent
+    }
+    public func effectiveUploadDays(defaults: SettingsPolicies? = nil) -> Int {
+        uploadDays ?? defaults?.uploadDays ?? SettingsDefaults.uploadDays
+    }
+    public func effectivePluginCheckMinutes(defaults: SettingsPolicies? = nil) -> Int {
+        pluginCheckMinutes ?? defaults?.pluginCheckMinutes ?? SettingsDefaults.pluginCheckMinutes
+    }
+    public func effectiveActiveNotificationDelaySeconds(defaults: SettingsPolicies? = nil) -> Int {
+        notificationDelaySeconds ?? defaults?.notificationDelaySeconds ?? SettingsDefaults.activeNotificationDelaySeconds
+    }
+    public func effectiveNotifyChildren(defaults: SettingsPolicies? = nil) -> Bool {
+        notifyChildren ?? defaults?.notifyChildren ?? SettingsDefaults.notifyChildren
+    }
+    public func effectiveTimeSensitiveQuestions(defaults: SettingsPolicies? = nil) -> Bool {
+        timeSensitiveQuestions ?? defaults?.timeSensitiveQuestions ?? SettingsDefaults.timeSensitiveQuestions
+    }
+    public func effectiveAsrDynamic(defaults: SettingsPolicies? = nil) -> Bool {
+        asrDynamic ?? defaults?.asrDynamic ?? SettingsDefaults.asrDynamic
+    }
+    public func effectiveOverviewSignalExpiryHours(defaults: SettingsPolicies? = nil) -> Int {
+        overviewExpiryHours ?? defaults?.overviewExpiryHours ?? SettingsDefaults.overviewSignalExpiryHours
+    }
+
+    // Convenience zero-arg properties
+    public var effectiveRecycleEnabled: Bool { effectiveRecycleEnabled(defaults: nil) }
+    public var effectiveRecycleIdleMinutes: Int { effectiveRecycleIdleMinutes(defaults: nil) }
+    public var effectiveRecycleTokenThresholdK: Int { effectiveRecycleTokenThresholdK(defaults: nil) }
+    public var effectiveAutoCompactThresholdK: Int { effectiveAutoCompactThresholdK(defaults: nil) }
+    public var effectiveAgyCompactEnabled: Bool { effectiveAgyCompactEnabled(defaults: nil) }
+    public var effectiveAgyReviewPermissions: Bool { effectiveAgyReviewPermissions(defaults: nil) }
+    public var effectiveRestartAutoResumeMax: Int { effectiveRestartAutoResumeMax(defaults: nil) }
+    public var effectiveRestartAutoResumeEnabled: Bool { effectiveRestartAutoResumeEnabled(defaults: nil) }
+    public var effectiveReplyGateUserBounceMax: Int { effectiveReplyGateUserBounceMax(defaults: nil) }
+    public var effectiveReplyGateEnabled: Bool { effectiveReplyGateEnabled(defaults: nil) }
+    public var effectiveBubbleSplitMax: Int { effectiveBubbleSplitMax(defaults: nil) }
+    public var effectiveBubbleSplittingEnabled: Bool { effectiveBubbleSplittingEnabled(defaults: nil) }
+    public var effectiveHoldingQuietMinutes: Int { effectiveHoldingQuietMinutes(defaults: nil) }
+    public var effectiveHoldingMaxMinutes: Int { effectiveHoldingMaxMinutes(defaults: nil) }
+    public var effectiveAutoAttachUserMessage: Bool { effectiveAutoAttachUserMessage(defaults: nil) }
+    public var effectiveSubscriptionLoopLimit: Int { effectiveSubscriptionLoopLimit(defaults: nil) }
+    public var effectiveMemoryWatcherEnabled: Bool { effectiveMemoryWatcherEnabled(defaults: nil) }
+    public var effectiveMemoryWatcherMessages: Int { effectiveMemoryWatcherMessages(defaults: nil) }
+    public var effectiveMemoryWatcherQuietMinutes: Int { effectiveMemoryWatcherQuietMinutes(defaults: nil) }
+    public var effectiveCleanWorktreeDays: Int { effectiveCleanWorktreeDays(defaults: nil) }
+    public var effectiveBuildCacheIdleHours: Int { effectiveBuildCacheIdleHours(defaults: nil) }
+    public var effectiveDiskHighWaterPercent: Int { effectiveDiskHighWaterPercent(defaults: nil) }
+    public var effectiveActiveNotificationDelaySeconds: Int { effectiveActiveNotificationDelaySeconds(defaults: nil) }
+    public var effectiveOverviewSignalExpiryHours: Int { effectiveOverviewSignalExpiryHours(defaults: nil) }
+
+    public static func formatClaudeMode(_ mode: String) -> String {
+        switch mode {
+        case "bypassPermissions": "Bypass Permissions"
+        case "acceptEdits": "Accept Edits"
+        case "auto": "Auto"
+        case "plan": "Plan"
+        case "default": "Default"
+        default: mode
+        }
+    }
+
+    public static func formatClaudeThinkingDisplay(_ display: String) -> String {
+        switch display {
+        case "summarized": "Summarized"
+        case "omitted": "Omitted"
+        default: display
+        }
+    }
+
+    public static func formatCodexMode(_ mode: String) -> String {
+        switch mode {
+        case "agent-full-access": "Full Access"
+        case "agent": "Agent"
+        case "workspace-write": "Workspace Write"
+        case "read-only": "Read-Only"
+        default: mode
+        }
+    }
+
+    public static func formatProgressNudge(_ level: String) -> String {
+        switch level {
+        case "off": "Off"
+        case "active": "Active"
+        case "standard": "Standard"
+        case "relaxed": "Relaxed"
+        default: level
+        }
+    }
+
+    public static func formatBytesKB(_ bytes: Int) -> String {
+        if bytes >= 1_048_576 && bytes % 1_048_576 == 0 {
+            return "\(bytes / 1_048_576) MB"
+        }
+        return "\(max(1, bytes / 1024)) KB"
+    }
 
     /// Count of override keys explicitly set in this policies payload.
     public var modifiedOverrideCount: Int {
@@ -438,6 +614,7 @@ public struct SettingsPolicies: Codable, Equatable, Sendable {
         if codexProjectDocBytes != nil { count += 1 }
         if codexRefreshHours != nil { count += 1 }
         if codexCooldownSeconds != nil { count += 1 }
+        if progressNudge != nil { count += 1 }
         if autoResumeMax != nil { count += 1 }
         if maxBubbles != nil { count += 1 }
         if replyGateMax != nil { count += 1 }
@@ -650,7 +827,7 @@ public enum SettingsCatalog {
             summary: "Requires explicit send_message or no_reply_needed and bounces silent turns back.",
             domain: .coordinationGuards, pane: .coordination, kind: .configurable, scope: .boardWide,
             defaultSummary: "2x bounce",
-            keywords: ["reply", "gate", "bounce", "send_message", "no_reply_needed", "防漏回", "弹回"]
+            keywords: ["reply", "gate", "bounce", "send_message", "no_reply_needed", "progress nudge", "nudge", "防漏回", "弹回", "进度提醒"]
         ),
         SettingsMechanism(
             number: 10, id: "smart-bubble-splitting", title: "Smart Bubble Splitting",
@@ -1009,7 +1186,7 @@ public enum SettingsCatalog {
                 results.append(SettingsSearchHit(
                     id: "mech:\(item.id)",
                     title: item.title,
-                    subtitle: "\(item.pane.title) (\(item.defaultSummary))",
+                    subtitle: item.pane.title,
                     pane: item.pane,
                     valueBadge: item.defaultSummary,
                     kind: .mechanism(item)

@@ -674,15 +674,20 @@ struct API {
 
     /// Reads one instruction rule's latest content from `/v1/instructions?target=<key>`.
     func instruction(target: String) async throws -> InstructionRuleItem {
-        let encoded = target.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? target
-        return try await get("/v1/instructions?target=\(encoded)", timeout: 20)
+        try await get(Self.instructionsPath(target: target), timeout: 20)
     }
 
     /// Saves updated text to an editable instruction rule via `POST /v1/instructions?target=<key>`.
     func saveInstruction(target: String, text: String) async throws -> InstructionRuleItem {
-        let encoded = target.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? target
-        let data = try await post("/v1/instructions?target=\(encoded)", ["target": target, "text": text], timeout: 20)
+        let data = try await post(Self.instructionsPath(target: target), ["target": target, "text": text], timeout: 20)
         return try await Self.decode(InstructionRuleItem.self, from: data)
+    }
+
+    private static func instructionsPath(target: String) -> String {
+        var comps = URLComponents()
+        comps.path = "/v1/instructions"
+        comps.queryItems = [URLQueryItem(name: "target", value: target)]
+        return comps.string ?? "/v1/instructions"
     }
 
     private static func encodeRelPath(_ relPath: String) -> String {

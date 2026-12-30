@@ -145,7 +145,7 @@ enum Cmd {
         $0.nav.openPage(.memory)
         return nil
     }
-    static let environment = make("environment", "Open Runtime", ["运行", "用量", "进程", "内存", "环境", "插件", "仓库", "Usage", "Processes", "Environment", "Plugins", "Repositories"], Page.environment.symbol, .general) {
+    static let environment = make("environment", "Open Runtime", ["运行", "用量", "进程", "内存", "环境", "插件", "Usage", "Processes", "Environment", "Plugins"], Page.environment.symbol, .general) {
         $0.nav.openPage(.environment)
         return nil
     }

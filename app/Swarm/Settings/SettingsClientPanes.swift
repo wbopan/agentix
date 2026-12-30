@@ -4,6 +4,7 @@ import SwiftUI
 // MARK: - Group 1: Client (Display & Chat, Voice & Input, Notifications)
 
 struct DisplayChatPane: View {
+    let data: SettingsData
     @AppStorage(Prefs.appearance) private var appearance = SettingsDefaults.appearance
     @AppStorage(Prefs.textScale) private var textScale = SettingsDefaults.textScale
     @AppStorage(Prefs.hideThinking) private var hideThinking = SettingsDefaults.hideThinking
@@ -92,11 +93,12 @@ struct DisplayChatPane: View {
             )
         }
 
+        let overviewHours = data.policies.effectiveOverviewSignalExpiryHours(defaults: data.policiesDefaults)
         SettingsGuardsDisclosure(items: [
             SettingsGuardItem(id: "err-collapse", name: "Consecutive error collapsing", value: "xN badge"),
             SettingsGuardItem(id: "conn-soft", name: "Network disconnect softening", value: "Muted row"),
             SettingsGuardItem(id: "long-fold", name: "Long message & quote folding", value: "32% / 3 lines"),
-            SettingsGuardItem(id: "overview-exp", name: "Overview attention signal expiry", value: "24h / 60 tracks"),
+            SettingsGuardItem(id: "overview-exp", name: "Overview attention signal expiry", value: "\(overviewHours)h / 60 tracks"),
             SettingsGuardItem(id: "prefs-sync", name: "Shared preference sync", value: "Hub /v1/prefs"),
         ])
     }
@@ -220,13 +222,25 @@ struct VoiceInputPane: View {
         }
 
         SettingsCardSection(title: "Speech Recognition Context", scope: "Runner policy") {
-            let hotwordCount = data.policies.asrHotwords?.count ?? 0
+            let p = data.policies
+            let d = data.policiesDefaults
+            let hotwordCount = p.asrHotwords?.count ?? 0
             SettingsPolicyDisplayRow(
                 title: "Custom ASR Hotwords",
                 subtitle: "Merged with dynamic conversation vocabulary mining (up to 100 words)",
                 value: hotwordCount > 0 ? "\(hotwordCount) custom" : "Auto (100 max)",
                 statusLabel: data.policyStatusLabel(isModified: hotwordCount > 0),
                 isModified: hotwordCount > 0
+            )
+            SettingsRowDivider()
+            let asrDyn = p.effectiveAsrDynamic(defaults: d)
+            let asrDynMod = p.asrDynamic != nil && asrDyn != (d?.asrDynamic ?? SettingsDefaults.asrDynamic)
+            SettingsPolicyDisplayRow(
+                title: "Dynamic Conversation Vocabulary",
+                subtitle: "Automatically mines recent conversation terms into streaming ASR context",
+                value: asrDyn ? "Enabled" : "Off",
+                statusLabel: data.policyStatusLabel(isModified: asrDynMod),
+                isModified: asrDynMod
             )
             SettingsRowDivider()
             SettingsPolicyDisplayRow(
@@ -275,8 +289,10 @@ struct NotificationsPane: View {
         }
 
         SettingsCardSection(title: "Push Gating & Focus", scope: "Board-wide policy") {
-            let delay = data.policies.effectiveActiveNotificationDelaySeconds
-            let delayModified = delay != SettingsDefaults.activeNotificationDelaySeconds
+            let p = data.policies
+            let d = data.policiesDefaults
+            let delay = p.effectiveActiveNotificationDelaySeconds(defaults: d)
+            let delayModified = delay != (d?.notificationDelaySeconds ?? SettingsDefaults.activeNotificationDelaySeconds)
             SettingsPolicyDisplayRow(
                 title: "Active-App Notification Delay",
                 subtitle: "Delays ordinary replies while you are viewing another chat to avoid alert bursts",
@@ -285,18 +301,24 @@ struct NotificationsPane: View {
                 isModified: delayModified
             )
             SettingsRowDivider()
+            let notifyChildren = p.effectiveNotifyChildren(defaults: d)
+            let notifyChildrenMod = notifyChildren != (d?.notifyChildren ?? SettingsDefaults.notifyChildren)
             SettingsPolicyDisplayRow(
                 title: "Visible Pinned Thread Filter",
-                subtitle: "Only top-level pinned chats and expanded children push or increment the badge",
-                value: "Pinned only",
-                statusLabel: "Enforced"
+                subtitle: "Controls whether expanded child threads under a pinned coordinator also push",
+                value: notifyChildren ? "Pinned & children" : "Top-level only",
+                statusLabel: data.policyStatusLabel(isModified: notifyChildrenMod),
+                isModified: notifyChildrenMod
             )
             SettingsRowDivider()
+            let timeSensitive = p.effectiveTimeSensitiveQuestions(defaults: d)
+            let timeSensitiveMod = timeSensitive != (d?.timeSensitiveQuestions ?? SettingsDefaults.timeSensitiveQuestions)
             SettingsPolicyDisplayRow(
                 title: "Questions Delivery Level",
-                subtitle: "Blocking agent questions deliver as Time-Sensitive alerts",
-                value: "Time-Sensitive",
-                statusLabel: "Enforced"
+                subtitle: "Blocking agent questions deliver as Time-Sensitive alerts when enabled",
+                value: timeSensitive ? "Time-Sensitive" : "Standard",
+                statusLabel: data.policyStatusLabel(isModified: timeSensitiveMod),
+                isModified: timeSensitiveMod
             )
         }
 
