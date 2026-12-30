@@ -39,10 +39,10 @@ Set `accent` on `<ui-card>`:
 - Quote every attribute value (`"..."` or `'...'`); write boolean flags as `now="true"`, `selected="true"`, `disabled="true"`, `off="true"`, `names="true"`.
 - No `style`, `on*`, `href`, `src`, or external URLs anywhere inside `<ui-card>`. Place clickable external links in Markdown or `attached_outputs`.
 - Inline text supports `**bold**`, literal `\n` for line breaks, and `\\` for a literal backslash.
-- Supported `action` values on `<ui-button>`, `<ui-item>`, `<ui-group>`, and `<ui-checklist>`:
-  - `copy: <exact value>` — copies a code, address, or short value shown on the card.
-  - `prompt: <message>` — prompts the user to confirm before sending a follow-up message to the chat (supports `$groupName` substitution from `<ui-group>` or `<ui-checklist>`).
-  - `press: <action_id>` — reports a structured button press back to the agent and collapses the actions into a receipt (supports `$groupName` substitution).
+- Supported `action` values on `<ui-button>`, `<ui-item>`, `<ui-group>`, and `<ui-checklist>` (lowercase prefix only, no URLs/schemes/HTML entities/control characters):
+  - `copy: <exact value>` — copies a code, address, or short literal value shown on the card.
+  - `prompt: <message>` — prompts the user to confirm before sending a follow-up message to the chat (supports `$groupName` substitution from `<ui-group>` or `<ui-checklist>`; substituted output must remain plain text without URLs or schemes).
+  - `press: <action_id>` — reports a fixed identifier (`[A-Za-z0-9_-]{1,40}`, no `$groupName` variables) back to the agent and collapses the actions into a receipt.
 
 ## Tag & Attribute Reference
 
@@ -321,7 +321,7 @@ Adapt the closest pattern and omit unused slots. Replace sample figures with ver
     <ui-option value="tag">Create signed release tag</ui-option>
   </ui-checklist>
   <ui-actions>
-    <ui-button kind="primary" action="prompt: Run the remaining release checks (checked: $release_items)">Run remaining</ui-button>
+    <ui-button kind="primary" action="prompt: Run the remaining release checks ($release_items)">Run remaining</ui-button>
   </ui-actions>
 </ui-card>
 ```
@@ -408,7 +408,7 @@ Adapt the closest pattern and omit unused slots. Replace sample figures with ver
   <ui-panel>
     <ui-text role="body">Attach **Idempotency-Key** on POST payment calls so network retries return the original receipt instead of charging twice.</ui-text>
   </ui-panel>
-  <ui-group label="Did you recall this?" name="recall" action="prompt: Flashcard recall result: $recall">
+  <ui-group label="Did you recall this?" name="recall" action="prompt: Flashcard recall result is $recall">
     <ui-option value="again">Again</ui-option>
     <ui-option value="good">Good</ui-option>
     <ui-option value="easy">Easy</ui-option>

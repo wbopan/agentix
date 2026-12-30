@@ -124,6 +124,11 @@ export function decodeXmlEntities(raw: string): string {
   });
 }
 
+const PRESS_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const CTRL_OR_ZERO_WIDTH_RE = /[\x00-\x1f\x7f\u200b-\u200d\ufeff]/;
+const HTML_ENTITY_RE = /&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]+);/i;
+const DISALLOWED_URI_RE = /\/\/|\\\\|[a-z][a-z0-9+.-]*:/i;
+
 function parseAttributes(tag: string, rawAttrs: string): Record<string, string> {
   const allowed = UI_CARD_TAG_ATTRS[tag];
   if (!allowed || !rawAttrs.trim()) return {};
@@ -135,6 +140,7 @@ function parseAttributes(tag: string, rawAttrs: string): Record<string, string> 
     if (rawName.startsWith("on") || rawName === "style" || rawName === "href" || rawName === "src") continue;
     if (!allowed.has(rawName)) continue;
     const rawVal = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : "true");
+    if (rawName === "action" && (HTML_ENTITY_RE.test(rawVal) || CTRL_OR_ZERO_WIDTH_RE.test(rawVal))) continue;
     attrs[rawName] = decodeXmlEntities(rawVal).trim();
   }
   return attrs;
@@ -142,23 +148,27 @@ function parseAttributes(tag: string, rawAttrs: string): Record<string, string> 
 
 export function parseUiAction(raw: string | undefined, selections?: Record<string, string>): UiAction | null {
   const text = String(raw || "").trim();
-  if (!text) return null;
+  if (!text || CTRL_OR_ZERO_WIDTH_RE.test(text) || HTML_ENTITY_RE.test(text)) return null;
   const colon = text.indexOf(":");
   if (colon <= 0) return null;
-  const kind = text.slice(0, colon).trim().toLowerCase();
+  const kind = text.slice(0, colon).trim();
+  if (kind !== "copy" && kind !== "prompt" && kind !== "press") return null;
   let value = text.slice(colon + 1).trim();
   if (!value) return null;
-  if (selections) {
+  if (kind === "press") {
+    return PRESS_ID_RE.test(value) ? { kind, value } : null;
+  }
+  if (kind === "prompt" && selections) {
     value = value.replace(/\$([a-zA-Z0-9_-]+)/g, (_, name: string) => {
       const picked = selections[name];
       return picked !== undefined ? picked : `$${name}`;
     });
   }
-  if (/^(?:javascript|data|vbscript):/i.test(value)) return null;
-  if (kind === "copy" || kind === "prompt" || kind === "press") {
-    return { kind, value: value.slice(0, 1000) };
-  }
-  return null;
+  const clean = value.trim();
+  if (!clean || CTRL_OR_ZERO_WIDTH_RE.test(clean) || HTML_ENTITY_RE.test(clean)) return null;
+  const compact = clean.replace(/[\x00-\x1f\x7f\u200b-\u200d\ufeff]/g, "");
+  if (DISALLOWED_URI_RE.test(compact)) return null;
+  return { kind, value: clean.slice(0, 1000) };
 }
 
 export type InlineTextSegment =

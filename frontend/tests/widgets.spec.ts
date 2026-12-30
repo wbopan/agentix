@@ -54,9 +54,15 @@ test("ui-card parser and widget sandbox unit checks @gate", () => {
   assert(badAct === null, "javascript: action must be rejected");
   assert(goodAct?.kind === "copy" && goodAct.value === "OK-123", "valid copy action parsed");
 
-  // 3. Variable substitution and inline text segments
+  // 3. Variable substitution, fixed press IDs, and post-substitution URL/entity rejection
   const subAct = parseUiAction("prompt: Book $slot with $items", { slot: "11:00 AM", items: "a,b" });
   assert(subAct?.kind === "prompt" && subAct.value === "Book 11:00 AM with a,b", `unexpected substitution: ${JSON.stringify(subAct)}`);
+  assert(parseUiAction("press: snooze_tls")?.value === "snooze_tls", "valid fixed press id accepted");
+  assert(parseUiAction("press: book $slot", { slot: "m10" }) === null, "press must reject $var / spaces");
+  assert(parseUiAction("press: javascript&colon;alert(1)") === null, "HTML entity bypass in press rejected");
+  assert(parseUiAction("prompt: Visit $url", { url: "https://evil.example" }) === null, "post-substitution URL in prompt rejected");
+  assert(parseUiAction("prompt: Run $cmd", { cmd: "javascript:alert(1)" }) === null, "post-substitution scheme in prompt rejected");
+  assert(parseUiAction("copy: java\tscript:alert(1)") === null, "control char split scheme in copy rejected");
   const segs = parseUiInlineText("**Why:** faster\\nnext line\\\\tail");
   assert(
     segs.length === 4 && segs[0].kind === "bold" && segs[0].text === "Why:" && segs[2].kind === "br" && segs[3].kind === "text" && segs[3].text === "next line\\tail",
