@@ -1,5 +1,5 @@
 description: Read before changing Overview 24h signal expiry, 4-section track grouping, persistent archive state, stable sorting, deliverable deduplication, References URL filtering, or deliverable link actions across Hub and Swift clients.
-updated: 2026-12-28
+updated: 2026-12-30
 
 # Hub and Client Overview State Reconciliation
 
@@ -20,7 +20,7 @@ updated: 2026-12-28
   - Keep archived rows out of the 60-track active hydration slice (`r2Agents`/`mirrorAgents`) while still returning them in `tracks` so `Archived` stays visible; clear `needs_review = false` on archived deliverables so old plans never resurface in `Needs Attention`.
   - Archiving must clear `ci_watches`, `subscriptions`, `later` (as sender), `inbox`, *and* strip the agent from other senders' pending `later.recipients` so pre-archive timers cannot wake it after reopen. Commit SQL writes inside a transaction before irreversible side effects (`cancel`, `onPinsChanged`).
   - `agentStatuses()` reuses `sessionOverview(h, ..., statuses)` for bounded artifact/card checks while skipping `connected`, `scheduled`, and `selfItems`.
-  - On Swift clients, `resolvedOverview` must run `reconcileOverviewTrack` on *both* server and `fallbackOverview` outputs, short-circuiting `.archived` first (`archivedAt > 0 || archivedSessions.contains(sid)` -> `status = .archived, statusReason = nil, unread = false, nextWake = nil`) so SSE/unread overlays never resurrect an archived thread.
+  - On Swift clients, `resolvedOverview` must run `reconcileOverviewTrack` on *both* server and `fallbackOverview` outputs, short-circuiting `.archived` first (`archivedAt > 0 || archivedSessions.contains(sid)` -> `status = .archived, statusReason = nil, unread = false, nextWake = nil`) so SSE/unread overlays never resurrect an archived thread. Project `archivedSessions` through `OptimisticStore.applyToArchivedSessions` with `listFetchGeneration`/`serverGeneration` guards in `refreshList()`, and serialize `archiveTasks`/`unarchiveTasks` so rapid Archive -> Undo cannot snap back on stale responses (PR #193).
 
 ## Working progress scoping, ownership, and sort stability
 

@@ -1,5 +1,5 @@
 description: Read before changing shared SwiftUI or iOS/iPadOS UI, Liquid Glass hit targets, Overview segmented Picker, hierarchical right-pane navigation, Agent Detail trace scrolling, RemoteMediaCache, mention pickers, or REST HTTP/2 networking.
-updated: 2026-12-28
+updated: 2026-12-30
 
 # Shared SwiftUI, iOS/iPadOS UI, and REST networking
 
@@ -9,7 +9,7 @@ For iOS `ChatWebHost` keyboard motion, `.hard` top scroll-edge hairlines, iPad `
 
 - **Unconstrained `ZStack` collapses `Color.hitFill` to 10 pt (PR #106, #107)**: Inside an unconstrained horizontal `ScrollView`, placing `Button { Color.hitFill.clipShape(Capsule()) }` in a `ZStack` collapses `Color.hitFill` to 10 pt ideal width, leaving pill edges unclickable. Put hit-target `Button` inside `.background { ... }` *after* `.padding()` and `.frame(height:)`; on macOS use `.hitArea(.circle/.capsule)` instead of bare `.contentShape(...)` and add `.focusEffectDisabled()` on custom capsule `TextField`s.
 - **Native segmented `Picker` desyncs when `isIgnoringDrawerTap` rejects selection (PR #175)**: Returning early inside a segmented `Picker`'s custom `Binding.set` leaves AppKit/UIKit's underlying segmented control visually stuck on the tapped segment. Increment a `@State filterSyncNonce` bound via `.id(filterSyncNonce)` on rejection to force native segment resync (`PaneOverviewView.swift`).
-- **Modal headers, voice `UILabel`, and `scrollTo` deferral (PR #89, #106, #107, #109)**: Use `.safeAreaBar(edge: .top, spacing: 0)` for modal headers instead of hardcoded top padding + `ModalTopFade`. Render iOS voice previews in a read-only `UITextView` sharing `bodyAttributes` (not `UILabel`, which `UIGlassEffect` bolds). Yield a frame (`Task.yield()` + `!Task.isCancelled`) before `ScrollViewProxy.scrollTo` after a pill widens.
+- **Modal headers, voice `UILabel`, IME placeholders, and `scrollTo` deferral (PR #89, #106, #107, #109, #192)**: Use `.safeAreaBar(edge: .top, spacing: 0)` for modal headers instead of hardcoded top padding + `ModalTopFade`. Render iOS voice previews in a read-only `UITextView` sharing `bodyAttributes` (not `UILabel`, which `UIGlassEffect` bolds). Gate iOS `ComposerView` and `BugNoteTextView` placeholders on `textView.markedTextRange != nil` (`ComposerPlaceholderVisibility.shouldShow`) across `setMarkedText`, `setAttributedMarkedText`, `unmarkText`, `insertText`, `deleteBackward`, `textViewDidChangeSelection`, and `textViewDidEndEditing` (`Composer.swift`, `BugReport.swift`). Yield a frame (`Task.yield()` + `!Task.isCancelled`) before `ScrollViewProxy.scrollTo` after a pill widens.
 
 ## Right-pane navigation, Agent Detail trace scroll, and mention picker
 

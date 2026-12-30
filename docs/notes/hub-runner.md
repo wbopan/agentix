@@ -1,5 +1,5 @@
 description: Read before changing Hub SQLite/DO storage, mirror uplink sync, relay timeouts, binary tunnel backpressure, reconnect post scans, citations, idempotency, self-hosted Node Hub/APNs, or runner-ts CPU/heap hot paths.
-updated: 2026-12-28
+updated: 2026-12-30
 
 # Hub storage, mirror sync, and runner-ts hot paths
 
@@ -7,7 +7,7 @@ For Overview 24h expiry, persistent archives, References URL filtering, and deli
 
 ## Board delivery, reconnect scans, and citation isolation
 
-- **Subscription rollback**: Builds predating batched chat delivery only read `subscriptions.since`. Rolling back directly replays delivered replies and exposes internal posts to automatic followers; advancing `since` to the newest reply skips intervening posts. Keep batch-aware delivery intact when rolling back unrelated changes.
+- **Subscription rollback & archive/kill cleanup (PR #195)**: Builds predating batched chat delivery only read `subscriptions.since`; rolling back replays delivered replies and exposes internal posts. Closing or killing an agent must delete subscriptions it owns and rows naming it as `sender`, and drop `spawn_user = 1` auto-follows once no other unarchived agent shares the channel (preserving explicit user subscriptions; explicit `subscribe` clears `spawn_user`). Exempt `chat_only` user follows from the 8-wake loop breaker so rapid back-and-forth chats do not silently unsubscribe, release pending replies inside the archive transaction (keeping undelivered IDs for offline/busy followers) and wake after commit, and never auto-recreate subscriptions on reopen (`hub/src/board/{lifecycle,board}.ts`).
 - **Avoid global `posts` scans on runner reconnect (PR #179)**: Computing a global floor from `min(mentions.seq)` (which includes already-delivered user mentions) rescanned every subsequent post for every idle agent on every runner `hello`. Query `PAGE + 1` candidate IDs per source in `duePosts()` (excluding `person.id` mentions and `chat_only` subs) via partial indexes `posts_due_{channel,sender,pair}` (`silent = 0 AND chat_batch = 0`), merge, and fetch rows with `json_each` (`hub/src/board/{board,schema}.ts`).
 - **Cross-thread user citation isolation (PR #182)**: Multiple conversations can share a channel; checking only `posts.channel` + `sender = person.id` lets an agent cite a user message addressed to a sibling or re-propagate a received citation. Verify ownership with `hasDirectUserPost(ref, agent)` (joining `mentions.name = agent.name` on `chatChannel(agent)`), never copy received `cite_ref` into `triggerId`, and drop inherited citations silently on `automatic` handoff while refusing explicit cross-thread `context_message_ids` (`hub/src/board/{board,runner,tools}.ts`).
 
