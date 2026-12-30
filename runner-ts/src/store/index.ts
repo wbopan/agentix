@@ -1,6 +1,7 @@
 // Central single-threaded Store holding sessions, board state, engine pools, notifications, artifacts, and persistence.
 // Port of runner/runner.py Store, minus Python threading locks and sync/async splits.
 
+import { policies } from "../policies";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type EngineProcess } from "../acp/engine";
@@ -152,9 +153,13 @@ export class Store {
   models: Item[] | null = null;
   defaultModel: string | null = null;
   claudeModels: Item[] | null = null;
-  claudeDefault: string | null = null;
+  private learnedClaude: string | null = null;
+  get claudeDefault() { return policies.claudeDefaultModel ?? this.learnedClaude; }
+  set claudeDefault(value: string | null) { this.learnedClaude = value; }
   codexModels: Item[] = codexCuratedModels();
-  codexDefault: string = CODEX_DEFAULT_MODEL;
+  private learnedCodex = CODEX_DEFAULT_MODEL;
+  get codexDefault() { return policies.codexDefaultModel ?? this.learnedCodex; }
+  set codexDefault(value: string) { this.learnedCodex = value; }
 
   liveSeq = 0;
   booting = true;
@@ -241,7 +246,7 @@ export class Store {
     this.pools = new EnginePools(
       {
         notify: (_engine, method, params) => onAcpNotify(this, method, params),
-        request: (_engine, method, params) => onAcpRequest(this, method, params),
+        request: (engine, method, params) => onAcpRequest(this, method, params, engine.kind),
         exited: (acp) => this.onAcpExit(acp),
         replaced: (acp) => opts.onHostReplaced?.(acp),
         promptDone: (_engine, sid, err) => this.onAdoptedPromptDone(sid, err as Record<string, unknown> | string | null | undefined),
@@ -293,23 +298,14 @@ export class Store {
 
   private loadCaches(): void { loadStoreCaches(this); }
 
-  saveModelsCache(): void {
-    try {
-      writeJsonAtomic(this.stateFile("models.json"), { models: this.models, model: this.defaultModel });
-    } catch (e) { log("saveModelsCache failed", e); }
+  private saveCatalog(file: string, models: Item[] | null, model: string | null): void {
+    try { writeJsonAtomic(this.stateFile(file), { models, model }); }
+    catch (e) { log("Could not save model catalog", file, e); }
   }
 
-  saveClaudeModelsCache(): void {
-    try {
-      writeJsonAtomic(this.stateFile("claude-models.json"), { models: this.claudeModels, model: this.claudeDefault });
-    } catch (e) { log("saveClaudeModelsCache failed", e); }
-  }
-
-  saveCodexModelsCache(): void {
-    try {
-      writeJsonAtomic(this.stateFile("codex-models.json"), { models: this.codexModels, model: this.codexDefault });
-    } catch (e) { log("saveCodexModelsCache failed", e); }
-  }
+  saveModelsCache(): void { this.saveCatalog("models.json", this.models, this.defaultModel); }
+  saveClaudeModelsCache(): void { this.saveCatalog("claude-models.json", this.claudeModels, this.learnedClaude); }
+  saveCodexModelsCache(): void { this.saveCatalog("codex-models.json", this.codexModels, this.learnedCodex); }
 
   saveAgySessions(): void {
     try {

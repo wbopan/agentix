@@ -1,6 +1,7 @@
 // Codex, through codex-acp (bundling @openai/codex). One engine process per account; an account is a CODEX_HOME. A
 // gateway-token account gets a fresh ChatGPT token from the deployment's LLM gateway instead of signing in itself.
 
+import { policies } from "../policies";
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { EngineSpec } from "../acp/engine";
@@ -88,7 +89,7 @@ export async function syncGatewayToken(acc: Account | null, force = false): Prom
   const dir = acc.auth.dir, authPath = join(dir, "auth.json");
   const last = tokenSyncAt.get(dir);
   if (!force && last !== undefined && existsSync(authPath)) {
-    if (tokenExpiry(authPath) - Date.now() / 1000 > 48 * 3600 && performance.now() - last < 6 * 3600_000) return true;
+    if (tokenExpiry(authPath) - Date.now() / 1000 > 48 * 3600 && performance.now() - last < policies.codexRefreshHours * 3600_000) return true;
   }
   const key = llmKey(), url = gatewayUrl(acc);
   if (!key || !url) return false;
@@ -113,7 +114,7 @@ export async function syncGatewayToken(acc: Account | null, force = false): Prom
 
 /** After an HTTP 401: pull the gateway's token again, and if it still holds the revoked one, ask it to refresh (at
  * most every two minutes). True when auth.json now holds a different token. */
-export async function recoverGatewayAuth(acc: Account | null, cooldownMs = 120_000): Promise<boolean> {
+export async function recoverGatewayAuth(acc: Account | null, cooldownMs = policies.codexCooldownSeconds * 1000): Promise<boolean> {
   if (!acc || acc.auth.kind !== "codex-gateway-token" || !acc.auth.dir) return false;
   const authPath = join(acc.auth.dir, "auth.json");
   const before = localAccessToken(authPath);
@@ -152,12 +153,16 @@ export async function codexEnv(id?: string | null): Promise<NodeJS.ProcessEnv> {
   for (const k of ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_CONFIG", "CODEX_THREAD_ID", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"]) delete env[k];
   if (!env.TZ) env.TZ = runtimeTz();
   env.CODEX_HOME = codexHomeOf(acc);
-  env.INITIAL_AGENT_MODE = "agent-full-access";
-  env.DISABLE_MCP_CONFIG_FILTERING = "true";
+  env.INITIAL_AGENT_MODE = policies.codexMode;
+  env.DISABLE_MCP_CONFIG_FILTERING = String(!policies.codexFilterMcpConflicts);
   env.NO_BROWSER = "1";
   const cli = codexCliBin();
   if (cli) env.CODEX_PATH = cli;
-  env.CODEX_CONFIG = JSON.stringify({ forced_login_method: "chatgpt", cli_auth_credentials_store: "file", "tools.update_plan.enabled": true });
+  env.CODEX_CONFIG = JSON.stringify({
+    forced_login_method: "chatgpt", cli_auth_credentials_store: "file", "tools.update_plan.enabled": true,
+    project_doc_max_bytes: policies.codexProjectDocBytes,
+    model_auto_compact_token_limit: policies.codexCompactTokens,
+  });
   return env;
 }
 
@@ -294,7 +299,7 @@ export function codexModelAfter(current: string, configOptions: unknown): string
 }
 
 export function codexConfigOptions(model?: string | null) {
-  const opts: { configId: string; value: string }[] = [{ configId: "mode", value: "agent-full-access" }];
+  const opts: { configId: string; value: string }[] = [{ configId: "mode", value: policies.codexMode }];
   const [name, effort] = splitModel(model || CODEX_DEFAULT_MODEL);
   if (name) {
     opts.push({ configId: "model", value: name });

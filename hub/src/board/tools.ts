@@ -8,7 +8,7 @@ import { AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubs
 import { BADGE_COLORS, GLYPHS } from "../badges";
 import { splitMessageBubbles } from "../messages";
 import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
-import { AGENTS_DEFAULT_LIMIT, END_TURN_META, HOLDING_MAX_MS, LAST_STEP, PAGE, READ_POST_CHARS, READ_TOTAL_CHARS, RECENT_ACTIVE_MS, Refusal, SYSTEM, integer, integers, list, oneLine, refuse, type CitedItem, type ResolvedContext, type Row, type ToolResult, type ToolReturn } from "./base";
+import { AGENTS_DEFAULT_LIMIT, END_TURN_META, LAST_STEP, PAGE, READ_POST_CHARS, READ_TOTAL_CHARS, RECENT_ACTIVE_MS, Refusal, SYSTEM, integer, integers, list, oneLine, refuse, type CitedItem, type ResolvedContext, type Row, type ToolResult, type ToolReturn } from "./base";
 import * as format from "./format";
 import { ensureLook, refreshAutoShape } from "./look";
 import * as pins from "./pins";
@@ -128,7 +128,7 @@ export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defau
 }
 
 function handoffContext(b: Board, me: Row, args: Row, channel: string, immediate: boolean, targets: string[]) {
-  const enabled = parseOr(AutoAttach, args.auto_attach, refuse);
+  const enabled = parseOr(AutoAttach, args.auto_attach ?? b.policies.autoAttach, refuse);
   const automatic = enabled && immediate && args.context_message_ids == null
     && me.working && me.turn_source === "person" && Boolean(me.turn_message_id);
   const cited = resolveContextMessages(b, me, automatic ? [me.turn_message_id] : args.context_message_ids, channel, automatic, targets);
@@ -203,7 +203,7 @@ export function createTools(b: Board) {
         }
       }
 
-      const bubbles = splitMessageBubbles(text, Boolean(card));
+      const bubbles = splitMessageBubbles(text, Boolean(card), b.policies.maxBubbles);
       const baseSeq = nextUserMessageSeq(b);
       const headId = `msg_${baseSeq}`;
       const channel = b.chatChannel(me);
@@ -271,7 +271,7 @@ export function createTools(b: Board) {
       let holdingMax = Number(me.holding_max) || 0;
       if (reasonRaw === "holding_updates") {
         const nowTs = b.now();
-        holdingMax = holdingMax > nowTs ? holdingMax : nowTs + HOLDING_MAX_MS;
+        holdingMax = holdingMax > nowTs ? holdingMax : nowTs + b.policies.holdingMaxMinutes * 60_000;
         holdingDue = holdingMax;
         b.link.alarm?.(holdingDue);
       }

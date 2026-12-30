@@ -59,3 +59,15 @@ describe("Configs", () => {
     expect(b.import(a.export(), "app")).toEqual([]);
   });
 });
+
+it("validates before imports, normalizes defaults and keeps 50 policy revisions", () => {
+  const c = makeConfigs();
+  expect(c.get("policies")).toMatchObject({ version: 0, body: {} });
+  expect(() => c.import({ notes: {}, policies: { loop: 0 } }, "app")).toThrow(/policies/);
+  expect(c.get("notes")).toBeNull();
+  expect(c.put("policies", { maxBubbles: 4, worktreeDays: 14 }, "app", 0).body).toEqual({ worktreeDays: 14 });
+  for (let i = 1; i <= 53; i++) c.put("policies", { uploadDays: i }, "app", i);
+  expect(c.history("policies")).toHaveLength(50);
+  expect(c.history("policies")[0].version).toBe(53);
+  expect(() => c.put("environment", { services: [{ enabled: "no" }] }, "app")).toThrow(/enabled/);
+});

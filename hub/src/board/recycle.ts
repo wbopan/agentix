@@ -5,7 +5,7 @@ import type { Board } from "./board";
 import { ablation } from "../ablation";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
 import { person, sameEngineFamily, say, stamp } from "../text";
-import { MAX_TURN_REPLIES, MAX_TURN_TOOLS, ManualRecycleError, RECYCLE_CTX_MIN, RECYCLE_IDLE_MS, refuse, type Row, type UserRecyclePlan } from "./base";
+import { MAX_TURN_REPLIES, MAX_TURN_TOOLS, ManualRecycleError, refuse, type Row, type UserRecyclePlan } from "./base";
 import * as format from "./format";
 
 const ROLE_NAMES = "everything|orchestrate|worker|monitor|memory-maintainer|swarm-maintainer|notes-maintainer";
@@ -168,7 +168,7 @@ export function planUserRecycle(b: Board, sessionId: string, text: string, hasAt
   if (Number(a.local_busy) || String(a.turn_outcome || "") === "held") return null;
   if (!b.machineSupportsRecycle(String(a.machine), 2)) return null;
   const idleMs = idleDurationMs(b, a, b.now());
-  if (idleMs < RECYCLE_IDLE_MS || Number(a.context_used) < RECYCLE_CTX_MIN) return null;
+  if (!b.shouldRecycle(idleMs, Number(a.context_used))) return null;
   const summary = `Recycled idle conversation ${sessionId} (${Math.round(Number(a.context_used) / 1000)}k tokens, idle ${Math.round(idleMs / 60_000)}m) on user message to keep context lean.`;
   const displayName = String(a.display_name || a.brief_title || "").trim() || null;
   const handoffText = handoff(b, a, summary, { silent: true, userMessage: true });

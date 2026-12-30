@@ -18,6 +18,7 @@
 //   new connection.
 // - Notifications while nobody is connected are dropped: the runner reads transcripts from the engine's files.
 
+import { policies } from "../policies";
 import { spawn, ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, statSync, unlinkSync } from "node:fs";
 import { createServer, Socket } from "node:net";
@@ -41,7 +42,9 @@ export interface HostOptions {
 }
 
 export function agyCommand(home = homedir()): string[] {
-  return [join(home, ".local", "bin", "agy"), "acp", "--dangerously-skip-permissions"];
+  const args = [join(home, ".local", "bin", "agy"), "acp"];
+  if (!policies.agyReviewPermissions) args.push("--dangerously-skip-permissions");
+  return args;
 }
 
 export class EngineHost {

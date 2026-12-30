@@ -34,6 +34,19 @@ class WorktreeTestCase(unittest.TestCase):
         self.home.mkdir()
         (self.home / "projects").mkdir()
 
+    def test_cleanup_policy_and_explicit_precedence(self):
+        from unittest.mock import patch
+        with patch.object(Path, "home", return_value=self.home):
+            path = self.home / ".local/share/agentix/policies.json"
+            path.parent.mkdir(parents=True)
+            self.assertEqual(wt_cleanup.build_parser().parse_args([]).days, 7)
+            path.write_text('{"worktreeDays": 18}')
+            self.assertEqual(wt_cleanup.build_parser().parse_args([]).days, 18)
+            self.assertEqual(wt_cleanup.build_parser().parse_args(["--days", "9"]).days, 9)
+            path.write_text('{"worktreeDays": 0}')
+            with self.assertRaises(ValueError):
+                wt_cleanup.build_parser()
+
     def tearDown(self) -> None:
         self._tmp.cleanup()
 

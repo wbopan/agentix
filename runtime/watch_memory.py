@@ -59,12 +59,12 @@ def messages(sid, since):
         before = next_page
 
 
-def scan(state, now):
+def scan(state, now, quiet=QUIET):
     names = json.loads(BOARD.read_text())["agents"]
     if TARGET not in names.values():
         raise RuntimeError("maintainer is not on this runner")
     # Overlap scans for late transcript writes and multiple messages in one second.
-    since = state.get("through", now - QUIET) - 2 * INTERVAL
+    since = state.get("through", now - quiet) - 2 * INTERVAL
     seen = {k: t for k, t in state.get("seen", {}).items() if t >= since}
     pending = state.setdefault("pending", {})
     for s in runner("sessions?all=1")["sessions"]:
@@ -319,18 +319,26 @@ def deliver(data):
     return True
 
 
-def ready(pending, now):
+def ready(pending, now, size=SIZE, quiet=QUIET):
     if not pending:
         return False
-    return (sum(v["count"] for v in pending.values()) >= SIZE
-            or now - max(v["last"] for v in pending.values()) >= QUIET)
+    return (sum(v["count"] for v in pending.values()) >= size
+            or now - max(v["last"] for v in pending.values()) >= quiet)
 
 
 def tick(preview=False):
+    policy_path = BOARD.with_name("policies.json")
+    policy = json.loads(policy_path.read_text()) if policy_path.exists() else {}
+    if policy.get("memoryWatcherEnabled") is False:
+        if preview:
+            print(json.dumps({"due": False, "disabled": True}))
+        return
+    size = policy.get("memoryBatchSize", SIZE)
+    quiet = policy.get("memoryQuietMinutes", QUIET // 60) * 60
     path = STATE / "watch.json"
     state = json.loads(path.read_text()) if path.exists() else {}
     now = int(time.time())
-    scan(state, now)
+    scan(state, now, quiet)
     pending = state["pending"]
     if "wiki" not in state:
         head = wiki_head()
@@ -339,7 +347,7 @@ def tick(preview=False):
             state["wiki_head"] = head
     if not preview:
         save_json_atomic(path, state)
-    due = ready(pending, now)
+    due = ready(pending, now, size, quiet)
     if preview:
         print(json.dumps({"due": due, "pending": pending}, ensure_ascii=False))
     elif due:

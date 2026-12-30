@@ -1,6 +1,7 @@
 // Session catalog scanning, file reads, and pending message persistence.
 // Extracted from store/index.ts to keep modules cohesive and under 1,000 LOC.
 
+import { policies } from "../policies";
 import { accessSync, closeSync, constants, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { setImmediate as yieldToIO } from "node:timers/promises";
@@ -104,7 +105,7 @@ export function checkBoardCwd(store: Store, s: Session): string | undefined {
   return target;
 }
 
-export function cleanupUploads(root: string = UPLOADS, maxAgeSec: number = UPLOADS_MAX_AGE_SEC): number {
+export function cleanupUploads(root: string = UPLOADS, maxAgeSec: number = policies.uploadDays * 86400): number {
   const cutoff = Date.now() - maxAgeSec * 1000;
   let removed = 0;
   let entries;

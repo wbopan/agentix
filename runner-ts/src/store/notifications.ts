@@ -1,6 +1,7 @@
 // Notification, unread state, presence, and APNs dispatch queue (via hub POST /sync/push).
 // Port of runner/runner.py notification state machine.
 
+import { policies } from "../policies";
 import { join } from "node:path";
 import { buildAlertPayload, buildBackgroundClearPayload } from "../apns";
 import { readJson, writeJsonAtomic } from "../env/fsx";
@@ -481,7 +482,7 @@ export class NotificationManager {
       body,
       thread_id: s.id,
       category: "SWARM_QUESTION",
-      interruption_level: "time-sensitive",
+      ...(policies.timeSensitiveQuestions ? { interruption_level: "time-sensitive" } : {}),
       collapse_id: `q-${s.id}`,
       badge: this.unreadCount(),
       user_info: { kind: "question", session_id: s.id, request_id: rid, sender: this.sender(s) },
@@ -682,8 +683,8 @@ export class NotificationManager {
         delete st.deferred_until;
         continue;
       }
-      if ((stepKind === 15 || stepKind === 132) && this.presence.size) {
-        st.deferred_until = st.deferred_until || wall + ACTIVE_REPLY_DELAY;
+      if ((stepKind === 15 || stepKind === 132) && this.presence.size && policies.notificationDelaySeconds > 0) {
+        st.deferred_until = st.deferred_until || wall + policies.notificationDelaySeconds;
         continue;
       }
       delete st.deferred_until;

@@ -60,6 +60,17 @@ def _commit_as(
 
 
 class MemoryBatchTest(unittest.TestCase):
+    def test_policy_limits(self):
+        pending = {"one": {"count": 2, "last": 100}}
+        self.assertTrue(ready(pending, 100, size=2))
+        self.assertFalse(ready(pending, 159, quiet=60))
+        self.assertTrue(ready(pending, 160, quiet=60))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "policies.json").write_text('{"memoryWatcherEnabled": false}')
+            with mock.patch.object(watch_memory, "BOARD", root / "board.json"):
+                watch_memory.tick()  # no board or runner required while disabled
+
     def test_only_saved_user_messages(self):
         self.assertTrue(direct({"kind": "user"}))
         for item in ({"kind": "inbox", "sender": "user"}, {"kind": "tool"},
@@ -358,13 +369,15 @@ class WikiSelfFilterTest(unittest.TestCase):
             h0 = _init_wiki_repo(wiki)
             delivered = []
 
-            def fake_scan(state, now):
+            def fake_scan(state, now, quiet):
+                self.assertEqual(quiet, QUIET)
                 if not state.get("pending"):
                     state["pending"] = {"alpha": {"count": SIZE, "last": now}}
                 state["through"] = now
 
             with mock.patch.object(watch_memory, "WIKI", wiki), \
                  mock.patch.object(watch_memory, "STATE", state_dir), \
+                 mock.patch.object(watch_memory, "BOARD", root / "board.json"), \
                  mock.patch.object(watch_memory, "scan", side_effect=fake_scan), \
                  mock.patch.object(watch_memory, "deliver", side_effect=lambda data: (delivered.append(data) or True)):
                 (state_dir / "watch.json").write_text(json.dumps({

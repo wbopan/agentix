@@ -2,7 +2,7 @@
 // routes and helpers live beside it: routes.ts (/v1, /api, /sync), sessions.ts (conversations), fileserve.ts (files
 // and artifacts), machines.ts (asking every runner), mcp.ts (the agentix MCP endpoint), relay.ts (HTTP over a socket).
 
-import { RunnerMessage, issueText } from "@agentix/protocol";
+import { PoliciesConfig, policyDefaults, RunnerMessage, issueText } from "@agentix/protocol";
 import { Artifacts } from "../artifacts";
 import { BADGE_COLORS } from "../badges";
 import { reservationID } from "../board/home";
@@ -75,8 +75,13 @@ export class Hub implements DurableObject {
 
   /** A config file changed: the runners re-read it, the app's open pages are told. */
   configChanged(file: ConfigFile): void {
+    if (file.name === "policies") {
+      const previous = this.board.policies;
+      this.board.policies = { ...policyDefaults, ...PoliciesConfig.parse(file.body) };
+      if (previous.notifyChildren !== this.board.policies.notifyChildren) this.board.names();
+    }
     for (const ws of this.runners()) {
-      try { ws.send(JSON.stringify({ type: "config", name: file.name, version: file.version })); } catch { /* gone */ }
+      try { ws.send(JSON.stringify({ type: "config", name: file.name, version: file.version, body: file.name === "policies" ? file.body : undefined })); } catch { /* gone */ }
     }
     this.broadcastEvent({ type: "config", name: file.name, version: file.version, by: file.by });
   }
@@ -157,6 +162,8 @@ export class Hub implements DurableObject {
         this.broadcastEvent({ type: "pins" });
       },
     }, Date.now);
+    const saved = PoliciesConfig.safeParse(this.configs.get("policies")?.body);
+    if (saved.success) this.board.policies = { ...policyDefaults, ...saved.data };
   }
 
   /** True when a WebSocket is still open (accepts test mocks that omit readyState). */
@@ -386,6 +393,8 @@ export class Hub implements DurableObject {
         // A machine that was away while shared settings changed takes them again.
         this.ctx.waitUntil(machines.giveShared(this, ws));
         // Its changes are followed again from where they stopped, then mark the socket ready for routing.
+        const policies = this.configs.get("policies");
+        if (policies) ws.send(JSON.stringify({ type: "config", name: "policies", version: policies.version, body: policies.body }));
         relay.follow(this, ws);
         ws.serializeAttachment({ ...this.state(ws), ready: true, helloAt: Date.now() } satisfies RunnerState);
         // An idle runner can resume from the same cursor without sending any state changes.

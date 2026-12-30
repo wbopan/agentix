@@ -32,12 +32,12 @@ function isStructuredBlock(block: string): boolean {
  * - A lead-in paragraph followed by a blank line and a list stays in the SAME bubble.
  * - A heading stays attached to the block immediately after it.
  * - Content with a card stays as a single bubble.
- * - Capped at MAX_BUBBLES (4); trailing blocks merge into the last bubble.
+ * - Capped at the board limit (default 4); trailing blocks merge into the last bubble.
  */
-export function splitMessageBubbles(rawText: string, hasCard = false): string[] {
+export function splitMessageBubbles(rawText: string, hasCard = false, limit = MAX_BUBBLES): string[] {
   const text = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
   if (!text) return [];
-  if (hasCard) return [text];
+  if (hasCard || limit === 1) return [text];
 
   // Phase 1: split into raw blocks on blank lines outside fenced code blocks.
   const rawBlocks: string[] = [];
@@ -85,9 +85,9 @@ export function splitMessageBubbles(rawText: string, hasCard = false): string[] 
   }
 
   // Phase 3: cap at MAX_BUBBLES so long multi-section responses don't shatter into spam.
-  if (merged.length > MAX_BUBBLES) {
-    const head = merged.slice(0, MAX_BUBBLES - 1);
-    const tail = merged.slice(MAX_BUBBLES - 1).join("\n\n");
+  if (merged.length > limit) {
+    const head = merged.slice(0, limit - 1);
+    const tail = merged.slice(limit - 1).join("\n\n");
     return [...head, tail];
   }
   return merged;

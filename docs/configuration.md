@@ -110,3 +110,70 @@ runner start a fresh sync by reading its own manifest. A legacy runner must
 resend a session in full after an interrupted upload or a versioned publication,
 even if the item count stayed the same. After that replacement it can send
 deltas again. Versioned runners still receive the item counts for incremental sync.
+
+## Board policies
+
+Read `GET /v1/configs/policies` for the current overrides (`body`), shared `defaults` and
+`version`. An untouched board starts at version 0 with an empty body. Replace the whole
+body with `PUT /v1/configs/policies`, for example:
+
+```json
+{"version":0,"body":{"recycleIdleMinutes":90,"maxBubbles":2,"asrHotwords":["Agentix"]}}
+```
+
+The MCP `configs` tool takes the same `name`, `version` and `body`. Read the latest version
+before editing. A stale version returns HTTP 409. Unknown keys and invalid values return
+400 without changing the file. Remove a key to inherit its default, or send an empty
+body to reset all policies. To restore an earlier version, read
+`GET /v1/configs/policies/history` and write that entry's body with the **current** version.
+The Hub keeps 50 earlier versions. See [the schema](../protocol/src/policies.ts) for
+the accepted fields, units, ranges and default values.
+
+The Hub applies changes to subsequent decisions and sends a fresh snapshot to each
+runner on change and reconnect. The local copy at `~/.local/share/agentix/policies.json`
+also serves the maintenance scripts. Existing deadlines and active turns keep their state.
+
+- **Context and coordination.** Automatic recycling requires both idle time and token
+  thresholds. Manual recycling remains available. Set `autoResumeMax` or `replyGateMax`
+  to zero to disable the corresponding retry. Board wakes have at most one reply reminder.
+  `maxBubbles: 1` keeps a reply together. Explicit citation choices override `autoAttach`.
+- **Models.** Use a model ID including its effort suffix from `GET /v1/meta` for
+  `claudeDefaultModel` or `codexDefaultModel`. Availability depends on the runner and
+  account. The default applies to new conversations. Antigravity retains its existing
+  `defaultModel` in `/v1/settings`. Each engine's instructions and rules remain editable
+  through `/v1/control` using the keys listed there.
+- **Execution.** Claude and Codex modes apply on session creation or resume. In review
+  modes permission requests go to the user. Enable `agyReviewPermissions` to launch new
+  Antigravity hosts without skipping permissions. Existing hosts can outlive a runner
+  restart. Start a fresh host before relying on a stricter policy. These modes do not
+  replace the [machine sandbox](sandboxing.md).
+- **Compaction.** Antigravity checks its threshold between turns. Claude receives its
+  threshold at session creation or resume. Both inherit `compactTokens` unless overridden.
+  Codex retains its native window unless `codexCompactTokens` is set. Codex document,
+  compaction and MCP conflict settings and Claude thinking display take effect on new hosts.
+  `claudeGateways` overrides only the model and window of an existing gateway slot.
+  `gatewayPlugins` can narrow the deployment's plugin list.
+- **Voice and notifications.** Custom hotwords have priority within the 100-word limit.
+  Disabling `asrDynamic` excludes session and conversation context. Notification delay
+  affects new replies while another conversation is open. Child notification eligibility
+  also controls badge counts.
+- **Maintenance.** The memory watcher reads its batch and quiet thresholds on each scan.
+  An explicit `worktreeDays` applies to both cleanup jobs. Omitting it preserves the
+  original 7-day standalone and 14-day sandbox defaults. Explicit CLI arguments take
+  precedence. Disk pressure can reclaim clean pushed trees sooner. Dirty and unpushed
+  worktrees remain protected. Plugin-specific check intervals override the shared interval.
+
+## Machine settings
+
+`GET /v1/settings` includes a `runtime` object with the configured and active sandbox,
+available backends, CLI versions, gateway slots, managed service status, drive mount
+status and egress guard availability. The authenticated Hub accepts a single
+`POST /v1/settings` change of `{"sandbox":"auto"}` for the next runner start, or
+`{"resetEgressGuard":true}` on deployments supporting a reset. Both writes are refused
+on the unauthenticated local listener.
+
+Use the versioned `environment` file for machine provisioning. Set a managed service's
+`enabled` field to false to stop it on the next supervisor tick after refresh. Omission
+enables the service. Drive provisioning is deployment-specific. Runner overlays can
+report mount and guard state via `driveMounted()` and `egressGuardStatus()` and implement
+`resetEgressGuard()`. The latter must reject on failure.
