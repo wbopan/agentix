@@ -67,7 +67,7 @@ async function copy(db: DatabaseSync, origin: URL, key: string) {
   db.exec("BEGIN IMMEDIATE");
   try {
     schema(db);
-    const nul = new Set<string>();
+    let preserveNul = false;
     for (const [table, expected] of Object.entries(counts)) {
       const legacy = legacyTables.get(table);
       if (legacy) db.exec(legacy);
@@ -94,9 +94,7 @@ async function copy(db: DatabaseSync, origin: URL, key: string) {
         const insert = db.prepare(`INSERT INTO "${table}" (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`);
         for (const row of page.rows) {
           if (row.length !== fields.length) throw new Error(`Invalid row in ${table}`);
-          for (const [i, value] of row.entries()) {
-            if (typeof value === "string" && value.includes("\0")) nul.add(`${table}.${fields[i]}`);
-          }
+          preserveNul ||= row.some(value => typeof value === "string" && value.includes("\0"));
           source.update(JSON.stringify(row) + "\n");
           insert.run(...row);
         }
@@ -113,7 +111,7 @@ async function copy(db: DatabaseSync, origin: URL, key: string) {
       if (!order.length) throw new Error(`Missing ordering key in ${table}`);
       const projection = fields.map(name => name === "__rid" ? "rowid AS __rid" : `"${name}"`);
       const select = `SELECT ${projection.join(",")} FROM "${table}" ORDER BY ${order.join(",")}`;
-      const { statement, binary } = textQuery(db, select, nul);
+      const { statement, binary } = textQuery(db, select, preserveNul);
       const target = createHash("sha256");
       for (const row of statement.iterate()) {
         if (binary) decodeText(row);
@@ -122,10 +120,7 @@ async function copy(db: DatabaseSync, origin: URL, key: string) {
       if (!source.digest().equals(target.digest())) throw new Error(`Content mismatch in ${table}`);
       console.log(`${table}: ${actual}/${expected}`);
     }
-    if (nul.size) {
-      db.exec("CREATE TABLE host_nul_columns(field TEXT PRIMARY KEY)");
-      for (const field of nul) db.prepare("INSERT INTO host_nul_columns VALUES(?)").run(field);
-    }
+    if (preserveNul) db.exec("CREATE TABLE host_nul_text (enabled INTEGER PRIMARY KEY); INSERT INTO host_nul_text VALUES (1)");
     restoreSequences(db, sequences);
     restoreAlarm(db);
     const integrity = db.prepare("PRAGMA integrity_check").all();

@@ -1,20 +1,17 @@
 import { ALARM_TIMES } from "./board/schema";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 
-// Node 22 reads TEXT as a C string. Use byte reads for imported columns with
-// embedded NULs, keeping the original SQLite storage class and the query's order.
-export function textQuery(db: DatabaseSync, query: string, nul: Set<string>) {
+// Node 22 truncates TEXT at NUL. On affected boards protect every text result:
+// scheduled posts and private wakes can move between tables after import.
+export function textQuery(db: DatabaseSync, query: string, preserveNul: boolean) {
   const statement = db.prepare(query);
   const columns = statement.columns();
   const plain = { statement, columns, binary: false };
-  if (!nul.size || !/^\s*(SELECT|WITH)\b/i.test(query)) return plain;
-  const convert = columns.map(c => nul.has(`${c.table}.${c.column}`));
-  if (!convert.includes(true)) return plain;
+  if (!preserveNul || !columns.length || !/^\s*(SELECT|WITH)\b/i.test(query)) return plain;
   const names = columns.map((_, i) => "v" + i);
   const projection = columns.map((c, i) => {
     const v = names[i];
-    const value = convert[i]
-      ? `CASE WHEN typeof(${v})='text' AND instr(${v},char(0))>0 THEN CAST(${v} AS BLOB) ELSE ${v} END` : v;
+    const value = `CASE WHEN typeof(${v})='text' AND instr(${v},char(0))>0 THEN CAST(${v} AS BLOB) ELSE ${v} END`;
     return value + ' AS "' + c.name.replaceAll('"', '""') + '"';
   });
   const wrapped = db.prepare(`WITH hub_read(${names.join(",")}) AS (${query.trim().replace(/;$/, "")})
@@ -30,10 +27,7 @@ export function decodeText(row: Record<string, unknown>) {
 
 /** `ctx.storage.sql` over node:sqlite, with the Durable Object's `exec(...).toArray()` shape. */
 export function sqlOver(db: DatabaseSync) {
-  const nul = new Set<string>();
-  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='host_nul_columns'").get()) {
-    for (const row of db.prepare("SELECT field FROM host_nul_columns").all()) nul.add(String(row.field));
-  }
+  const preserveNul = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='host_nul_text'").get());
   return {
     transaction<T>(run: () => T): T {
       db.exec("BEGIN IMMEDIATE");
@@ -51,7 +45,7 @@ export function sqlOver(db: DatabaseSync) {
         db.exec(query);
         return { toArray: () => [] };
       }
-      const { statement, columns, binary } = textQuery(db, query, nul);
+      const { statement, columns, binary } = textQuery(db, query, preserveNul);
       // The Hub binds only what SQLite takes (strings, numbers, null); node:sqlite checks each value itself.
       const values = bindings as SQLInputValue[];
       const rows = columns.length ? statement.all(...values) : (statement.run(...values), []);

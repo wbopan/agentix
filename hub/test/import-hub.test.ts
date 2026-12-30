@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { tables, type Manifest } from "../src/export";
 
@@ -48,6 +48,8 @@ it("copies a real SQLite DO through the Worker, verifies pages and sequences and
               INSERT INTO meta(rowid,machine,body) VALUES(12,'m','{"old":true}');
               INSERT INTO plans VALUES('a','["plan"]');
               INSERT INTO progress VALUES('a','[]');
+              INSERT INTO later(sender,channel,title,text,recipients,at)
+                VALUES('a','c','scheduled','J'||char(0)||'K','[]',4102444800001);
             \`);
             return new Response("ok");
           }
@@ -189,6 +191,29 @@ it("copies a real SQLite DO through the Worker, verifies pages and sequences and
       expect(old.prepare("SELECT * FROM plans").all()).toEqual([{ lead: "a", body: '["plan"]' }]);
       expect(old.prepare("SELECT * FROM progress").all()).toEqual([{ agent: "a", body: "[]" }]);
     } finally { old.close(); }
+    // Advance only the imported deadline. The source and the existing posts have no NUL in posts.text.
+    const due = new DatabaseSync(join(upgraded, "hub.db"));
+    due.exec("UPDATE later SET at=1 WHERE title='scheduled'; DELETE FROM host_alarm");
+    due.close();
+    for (let boot = 0; boot < 2; boot++) {
+      const server = spawn(process.execPath, [join(directory, "hub-node.cjs"), "--data", upgraded, "--port", "0"],
+        { env: { AGENTIX_TOKEN: "local" }, timeout: 10000 });
+      try {
+        const [line] = await once(server.stdout, "data");
+        const base = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)![0];
+        const posts = await vi.waitFor(async () => {
+          const res = await fetch(base + "/api/posts?channel=c&limit=3", { headers: { Authorization: "Bearer local" } });
+          const rows = await res.json() as { seq: number; text: string }[];
+          expect(rows.map(p => p.seq)).toEqual([7, 1002]);
+          return rows;
+        });
+        expect(posts[1].text).toBe("J\0K");
+      } finally {
+        const exit = once(server, "exit");
+        server.kill("SIGTERM");
+        expect(await exit).toEqual([0, null]);
+      }
+    }
     const verifyFailure = async (scenario: string, reason: string) => {
       const folder = join(directory, scenario);
       await expect(promisify(execFile)(process.execPath, [join(directory, "import-hub.cjs"), origin, folder],

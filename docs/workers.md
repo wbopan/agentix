@@ -130,8 +130,8 @@ and `APNS_TOPIC` (app bundle ID). The server needs outbound TLS with HTTP/2 to A
    an unused directory. An existing database is never replaced.
    The exporter rejects non-finite numbers and invalid UTF-8. Preserve the frozen source
    and investigate rejected rows before retrying. Embedded NULs in valid text are supported.
-   For those imports, keep the local `host_nul_columns` table with the board. It identifies
-   columns that require byte reads to avoid truncation in Node 22.
+   For those imports, keep the local `host_nul_text` marker table with the board. It enables
+   byte reads for embedded NULs in Node 22, even after a scheduled message becomes a post.
 4. Copy artifacts into a temporary Node host with an empty board. Node keeps objects in `state/objects.db` under the data
    directory. Use the runner bearer key to list `/state/artifacts/`, GET each object from the
    Worker and PUT it to the same path on Node, preserving content type, modification time and
