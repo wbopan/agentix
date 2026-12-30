@@ -207,10 +207,11 @@ final class MacSpaceHoldMonitor {
 
         let mask: NSEvent.EventTypeMask = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown]
         eventToken = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            MainActor.assumeIsolated {
-                guard let self else { return event }
-                return self.handleEvent(event) ? nil : event
+            let consumed = MainActor.assumeIsolated {
+                guard let self else { return false }
+                return self.handleEvent(event)
             }
+            return consumed ? nil : event
         }
         resignKeyObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification,

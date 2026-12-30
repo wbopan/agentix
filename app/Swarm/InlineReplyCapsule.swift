@@ -348,9 +348,7 @@ struct InlineReplyBar: View {
         }
         .padding(.trailing, 5)
         .frame(height: barHeight)
-        .background(Color.hitFill, in: .capsule)
-        .glassPanel(.capsule)
-        .contentShape(.capsule)
+        .replyCapsuleChrome()
     }
 }
 

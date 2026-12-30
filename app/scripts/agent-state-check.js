@@ -1595,12 +1595,15 @@ if (bad) process.exit(1);
   const problems = [];
 
   const barSlice = replySrc.split("struct InlineReplyBar:")[1]?.split("// MARK: - Native Single-Line")[0] || "";
+  const themeSrcForReply = fs.readFileSync(swiftPath("Theme.swift"), "utf8");
   if (!barSlice.includes("activeSubmit ? Color.accentColor : Color(platform: ComposerFill.control)")
       || !barSlice.includes("activeSubmit ? Color.white : Color.secondary")
-      || !barSlice.includes(".glassPanel(.capsule)")
+      || !barSlice.includes(".replyCapsuleChrome()")
+      || !themeSrcForReply.includes("static let replyCapsuleSurface")
+      || !themeSrcForReply.includes("func replyCapsuleChrome()")
       || barSlice.includes("Color.paper")
       || barSlice.includes(".glassControl(.capsule)")) {
-    problems.push("InlineReplyCapsule.swift: InlineReplyBar must use Color.accentColor + Color.white on active submit over .glassPanel(.capsule) (no Color.paper / .glassControl washout)");
+    problems.push("InlineReplyCapsule.swift / Theme.swift: InlineReplyBar must use Color.accentColor + Color.white on active submit over .replyCapsuleChrome() (high-opacity surface + shadow, no Color.paper / .glassControl washout)");
   }
   if (!replySrc.includes("final class InlineReplyVoiceHandle")
       || !annotSrc.includes("activeVoiceHandle")
