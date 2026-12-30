@@ -555,5 +555,71 @@ final class OverviewTests: XCTestCase {
         )
         XCTAssertNil(OverviewToolbarLayout.measuredRightOverhead(windowWidth: 1000, pickerMaxX: 200, trailingWidth: 179))
         XCTAssertNil(OverviewToolbarLayout.measuredRightOverhead(windowWidth: 0, pickerMaxX: 813, trailingWidth: 179))
+
+        // Cold-start heuristics (before live measurement) conservatively overestimate all calibrated
+        // macOS 27 AppKit widths so first frames never bounce back to the content area.
+        XCTAssertGreaterThanOrEqual(
+            OverviewToolbarLayout.requiredPickerWidth(filters: twoTabs, filesCount: 34, scheduledCount: 0, showCounts: true),
+            144
+        )
+        XCTAssertGreaterThanOrEqual(
+            OverviewToolbarLayout.requiredPickerWidth(filters: twoTabs, filesCount: 128, scheduledCount: 0, showCounts: true),
+            153
+        )
+        XCTAssertGreaterThanOrEqual(
+            OverviewToolbarLayout.requiredPickerWidth(filters: threeTabs, filesCount: 34, scheduledCount: 3, showCounts: false),
+            262.5
+        )
+        XCTAssertGreaterThanOrEqual(
+            OverviewToolbarLayout.requiredPickerWidth(filters: threeTabs, filesCount: 34, scheduledCount: 3, showCounts: true),
+            297
+        )
+        XCTAssertGreaterThanOrEqual(
+            OverviewToolbarLayout.requiredPickerWidth(filters: threeTabs, filesCount: 34, scheduledCount: 12, showCounts: true),
+            315
+        )
+
+        let coldStartMedium = OverviewToolbarLayout.resolve(
+            paneWidth: 380,
+            isFullWidthOverlay: false,
+            filters: threeTabs,
+            filesCount: 34,
+            scheduledCount: 3,
+            rightOverhead: OverviewToolbarLayout.baseRightOverhead
+        )
+        XCTAssertTrue(coldStartMedium.showInToolbar)
+        XCTAssertFalse(coldStartMedium.showCounts)
+        XCTAssertGreaterThanOrEqual(coldStartMedium.pickerWidth, 262.5)
+        XCTAssertGreaterThanOrEqual(coldStartMedium.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
+
+        // Stale/poisoned cache guards:
+        // 1. A stale with-counts width (297 pt) leaking into title-only cache must fall back to heuristic
+        //    instead of locking out the title-only toolbar tier.
+        let poisonedTitleOnly = OverviewToolbarLayout.resolve(
+            paneWidth: 380,
+            isFullWidthOverlay: false,
+            filters: threeTabs,
+            filesCount: 34,
+            scheduledCount: 3,
+            measuredWithCountsWidth: 297,
+            measuredTitleOnlyWidth: 297,
+            rightOverhead: OverviewToolbarLayout.baseRightOverhead
+        )
+        XCTAssertTrue(poisonedTitleOnly.showInToolbar)
+        XCTAssertFalse(poisonedTitleOnly.showCounts)
+        XCTAssertLessThan(poisonedTitleOnly.pickerWidth, 297)
+
+        // 2. An implausibly small 2-tab width (144 pt) leaking into a 3-tab cache must be rejected.
+        let poisonedSmallThreeTab = OverviewToolbarLayout.resolve(
+            paneWidth: 420,
+            isFullWidthOverlay: false,
+            filters: threeTabs,
+            filesCount: 34,
+            scheduledCount: 3,
+            measuredWithCountsWidth: 144,
+            rightOverhead: OverviewToolbarLayout.baseRightOverhead
+        )
+        XCTAssertTrue(poisonedSmallThreeTab.showInToolbar)
+        XCTAssertGreaterThanOrEqual(poisonedSmallThreeTab.pickerWidth, 297)
     }
 }

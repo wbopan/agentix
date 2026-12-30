@@ -341,7 +341,8 @@ struct ToolbarWindowFrameObserver: NSViewRepresentable {
         private var lastFrame: CGRect = .null
         private var lastWindowWidth: CGFloat = -1
         private var lastReportKey: String = ""
-        private var scheduled = false
+        private var reportGeneration: UInt64 = 0
+        private var scheduledGeneration: UInt64?
         private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
 
         deinit {
@@ -354,7 +355,12 @@ struct ToolbarWindowFrameObserver: NSViewRepresentable {
             super.viewDidMoveToWindow()
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
-            guard let window else { return }
+            guard let window else {
+                // Cancel any pending async sample from the previous window lifecycle.
+                reportGeneration &+= 1
+                scheduledGeneration = nil
+                return
+            }
             for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification,
                          NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
@@ -380,18 +386,28 @@ struct ToolbarWindowFrameObserver: NSViewRepresentable {
         }
 
         func scheduleReport(force: Bool) {
-            if force { lastReportKey = "" }
-            guard !scheduled else { return }
-            scheduled = true
+            if force {
+                // Bump generation when `reportKey` changes so any previously queued async
+                // callback is dropped instead of attributing pre-layout bounds to the new key.
+                reportGeneration &+= 1
+                lastReportKey = ""
+            }
+            let gen = reportGeneration
+            guard scheduledGeneration != gen else { return }
+            scheduledGeneration = gen
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.scheduled = false
+                guard let self, self.reportGeneration == gen else { return }
+                self.scheduledGeneration = nil
                 self.reportNow()
             }
         }
 
         private func reportNow() {
-            guard let window, bounds.width > 0 else { return }
+            guard let window else { return }
+            // Ensure pending AppKit toolbar translations and segmented control sizing have
+            // committed before reading `bounds` and window-space `convert(bounds, to: nil)`.
+            window.layoutIfNeeded()
+            guard bounds.width > 0 else { return }
             let frame = convert(bounds, to: nil)
             let winW = window.frame.width
             guard frame.minX.isFinite, frame.maxX.isFinite, frame.width.isFinite, winW.isFinite, winW > 0 else {

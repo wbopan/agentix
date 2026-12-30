@@ -1003,12 +1003,12 @@ public enum OverviewToolbarLayout {
     }
 
     /// Estimates the intrinsic width of a macOS 27 toolbar `NSSegmentedControl` (`fillEqually`, 36 pt)
-    /// before live geometry measurement is available.
-    /// Calibrated against macOS 27 AppKit measurements:
-    /// - 2 tabs (`Threads`, `Files` / `Files 34`): 144 pt measured
-    /// - 2 tabs (`Threads`, `Files 128`): 153 pt measured
-    /// - 3 tabs title-only (`Threads`, `Files`, `Scheduled`): 262.5 pt measured
-    /// - 3 tabs with counts (`Threads`, `Files 34`, `Scheduled 3`): 297 pt measured (2-digit counts: 315 pt)
+    /// before live geometry measurement is available. Conservatively `>=` every calibrated measurement
+    /// so cold-start frames never place a Picker that immediately bounces back to the content area:
+    /// - 2 tabs (`Threads`, `Files` / `Files 34`): 144 pt measured (150–162 pt estimated)
+    /// - 2 tabs (`Threads`, `Files 128`): 153 pt measured (176 pt estimated)
+    /// - 3 tabs title-only (`Threads`, `Files`, `Scheduled`): 262.5 pt measured (264 pt estimated)
+    /// - 3 tabs with counts (`Threads`, `Files 34`, `Scheduled 3`): 297 pt measured (303 pt estimated; 2-digit: 315 pt / 321 pt)
     public static func requiredPickerWidth(
         filters: [OverviewFilter],
         filesCount: Int,
@@ -1019,8 +1019,20 @@ public enum OverviewToolbarLayout {
         let maxChars = filters.map {
             label(for: $0, filesCount: filesCount, scheduledCount: scheduledCount, showCounts: showCounts).count
         }.max() ?? 0
-        let perSegment = max(72, ceil(CGFloat(maxChars) * 6.5 + 28))
+        let perSegment = max(72, ceil(CGFloat(maxChars) * 6.5 + 29))
         return perSegment * CGFloat(filters.count)
+    }
+
+    private static func validatedMeasuredPickerWidth(
+        _ measured: CGFloat?,
+        estimated: CGFloat,
+        segmentCount: Int
+    ) -> CGFloat? {
+        guard let measured, measured.isFinite, segmentCount > 0 else { return nil }
+        let minPlausible = CGFloat(segmentCount) * 60
+        let maxPlausible = max(minPlausible, estimated * 1.35)
+        guard measured >= minPlausible, measured <= maxPlausible else { return nil }
+        return measured
     }
 
     /// Computes live AppKit right-side toolbar overhead `(windowWidth - pickerMaxX) - trailingWidth`
@@ -1078,28 +1090,53 @@ public enum OverviewToolbarLayout {
             return Plan(showInToolbar: false, showCounts: true, pickerWidth: 0, trailingWidth: 0)
         }
 
-        let withCountsWidth: CGFloat = {
-            if let measured = measuredWithCountsWidth, measured.isFinite, measured > 0 { return measured }
-            return requiredPickerWidth(
-                filters: filters,
-                filesCount: filesCount,
-                scheduledCount: scheduledCount,
-                showCounts: true
-            )
-        }()
+        let estimatedWithCounts = requiredPickerWidth(
+            filters: filters,
+            filesCount: filesCount,
+            scheduledCount: scheduledCount,
+            showCounts: true
+        )
+        let withCountsWidth = validatedMeasuredPickerWidth(
+            measuredWithCountsWidth,
+            estimated: estimatedWithCounts,
+            segmentCount: filters.count
+        ) ?? estimatedWithCounts
         if withCountsWidth <= maxPickerWidth {
             let trailing = paneWidth - reservedWidth - withCountsWidth
             return Plan(showInToolbar: true, showCounts: true, pickerWidth: withCountsWidth, trailingWidth: trailing)
         }
 
+        let estimatedTitleOnly = requiredPickerWidth(
+            filters: filters,
+            filesCount: filesCount,
+            scheduledCount: scheduledCount,
+            showCounts: false
+        )
+        let withCountsKey = labelsKey(
+            filters: filters,
+            filesCount: filesCount,
+            scheduledCount: scheduledCount,
+            showCounts: true
+        )
+        let titleOnlyKey = labelsKey(
+            filters: filters,
+            filesCount: filesCount,
+            scheduledCount: scheduledCount,
+            showCounts: false
+        )
+        let validatedTitleOnly = validatedMeasuredPickerWidth(
+            measuredTitleOnlyWidth,
+            estimated: estimatedTitleOnly,
+            segmentCount: filters.count
+        )
+        // Guard against a stale with-counts measurement leaking into the title-only cache and
+        // locking out the title-only toolbar tier when labels actually shortened by dropping counts.
         let titleOnlyWidth: CGFloat = {
-            if let measured = measuredTitleOnlyWidth, measured.isFinite, measured > 0 { return measured }
-            return requiredPickerWidth(
-                filters: filters,
-                filesCount: filesCount,
-                scheduledCount: scheduledCount,
-                showCounts: false
-            )
+            if let measured = validatedTitleOnly,
+               (withCountsKey == titleOnlyKey || measured < withCountsWidth) {
+                return measured
+            }
+            return estimatedTitleOnly
         }()
         if titleOnlyWidth <= maxPickerWidth {
             let trailing = paneWidth - reservedWidth - titleOnlyWidth

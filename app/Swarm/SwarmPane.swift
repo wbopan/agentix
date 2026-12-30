@@ -817,8 +817,10 @@ struct SwarmPane: View {
     @State private var measuredRightOverhead: CGFloat? = nil
     @State private var lastPickerFrame: CGRect = .zero
     @State private var lastPickerWindowWidth: CGFloat = 0
-    @State private var lastTrailingWidth: CGFloat = 0
+    @State private var lastPickerExpectedTrailingWidth: CGFloat = -1
+    @State private var lastTrailingFrame: CGRect = .zero
     @State private var lastTrailingWindowWidth: CGFloat = 0
+    @State private var lastTrailingExpectedTrailingWidth: CGFloat = -1
 #endif
 
     private var isDesktop: Bool {
@@ -958,6 +960,11 @@ struct SwarmPane: View {
 #endif
         }
 #if os(macOS)
+        .onChange(of: overviewFilterInToolbar) { _, inToolbar in
+            if !inToolbar {
+                resetToolbarFrameSamples()
+            }
+        }
         .onChange(of: model.overviewFetchedAt[overviewFocusID]) { _, fetchedAt in
             if let fetchedAt { overviewNow = max(overviewNow, fetchedAt) }
         }
@@ -1056,6 +1063,15 @@ struct SwarmPane: View {
         )
     }
 
+    private func resetToolbarFrameSamples() {
+        lastPickerFrame = .zero
+        lastPickerWindowWidth = 0
+        lastPickerExpectedTrailingWidth = -1
+        lastTrailingFrame = .zero
+        lastTrailingWindowWidth = 0
+        lastTrailingExpectedTrailingWidth = -1
+    }
+
     private func recordPickerToolbarFrame(
         _ frame: CGRect,
         windowWidth: CGFloat,
@@ -1069,12 +1085,16 @@ struct SwarmPane: View {
                 var tx = Transaction()
                 tx.animation = nil
                 withTransaction(tx) {
+                    if measuredPickerWidths.count >= 64, measuredPickerWidths[labelsKey] == nil {
+                        measuredPickerWidths.removeAll(keepingCapacity: true)
+                    }
                     measuredPickerWidths[labelsKey] = quantizedWidth
                 }
             }
         }
         lastPickerFrame = frame
         lastPickerWindowWidth = windowWidth
+        lastPickerExpectedTrailingWidth = expectedTrailingWidth
         recomputeRightOverhead(expectedTrailingWidth: expectedTrailingWidth)
     }
 
@@ -1083,21 +1103,28 @@ struct SwarmPane: View {
         windowWidth: CGFloat,
         expectedTrailingWidth: CGFloat
     ) {
-        lastTrailingWidth = frame.width
+        lastTrailingFrame = frame
         lastTrailingWindowWidth = windowWidth
+        lastTrailingExpectedTrailingWidth = expectedTrailingWidth
         recomputeRightOverhead(expectedTrailingWidth: expectedTrailingWidth)
     }
 
     private func recomputeRightOverhead(expectedTrailingWidth: CGFloat) {
+        // Pair only samples taken for the exact same window width and committed trailingWidth,
+        // with Picker strictly to the left of Trailing, so a pane drag or subpage return never
+        // mixes an old pickerMaxX with a newly resized trailingWidth.
         guard lastPickerWindowWidth > 0,
               abs(lastPickerWindowWidth - lastTrailingWindowWidth) < 0.5,
+              abs(lastPickerExpectedTrailingWidth - expectedTrailingWidth) < 0.5,
+              abs(lastTrailingExpectedTrailingWidth - expectedTrailingWidth) < 0.5,
               lastPickerFrame.width > 0,
-              lastTrailingWidth > 0,
-              abs(lastTrailingWidth - expectedTrailingWidth) < 1.0,
+              lastTrailingFrame.width > 0,
+              lastPickerFrame.maxX < lastTrailingFrame.minX,
+              abs(lastTrailingFrame.width - expectedTrailingWidth) < 1.0,
               let overhead = OverviewToolbarLayout.measuredRightOverhead(
                   windowWidth: lastPickerWindowWidth,
                   pickerMaxX: lastPickerFrame.maxX,
-                  trailingWidth: lastTrailingWidth
+                  trailingWidth: lastTrailingFrame.width
               ) else {
             return
         }
