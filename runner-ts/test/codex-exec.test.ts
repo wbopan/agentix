@@ -294,7 +294,12 @@ function notificationTurn() {
   onTestFinished(() => store.telemetry.close());
   const n = store.notifications;
   const start = Date.now() / 1000;
-  const at = (seconds: number) => { store.now = () => start + seconds; };
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const at = (seconds: number) => {
+    vi.setSystemTime((start + seconds) * 1000);
+    store.now = () => start + seconds;
+  };
   const directory = (notify: boolean, archive_reply?: string) =>
     store.boardDirectory({ agents: { demo: { session: session.id, notify, archive_reply } } });
   directory(true);
@@ -414,4 +419,44 @@ it("respects an explicit read of an interim message before a long turn ends", ()
   session.turn = false;
   expect(flush(370)).toEqual([]);
   expect(n.unreadCount()).toBe(0);
+});
+
+it("does not alert after leaving a viewed interim reply", () => {
+  const { n, session, at, send, flush } = notificationTurn();
+  session.turn = true;
+  n.updatePresence("phone", session.id, true);
+  send(1, true, false);
+  expect(flush(1)).toEqual([]);
+  n.updatePresence("phone", "", false);
+  at(370);
+  session.turn = false;
+  expect(flush(370)).toEqual([]);
+  expect(n.unreadCount()).toBe(0);
+  at(371);
+  send(2);
+  expect(flush(375)).toMatchObject([{ body: "Reply 2" }]);
+});
+
+it("delivers a new reply after the previous grace period expired during another busy turn", () => {
+  const { n, session, at, send, flush } = notificationTurn();
+  const foreground = (t: number) => {
+    at(t);
+    n.updatePresence("phone", "other", true);
+  };
+  foreground(1);
+  send(1);
+  expect(flush(1)).toEqual([]);
+  expect(n.sessionState(session.id).deferred_until).toBeDefined();
+  session.turn = true;
+  foreground(50);
+  send(2, true, false);
+  expect(flush(50)).toEqual([]);
+  foreground(95);
+  expect(flush(95)).toEqual([]);
+  foreground(320);
+  session.turn = false;
+  send(3);
+  expect(flush(320)).toMatchObject([{ body: "Reply 3" }]);
+  expect(n.sessionState(session.id).deferred_until).toBeUndefined();
+  expect(flush(325)).toEqual([]);
 });

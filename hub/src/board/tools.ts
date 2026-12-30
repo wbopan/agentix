@@ -241,8 +241,8 @@ export function createTools(b: Board) {
         "UPDATE agents SET turn_outcome = ?, turn_last_send_err = '', holding_due = 0, holding_max = 0, closed_turn = ?, messaging_active = 1 WHERE name = ?",
         nextOutcome, closedTurn, me.name,
       );
-      const closing = me.archived_at && archiveReply(b, me);
-      if (closing && !closing.closed && !closing.delivered) closing.id = notify ? headId : undefined;
+      const closing = notify && me.archived_at && archiveReply(b, me);
+      if (closing && !closing.closed && !closing.delivered) closing.id = headId;
       if (wasLegacy || closing) b.names(String(me.machine));
 
       // External clients have no runner lifecycle. A local tool call can also race ahead of own_turn.

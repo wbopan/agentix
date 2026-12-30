@@ -444,14 +444,11 @@ export class NotificationManager {
 
   // A read during a long turn or debounce must not be undone at turn end.
   private consumePending(s: Session, st: NotifyEntry): void {
-    const pending = this.pendingNotify.get(s.id);
-    if (pending) st.notified_step = Math.max(st.notified_step, pending.idx);
-    const live = this.liveReply.get(s);
-    if (live) {
-      const { alert } = this.latestSteps(s);
-      if (alert && live === this.replyKey(alert)) st.notified_step = Math.max(st.notified_step, alert[0]);
-      this.liveReply.delete(s);
-    }
+    // GET can load the transcript before the first notification poll.
+    const { alert, quiet } = this.latestSteps(s);
+    st.notified_step = Math.max(st.notified_step, this.pendingNotify.get(s.id)?.idx ?? 0, alert?.[0] ?? 0);
+    if (quiet) st.quiet_step = Math.max(st.quiet_step ?? 0, quiet[0]);
+    this.liveReply.delete(s);
     this.pendingNotify.delete(s.id);
   }
 
@@ -697,6 +694,16 @@ export class NotificationManager {
 
       const [idx, stepKind, item, eventTs] = latest;
       const stale = eventTs > 0 && wall - eventTs > MAX_NOTIFY_AGE;
+      // Consume a visible interim reply while the viewer is still here.
+      if (stepKind === 132 && this.hasActiveViewer(s.id, wall)) {
+        this.consumePending(s, st);
+        delete st.deferred_until;
+        st.sort_at = Math.max(st.sort_at, wall);
+        st.read_at = Math.max(st.read_at, st.unread_at, st.sort_at);
+        stateDirty = listChanged = s.dirty = true;
+        this.host.recordTelemetry("notify_suppressed", { session: s.id, reason: "presence", step: idx });
+        continue;
+      }
       // A new background turn can start inside the previous debounce.
       // Finish that debounce instead of discarding the previous reply.
       const pend = this.pendingNotify.get(s.id);
@@ -748,7 +755,9 @@ export class NotificationManager {
         delete st.deferred_until;
         continue;
       }
-      if ((stepKind === 15 || stepKind === 132) && this.presence.size) {
+      // A newer reply can supersede a deferred one during a long turn.
+      // Once the grace period has elapsed, deliver the fresh reply now.
+      if ((stepKind === 15 || stepKind === 132) && this.presence.size && (!deadline || deadline > wall)) {
         st.deferred_until = st.deferred_until || wall + ACTIVE_REPLY_DELAY;
         continue;
       }

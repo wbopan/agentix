@@ -760,7 +760,7 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
   });
 });
 
-it.each(["before", "after", "manual", "unpinned", "quiet"])("gates self-archive push delivery (%s)", async mode => {
+it.each(["before", "after", "manual", "unpinned", "quiet", "before-mixed", "after-mixed", "reopen"])("gates self-archive push delivery (%s)", async mode => {
   const { hub, connectRunner } = makeHub();
   const { ws, inbound } = connectRunner("cloud", { default: true }, () => ({ body: {} }));
   hub.webSocketMessage(ws, JSON.stringify({
@@ -770,23 +770,35 @@ it.each(["before", "after", "manual", "unpinned", "quiet"])("gates self-archive 
   const sid = "S-DELIVERY";
   const name = board.adopt("cloud", { session_id: sid }).name;
   if (mode !== "unpinned") board.setPin(name, "toplevel");
-  board.receive("cloud", { type: "own_turn", session_id: sid });
   const call = (tool: string, args: object) => {
     const response = board.call(board.agent(name)!, tool, args);
     expect(response.isError, response.text).toBe(false);
     return response.text;
   };
-  if (mode === "before") call("update", { archived: true });
-  const receipt = call("send_message", { text: "Finished", notify: mode !== "quiet", last_message: true });
+  if (mode === "quiet") {
+    board.receive("cloud", { type: "own_turn", session_id: sid });
+    call("send_message", { text: "Previous turn", last_message: true });
+    board.receive("cloud", { type: "own_end", session_id: sid, stop: "end_turn" });
+  }
+  board.receive("cloud", { type: "own_turn", session_id: sid });
+  const before = mode.startsWith("before");
+  const mixed = mode.endsWith("-mixed");
+  if (before) call("update", { archived: true });
+  const receipt = call("send_message", { text: "Finished", notify: mode !== "quiet", last_message: !mixed });
   const id = receipt.match(/msg_\d+/)![0];
+  if (mixed) call("send_message", { text: "Quiet follow-up\n\nSecond bubble", notify: false, last_message: true });
   if (mode === "manual") board.archive(board.agent(name)!, false);
-  else if (mode !== "before") call("update", { archived: true });
+  else if (!before) call("update", { archived: true });
   board.receive("cloud", { type: "own_end", session_id: sid, stop: "end_turn" });
   const late = call("send_message", { text: "After the turn" }).match(/msg_\d+/)![0];
-  const allowed = mode === "before" || mode === "after";
+  if (mode === "reopen") {
+    board.reopen(board.agent(name)!);
+    expect(board.archiveReplies.has(sid)).toBe(false);
+  }
+  const allowed = before || mode === "after" || mixed;
   const entry = inbound.filter(m => m.type === "names").at(-1).agents[name];
   expect(entry.notify).toBe(false);
-  expect(entry.archive_reply).toBe(allowed ? id : undefined);
+  expect(entry.archive_reply).toBe(allowed || mode === "reopen" ? id : undefined);
   const push = async (message_id: string) => {
     const res = await hub.fetch(new Request("https://hub.test/sync/push?machine=cloud", {
       method: "POST", headers: { Authorization: "Bearer hub-secret" },

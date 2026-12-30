@@ -852,6 +852,7 @@ export class Board {
   reopen(a: Row): void {
     if (!a.archived_at) return;
     this.sql.exec("UPDATE agents SET archived_at = 0, stopped_at = 0 WHERE name = ?", a.name);
+    this.archiveReplies.delete(a.session_id);
     this.link.onPinsChanged?.();
   }
 

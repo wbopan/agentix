@@ -299,7 +299,8 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
   }
   checkBoardCwd(store, s);
   const attachments = checkedAttachments(opts.attachments) ?? [];
-  rememberAuthor(s.id, opts.text, opts.by);
+  const visibleText = stripHiddenBlocks(opts.text);
+  rememberAuthor(s.id, visibleText, opts.by);
   const q = opts.by ? null : s.question;
   if (q && opts.text && !attachments.length) {
     const answers = questionTextAnswer(q, opts.text);
@@ -392,7 +393,7 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
     id: liveId,
     ord: 2_050_000_000 + seq,
     kind: "user",
-    text: opts.shown === undefined || opts.shown === null ? stripHiddenBlocks(opts.text) : opts.shown,
+    text: opts.shown ?? visibleText,
     ts: store.now(),
     live: true,
     base: s.userSteps,

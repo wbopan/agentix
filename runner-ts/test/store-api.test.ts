@@ -376,7 +376,7 @@ describe("Store + Router + real HTTP/SSE server", () => {
   });
 });
 
-it.each(["board", "runner", null])("preserves deferred replies across background HTTP sends by %s", async by => {
+async function notificationApi() {
   const state = makeTemp();
   const store = new Store({ agyDir: state, stateDir: state, readOnly: false });
   const sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
@@ -397,6 +397,13 @@ it.each(["board", "runner", null])("preserves deferred replies across background
   const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
   store.boardNotify.set(sid, true);
   const n = store.notifications;
+  return { store, s, sid, state, start, base, n };
+}
+
+it.each([
+  ["board", false], ["runner", false], [null, false], ["board", true], ["runner", true],
+] as const)("preserves deferred replies across background HTTP sends by %s (hidden=%s)", async (by, hidden) => {
+  const { store, s, sid, start, base, n } = await notificationApi();
   const st = n.sessionState(sid, start - 10);
   n.updatePresence("phone", "another", true);
   s.steps.set(1, { kind: 132, status: 3, size: 1, items: [{
@@ -407,14 +414,16 @@ it.each(["board", "runner", null])("preserves deferred replies across background
   expect(st.deferred_until).toBe(start + 90);
   s.turn = true; // Queue against a running turn without starting an engine.
   store.now = () => start + 20;
+  const visible = hidden ? "follow up " + by : "follow up";
+  const text = hidden ? "<agentix-handoff>context</agentix-handoff>" + visible + "<sent-at>now</sent-at>" : visible;
   const response = await fetch(base + "/v1/sessions/" + sid + "/messages", {
-    method: "POST", body: JSON.stringify({ text: "follow up", by, invert: true }),
+    method: "POST", body: JSON.stringify({ text, by, invert: true }),
   });
   expect(response.status).toBe(202);
   expect(st.unread_at > st.read_at).toBe(Boolean(by));
   expect(st.deferred_until).toBe(by ? start + 90 : undefined);
   if (by) {
-    const items = boardInput({ id: "s2", kind: "user", text: "follow up" }, sid);
+    const items = boardInput({ id: "s2", kind: "user", text: visible }, sid);
     expect(items[0].kind).toBe("inbox");
     s.steps.set(2, { kind: 14, status: 3, size: 1, items });
     s.steps.set(3, { kind: 132, status: 3, size: 1, items: [{
@@ -428,4 +437,40 @@ it.each(["board", "runner", null])("preserves deferred replies across background
   store.now = () => start + 91;
   n.updatePresence("phone", "another", true);
   expect(n.process(false, 95)[0].map(j => j.body)).toEqual(by ? ["Done"] : []);
+});
+
+it.each(["read", "quiet", "answer"])("consumes replies loaded by GET before the notification poll (%s)", async mode => {
+  const { store, s, sid, state, start, base, n } = await notificationApi();
+  const url = base + "/v1/sessions/" + sid;
+  const filePath = join(state, sid + ".jsonl");
+  Object.assign(s, { filePath, turn: true });
+  const send = { type: "tool_use", id: "call1", name: "mcp__agentix__send_message", input: {
+    text: "Visible reply", notify: mode !== "quiet", last_message: false,
+  } };
+  const result = { type: "tool_result", tool_use_id: send.id, content: "Sent msg_42" };
+  writeFileSync(filePath, [
+    { type: "assistant", message: { id: "a1", role: "assistant", content: [send] } },
+    { type: "user", message: { role: "user", content: [result] } },
+  ].map(row => JSON.stringify({ ...row, sessionId: sid, timestamp: new Date(start * 1000).toISOString() })).join("\n") + "\n");
+  store.now = () => start + 1;
+  const page = await fetch(url);
+  expect(page.status).toBe(200);
+  expect(await page.text()).toContain("Visible reply");
+  expect(s.dbItems.some(it => it.tool?.msg?.head_id === "msg_42")).toBe(true);
+  if (mode === "answer") {
+    s.question = { id: "q", questions: [{ key: "name" }] };
+    const answer = vi.fn();
+    store.requests.set("q", { session: sid, resolve: answer });
+    expect((await fetch(url + "/messages", { method: "POST", body: JSON.stringify({ text: "Alice" }) })).status).toBe(202);
+    expect(answer).toHaveBeenCalledWith({ answers: { name: "Alice" } });
+  } else {
+    expect((await fetch(url + "/read", { method: "POST", body: "{}" })).status).toBe(200);
+  }
+  expect(n.process(false, 1)[0]).toEqual([]);
+  expect(n.unreadCount()).toBe(0);
+  s.turn = false;
+  store.now = () => start + 370;
+  expect(n.process(false, 370)[0]).toEqual([]);
+  expect(n.process(false, 373)[0]).toEqual([]);
+  expect(n.unreadCount()).toBe(0);
 });

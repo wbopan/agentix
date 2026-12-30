@@ -36,10 +36,13 @@ export function takeArchiveReply(b: Board, machine: string, sid: string, id?: st
 function stopWork(b: Board, a: Row, archiving: boolean, self: boolean) {
   const current = b.existing(a.name);
   const eligible = archiving && self && current.working && current.session_id && b.notifiable(current);
-  const sent = current.turn_outcome === "answered" || current.turn_outcome === "interim_sent";
-  const last = eligible && sent
-    ? b.one("SELECT head_id, notify FROM user_messages WHERE agent = ? ORDER BY seq DESC LIMIT 1", current.name)
-    : undefined;
+  // Each send_message adds one pending chat post and one head, even
+  // when it splits into multiple bubbles. Limit to this turn before
+  // filtering out quiet follow-ups so an older turn cannot qualify.
+  const last = eligible ? b.one(`SELECT head_id FROM (
+    SELECT head_id, notify, seq FROM user_messages WHERE agent = ? AND seq_in_batch = 0
+    ORDER BY seq DESC LIMIT (SELECT count(*) FROM posts WHERE sender = ? AND chat_batch = -1)
+  ) WHERE notify = 1 ORDER BY seq DESC LIMIT 1`, current.name, current.name) : undefined;
   const archivedAt = archiving ? b.now() : 0;
   const write = () => {
     const wake = releaseChat(b, current.name);
@@ -50,7 +53,7 @@ function stopWork(b: Board, a: Row, archiving: boolean, self: boolean) {
   };
   const { result, wake, publish } = b.link.transaction ? b.link.transaction(write) : write();
   if (eligible) {
-    b.archiveReplies.set(current.session_id, { archivedAt, id: last?.notify ? last.head_id : undefined });
+    b.archiveReplies.set(current.session_id, { archivedAt, id: last?.head_id });
   }
   // Cancellation, subscriber wakes and pin broadcasts cannot be rolled back.
   if (current.working && !self) {
