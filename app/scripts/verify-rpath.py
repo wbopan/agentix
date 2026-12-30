@@ -193,6 +193,28 @@ def verify_app(app_path: Path) -> int:
     plugins_dir = app_path / "Contents" / "PlugIns" if is_mac else app_path / "PlugIns"
     if plugins_dir.is_dir():
         for ext in sorted(plugins_dir.glob("*.appex")):
+            ext_info_path = ext / "Contents" / "Info.plist" if is_mac else ext / "Info.plist"
+            if ext_info_path.is_file():
+                with ext_info_path.open("rb") as f:
+                    ext_info = plistlib.load(f)
+                ns_ext = ext_info.get("NSExtension")
+                if isinstance(ns_ext, dict) and ns_ext.get("NSExtensionPointIdentifier") == "com.apple.usernotifications.service":
+                    subsystems = ns_ext.get("Subsystems")
+                    if is_mac:
+                        if not isinstance(subsystems, list) or "NSExtensionService_Subsystem" not in subsystems:
+                            errors.append(
+                                f"{ext}: macOS com.apple.usernotifications.service extension must declare "
+                                f"NSExtension.Subsystems containing NSExtensionService_Subsystem "
+                                f"(found {subsystems!r}); without it usernoted kills the extension for sluggish startup"
+                            )
+                    elif subsystems is not None:
+                        errors.append(
+                            f"{ext}: iOS com.apple.usernotifications.service extension should not override "
+                            f"NSExtension.Subsystems (found {subsystems!r})"
+                        )
+                    leaked_plist = (ext / "Contents" / "Resources" / "Info-Mac.plist") if is_mac else (ext / "Info-Mac.plist")
+                    if leaked_plist.exists():
+                        errors.append(f"{ext}: unexpected bundled {leaked_plist.name} leaked into resources")
             ext_exec = bundle_executable(ext)
             ext_rpaths = [p.replace("@loader_path", "@executable_path") for p in parse_rpaths(ext_exec)]
             errs, nd = verify_binary(ext_exec, ext_exec.parent)
