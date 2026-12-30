@@ -811,19 +811,35 @@ describe("idle cold-session recycle", () => {
     const header4 = plan4.handoffText.split("# Record of the old conversation")[0];
     expect(header4).toContain("Role requirement: load the `notes-maintainer` skill");
 
-    for (const [id, path, expectMatch] of [
-      ["notes-codex", "~/.codex/skills/notes-maintainer/SKILL.md", true],
-      ["notes-claude", "/home/ada/.claude/skills/notes-maintainer/SKILL.md", true],
-      ["notes-gemini", "~/.gemini/config/plugins/demo-agentix/skills/notes-maintainer/SKILL.md", true],
-      ["notes-repo", "/home/ada/projects/agentix/skills/notes-maintainer/SKILL.md", false],
+    for (const [id, text, expectMatch] of [
+      ["notes-codex", "read_file\n~/.codex/skills/notes-maintainer/SKILL.md", true],
+      ["notes-claude", 'read_file "/home/ada/.claude/skills/notes-maintainer/SKILL.md"', true],
+      ["notes-gemini", "read_file\n~/.gemini/config/plugins/demo-agentix/skills/notes-maintainer/SKILL.md", true],
+      ["notes-repo", "read_file\n/home/ada/projects/agentix/skills/notes-maintainer/SKILL.md", false],
+      ["notes-json-split", '{"dir":"/home/ada/.claude/tmp","path":"/repo/skills/notes-maintainer/SKILL.md"}', false],
     ] as const) {
       seedAgent(t, id, "codex/gpt-6.3-astra@high", `s-${id}`, 200_000);
       t.sql.exec("DELETE FROM steps WHERE agent = ?", id);
       t.board.step(id, "user", null, "Inspect repository notes.", "u-1");
-      t.board.step(id, "tool", "read_file", `read_file\n${path}`, "t-1");
+      t.board.step(id, "tool", "read_file", text, "t-1");
       const header = t.board.planManualRecycle(`s-${id}`, { initiator: "user" }).handoffText.split("# Record of the old conversation")[0];
       if (expectMatch) expect(header).toContain("Role requirement: load the `notes-maintainer` skill");
       else expect(header).not.toContain("Role requirement:");
+    }
+
+    // Repo-local hidden .claude/.codex skill paths must NOT hijack a worker into orchestrate.
+    for (const [id, path] of [
+      ["wk-repo-claude", "/home/ada/projects/repo/.claude/skills/orchestrate/SKILL.md"],
+      ["wk-wt-codex", "/home/ada/worktrees/example/repo/.codex/skills/orchestrate/SKILL.md"],
+      ["wk-rel-claude", "./.claude/skills/orchestrate/SKILL.md"],
+    ] as const) {
+      seedAgent(t, id, "codex/gpt-6.3-astra@high", `s-${id}`, 200_000);
+      t.sql.exec("DELETE FROM steps WHERE agent = ?", id);
+      t.board.step(id, "user", null, "Load the worker skill (agentix:worker) before anything else.", "u-1");
+      t.board.step(id, "tool", "read_file", `read_file\n${path}`, "t-1");
+      const header = t.board.planManualRecycle(`s-${id}`, { initiator: "user" }).handoffText.split("# Record of the old conversation")[0];
+      expect(header).toContain("Role requirement: load the `worker` skill");
+      expect(header).not.toContain("Role requirement: load the `orchestrate` skill");
     }
 
     seedAgent(t, "notes-slash", "antigravity/gemini-4-neon-high", "s-notes-slash", 200_000);
