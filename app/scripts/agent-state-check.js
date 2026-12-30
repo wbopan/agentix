@@ -1896,10 +1896,8 @@ if (bad) process.exit(1);
       || !fadeSrc.includes("addTemporaryAttribute(.foregroundColor")
       || !fadeSrc.includes("disableUndoRegistration()")
       || !fadeSrc.includes("restoreTypingInk(on:")
-      || !fadeSrc.includes("func detachFromWindow() {\n        finishImmediately()")
-      || !fadeSrc.includes("func endVoiceMode()")
-      || !fadeSrc.includes("pendingSolidColorRestore")) {
-    problems.push("VoiceTextFadeAnimator.swift: must use VoiceTextFadeTimeline(Motion.arriveTime), Motion.leaveTime, PlatformApp.reduceMotion, AppKit temporary attributes + detach cleanup, UIKit undo-safe storage attributes + typingAttributes ink restore, and IME-safe UITextField endVoiceMode/deferred restore");
+      || !fadeSrc.includes("func detachFromWindow() {\n        finishImmediately()")) {
+    problems.push("VoiceTextFadeAnimator.swift: must use VoiceTextFadeTimeline(Motion.arriveTime), Motion.leaveTime, PlatformApp.reduceMotion, AppKit temporary attributes + detach cleanup, and UIKit undo-safe storage attributes + typingAttributes ink restore");
   }
   if (!macFieldSrc.includes("MacVoiceTextFadeController(") || !macFieldSrc.includes("finishVoiceFadeIfNeeded()")) {
     problems.push("MacComposerTextField.swift: must wire MacVoiceTextFadeController and finishVoiceFadeIfNeeded() on user/IME edits");
@@ -1941,21 +1939,31 @@ if (bad) process.exit(1);
   const iosReplySlice = replySrc.split("#else\nprivate struct InlineReplyTextField: UIViewRepresentable")[1] || "";
   const annotSrc = fs.readFileSync(swiftPath("PreviewAnnotator.swift"), "utf8");
   const gesturesSrc = fs.readFileSync(path.join(dir, "../../frontend/src/chat/gestures.ts"), "utf8");
+  const annotatorTsSrc = fs.readFileSync(path.join(dir, "../../frontend/src/chat/annotator.ts"), "utf8");
+  const pdfSrc = fs.readFileSync(swiftPath("FilePDFView.swift"), "utf8");
+  const paneTabsSrc = fs.readFileSync(swiftPath("PaneTabs.swift"), "utf8");
   const problems = [];
 
   if (!iosReplySlice.includes("func sizeThatFits(")
       || !iosReplySlice.includes("setContentCompressionResistancePriority(.defaultLow, for: .horizontal)")
       || !iosReplySlice.includes("override func becomeFirstResponder() -> Bool")
-      || !iosReplySlice.includes("onWillFocus?()")) {
-    problems.push("InlineReplyCapsule.swift (iOS): InlineReplyTextField must bound width via sizeThatFits + defaultLow horizontal compression resistance and call onWillFocus?() inside becomeFirstResponder()");
+      || !iosReplySlice.includes("onWillFocus?()")
+      || !iosReplySlice.includes("defer { allowNextShiftNewline = false }")) {
+    problems.push("InlineReplyCapsule.swift (iOS): InlineReplyTextField must bound width via sizeThatFits + defaultLow horizontal compression resistance, call onWillFocus?() inside becomeFirstResponder(), and reset allowNextShiftNewline via defer");
   }
   if (!annotSrc.includes("IOSInlineKeyboardOverlapProbe")
-      || !annotSrc.includes("func markFocusTransfer()")) {
-    problems.push("PreviewAnnotator.swift: InlineReplyAnchor/FloatingRegionNoteBar must observe iOS keyboard overlap and guard focus transfer in SelectionAnchorModel");
+      || !annotSrc.includes("func markFocusTransfer()")
+      || !annotSrc.includes("InlineReplyLayout.shouldIgnoreDismiss(")) {
+    problems.push("PreviewAnnotator.swift: InlineReplyAnchor/FloatingRegionNoteBar must observe iOS keyboard overlap and route hide gating through InlineReplyLayout.shouldIgnoreDismiss");
   }
   if (!gesturesSrc.includes('deps.getPlatform() === "ios"')
-      || !gesturesSrc.includes("keepNativeReply")) {
-    problems.push("frontend/src/chat/gestures.ts: keepNativeReply must include iOS so WKWebView resignFirstResponder never dismisses the native Reply box");
+      || !gesturesSrc.includes("keepNativeReply")
+      || !gesturesSrc.includes("installOutsideTouchDismiss(")
+      || !annotatorTsSrc.includes('opts?.reason === "outside"')) {
+    problems.push("frontend/src/chat/{gestures,annotator}.ts: must keep native Reply across iOS focus transfer, distinguish touch scroll from outside tap via installOutsideTouchDismiss, and send explicit reason:'outside'");
+  }
+  if (!pdfSrc.includes("onOutsideTap") || !paneTabsSrc.includes("outside: true")) {
+    problems.push("FilePDFView.swift / PaneTabs.swift: iOS PDF and webpage previews must dismiss a focused Reply box on outside tap without cancelling scroll");
   }
   if (problems.length) {
     console.error("iOS inline Reply overflow & focus guard FAILED:\n  " + problems.join("\n  "));

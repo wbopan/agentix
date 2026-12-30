@@ -84,6 +84,15 @@ struct FilePDFView: View {
                         onViewportChanged: {
                             viewportVersion &+= 1
                         },
+                        onOutsideTap: {
+                            guard selection != nil else { return }
+                            inlineReplyHasInput = false
+                            inlineReplyFocused = false
+                            lastSeenSelectionKey = nil
+                            shouldAutoFocusSelection = false
+                            bridge.clearSelection()
+                            withAnimation(Motion.quick) { selection = nil }
+                        },
                         onQuoteMenu: {
                             _ = annotateCurrentSelection(note: "")
                         }
@@ -651,6 +660,7 @@ private struct PDFKitHostView: NSViewRepresentable {
     var overlayTopInset: CGFloat = 0
     let onSelectionChanged: (PreviewTextSelection?) -> Void
     let onViewportChanged: () -> Void
+    var onOutsideTap: (() -> Void)? = nil
     let onQuoteMenu: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -758,6 +768,7 @@ private struct PDFKitHostView: UIViewRepresentable {
     var overlayTopInset: CGFloat = 0
     let onSelectionChanged: (PreviewTextSelection?) -> Void
     let onViewportChanged: () -> Void
+    var onOutsideTap: (() -> Void)? = nil
     let onQuoteMenu: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -773,7 +784,12 @@ private struct PDFKitHostView: UIViewRepresentable {
         view.onQuoteMenu = onQuoteMenu
         bridge.pdfView = view
         context.coordinator.capturingRegion = capturingRegion
-        context.coordinator.attach(to: view, onSelectionChanged: onSelectionChanged, onViewportChanged: onViewportChanged)
+        context.coordinator.attach(
+            to: view,
+            onSelectionChanged: onSelectionChanged,
+            onViewportChanged: onViewportChanged,
+            onOutsideTap: onOutsideTap
+        )
         return view
     }
 
@@ -788,6 +804,7 @@ private struct PDFKitHostView: UIViewRepresentable {
         context.coordinator.capturingRegion = capturingRegion
         context.coordinator.onSelectionChanged = onSelectionChanged
         context.coordinator.onViewportChanged = onViewportChanged
+        context.coordinator.onOutsideTap = onOutsideTap
         context.coordinator.syncScaleBoundsIfNeeded(for: view)
     }
 
@@ -796,7 +813,9 @@ private struct PDFKitHostView: UIViewRepresentable {
         var capturingRegion = false
         var onSelectionChanged: ((PreviewTextSelection?) -> Void)?
         var onViewportChanged: (() -> Void)?
+        var onOutsideTap: (() -> Void)?
         private weak var pdfView: AnnotatablePDFView?
+        private weak var singleTap: UITapGestureRecognizer?
         private var wasZoomed = false
         private var lastFitScale: Double = 0
         private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
@@ -810,11 +829,13 @@ private struct PDFKitHostView: UIViewRepresentable {
         func attach(
             to view: AnnotatablePDFView,
             onSelectionChanged: @escaping (PreviewTextSelection?) -> Void,
-            onViewportChanged: @escaping () -> Void
+            onViewportChanged: @escaping () -> Void,
+            onOutsideTap: (() -> Void)?
         ) {
             self.pdfView = view
             self.onSelectionChanged = onSelectionChanged
             self.onViewportChanged = onViewportChanged
+            self.onOutsideTap = onOutsideTap
 
             view.onBoundsChange = { [weak self, weak view] in
                 guard let self, let view else { return }
@@ -824,6 +845,13 @@ private struct PDFKitHostView: UIViewRepresentable {
                     self.onSelectionChanged?(extractPDFSelection(from: view))
                 }
             }
+
+            let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
+            singleTap.numberOfTapsRequired = 1
+            singleTap.cancelsTouchesInView = false
+            singleTap.delegate = self
+            view.addGestureRecognizer(singleTap)
+            self.singleTap = singleTap
 
             let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
             doubleTap.numberOfTapsRequired = 2
@@ -943,7 +971,12 @@ private struct PDFKitHostView: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            false
+            gestureRecognizer === singleTap || otherGestureRecognizer === singleTap
+        }
+
+        @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
+            guard !capturingRegion, recognizer.state == .ended else { return }
+            onOutsideTap?()
         }
 
         @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {

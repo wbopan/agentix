@@ -879,11 +879,19 @@ final class SelectionAnchorModel {
             let scrolling = (body["scrolling"] as? Bool) ?? false
             let reason = body["reason"] as? String
             // Auto-focusing or tapping the native Reply capsule blurs WKWebView immediately;
-            // never let that blur or a mid-transfer selection clear kill the active capsule.
-            if reason == "blur" && current != nil { return }
-            if scrolling && (hasUserInput || isVoiceActive || isInputFocused) { return }
-            if current != nil, !scrolling, reason == nil,
-               (ProcessInfo.processInfo.systemUptime - lastFocusTransferUptime) < 0.45 {
+            // never let that blur or a passive mid-transfer selection clear kill the active capsule,
+            // while always honoring explicit outside clicks/taps (`reason == "outside"`).
+            let elapsed = lastFocusTransferUptime > 0
+                ? (ProcessInfo.processInfo.systemUptime - lastFocusTransferUptime)
+                : nil
+            if current != nil, InlineReplyLayout.shouldIgnoreDismiss(
+                scrolling: scrolling,
+                reason: reason,
+                hasUserInput: hasUserInput,
+                isVoiceActive: isVoiceActive,
+                isInputFocused: isInputFocused,
+                elapsedSinceFocusTransfer: elapsed
+            ) {
                 return
             }
             clear()
@@ -1256,6 +1264,7 @@ struct InlineReplyAnchor: View {
             isInputFocused = false
             voice.cancel()
             envNav?.syncVoiceRecordingState()
+            onFocusChanged?(false)
             onHighlightChanged?(false)
             onInputActivityChanged?(false, false)
         }
@@ -1515,7 +1524,7 @@ private struct IOSInlineKeyboardOverlapProbe: UIViewRepresentable {
         func attach(to view: ProbeView) {
             let changed = self.view !== view
             self.view = view
-            view.onLayout = { [weak self] in self?.recompute() }
+            view.onLayout = { [weak self] in self?.recompute(async: true) }
             guard changed || observers.isEmpty else { return }
             for obs in observers { NotificationCenter.default.removeObserver(obs) }
             let nc = NotificationCenter.default
@@ -1530,7 +1539,7 @@ private struct IOSInlineKeyboardOverlapProbe: UIViewRepresentable {
                     let frame = hiding ? .zero : ((note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero)
                     MainActor.assumeIsolated {
                         self?.lastEndFrame = frame
-                        self?.recompute()
+                        self?.recompute(async: false)
                     }
                 }
             }
@@ -1543,10 +1552,21 @@ private struct IOSInlineKeyboardOverlapProbe: UIViewRepresentable {
             view = nil
         }
 
-        private func recompute() {
+        private func recompute(async: Bool) {
             guard let view, view.window != nil, view.bounds.height > 1 else { return }
             let next = lastEndFrame.isEmpty ? 0 : ChatWebHost.dockedKeyboardOverlap(endFrame: lastEndFrame, in: view)
-            if abs(overlap.wrappedValue - next) > 0.5 {
+            guard abs(overlap.wrappedValue - next) > 0.5 else { return }
+            if async {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let view = self.view, view.window != nil, view.bounds.height > 1 else { return }
+                    let current = self.lastEndFrame.isEmpty
+                        ? 0
+                        : ChatWebHost.dockedKeyboardOverlap(endFrame: self.lastEndFrame, in: view)
+                    if abs(self.overlap.wrappedValue - current) > 0.5 {
+                        self.overlap.wrappedValue = current
+                    }
+                }
+            } else {
                 overlap.wrappedValue = next
             }
         }

@@ -992,8 +992,10 @@ private struct InlineReplyTextField: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: InlineReplyUITextView, context: Context) -> CGSize? {
-        let width = max(1, proposal.width ?? uiView.bounds.width)
-        let height = uiView.clampedInnerHeight(forWidth: width)
+        let proposedWidth = proposal.width.flatMap { $0.isFinite && $0 > 1 ? $0 : nil }
+        let fallbackWidth = uiView.bounds.width > 1 ? uiView.bounds.width : 180
+        let width = proposedWidth ?? fallbackWidth
+        let height = uiView.measureInnerHeight(forWidth: width).height
         return CGSize(width: width, height: height)
     }
 
@@ -1072,14 +1074,18 @@ private struct InlineReplyTextField: UIViewRepresentable {
             shouldChangeTextIn range: NSRange,
             replacementText string: String
         ) -> Bool {
-            guard !parent.voiceActive else { return false }
             if string == "\n", textView.markedTextRange == nil {
+                if parent.voiceActive {
+                    parent.onSubmit()
+                    return false
+                }
                 if let replyView = textView as? InlineReplyUITextView, replyView.consumeShiftNewlineFlag() {
                     return true
                 }
                 parent.onSubmit()
                 return false
             }
+            guard !parent.voiceActive else { return false }
             return true
         }
 
@@ -1147,18 +1153,20 @@ private final class InlineReplyUITextView: UITextView {
         reportHeightIfNeeded()
     }
 
-    func clampedInnerHeight(forWidth width: CGFloat) -> CGFloat {
+    func measureInnerHeight(forWidth width: CGFloat) -> (height: CGFloat, overflows: Bool) {
         let measureWidth = max(1, width)
         let fitting = sizeThatFits(CGSize(width: measureWidth, height: .greatestFiniteMagnitude)).height
         let clamped = min(max(ceil(fitting), innerBaseHeight), innerMaxHeight)
-        showsVerticalScrollIndicator = fitting > innerMaxHeight + 1
-        return clamped
+        return (clamped, fitting > innerMaxHeight + 1)
     }
 
     func reportHeightIfNeeded() {
         let width = bounds.width > 1 ? bounds.width : 180
-        let inner = clampedInnerHeight(forWidth: width)
-        let total = min(maxHeightLimit, max(baseHeight, inner + verticalOuterPadding * 2))
+        let measured = measureInnerHeight(forWidth: width)
+        if showsVerticalScrollIndicator != measured.overflows {
+            showsVerticalScrollIndicator = measured.overflows
+        }
+        let total = min(maxHeightLimit, max(baseHeight, measured.height + verticalOuterPadding * 2))
         guard abs(total - lastReportedHeight) > 0.5 else { return }
         lastReportedHeight = total
         invalidateIntrinsicContentSize()
@@ -1186,7 +1194,7 @@ private final class InlineReplyUITextView: UITextView {
 
     override var intrinsicContentSize: CGSize {
         let width = bounds.width > 1 ? bounds.width : UIView.noIntrinsicMetric
-        let height = bounds.width > 1 ? clampedInnerHeight(forWidth: bounds.width) : innerBaseHeight
+        let height = bounds.width > 1 ? measureInnerHeight(forWidth: bounds.width).height : innerBaseHeight
         return CGSize(width: width, height: height)
     }
 
@@ -1303,6 +1311,7 @@ private final class InlineReplyUITextView: UITextView {
     @objc private func handleShiftReturn() {
         guard allowUserEdits else { return }
         allowNextShiftNewline = true
+        defer { allowNextShiftNewline = false }
         insertText("\n")
     }
 

@@ -1,8 +1,9 @@
 // Selection floating Reply pill, message context menu, swipe-to-quote (touch & trackpad),
 // rich selection copy (preserving KaTeX TeX and agent chip names), and transcript keyboard shortcuts.
 import {
-  createAnnotatorController, createNativeAnchorBridge, installPageKeyFocusBridge,
-  resolveWebViewAnnotationSource, setSelectionReplyHighlight, type AnnotationSourceMeta,
+  createAnnotatorController, createNativeAnchorBridge, installOutsideTouchDismiss,
+  installPageKeyFocusBridge, resolveWebViewAnnotationSource, setSelectionReplyHighlight,
+  type AnnotationSourceMeta,
 } from "./annotator";
 import { formatSpan } from "./format";
 import { CHAT_MOTION_SPEED } from "./motion";
@@ -103,13 +104,12 @@ export function createGestureController(deps: GestureDeps) {
     if (e && e.pointerType) lastPointerType = e.pointerType;
     document.documentElement.classList.toggle("pointer-mouse", e.pointerType === "mouse");
   }, { capture: true, passive: true });
-  document.addEventListener("touchstart", (e) => {
-    lastPointerType = "touch";
-    const t = e.target as HTMLElement | null;
-    if (t && !t.closest?.("#selection-reply") && (nativeAnchor.mightBeOpen || nativeAnchor.highlightActive)) {
-      pillSuppressed = true; setHasSelection(false); hideSelectionPill();
-    }
-  }, { capture: true, passive: true });
+  installOutsideTouchDismiss({
+    isOpen: () => nativeAnchor.mightBeOpen || nativeAnchor.highlightActive || Boolean(selectionReplyBtn && !selectionReplyBtn.hidden),
+    isInside: (t) => Boolean(t?.closest?.("#selection-reply")),
+    onTouchStart: () => { lastPointerType = "touch"; },
+    onOutsideTap: () => { pillSuppressed = true; setHasSelection(false); hideSelectionPill({ reason: "outside" }); },
+  });
 
   document.addEventListener("copy", (e) => {
     if (!e.clipboardData) return;
@@ -702,7 +702,7 @@ export function createGestureController(deps: GestureDeps) {
       if (nativeAnchor.mightBeOpen || nativeAnchor.highlightActive || (selectionReplyBtn && !selectionReplyBtn.hidden)) {
         pillSuppressed = true;
         setHasSelection(false);
-        hideSelectionPill();
+        hideSelectionPill({ reason: "outside" });
       }
     }
     if (e.button === 0 && t.closest("#root") && !t.closest("button, a, input, textarea, [contenteditable], .msg-hover-bar, #selection-reply, #msg-context-menu")) {

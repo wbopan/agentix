@@ -331,4 +331,90 @@ struct PreviewAnnotationTests {
         #expect(InlineReplyLayout.cornerRadius(isTouch: true) == InlineReplyLayout.touchHeight / 2)
         #expect(InlineReplyLayout.cornerRadius(isTouch: false) == InlineReplyLayout.macHeight / 2)
     }
+
+    @Test("InlineReplyLayout.shouldIgnoreDismiss honors explicit outside taps even inside focus-transfer grace")
+    func inlineReplyDismissGating() {
+        // Explicit outside tap/click must always dismiss, even within the 0.45s focus-transfer grace
+        // window and while focused, typing, or recording.
+        #expect(!InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: false,
+            reason: "outside",
+            hasUserInput: true,
+            isVoiceActive: true,
+            isInputFocused: true,
+            elapsedSinceFocusTransfer: 0.05
+        ))
+
+        // Passive empty-selection clear (reason == nil) inside focus-transfer grace is ignored.
+        #expect(InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: false,
+            reason: nil,
+            hasUserInput: false,
+            isVoiceActive: false,
+            isInputFocused: true,
+            elapsedSinceFocusTransfer: 0.12
+        ))
+
+        // Passive empty-selection clear after the grace window dismisses normally.
+        #expect(!InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: false,
+            reason: nil,
+            hasUserInput: false,
+            isVoiceActive: false,
+            isInputFocused: false,
+            elapsedSinceFocusTransfer: 0.8
+        ))
+        #expect(!InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: false,
+            reason: nil,
+            hasUserInput: false,
+            isVoiceActive: false,
+            isInputFocused: false,
+            elapsedSinceFocusTransfer: nil
+        ))
+
+        // Blur is always ignored while the native Reply overlay is mounted.
+        #expect(InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: false,
+            reason: "blur",
+            hasUserInput: false,
+            isVoiceActive: false,
+            isInputFocused: false,
+            elapsedSinceFocusTransfer: nil
+        ))
+
+        // Scrolling preserves active input/voice/focus, but hides an idle unfocused selection.
+        #expect(InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: true,
+            reason: nil,
+            hasUserInput: true,
+            isVoiceActive: false,
+            isInputFocused: false,
+            elapsedSinceFocusTransfer: nil
+        ))
+        #expect(InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: true,
+            reason: nil,
+            hasUserInput: false,
+            isVoiceActive: true,
+            isInputFocused: false,
+            elapsedSinceFocusTransfer: nil
+        ))
+        #expect(InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: true,
+            reason: nil,
+            hasUserInput: false,
+            isVoiceActive: false,
+            isInputFocused: true,
+            elapsedSinceFocusTransfer: nil
+        ))
+        #expect(!InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: true,
+            reason: nil,
+            hasUserInput: false,
+            isVoiceActive: false,
+            isInputFocused: false,
+            elapsedSinceFocusTransfer: nil
+        ))
+    }
 }

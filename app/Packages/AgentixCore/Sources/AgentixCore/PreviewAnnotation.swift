@@ -354,8 +354,31 @@ public enum InlineReplyLayout {
     public static let touchHeight: CGFloat = 40
     /// Upper vertical bound for auto-growing iOS/iPadOS inline Reply notes before internal scrolling.
     public static let iosMaxHeight: CGFloat = 116
+    /// Grace window after focus transfer during which a passive empty-selection bridge update
+    /// (`reason == nil`) from `WKWebView.resignFirstResponder()` is ignored.
+    public static let focusTransferGrace: TimeInterval = 0.45
     public static let macGap: CGFloat = 8
     public static let touchGap: CGFloat = 10
+
+    /// Decides whether a `visible: false` bridge hide should be ignored while the native Reply
+    /// capsule is mounted. Explicit outside clicks/taps (`reason == "outside"`) always dismiss.
+    public static func shouldIgnoreDismiss(
+        scrolling: Bool,
+        reason: String?,
+        hasUserInput: Bool,
+        isVoiceActive: Bool,
+        isInputFocused: Bool,
+        elapsedSinceFocusTransfer: TimeInterval?
+    ) -> Bool {
+        if reason == "outside" { return false }
+        if reason == "blur" { return true }
+        if scrolling { return hasUserInput || isVoiceActive || isInputFocused }
+        if reason == nil, let elapsed = elapsedSinceFocusTransfer,
+           elapsed >= 0, elapsed < focusTransferGrace {
+            return true
+        }
+        return false
+    }
 
     /// Corner radius matching a true `Capsule()` at single-line height and staying smooth when a
     /// multiline iOS/iPadOS Reply box grows vertically up to `iosMaxHeight`.
