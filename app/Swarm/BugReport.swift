@@ -672,8 +672,7 @@ private final class BugNoteNSTextView: NSTextView {
         return f
     }()
 
-    override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
-        super.init(frame: frameRect, textContainer: container)
+    func configure() {
         isRichText = false
         importsGraphics = false
         isAutomaticQuoteSubstitutionEnabled = false
@@ -688,17 +687,16 @@ private final class BugNoteNSTextView: NSTextView {
         insertionPointColor = .labelColor
         textContainerInset = NSSize(width: 0, height: 2)
         self.textContainer?.lineFragmentPadding = 2
-        placeholderField.font = font
-        addSubview(placeholderField)
-        NSLayoutConstraint.activate([
-            placeholderField.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            placeholderField.leadingAnchor.constraint(equalTo: leadingAnchor),
-            placeholderField.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-        ])
+        if placeholderField.superview == nil {
+            placeholderField.font = font
+            addSubview(placeholderField)
+            NSLayoutConstraint.activate([
+                placeholderField.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+                placeholderField.leadingAnchor.constraint(equalTo: leadingAnchor),
+                placeholderField.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            ])
+        }
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -807,6 +805,7 @@ private struct BugNoteField: NSViewRepresentable {
         scroll.borderType = .noBorder
 
         let tv = BugNoteNSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        tv.configure()
         tv.delegate = context.coordinator
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
