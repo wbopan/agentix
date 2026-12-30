@@ -43,7 +43,7 @@ public enum VoiceTextTransition {
     public static func diff(from oldText: String, to newText: String) -> VoiceTextDiff {
         let oldUTF16 = oldText.utf16.count
         let newUTF16 = newText.utf16.count
-        if oldText == newText {
+        if oldText.utf16.elementsEqual(newText.utf16) {
             return VoiceTextDiff(
                 prefixLength: oldUTF16,
                 suffixLength: 0,
@@ -60,7 +60,8 @@ public enum VoiceTextTransition {
 
         var prefixChars = 0
         var prefixUTF16 = 0
-        while prefixChars < minCount, oldChars[prefixChars] == newChars[prefixChars] {
+        while prefixChars < minCount,
+              oldChars[prefixChars].utf16.elementsEqual(newChars[prefixChars].utf16) {
             prefixUTF16 += oldChars[prefixChars].utf16.count
             prefixChars += 1
         }
@@ -69,7 +70,7 @@ public enum VoiceTextTransition {
         var suffixChars = 0
         var suffixUTF16 = 0
         while suffixChars < remainingMax,
-              oldChars[oldChars.count - 1 - suffixChars] == newChars[newChars.count - 1 - suffixChars] {
+              oldChars[oldChars.count - 1 - suffixChars].utf16.elementsEqual(newChars[newChars.count - 1 - suffixChars].utf16) {
             suffixUTF16 += oldChars[oldChars.count - 1 - suffixChars].utf16.count
             suffixChars += 1
         }
@@ -265,6 +266,28 @@ public struct VoiceTextFadeTimeline: Sendable {
 
         spans = preserved
         return diff
+    }
+
+    /// Non-mutating snapshot of active non-opaque alpha spans at `now` (used to seed removal ghosts
+    /// at their live opacity when mid-fade text is cancelled).
+    public func currentAlphas(at now: TimeInterval) -> [ActiveAlphaSpan] {
+        guard !spans.isEmpty else { return [] }
+        let maxLen = currentText.utf16.count
+        var active: [ActiveAlphaSpan] = []
+        active.reserveCapacity(spans.count)
+        for span in spans {
+            let clampedStart = max(0, min(span.range.location, maxLen))
+            let clampedEnd = max(clampedStart, min(span.range.end, maxLen))
+            guard clampedEnd > clampedStart else { continue }
+            let elapsed = now - span.startedAt
+            if elapsed >= fadeInDuration - 1e-6 { continue }
+            let alpha = elapsed <= 0 ? 0.0 : VoiceTextTransition.easeOut(elapsed / fadeInDuration)
+            active.append(ActiveAlphaSpan(
+                range: VoiceTextRange(location: clampedStart, length: clampedEnd - clampedStart),
+                alpha: alpha
+            ))
+        }
+        return active
     }
 
     /// Evaluates active non-opaque alpha spans at timestamp `now`, pruning any spans that have

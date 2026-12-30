@@ -253,6 +253,7 @@ struct InlineReplyBar: View {
         let hasVoiceError = !isRecording && !isFinalizing && voice.errorMessage != nil
         let activeSubmit = hasText || isRecording || isFinalizingSend
         let showBasePlaceholder = !voice.isActive && text.isEmpty && !hasMarkedText
+        let animateBasePlaceholder = !reduceMotion && !hasMarkedText && text.isEmpty
         let showListening = VoiceListeningPlaceholder.shouldShow(
             voiceActive: voice.isActive,
             displayedText: text,
@@ -266,16 +267,21 @@ struct InlineReplyBar: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .opacity(showBasePlaceholder ? 1 : 0)
-                    .animation(reduceMotion ? nil : (showBasePlaceholder ? Motion.arrive : Motion.leave), value: showBasePlaceholder)
-                    .transaction { if hasMarkedText || !text.isEmpty { $0.animation = nil } }
+                    .transaction { if !animateBasePlaceholder { $0.animation = nil } }
+                    .animation(
+                        animateBasePlaceholder ? (showBasePlaceholder ? Motion.arrive : Motion.leave) : nil,
+                        value: showBasePlaceholder
+                    )
                     .allowsHitTesting(false)
+                let animateListening = !reduceMotion && !hasMarkedText
                 Text("Listening…")
                     .font(.ui(size: isTouch ? 14 : 13.5))
                     .foregroundStyle(Color.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .opacity(showListening ? 1 : 0)
-                    .animation(reduceMotion ? nil : (showListening ? Motion.arrive : Motion.leave), value: showListening)
+                    .transaction { if !animateListening { $0.animation = nil } }
+                    .animation(animateListening ? (showListening ? Motion.arrive : Motion.leave) : nil, value: showListening)
                     .allowsHitTesting(false)
                 InlineReplyTextField(
                     text: $text,
@@ -902,17 +908,20 @@ private struct InlineReplyTextField: UIViewRepresentable {
             context.coordinator.wasVoiceActive = voiceActive
             field.resetVoiceFade(settledText: text)
         }
-        let isVoiceUpdate = voiceActive || context.coordinator.wasVoiceActive
+        let wasVoiceActive = context.coordinator.wasVoiceActive
+        let isVoiceUpdate = voiceActive || wasVoiceActive
         context.coordinator.wasVoiceActive = voiceActive
         if voiceActive, field.markedTextRange != nil {
             field.unmarkText()
         }
         if field.markedTextRange == nil, (field.text ?? "") != text {
             if isVoiceUpdate {
-                field.setVoiceProgrammaticText(text, keepCaretAtEnd: voiceActive, animated: true)
+                field.setVoiceProgrammaticText(text, voiceActive: voiceActive, animated: true)
             } else {
                 field.setProgrammaticText(text)
             }
+        } else if wasVoiceActive && !voiceActive {
+            field.endVoiceMode()
         }
     }
 
@@ -937,6 +946,7 @@ private struct InlineReplyTextField: UIViewRepresentable {
         @objc func editingChanged(_ sender: UITextField) {
             if let replyField = sender as? InlineReplyUITextField {
                 replyField.finishVoiceFadeIfNeeded()
+                replyField.flushVoiceFadeRestoreIfNeeded()
             }
             let next = sender.text ?? ""
             if parent.text != next {
@@ -992,14 +1002,22 @@ private final class InlineReplyUITextField: UITextField {
         }
     }
 
+    func endVoiceMode() {
+        voiceFade.endVoiceMode()
+    }
+
+    func flushVoiceFadeRestoreIfNeeded() {
+        voiceFade.flushDeferredRestoreIfNeeded()
+    }
+
     func setProgrammaticText(_ value: String) {
         voiceFade.reset(settledText: value)
         text = value
     }
 
-    func setVoiceProgrammaticText(_ value: String, keepCaretAtEnd: Bool, animated: Bool) {
+    func setVoiceProgrammaticText(_ value: String, voiceActive: Bool, animated: Bool) {
         let previous = text ?? ""
-        voiceFade.transition(from: previous, to: value, animated: animated, keepCaretAtEnd: keepCaretAtEnd) {
+        voiceFade.transition(from: previous, to: value, animated: animated, voiceActive: voiceActive) {
             self.text = value
         }
     }
@@ -1067,6 +1085,7 @@ private final class InlineReplyUITextField: UITextField {
 
     override func unmarkText() {
         super.unmarkText()
+        flushVoiceFadeRestoreIfNeeded()
         onMarkedTextChanged?(markedTextRange != nil)
     }
 

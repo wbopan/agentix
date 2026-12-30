@@ -1864,6 +1864,7 @@ if (bad) process.exit(1);
 // and InlineReplyCapsule while honoring PlatformApp.reduceMotion / accessibilityReduceMotion and
 // never mutating macOS NSTextStorage/UndoManager during fade frames.
 {
+  const transitionSrc = fs.readFileSync(swiftPath("VoiceTextTransition.swift"), "utf8");
   const fadeSrc = fs.readFileSync(swiftPath("Voice/VoiceTextFadeAnimator.swift"), "utf8");
   const macFieldSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerTextField.swift"), "utf8");
   const macViewsSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerViews.swift"), "utf8");
@@ -1871,18 +1872,26 @@ if (bad) process.exit(1);
   const replySrc = fs.readFileSync(swiftPath("InlineReplyCapsule.swift"), "utf8");
   const problems = [];
 
+  if (!transitionSrc.includes(".utf16.elementsEqual(")) {
+    problems.push("VoiceTextTransition.swift: diff must compare UTF-16 code units via .utf16.elementsEqual so NFC/NFD mixtures cannot misalign or split surrogate pairs");
+  }
   if (!fadeSrc.includes("VoiceTextFadeTimeline(fadeInDuration: Motion.arriveTime)")
       || !fadeSrc.includes("PlatformApp.reduceMotion")
       || !fadeSrc.includes("Motion.leaveTime")
       || !fadeSrc.includes("addTemporaryAttribute(.foregroundColor")
-      || !fadeSrc.includes("disableUndoRegistration()")) {
-    problems.push("VoiceTextFadeAnimator.swift: must use VoiceTextFadeTimeline(Motion.arriveTime), Motion.leaveTime, PlatformApp.reduceMotion, AppKit temporary attributes, and UIKit undo-safe storage attributes");
+      || !fadeSrc.includes("disableUndoRegistration()")
+      || !fadeSrc.includes("restoreTypingInk(on:")
+      || !fadeSrc.includes("func detachFromWindow() {\n        finishImmediately()")
+      || !fadeSrc.includes("func endVoiceMode()")
+      || !fadeSrc.includes("pendingSolidColorRestore")) {
+    problems.push("VoiceTextFadeAnimator.swift: must use VoiceTextFadeTimeline(Motion.arriveTime), Motion.leaveTime, PlatformApp.reduceMotion, AppKit temporary attributes + detach cleanup, UIKit undo-safe storage attributes + typingAttributes ink restore, and IME-safe UITextField endVoiceMode/deferred restore");
   }
   if (!macFieldSrc.includes("MacVoiceTextFadeController(") || !macFieldSrc.includes("finishVoiceFadeIfNeeded()")) {
     problems.push("MacComposerTextField.swift: must wire MacVoiceTextFadeController and finishVoiceFadeIfNeeded() on user/IME edits");
   }
-  if (!macViewsSrc.includes("VoiceListeningPlaceholder.shouldShow(")) {
-    problems.push("MacComposerViews.swift: must gate the Listening… placeholder via VoiceListeningPlaceholder.shouldShow");
+  if (!macViewsSrc.includes("VoiceListeningPlaceholder.shouldShow(")
+      || !macViewsSrc.includes("let animateListening = !reduceMotion && (showListening || voiceActive)")) {
+    problems.push("MacComposerViews.swift: must gate Listening… via VoiceListeningPlaceholder.shouldShow and hide without overlap when exiting empty voice");
   }
   if (!iosComposerSrc.includes("IOSVoiceTextFadeController(")
       || !iosComposerSrc.includes("VoiceListeningPlaceholder.shouldShow(")
@@ -1890,10 +1899,15 @@ if (bad) process.exit(1);
       || !iosComposerSrc.includes("finishVoiceTextFadeIfNeeded()")) {
     problems.push("Composer.swift: must wire IOSVoiceTextFadeController with voicePreview -> textView handoff, VoiceListeningPlaceholder, and finishVoiceTextFadeIfNeeded()");
   }
+  const replyBarSlice = replySrc.split("struct InlineReplyBar:")[1]?.split("// MARK: - Native Single-Line")[0] || "";
+  const txIdx = replyBarSlice.indexOf(".transaction { if !animateBasePlaceholder { $0.animation = nil } }");
+  const animIdx = replyBarSlice.indexOf(".animation(\n                        animateBasePlaceholder");
   if (!replySrc.includes("MacVoiceTextFadeController(")
       || !replySrc.includes("IOSVoiceFieldFadeController(")
-      || !replySrc.includes("VoiceListeningPlaceholder.shouldShow(")) {
-    problems.push("InlineReplyCapsule.swift: must wire MacVoiceTextFadeController, IOSVoiceFieldFadeController, and VoiceListeningPlaceholder across macOS and iOS");
+      || !replySrc.includes("VoiceListeningPlaceholder.shouldShow(")
+      || !replySrc.includes("field.endVoiceMode()")
+      || txIdx < 0 || animIdx < 0 || txIdx > animIdx) {
+    problems.push("InlineReplyCapsule.swift: must wire MacVoiceTextFadeController, IOSVoiceFieldFadeController with endVoiceMode(), VoiceListeningPlaceholder, and place .transaction inside .animation on the Reply placeholder so IME composition hides it immediately");
   }
   if (problems.length) {
     console.error("voice text fade guard FAILED:\n  " + problems.join("\n  "));

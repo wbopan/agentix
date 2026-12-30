@@ -827,6 +827,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if textViewFade.isAnimating {
             textViewFade.finishImmediately()
         }
+        textView.typingAttributes = bodyAttributes
     }
 
     private func syncVoiceListeningPlaceholder(animated: Bool) {
@@ -839,7 +840,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         showsVoiceListening = shouldShow
         voiceListeningSeq &+= 1
         let seq = voiceListeningSeq
-        let canAnimate = animated && !suppressChromeAnimation && !PlatformApp.reduceMotion && window != nil
+        // Fade in on voice start and fade out when first words arrive; hide immediately when
+        // exiting empty voice so "Listening…" never overlaps the restored "Ask anything" label.
+        let canAnimate = animated && (shouldShow || voice.phase != .idle)
+            && !suppressChromeAnimation && !PlatformApp.reduceMotion && window != nil
         if !canAnimate {
             voiceListeningPlaceholder.layer.removeAllAnimations()
             voiceListeningPlaceholder.alpha = shouldShow ? 1 : 0
@@ -923,6 +927,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
+        if textViewFade.isAnimating {
+            textView.typingAttributes = bodyAttributes
+        }
         syncPlaceholderVisibility()
         if textView.markedTextRange == nil, complete != nil { updateComplete(typed: false) }
     }
@@ -981,6 +988,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
         let length = (text as NSString).length
         textView.selectedRange = NSRange(location: min(length, caret ?? length), length: 0)
+        textView.typingAttributes = bodyAttributes
     }
 
 

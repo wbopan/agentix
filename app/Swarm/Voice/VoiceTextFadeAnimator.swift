@@ -72,10 +72,10 @@ final class MacVoiceTextFadeController {
         timeline.finishImmediately()
     }
 
-    /// Detaches the display link when the text view leaves its window.
+    /// Detaches the display link and clears any in-flight temporary attributes when the text view
+    /// leaves its window (so a reused composer never retains translucent ink after re-attachment).
     func detachFromWindow() {
-        stopDisplayLink()
-        clearGhost()
+        finishImmediately()
     }
 
     /// Atomically applies a voice text update and drives fade-in on newly inserted/revised ranges
@@ -89,11 +89,16 @@ final class MacVoiceTextFadeController {
     ) {
         let canAnimate = animated && !PlatformApp.reduceMotion && textView?.window != nil
         let previewDiff = VoiceTextTransition.diff(from: previousText, to: nextText)
+        let now = CACurrentMediaTime()
 
         if canAnimate, previewDiff.isPureRemoval {
+            let liveAlphas = timeline.currentText.utf16.elementsEqual(previousText.utf16)
+                ? timeline.currentAlphas(at: now)
+                : []
             spawnRemovalGhost(
                 previousText: previousText,
                 removedRange: previewDiff.removedRange,
+                inFlightAlphas: liveAlphas,
                 singleLine: singleLine
             )
         } else {
@@ -102,10 +107,9 @@ final class MacVoiceTextFadeController {
 
         applyText()
 
-        if timeline.currentText != previousText {
+        if !timeline.currentText.utf16.elementsEqual(previousText.utf16) {
             timeline.reset(settledText: previousText)
         }
-        let now = CACurrentMediaTime()
         timeline.transition(to: nextText, at: now, animate: canAnimate)
         applyFrame(at: now)
 
@@ -204,6 +208,7 @@ final class MacVoiceTextFadeController {
     private func spawnRemovalGhost(
         previousText: String,
         removedRange: VoiceTextRange,
+        inFlightAlphas: [VoiceTextFadeTimeline.ActiveAlphaSpan],
         singleLine: Bool
     ) {
         clearGhost()
@@ -226,7 +231,7 @@ final class MacVoiceTextFadeController {
         ghostScroll.hasHorizontalScroller = false
         ghostScroll.borderType = .noBorder
         ghostScroll.wantsLayer = true
-        ghostScroll.alphaValue = 1
+        ghostScroll.alphaValue = scroll.alphaValue
 
         let ghostTV = NonInteractiveGhostTextView(frame: tv.frame)
         _ = ghostTV.layoutManager
@@ -258,6 +263,16 @@ final class MacVoiceTextFadeController {
         // so live text underneath never double-renders.
         attr.addAttribute(.foregroundColor, value: NSColor.clear, range: fullRange)
         attr.addAttribute(.foregroundColor, value: NSColor.labelColor, range: NSRange(location: start, length: end - start))
+        for span in inFlightAlphas {
+            let s = max(start, min(span.range.location, end))
+            let e = max(s, min(span.range.end, end))
+            guard e > s else { continue }
+            attr.addAttribute(
+                .foregroundColor,
+                value: NSColor.labelColor.withAlphaComponent(CGFloat(span.alpha)),
+                range: NSRange(location: s, length: e - s)
+            )
+        }
 
         ghostTV.textStorage?.setAttributedString(attr)
         ghostScroll.documentView = ghostTV
@@ -354,12 +369,14 @@ final class IOSVoiceTextFadeController {
         let previousText = transferred.currentText
         let canAnimate = animated && !PlatformApp.reduceMotion && textView?.window != nil
         let previewDiff = VoiceTextTransition.diff(from: previousText, to: nextText)
+        let now = CACurrentMediaTime()
 
         if canAnimate, previewDiff.isPureRemoval {
             spawnRemovalGhost(
                 from: source.textView ?? textView,
                 previousText: previousText,
-                removedRange: previewDiff.removedRange
+                removedRange: previewDiff.removedRange,
+                inFlightAlphas: transferred.currentAlphas(at: now)
             )
         } else {
             clearGhost()
@@ -369,7 +386,6 @@ final class IOSVoiceTextFadeController {
         applyText()
 
         timeline = transferred
-        let now = CACurrentMediaTime()
         timeline.transition(to: nextText, at: now, animate: canAnimate)
         applyFrame(at: now)
 
@@ -390,12 +406,17 @@ final class IOSVoiceTextFadeController {
     ) {
         let canAnimate = animated && !PlatformApp.reduceMotion && textView?.window != nil
         let previewDiff = VoiceTextTransition.diff(from: previousText, to: nextText)
+        let now = CACurrentMediaTime()
 
         if canAnimate, previewDiff.isPureRemoval {
+            let liveAlphas = timeline.currentText.utf16.elementsEqual(previousText.utf16)
+                ? timeline.currentAlphas(at: now)
+                : []
             spawnRemovalGhost(
                 from: textView,
                 previousText: previousText,
-                removedRange: previewDiff.removedRange
+                removedRange: previewDiff.removedRange,
+                inFlightAlphas: liveAlphas
             )
         } else {
             clearGhost()
@@ -403,10 +424,9 @@ final class IOSVoiceTextFadeController {
 
         applyText()
 
-        if timeline.currentText != previousText {
+        if !timeline.currentText.utf16.elementsEqual(previousText.utf16) {
             timeline.reset(settledText: previousText)
         }
-        let now = CACurrentMediaTime()
         timeline.transition(to: nextText, at: now, animate: canAnimate)
         applyFrame(at: now)
 
@@ -446,6 +466,18 @@ final class IOSVoiceTextFadeController {
         applyFrame(at: CACurrentMediaTime())
     }
 
+    private static func isValidSelection(_ range: NSRange, maxLength: Int) -> Bool {
+        range.location != NSNotFound
+            && range.location <= maxLength
+            && range.length <= maxLength - range.location
+    }
+
+    private func restoreTypingInk(on tv: UITextView) {
+        var typing = tv.typingAttributes
+        typing[.foregroundColor] = UIColor.label
+        tv.typingAttributes = typing
+    }
+
     private func applyFrame(at now: TimeInterval) {
         guard let tv = textView else {
             stopDisplayLink()
@@ -474,10 +506,11 @@ final class IOSVoiceTextFadeController {
             }
             storage.endEditing()
             undo?.enableUndoRegistration()
-            if tv.selectedRange != savedSelection, savedSelection.location + savedSelection.length <= totalLen {
+            if tv.selectedRange != savedSelection, Self.isValidSelection(savedSelection, maxLength: totalLen) {
                 tv.selectedRange = savedSelection
             }
         }
+        restoreTypingInk(on: tv)
         hasAppliedFade = !active.isEmpty
 
         if active.isEmpty {
@@ -487,6 +520,7 @@ final class IOSVoiceTextFadeController {
 
     private func clearFadeAttributes() {
         guard hasAppliedFade, let tv = textView else {
+            if let tv = textView { restoreTypingInk(on: tv) }
             hasAppliedFade = false
             return
         }
@@ -499,10 +533,11 @@ final class IOSVoiceTextFadeController {
             tv.textStorage.addAttribute(.foregroundColor, value: UIColor.label, range: NSRange(location: 0, length: totalLen))
             tv.textStorage.endEditing()
             undo?.enableUndoRegistration()
-            if tv.selectedRange != savedSelection, savedSelection.location + savedSelection.length <= totalLen {
+            if tv.selectedRange != savedSelection, Self.isValidSelection(savedSelection, maxLength: totalLen) {
                 tv.selectedRange = savedSelection
             }
         }
+        restoreTypingInk(on: tv)
         hasAppliedFade = false
     }
 
@@ -517,7 +552,8 @@ final class IOSVoiceTextFadeController {
     private func spawnRemovalGhost(
         from sourceView: UITextView?,
         previousText: String,
-        removedRange: VoiceTextRange
+        removedRange: VoiceTextRange,
+        inFlightAlphas: [VoiceTextFadeTimeline.ActiveAlphaSpan]
     ) {
         clearGhost()
         guard let sourceView,
@@ -536,8 +572,11 @@ final class IOSVoiceTextFadeController {
         ghost.backgroundColor = .clear
         ghost.isEditable = false
         ghost.isSelectable = false
-        ghost.isScrollEnabled = false
+        // Keep scrolling enabled so scrolled multiline drafts honor contentOffset; touch input
+        // stays disabled via isUserInteractionEnabled = false.
+        ghost.isScrollEnabled = true
         ghost.isUserInteractionEnabled = false
+        ghost.alpha = sourceView.alpha
         ghost.textContainer.lineFragmentPadding = sourceView.textContainer.lineFragmentPadding
         ghost.textContainerInset = sourceView.textContainerInset
         ghost.showsVerticalScrollIndicator = false
@@ -554,8 +593,19 @@ final class IOSVoiceTextFadeController {
         let fullRange = NSRange(location: 0, length: totalUTF16)
         attr.addAttribute(.foregroundColor, value: UIColor.clear, range: fullRange)
         attr.addAttribute(.foregroundColor, value: UIColor.label, range: NSRange(location: start, length: end - start))
+        for span in inFlightAlphas {
+            let s = max(start, min(span.range.location, end))
+            let e = max(s, min(span.range.end, end))
+            guard e > s else { continue }
+            attr.addAttribute(
+                .foregroundColor,
+                value: UIColor.label.withAlphaComponent(CGFloat(span.alpha)),
+                range: NSRange(location: s, length: e - s)
+            )
+        }
 
         ghost.attributedText = attr
+        ghost.layoutIfNeeded()
         ghost.contentOffset = sourceView.contentOffset
         host.insertSubview(ghost, aboveSubview: sourceView)
 
@@ -581,12 +631,18 @@ final class IOSVoiceTextFadeController {
 
 /// Drives smooth per-range fade-in and fade-out transitions for voice dictation inside a single-line
 /// `UITextField` (`InlineReplyUITextField`).
+///
+/// Per-range `attributedText` frames run strictly while `voiceActive == true` (when user edits are
+/// blocked), and stop immediately once editing resumes so `UITextField`'s UndoManager, caret
+/// selection, and IME `markedTextRange` are never disturbed. Pure removals (e.g. Cancel) still play
+/// a non-interactive `UILabel` fade-out ghost safely during or after voice mode.
 @MainActor
 final class IOSVoiceFieldFadeController {
     private weak var textField: UITextField?
     private var timeline = VoiceTextFadeTimeline(fadeInDuration: Motion.arriveTime)
     private nonisolated(unsafe) var displayLink: CADisplayLink?
     private var hasAppliedFade = false
+    private var pendingSolidColorRestore = false
     private weak var activeGhost: UIView?
     private var ghostSeq = 0
 
@@ -599,59 +655,85 @@ final class IOSVoiceFieldFadeController {
     }
 
     var isAnimating: Bool {
-        timeline.isAnimating || hasAppliedFade || activeGhost != nil
+        timeline.isAnimating || hasAppliedFade || pendingSolidColorRestore || activeGhost != nil
     }
 
     func reset(settledText: String = "") {
         stopDisplayLink()
         clearGhost()
-        restoreSolidColor()
+        restoreSolidColorIfSafe()
         timeline.reset(settledText: settledText)
     }
 
     func finishImmediately() {
         stopDisplayLink()
         clearGhost()
-        restoreSolidColor()
+        restoreSolidColorIfSafe()
         timeline.finishImmediately()
+    }
+
+    /// Called when voice dictation ends without changing the field's text (e.g. `final` matched
+    /// the last `partial`). Stops `attributedText` updates immediately so the editable field never
+    /// pulls the caret back to the end, wipes UndoManager, or interrupts IME composition.
+    func endVoiceMode() {
+        stopDisplayLink()
+        restoreSolidColorIfSafe()
+        timeline.finishImmediately()
+    }
+
+    /// Completes any deferred solid-color restore once IME composition ends (`markedTextRange == nil`).
+    func flushDeferredRestoreIfNeeded() {
+        guard pendingSolidColorRestore else { return }
+        restoreSolidColorIfSafe()
     }
 
     func transition(
         from previousText: String,
         to nextText: String,
         animated: Bool,
-        keepCaretAtEnd: Bool,
+        voiceActive: Bool,
         applyText: () -> Void
     ) {
         let canAnimate = animated && !PlatformApp.reduceMotion && textField?.window != nil
         let previewDiff = VoiceTextTransition.diff(from: previousText, to: nextText)
+        let now = CACurrentMediaTime()
 
         if canAnimate, previewDiff.isPureRemoval {
-            spawnRemovalGhost(previousText: previousText, removedRange: previewDiff.removedRange)
+            let liveAlphas = timeline.currentText.utf16.elementsEqual(previousText.utf16)
+                ? timeline.currentAlphas(at: now)
+                : []
+            spawnRemovalGhost(
+                previousText: previousText,
+                removedRange: previewDiff.removedRange,
+                inFlightAlphas: liveAlphas
+            )
         } else {
             clearGhost()
         }
 
         applyText()
 
-        if timeline.currentText != previousText {
+        if !timeline.currentText.utf16.elementsEqual(previousText.utf16) {
             timeline.reset(settledText: previousText)
         }
-        let now = CACurrentMediaTime()
-        timeline.transition(to: nextText, at: now, animate: canAnimate)
-        applyFrame(at: now, keepCaretAtEnd: keepCaretAtEnd)
-
-        if timeline.isAnimating {
-            startDisplayLink(keepCaretAtEnd: keepCaretAtEnd)
+        // Only run per-frame attributedText fade-in while voice is actively dictating (read-only);
+        // once voiceActive becomes false, settle solid ink immediately so editing/IME/Undo stay clean.
+        let animateAttributed = canAnimate && voiceActive
+        timeline.transition(to: nextText, at: now, animate: animateAttributed)
+        if animateAttributed {
+            applyFrame(at: now)
+            if timeline.isAnimating {
+                startDisplayLink()
+            } else {
+                stopDisplayLink()
+            }
         } else {
             stopDisplayLink()
+            restoreSolidColorIfSafe()
         }
     }
 
-    private var activeKeepCaretAtEnd = false
-
-    private func startDisplayLink(keepCaretAtEnd: Bool) {
-        activeKeepCaretAtEnd = keepCaretAtEnd
+    private func startDisplayLink() {
         guard displayLink == nil, textField?.window != nil else { return }
         let proxy = VoiceFadeDisplayLinkProxy { [weak self] in
             self?.tick()
@@ -672,15 +754,36 @@ final class IOSVoiceFieldFadeController {
             return
         }
         if field.markedTextRange != nil {
-            finishImmediately()
+            stopDisplayLink()
+            pendingSolidColorRestore = hasAppliedFade
+            restoreFieldDefaultInk(on: field)
+            timeline.finishImmediately()
             return
         }
-        applyFrame(at: CACurrentMediaTime(), keepCaretAtEnd: activeKeepCaretAtEnd)
+        applyFrame(at: CACurrentMediaTime())
     }
 
-    private func applyFrame(at now: TimeInterval, keepCaretAtEnd: Bool) {
+    private func restoreFieldDefaultInk(on field: UITextField) {
+        field.textColor = .label
+        var defaults = field.defaultTextAttributes
+        defaults[.foregroundColor] = UIColor.label
+        field.defaultTextAttributes = defaults
+        if var typing = field.typingAttributes {
+            typing[.foregroundColor] = UIColor.label
+            field.typingAttributes = typing
+        }
+    }
+
+    private func applyFrame(at now: TimeInterval) {
         guard let field = textField else {
             stopDisplayLink()
+            timeline.finishImmediately()
+            return
+        }
+        guard field.markedTextRange == nil else {
+            stopDisplayLink()
+            pendingSolidColorRestore = hasAppliedFade
+            restoreFieldDefaultInk(on: field)
             timeline.finishImmediately()
             return
         }
@@ -689,7 +792,7 @@ final class IOSVoiceFieldFadeController {
         let active = timeline.evaluate(at: now)
 
         if active.isEmpty {
-            restoreSolidColor()
+            restoreSolidColorIfSafe()
             stopDisplayLink()
             return
         }
@@ -709,33 +812,47 @@ final class IOSVoiceFieldFadeController {
                 range: NSRange(location: start, length: end - start)
             )
         }
-        let savedSelection = field.selectedTextRange
         field.attributedText = attr
-        if keepCaretAtEnd {
-            let endPos = field.endOfDocument
-            field.selectedTextRange = field.textRange(from: endPos, to: endPos)
-        } else if let savedSelection {
-            field.selectedTextRange = savedSelection
-        }
+        let endPos = field.endOfDocument
+        field.selectedTextRange = field.textRange(from: endPos, to: endPos)
+        restoreFieldDefaultInk(on: field)
         hasAppliedFade = true
+        pendingSolidColorRestore = false
     }
 
-    private func restoreSolidColor() {
-        guard hasAppliedFade, let field = textField else {
+    private func restoreSolidColorIfSafe() {
+        guard let field = textField else {
             hasAppliedFade = false
+            pendingSolidColorRestore = false
             return
         }
-        let savedSelection = field.selectedTextRange
+        restoreFieldDefaultInk(on: field)
+        guard hasAppliedFade || pendingSolidColorRestore else { return }
+        if field.markedTextRange != nil {
+            // Never overwrite attributedText during active IME composition (would commit raw pinyin).
+            pendingSolidColorRestore = true
+            return
+        }
         let text = field.text ?? ""
+        let savedOffset = field.selectedTextRange.map {
+            (
+                start: field.offset(from: field.beginningOfDocument, to: $0.start),
+                end: field.offset(from: field.beginningOfDocument, to: $0.end)
+            )
+        }
         let font = field.font ?? .systemFont(ofSize: 14)
         field.attributedText = NSAttributedString(
             string: text,
             attributes: [.font: font, .foregroundColor: UIColor.label]
         )
-        if let savedSelection {
-            field.selectedTextRange = savedSelection
+        restoreFieldDefaultInk(on: field)
+        if let savedOffset,
+           let startPos = field.position(from: field.beginningOfDocument, offset: savedOffset.start),
+           let endPos = field.position(from: field.beginningOfDocument, offset: savedOffset.end) {
+            field.selectedTextRange = field.textRange(from: startPos, to: endPos)
         }
         hasAppliedFade = false
+        pendingSolidColorRestore = false
     }
 
     private func clearGhost() {
@@ -744,7 +861,11 @@ final class IOSVoiceFieldFadeController {
         activeGhost = nil
     }
 
-    private func spawnRemovalGhost(previousText: String, removedRange: VoiceTextRange) {
+    private func spawnRemovalGhost(
+        previousText: String,
+        removedRange: VoiceTextRange,
+        inFlightAlphas: [VoiceTextFadeTimeline.ActiveAlphaSpan]
+    ) {
         clearGhost()
         guard let field = textField,
               let host = field.superview,
@@ -762,6 +883,7 @@ final class IOSVoiceFieldFadeController {
         let ghost = UILabel(frame: textRect)
         ghost.backgroundColor = .clear
         ghost.isUserInteractionEnabled = false
+        ghost.alpha = field.alpha
         ghost.numberOfLines = 1
         ghost.lineBreakMode = .byTruncatingHead
 
@@ -771,6 +893,16 @@ final class IOSVoiceFieldFadeController {
             attributes: [.font: font, .foregroundColor: UIColor.clear]
         )
         attr.addAttribute(.foregroundColor, value: UIColor.label, range: NSRange(location: start, length: end - start))
+        for span in inFlightAlphas {
+            let s = max(start, min(span.range.location, end))
+            let e = max(s, min(span.range.end, end))
+            guard e > s else { continue }
+            attr.addAttribute(
+                .foregroundColor,
+                value: UIColor.label.withAlphaComponent(CGFloat(span.alpha)),
+                range: NSRange(location: s, length: e - s)
+            )
+        }
         ghost.attributedText = attr
         host.insertSubview(ghost, aboveSubview: field)
 

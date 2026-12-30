@@ -60,6 +60,60 @@ struct VoiceTextTransitionTests {
         #expect(d.removedRange == VoiceTextRange(location: 3, length: 2))
     }
 
+    @Test("NFC and NFD mixtures keep UTF-16 bounds exact and never split surrogate pairs or ZWJ emoji")
+    func nfcNfdAndZwjSafety() {
+        // Counterexample 1: NFD "e\u{0301}" (UTF-16 len 2) vs NFC "\u{00E9}" (UTF-16 len 1) before emoji.
+        let d1 = VoiceTextTransition.diff(from: "e\u{0301}x", to: "\u{00E9}😀")
+        #expect(d1.prefixLength == 0)
+        #expect(d1.suffixLength == 0)
+        #expect(d1.insertedRange == VoiceTextRange(location: 0, length: 3))
+        #expect(d1.removedRange == VoiceTextRange(location: 0, length: 3))
+        #expect(d1.insertedRange.end <= d1.newLength)
+
+        // Counterexample 2: Repeated NFD vs NFC never yields prefixLength > newLength.
+        let d2 = VoiceTextTransition.diff(from: "e\u{0301}e\u{0301}x", to: "\u{00E9}\u{00E9}")
+        #expect(d2.prefixLength == 0)
+        #expect(d2.prefixLength <= d2.newLength)
+        #expect(d2.insertedRange == VoiceTextRange(location: 0, length: 2))
+        #expect(d2.removedRange == VoiceTextRange(location: 0, length: 5))
+
+        // Canonical-equivalent whole strings with different UTF-16 lengths do not take the identical fast path.
+        let d3 = VoiceTextTransition.diff(from: "e\u{0301}", to: "\u{00E9}")
+        #expect(d3.prefixLength == 0)
+        #expect(d3.oldLength == 2)
+        #expect(d3.newLength == 1)
+        #expect(d3.insertedRange == VoiceTextRange(location: 0, length: 1))
+        #expect(d3.removedRange == VoiceTextRange(location: 0, length: 2))
+
+        // Japanese dakuten NFD ("か\u{3099}") vs NFC ("が") preserves identical trailing suffix cleanly.
+        let d4 = VoiceTextTransition.diff(from: "か\u{3099}です", to: "がです")
+        #expect(d4.prefixLength == 0)
+        #expect(d4.suffixLength == 2) // "です"
+        #expect(d4.insertedRange == VoiceTextRange(location: 0, length: 1))
+        #expect(d4.removedRange == VoiceTextRange(location: 0, length: 2))
+
+        // ZWJ family emoji differs as a whole grapheme cluster without splitting intermediate code units.
+        let family4 = "👨‍👩‍👧‍👦"
+        let family3 = "👨‍👩‍👧"
+        let d5 = VoiceTextTransition.diff(from: "A\(family4)B", to: "A\(family3)B")
+        #expect(d5.prefixLength == 1)
+        #expect(d5.suffixLength == 1)
+        #expect(d5.insertedRange == VoiceTextRange(location: 1, length: family3.utf16.count))
+        #expect(d5.removedRange == VoiceTextRange(location: 1, length: family4.utf16.count))
+    }
+
+    @Test("currentAlphas reports live in-flight opacity without mutating timeline spans")
+    func currentAlphasSnapshot() {
+        var timeline = VoiceTextFadeTimeline(fadeInDuration: 0.20, maxWaveSpread: 0.0)
+        timeline.transition(to: "你好", at: 1.00, animate: true)
+        let snap = timeline.currentAlphas(at: 1.10)
+        #expect(snap.count == 1)
+        #expect(snap[0].range == VoiceTextRange(location: 0, length: 2))
+        #expect(abs(snap[0].alpha - 0.875) < 0.001)
+        // Timeline spans remain untouched after non-mutating snapshot.
+        #expect(timeline.spans.count == 1)
+    }
+
     @Test("Streaming partials keep already-settled prefix solid and preserve in-flight progress")
     func streamingPartialsPreserveProgress() {
         var timeline = VoiceTextFadeTimeline(fadeInDuration: 0.20, maxWaveSpread: 0.06)
