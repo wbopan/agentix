@@ -78,7 +78,7 @@ enum WebAction: Sendable {
 final class SwarmWebView: WKWebView {
     /// True when the user has a non-empty text selection inside a chat message (synced from JS).
     var canReplySelection = false
-    /// True while a DOM input, textarea, button, link, or interactive widget owns focus in JS.
+    /// True while a DOM editable input, sandboxed iframe, or keyboard-focused (`:focus-visible`) control owns Space in JS.
     var domOwnsKey = false
     /// Invoked when the user picks "Reply" from the native iOS edit menu or macOS context menu.
     var onReplySelection: (() -> Void)?

@@ -484,6 +484,7 @@ final class Nav {
     var paneHost: ChatWebHost {
         if let existing = _paneHost { return existing }
         let created = ChatWebHost()
+        created.selectionAnchor.voiceSurface = .pane
         created.onVoiceRecordingChanged = { [weak self] _ in self?.syncVoiceRecordingState() }
         created.selectionAnchor.onVoiceRecordingChanged = { [weak self] _ in self?.syncVoiceRecordingState() }
         created.onTranscriptReady = { [weak self] in self?.revealSplitIfReady() }
@@ -503,32 +504,83 @@ final class Nav {
         syncVoiceRecordingState()
     }
 
-    /// Active inline `Reply` capsule voice handle (prefers any actively recording capsule, then
-    /// SwiftUI-mounted capsules in PDF/Web/Image/MediaPreviewSheet, then WebKit selection anchors).
+    var modalInlineReplyHandle: InlineReplyVoiceHandle? {
+        let handles = keys.inlineReplyHandles.filter { $0.surface == .modalSheet }
+        return handles.first(where: { $0.isRecording() })
+            ?? handles.last(where: { $0.isFocused() })
+            ?? handles.last
+    }
+
+    var mainInlineReplyHandle: InlineReplyVoiceHandle? {
+        var handles: [InlineReplyVoiceHandle] = []
+        if let root = rootHost.selectionAnchor.activeVoiceHandle {
+            handles.append(root)
+        }
+        handles.append(contentsOf: keys.inlineReplyHandles.filter { $0.surface == .mainChat })
+        return handles.first(where: { $0.isRecording() })
+            ?? handles.last(where: { $0.isFocused() })
+            ?? handles.last
+    }
+
+    var paneInlineReplyHandle: InlineReplyVoiceHandle? {
+        var handles: [InlineReplyVoiceHandle] = []
+        if let pane = _paneHost?.selectionAnchor.activeVoiceHandle {
+            handles.append(pane)
+        }
+        if let artifact = _artifactHost?.inner.selectionAnchor.activeVoiceHandle {
+            handles.append(artifact)
+        }
+        handles.append(contentsOf: keys.inlineReplyHandles.filter { $0.surface == .pane })
+        return handles.first(where: { $0.isRecording() })
+            ?? handles.last(where: { $0.isFocused() })
+            ?? handles.last
+    }
+
+    /// Surface-aware foreground `Reply` capsule voice handle: modal sheets see only `.modalSheet`
+    /// handles; non-modal surfaces exclude hidden panes and main-column capsules covered by a
+    /// full-width right pane, preferring recording -> currently focused -> active column.
+    func activeInlineReplyHandle(forModal: Bool) -> InlineReplyVoiceHandle? {
+        if forModal { return modalInlineReplyHandle }
+        let paneCoveredMain = isRightPaneVisible && (!split || paneCoversMain)
+        let paneHandle = isRightPaneVisible ? paneInlineReplyHandle : nil
+        let mainHandle = paneCoveredMain ? nil : mainInlineReplyHandle
+        var candidates: [InlineReplyVoiceHandle] = []
+        if isPaneActive {
+            if let paneHandle { candidates.append(paneHandle) }
+            if let mainHandle { candidates.append(mainHandle) }
+        } else {
+            if let mainHandle { candidates.append(mainHandle) }
+            if let paneHandle { candidates.append(paneHandle) }
+        }
+        return candidates.first(where: { $0.isRecording() })
+            ?? candidates.first(where: { $0.isFocused() })
+            ?? candidates.first
+    }
+
+    /// Foreground inline `Reply` capsule voice handle across modal or main/pane surfaces.
     var activeInlineReplyHandle: InlineReplyVoiceHandle? {
-        let candidates: [InlineReplyVoiceHandle] = {
-            var list: [InlineReplyVoiceHandle] = []
-            list.append(contentsOf: keys.inlineReplyHandles.reversed())
-            if let artifact = _artifactHost?.inner.selectionAnchor.activeVoiceHandle {
-                list.append(artifact)
-            }
-            if isPaneActive {
-                if let pane = _paneHost?.selectionAnchor.activeVoiceHandle { list.append(pane) }
-                if let root = rootHost.selectionAnchor.activeVoiceHandle { list.append(root) }
-            } else {
-                if let root = rootHost.selectionAnchor.activeVoiceHandle { list.append(root) }
-                if let pane = _paneHost?.selectionAnchor.activeVoiceHandle { list.append(pane) }
-            }
-            return list
-        }()
-        return candidates.first(where: { $0.isRecording() }) ?? candidates.first
+        modalInlineReplyHandle ?? activeInlineReplyHandle(forModal: false)
+    }
+
+    private var allInlineReplyHandles: [InlineReplyVoiceHandle] {
+        var list = keys.inlineReplyHandles
+        if let root = rootHost.selectionAnchor.activeVoiceHandle { list.append(root) }
+        if let pane = _paneHost?.selectionAnchor.activeVoiceHandle { list.append(pane) }
+        if let artifact = _artifactHost?.inner.selectionAnchor.activeVoiceHandle { list.append(artifact) }
+        return list
+    }
+
+    /// Any inline `Reply` capsule currently recording or finalizing across all surfaces.
+    var activeRecordingInlineReplyHandle: InlineReplyVoiceHandle? {
+        let all = allInlineReplyHandles
+        return all.first(where: { $0.isRecording() }) ?? all.first(where: { $0.isActive() })
     }
 
     var hasActiveVoiceSession: Bool {
         isVoiceRecording
             || rootHost.composer?.isRecording == true
             || _paneHost?.composer?.isRecording == true
-            || activeInlineReplyHandle?.isActive() == true
+            || activeRecordingInlineReplyHandle != nil
     }
 
     func suspendAllComposerVoice() {
@@ -547,7 +599,7 @@ final class Nav {
     }
 
     func finishVoiceWithEnter() {
-        if let inline = activeInlineReplyHandle, inline.isRecording() {
+        if let inline = activeRecordingInlineReplyHandle, inline.isRecording() {
             inline.stopVoice(true)
         } else if let pane = _paneHost, pane.isVoiceRecording {
             pane.sendCommand("voiceEnter")
@@ -557,7 +609,7 @@ final class Nav {
     }
 
     func cancelVoiceWithEscape() {
-        if let inline = activeInlineReplyHandle, inline.isActive() {
+        if let inline = activeRecordingInlineReplyHandle, inline.isActive() {
             inline.cancelVoice()
         } else if let pane = _paneHost, pane.isVoiceRecording {
             pane.sendCommand("voiceCancel")
@@ -572,6 +624,7 @@ final class Nav {
     var artifactHost: ArtifactWebHost {
         if let existing = _artifactHost { return existing }
         let created = ArtifactWebHost()
+        created.inner.selectionAnchor.voiceSurface = .pane
         created.inner.selectionAnchor.onWillStartVoice = { [weak self] in self?.suspendAllComposerVoice() }
         created.inner.selectionAnchor.onVoiceRecordingChanged = { [weak self] _ in self?.syncVoiceRecordingState() }
         _artifactHost = created

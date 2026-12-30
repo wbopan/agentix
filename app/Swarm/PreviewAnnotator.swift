@@ -201,6 +201,7 @@ enum PreviewSpotlightRenderer {
 struct RegionCaptureOverlay: View {
     @Environment(Nav.self) private var envNav: Nav?
     var handlesEscape: Bool = true
+    var surface: InlineReplyVoiceHandle.Surface = .pane
     /// Top inset reserved for an overlapping translucent macOS header bar (`MacChatHeaderBar`).
     var topInset: CGFloat = 0
     var onInteractionChanged: ((Bool) -> Void)? = nil
@@ -275,6 +276,7 @@ struct RegionCaptureOverlay: View {
                         anchorRect: rect,
                         containerSize: size,
                         topLimit: topInset + 8,
+                        surface: surface,
                         onCommit: { note in
                             let committedRect = rect
                             let committedSize = pendingSize
@@ -457,6 +459,7 @@ struct FloatingRegionNoteBar: View {
     let anchorRect: CGRect
     let containerSize: CGSize
     var topLimit: CGFloat = 8
+    var surface: InlineReplyVoiceHandle.Surface = .pane
     var apiProvider: (() -> API?)? = nil
     var sessionIDProvider: (() -> String?)? = nil
     let onCommit: (String) -> Void
@@ -464,6 +467,7 @@ struct FloatingRegionNoteBar: View {
 
     @State private var note = ""
     @State private var voice = InlineVoiceSession()
+    @State private var isInputFocused = false
     @State private var focusToken = UUID().uuidString
     @State private var registeredInlineReply = false
     @State private var voiceHandle: InlineReplyVoiceHandle?
@@ -495,6 +499,9 @@ struct FloatingRegionNoteBar: View {
             onCancel: {
                 voice.cancel()
                 onCancel()
+            },
+            onFocusChanged: { focused in
+                isInputFocused = focused
             }
         )
         .frame(width: placement.size.width, height: placement.size.height)
@@ -541,6 +548,8 @@ struct FloatingRegionNoteBar: View {
     private func registerVoiceHandle() {
         guard let nav else { return }
         let handle = voiceHandle ?? InlineReplyVoiceHandle(
+            surface: surface,
+            isFocused: { isInputFocused },
             isRecording: { voice.phase == .recording },
             isActive: { voice.isActive },
             toggleVoice: { voice.toggle(currentText: note) },
@@ -548,6 +557,8 @@ struct FloatingRegionNoteBar: View {
             stopVoice: { commitOnFinal in voice.stop(commitOnFinal: commitOnFinal) },
             cancelVoice: { voice.cancel() }
         )
+        handle.surface = surface
+        handle.isFocused = { isInputFocused }
         handle.isRecording = { voice.phase == .recording }
         handle.isActive = { voice.isActive }
         handle.toggleVoice = { voice.toggle(currentText: note) }
@@ -815,7 +826,8 @@ final class SelectionAnchorModel {
     @ObservationIgnored var sessionIDProvider: (() -> String?)?
     @ObservationIgnored var onWillStartVoice: (() -> Void)?
     @ObservationIgnored var onVoiceRecordingChanged: ((Bool) -> Void)?
-    @ObservationIgnored var activeVoiceHandle: InlineReplyVoiceHandle?
+    @ObservationIgnored var voiceSurface: InlineReplyVoiceHandle.Surface = .mainChat
+    @ObservationIgnored private(set) var activeVoiceHandle: InlineReplyVoiceHandle?
     @ObservationIgnored var onPresenceChanged: ((Bool) -> Void)?
     @ObservationIgnored var onHitRectChanged: ((CGRect?) -> Void)?
     @ObservationIgnored var onHighlightChanged: ((Bool) -> Void)?
@@ -912,6 +924,18 @@ final class SelectionAnchorModel {
         }
     }
 
+    func registerVoiceHandle(_ handle: InlineReplyVoiceHandle) {
+        handle.surface = voiceSurface
+        activeVoiceHandle = handle
+        onVoiceRecordingChanged?(handle.isRecording())
+    }
+
+    func unregisterVoiceHandle(_ id: UUID) {
+        guard activeVoiceHandle?.id == id else { return }
+        activeVoiceHandle = nil
+        onVoiceRecordingChanged?(false)
+    }
+
     func clear() {
         let hadCurrent = (current != nil)
         let hadVoice = isVoiceActive
@@ -957,8 +981,12 @@ struct WebSelectionAnnotatorOverlay: View {
                 apiProvider: anchor.apiProvider,
                 sessionIDProvider: anchor.sessionIDProvider,
                 onWillStartVoice: anchor.onWillStartVoice,
+                surface: anchor.voiceSurface,
                 onRegisterVoiceHandle: { handle in
-                    anchor.activeVoiceHandle = handle
+                    anchor.registerVoiceHandle(handle)
+                },
+                onUnregisterVoiceHandle: { id in
+                    anchor.unregisterVoiceHandle(id)
                 },
                 onVoiceRecordingChanged: { recording in
                     anchor.onVoiceRecordingChanged?(recording)
@@ -1012,7 +1040,9 @@ struct InlineReplyAnchor: View {
     var apiProvider: (() -> API?)? = nil
     var sessionIDProvider: (() -> String?)? = nil
     var onWillStartVoice: (() -> Void)? = nil
-    var onRegisterVoiceHandle: ((InlineReplyVoiceHandle?) -> Void)? = nil
+    var surface: InlineReplyVoiceHandle.Surface = .pane
+    var onRegisterVoiceHandle: ((InlineReplyVoiceHandle) -> Void)? = nil
+    var onUnregisterVoiceHandle: ((UUID) -> Void)? = nil
     var onVoiceRecordingChanged: ((Bool) -> Void)? = nil
     var onInputActivityChanged: ((_ hasInput: Bool, _ voiceActive: Bool) -> Void)? = nil
     var onHighlightChanged: ((Bool) -> Void)? = nil
@@ -1050,7 +1080,9 @@ struct InlineReplyAnchor: View {
         self.apiProvider = nil
         self.sessionIDProvider = nil
         self.onWillStartVoice = nil
+        self.surface = .pane
         self.onRegisterVoiceHandle = nil
+        self.onUnregisterVoiceHandle = nil
         self.onVoiceRecordingChanged = nil
         self.onInputActivityChanged = onInputActivityChanged
         self.onHighlightChanged = onHighlightChanged
@@ -1079,7 +1111,9 @@ struct InlineReplyAnchor: View {
         apiProvider: (() -> API?)? = nil,
         sessionIDProvider: (() -> String?)? = nil,
         onWillStartVoice: (() -> Void)? = nil,
-        onRegisterVoiceHandle: ((InlineReplyVoiceHandle?) -> Void)? = nil,
+        surface: InlineReplyVoiceHandle.Surface = .pane,
+        onRegisterVoiceHandle: ((InlineReplyVoiceHandle) -> Void)? = nil,
+        onUnregisterVoiceHandle: ((UUID) -> Void)? = nil,
         onVoiceRecordingChanged: ((Bool) -> Void)? = nil,
         onInputActivityChanged: ((_ hasInput: Bool, _ voiceActive: Bool) -> Void)? = nil,
         onHighlightChanged: ((Bool) -> Void)? = nil,
@@ -1103,7 +1137,9 @@ struct InlineReplyAnchor: View {
         self.apiProvider = apiProvider
         self.sessionIDProvider = sessionIDProvider
         self.onWillStartVoice = onWillStartVoice
+        self.surface = surface
         self.onRegisterVoiceHandle = onRegisterVoiceHandle
+        self.onUnregisterVoiceHandle = onUnregisterVoiceHandle
         self.onVoiceRecordingChanged = onVoiceRecordingChanged
         self.onInputActivityChanged = onInputActivityChanged
         self.onHighlightChanged = onHighlightChanged
@@ -1162,7 +1198,6 @@ struct InlineReplyAnchor: View {
             unregisterVoiceHandle()
             isInputFocused = false
             voice.cancel()
-            onVoiceRecordingChanged?(false)
             envNav?.syncVoiceRecordingState()
             onHighlightChanged?(false)
             onInputActivityChanged?(false, false)
@@ -1262,7 +1297,9 @@ struct InlineReplyAnchor: View {
             envNav?.suspendAllComposerVoice()
         }
         voice.onPhaseChanged = { [weak envNav] phase in
-            onVoiceRecordingChanged?(phase == .recording)
+            if voiceHandle != nil {
+                onVoiceRecordingChanged?(phase == .recording)
+            }
             envNav?.syncVoiceRecordingState()
         }
         voice.onTextUpdate = { next in
@@ -1275,6 +1312,8 @@ struct InlineReplyAnchor: View {
 
     private func registerVoiceHandle() {
         let handle = voiceHandle ?? InlineReplyVoiceHandle(
+            surface: surface,
+            isFocused: { isInputFocused },
             isRecording: { voice.phase == .recording },
             isActive: { voice.isActive },
             toggleVoice: { voice.toggle(currentText: note) },
@@ -1282,6 +1321,8 @@ struct InlineReplyAnchor: View {
             stopVoice: { commitOnFinal in voice.stop(commitOnFinal: commitOnFinal) },
             cancelVoice: { voice.cancel() }
         )
+        handle.surface = surface
+        handle.isFocused = { isInputFocused }
         handle.isRecording = { voice.phase == .recording }
         handle.isActive = { voice.isActive }
         handle.toggleVoice = { voice.toggle(currentText: note) }
@@ -1297,12 +1338,13 @@ struct InlineReplyAnchor: View {
     }
 
     private func unregisterVoiceHandle() {
-        if let onRegisterVoiceHandle {
-            onRegisterVoiceHandle(nil)
-        } else if let handle = voiceHandle {
+        guard let handle = voiceHandle else { return }
+        voiceHandle = nil
+        if let onUnregisterVoiceHandle {
+            onUnregisterVoiceHandle(handle.id)
+        } else {
             envNav?.unregisterInlineReply(handle.id)
         }
-        voiceHandle = nil
     }
 
     private func drainSeedBufferIfNeeded() {

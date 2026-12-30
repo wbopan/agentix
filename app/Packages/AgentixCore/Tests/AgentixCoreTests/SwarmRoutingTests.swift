@@ -267,14 +267,17 @@ struct SwarmRoutingTests {
         #expect(eval(responder: .remoteDesktop) == nil, "Remote Desktop view owns Return")
     }
 
-    @Test("Voice shortcut target routing: inline Reply always wins over main and right-pane composers")
+    @Test("Voice shortcut target routing: foreground inline Reply wins; occluded background Reply never hijacks")
     func voiceShortcutTargetPolicy() {
         func eval(
-            hasInlineReply: Bool = false,
+            hasModalInlineReply: Bool = false,
+            hasMainInlineReply: Bool = false,
+            hasPaneInlineReply: Bool = false,
             hasActiveChat: Bool = true,
             hasPage: Bool = false,
             isWindowKey: Bool = true,
             hasModalOrSheet: Bool = false,
+            hasPopover: Bool = false,
             hasPalette: Bool = false,
             hasOverlay: Bool = false,
             inDefaultRunLoopMode: Bool = true,
@@ -286,11 +289,14 @@ struct SwarmRoutingTests {
             paneCanVoice: Bool = true
         ) -> VoiceShortcutTarget? {
             SwarmRouting.voiceShortcutTarget(
-                hasInlineReply: hasInlineReply,
+                hasModalInlineReply: hasModalInlineReply,
+                hasMainInlineReply: hasMainInlineReply,
+                hasPaneInlineReply: hasPaneInlineReply,
                 hasActiveChat: hasActiveChat,
                 hasPage: hasPage,
                 isWindowKey: isWindowKey,
                 hasModalOrSheet: hasModalOrSheet,
+                hasPopover: hasPopover,
                 hasPalette: hasPalette,
                 hasOverlay: hasOverlay,
                 inDefaultRunLoopMode: inDefaultRunLoopMode,
@@ -303,19 +309,37 @@ struct SwarmRoutingTests {
             )
         }
 
-        // Inline Reply capsule priority (including inside modal MediaPreviewSheet).
-        #expect(eval(hasInlineReply: true) == .inlineReply,
-                "visible inline Reply capsule takes priority over main composer")
-        #expect(eval(hasInlineReply: true, isPaneActive: true, paneVisible: true, hasPaneMember: true) == .inlineReply,
-                "visible inline Reply capsule takes priority over active right-pane composer")
-        #expect(eval(hasInlineReply: true, hasModalOrSheet: true, mainCanVoice: false, paneCanVoice: false) == .inlineReply,
-                "inline Reply capsule inside MediaPreviewSheet still receives voice shortcuts")
+        // Foreground inline Reply capsule priority.
+        #expect(eval(hasMainInlineReply: true) == .inlineReply,
+                "visible main inline Reply capsule takes priority over main composer")
+        #expect(eval(hasPaneInlineReply: true, isPaneActive: true, paneVisible: true, hasPaneMember: true) == .inlineReply,
+                "visible right-pane inline Reply capsule takes priority over active right-pane composer")
+        #expect(eval(hasModalInlineReply: true, hasModalOrSheet: true, mainCanVoice: false, paneCanVoice: false) == .inlineReply,
+                "inline Reply capsule inside MediaPreviewSheet receives voice shortcuts")
+
+        // Occluded background Reply capsules must NEVER hijack modals, popovers, hidden panes, or full-width overlays.
+        #expect(eval(hasMainInlineReply: true, hasModalOrSheet: true) == nil,
+                "background main Reply capsule must not hijack AgentCardSheet / ReasoningView / MediaPreviewSheet without modal Reply")
+        #expect(eval(hasPaneInlineReply: true, hasModalOrSheet: true, paneVisible: true) == nil,
+                "background right-pane Reply capsule must not hijack an open modal sheet")
+        #expect(eval(hasMainInlineReply: true, hasPopover: true) == nil,
+                "open popover (e.g. ModelPicker) blocks background main Reply capsule")
+        #expect(eval(hasModalInlineReply: true, hasModalOrSheet: true, hasPopover: true) == nil,
+                "open popover over sheet blocks modal Reply capsule")
+        #expect(eval(hasMainInlineReply: true, paneVisible: true, paneCoversMain: true, hasPaneMember: true) == .paneComposer,
+                "full-width right member pane hides main chat so occluded main Reply never hijacks pane composer")
+        #expect(eval(hasMainInlineReply: true, paneVisible: true, paneCoversMain: true, hasPaneMember: false) == nil,
+                "full-width non-member overlay pane blocks occluded main Reply and main composer")
+        #expect(eval(hasPaneInlineReply: true, paneVisible: false, mainCanVoice: true) == .mainComposer,
+                "hidden right-pane Reply capsule falls back to visible main composer")
+        #expect(eval(hasMainInlineReply: true, hasPage: true) == nil,
+                "full-window page (Wiki/Runtime/Channels) blocks hidden main Reply capsule")
 
         // Palette, overlays, non-key window, or menu tracking still block inline Reply voice.
-        #expect(eval(hasInlineReply: true, isWindowKey: false) == nil)
-        #expect(eval(hasInlineReply: true, hasPalette: true) == nil)
-        #expect(eval(hasInlineReply: true, hasOverlay: true) == nil)
-        #expect(eval(hasInlineReply: true, inDefaultRunLoopMode: false) == nil)
+        #expect(eval(hasMainInlineReply: true, isWindowKey: false) == nil)
+        #expect(eval(hasMainInlineReply: true, hasPalette: true) == nil)
+        #expect(eval(hasMainInlineReply: true, hasOverlay: true) == nil)
+        #expect(eval(hasMainInlineReply: true, inDefaultRunLoopMode: false) == nil)
 
         // When no Reply capsule is visible, routes back to main or active right-pane composer.
         #expect(eval() == .mainComposer)
@@ -424,6 +448,16 @@ struct SwarmRoutingTests {
         #expect(machine.handleHoldTimerFired() == .paneComposer)
         machine.handleExternalVoiceEnded()
         #expect(machine.phase == .idle)
+        #expect(machine.handleSpaceKeyUp() == .ignore)
+
+        // Cancelling a pending hold when context changes before threshold leaves machine idle with no replay.
+        _ = machine.handleSpaceKeyDown(
+            isRepeat: false, hasEditingModifiers: false, voiceAlreadyActive: false,
+            responder: .emptyInlineReply, target: .inlineReply
+        )
+        machine.cancelPending()
+        #expect(machine.phase == .idle)
+        #expect(machine.handleHoldTimerFired() == nil)
         #expect(machine.handleSpaceKeyUp() == .ignore)
     }
 }

@@ -605,13 +605,15 @@ extension Nav {
             || loadedArtifactHost?.inner.selectionAnchor.current != nil
     }
 
-    /// Routes `⌘D` (`Cmd.voice`) to the active inline `Reply` capsule whenever one is visible,
-    /// falling back to the active main or right-pane composer otherwise.
+    /// Routes `⌘D` (`Cmd.voice`) to the foreground inline `Reply` capsule whenever one is visible,
+    /// falling back to the active main or right-pane composer otherwise. Never starts background
+    /// composer recording when a modal, popover, palette, overlay, or full-width pane blocks input.
     func toggleVoiceShortcut(model: AppModel) {
-        if let target = resolveVoiceShortcutTarget(model: model, allowActiveRecording: true) {
+        let resolution = resolveVoiceShortcutResolution(model: model, allowActiveRecording: true)
+        if let target = resolution.target {
             switch target {
             case .inlineReply:
-                activeInlineReplyHandle?.toggleVoice()
+                (activeRecordingInlineReplyHandle ?? activeInlineReplyHandle(forModal: resolution.isModal))?.toggleVoice()
             case .mainComposer:
                 rootHost.sendCommand("toggleVoice")
             case .paneComposer:
@@ -619,9 +621,16 @@ extension Nav {
             }
             return
         }
-        // Preserve legacy fallback when no Reply capsule is visible and voice is already recording.
-        if activeInlineReplyHandle == nil {
-            keys.send(.voice)
+        // Only stop an already-active recording when foreground routing is blocked; never broadcast
+        // `.voice` to start a new recording under a modal sheet, popover, palette, or overlay.
+        if isVoiceRecording {
+            if let inline = activeRecordingInlineReplyHandle, inline.isRecording() {
+                inline.stopVoice(false)
+            } else if let pane = loadedPaneHost, pane.isVoiceRecording {
+                pane.sendCommand("voiceEnter")
+            } else if rootHost.isVoiceRecording {
+                rootHost.sendCommand("voiceEnter")
+            }
         }
     }
 
@@ -629,25 +638,34 @@ extension Nav {
         model: AppModel,
         allowActiveRecording: Bool = false
     ) -> VoiceShortcutTarget? {
+        resolveVoiceShortcutResolution(model: model, allowActiveRecording: allowActiveRecording).target
+    }
+
+    private func resolveVoiceShortcutResolution(
+        model: AppModel,
+        allowActiveRecording: Bool
+    ) -> (target: VoiceShortcutTarget?, isModal: Bool) {
 #if os(macOS)
-        return resolveMacVoiceShortcutTarget(
+        return resolveMacVoiceShortcutResolution(
             model: model,
             window: rootHost.webView.window ?? loadedPaneHost?.webView.window,
             allowActiveRecording: allowActiveRecording
         )
 #else
-        let hasReply = activeInlineReplyHandle != nil
         let hasModalOrSheet = keys.dismissPreview != nil || Self.activeIOSPresentedViewController() != nil
         let mainCanVoice = (rootHost.composer?.canStartVoice == true)
             || (allowActiveRecording && rootHost.composer?.isRecording == true)
         let paneCanVoice = (loadedPaneHost?.composer?.canStartVoice == true)
             || (allowActiveRecording && loadedPaneHost?.composer?.isRecording == true)
-        return SwarmRouting.voiceShortcutTarget(
-            hasInlineReply: hasReply,
+        let target = SwarmRouting.voiceShortcutTarget(
+            hasModalInlineReply: modalInlineReplyHandle != nil,
+            hasMainInlineReply: mainInlineReplyHandle != nil,
+            hasPaneInlineReply: paneInlineReplyHandle != nil,
             hasActiveChat: active != nil,
             hasPage: page != nil,
             isWindowKey: true,
             hasModalOrSheet: hasModalOrSheet,
+            hasPopover: false,
             hasPalette: keys.palette != nil,
             hasOverlay: hasOverlayOpen(model: model),
             inDefaultRunLoopMode: true,
@@ -658,6 +676,7 @@ extension Nav {
             mainCanVoice: mainCanVoice,
             paneCanVoice: paneCanVoice
         )
+        return (target, hasModalOrSheet)
 #endif
     }
 
@@ -667,30 +686,46 @@ extension Nav {
         window: NSWindow?,
         allowActiveRecording: Bool
     ) -> VoiceShortcutTarget? {
-        let hasReply = activeInlineReplyHandle != nil
+        resolveMacVoiceShortcutResolution(
+            model: model,
+            window: window,
+            allowActiveRecording: allowActiveRecording
+        ).target
+    }
+
+    private func resolveMacVoiceShortcutResolution(
+        model: AppModel,
+        window: NSWindow?,
+        allowActiveRecording: Bool
+    ) -> (target: VoiceShortcutTarget?, isModal: Bool) {
         let isWindowKey: Bool
         let hasModalOrSheet: Bool
+        let hasPopover: Bool
         if let window {
             isWindowKey = window.isKeyWindow || window.attachedSheet?.isKeyWindow == true
             hasModalOrSheet = window.attachedSheet != nil
                 || NSApp.modalWindow != nil
                 || MacWindows.frontmostModal(for: window) != nil
-                || ModelPickerPresenter.hasShownPopover(in: window)
                 || keys.dismissPreview != nil
+            hasPopover = ModelPickerPresenter.hasShownPopover(in: window)
         } else {
             isWindowKey = true
             hasModalOrSheet = keys.dismissPreview != nil
+            hasPopover = false
         }
         let mainCanVoice = (rootHost.composer?.canStartVoice == true)
             || (allowActiveRecording && rootHost.composer?.isRecording == true)
         let paneCanVoice = (loadedPaneHost?.composer?.canStartVoice == true)
             || (allowActiveRecording && loadedPaneHost?.composer?.isRecording == true)
-        return SwarmRouting.voiceShortcutTarget(
-            hasInlineReply: hasReply,
+        let target = SwarmRouting.voiceShortcutTarget(
+            hasModalInlineReply: modalInlineReplyHandle != nil,
+            hasMainInlineReply: mainInlineReplyHandle != nil,
+            hasPaneInlineReply: paneInlineReplyHandle != nil,
             hasActiveChat: active != nil,
             hasPage: page != nil,
             isWindowKey: isWindowKey,
             hasModalOrSheet: hasModalOrSheet,
+            hasPopover: hasPopover,
             hasPalette: keys.palette != nil,
             hasOverlay: hasOverlayOpen(model: model),
             inDefaultRunLoopMode: RunLoop.current.currentMode == .default,
@@ -701,6 +736,7 @@ extension Nav {
             mainCanVoice: mainCanVoice,
             paneCanVoice: paneCanVoice
         )
+        return (target, hasModalOrSheet)
     }
 
     func resolveMacSpaceHoldContext(model: AppModel, eventWindow: NSWindow) -> MacSpaceHoldMonitor.Context {
@@ -719,7 +755,7 @@ extension Nav {
             rootComposer: rootHost.composer,
             paneComposer: loadedPaneHost?.composer
         )
-        let target = resolveMacVoiceShortcutTarget(model: model, window: hostWindow, allowActiveRecording: false)
+        let resolution = resolveMacVoiceShortcutResolution(model: model, window: hostWindow, allowActiveRecording: false)
         let textView: NSTextView? = (responder == .emptyInlineReply || responder == .emptyComposer)
             ? (eventWindow.firstResponder as? NSTextView)
             : nil
@@ -734,28 +770,36 @@ extension Nav {
         }()
         return MacSpaceHoldMonitor.Context(
             responder: responder,
-            target: target,
+            target: resolution.target,
+            isModal: resolution.isModal,
             voiceAlreadyActive: hasActiveVoiceSession,
             textView: textView,
             webView: webView
         )
     }
 
-    func startHoldVoice(target: VoiceShortcutTarget) {
+    @discardableResult
+    func startHoldVoice(target: VoiceShortcutTarget, forModal: Bool) -> Bool {
         switch target {
         case .inlineReply:
-            activeInlineReplyHandle?.startVoice()
+            guard let handle = activeInlineReplyHandle(forModal: forModal) else { return false }
+            handle.startVoice()
+            return handle.isActive()
         case .mainComposer:
+            guard rootHost.composer?.canStartVoice == true else { return false }
             rootHost.sendCommand("startHoldVoice")
+            return rootHost.composer?.isRecording == true || rootHost.isVoiceRecording
         case .paneComposer:
-            loadedPaneHost?.sendCommand("startHoldVoice")
+            guard let pane = loadedPaneHost, pane.composer?.canStartVoice == true else { return false }
+            pane.sendCommand("startHoldVoice")
+            return pane.composer?.isRecording == true || pane.isVoiceRecording
         }
     }
 
-    func stopHoldVoice(target: VoiceShortcutTarget) {
+    func stopHoldVoice(target: VoiceShortcutTarget, forModal: Bool) {
         switch target {
         case .inlineReply:
-            activeInlineReplyHandle?.stopVoice(false)
+            (activeRecordingInlineReplyHandle ?? activeInlineReplyHandle(forModal: forModal))?.stopVoice(false)
         case .mainComposer:
             rootHost.sendCommand("stopHoldVoice")
         case .paneComposer:
@@ -763,10 +807,21 @@ extension Nav {
         }
     }
 
-    func cancelHoldVoice(target: VoiceShortcutTarget) {
+    func commitHoldVoice(target: VoiceShortcutTarget, forModal: Bool) {
         switch target {
         case .inlineReply:
-            activeInlineReplyHandle?.cancelVoice()
+            (activeRecordingInlineReplyHandle ?? activeInlineReplyHandle(forModal: forModal))?.stopVoice(true)
+        case .mainComposer:
+            rootHost.sendCommand("voiceEnter")
+        case .paneComposer:
+            loadedPaneHost?.sendCommand("voiceEnter")
+        }
+    }
+
+    func cancelHoldVoice(target: VoiceShortcutTarget, forModal: Bool) {
+        switch target {
+        case .inlineReply:
+            (activeRecordingInlineReplyHandle ?? activeInlineReplyHandle(forModal: forModal))?.cancelVoice()
         case .mainComposer:
             rootHost.sendCommand("voiceCancel")
         case .paneComposer:
@@ -1390,7 +1445,16 @@ struct KeyboardHost: ViewModifier {
                     )
                 } else {
                     voiceKeys.stop()
+                }
+            }
+            .onChange(of: nav.isVoiceRecording) { _, recording in
+                if !recording {
                     spaceHoldVoice.notifyExternalVoiceEnded()
+                }
+            }
+            .onChange(of: nav.keys.palette != nil || overlayOpen) { _, covered in
+                if covered {
+                    spaceHoldVoice.interruptForOverlay()
                 }
             }
             .onDisappear {
@@ -1488,6 +1552,7 @@ struct KeyboardHost: ViewModifier {
                     return MacSpaceHoldMonitor.Context(
                         responder: .blocked,
                         target: nil,
+                        isModal: false,
                         voiceAlreadyActive: false,
                         textView: nil,
                         webView: nil
@@ -1495,14 +1560,17 @@ struct KeyboardHost: ViewModifier {
                 }
                 return nav.resolveMacSpaceHoldContext(model: model, eventWindow: eventWindow)
             },
-            onStartVoice: { [weak nav] target in
-                nav?.startHoldVoice(target: target)
+            onStartVoice: { [weak nav] target, forModal in
+                nav?.startHoldVoice(target: target, forModal: forModal) ?? false
             },
-            onStopVoice: { [weak nav] target in
-                nav?.stopHoldVoice(target: target)
+            onStopVoice: { [weak nav] target, forModal in
+                nav?.stopHoldVoice(target: target, forModal: forModal)
             },
-            onCancelVoice: { [weak nav] target in
-                nav?.cancelHoldVoice(target: target)
+            onCommitVoice: { [weak nav] target, forModal in
+                nav?.commitHoldVoice(target: target, forModal: forModal)
+            },
+            onCancelVoice: { [weak nav] target, forModal in
+                nav?.cancelHoldVoice(target: target, forModal: forModal)
             }
         )
     }

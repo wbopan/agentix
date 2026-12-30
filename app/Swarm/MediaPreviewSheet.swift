@@ -192,6 +192,7 @@ struct MediaPreviewSheet: View {
                     FloatingRegionNoteBar(
                         anchorRect: pending.rect,
                         containerSize: pending.containerSize,
+                        surface: .modalSheet,
                         onCommit: { note in
                             commitRegion(pending.rect, in: pending.containerSize, image: img, note: note)
                         },
@@ -206,6 +207,7 @@ struct MediaPreviewSheet: View {
             if capturingRegion, let img = currentImage {
                 RegionCaptureOverlay(
                     handlesEscape: false,
+                    surface: .modalSheet,
                     onCommitNote: { viewRect, size, note in
                         commitRegion(viewRect, in: size, image: img, note: note)
                     },

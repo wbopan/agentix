@@ -166,6 +166,7 @@ final class MacSpaceHoldMonitor {
     struct Context {
         var responder: SpaceHoldResponder
         var target: VoiceShortcutTarget?
+        var isModal: Bool
         var voiceAlreadyActive: Bool
         weak var textView: NSTextView?
         weak var webView: SwarmWebView?
@@ -177,13 +178,16 @@ final class MacSpaceHoldMonitor {
     private nonisolated(unsafe) var resignAppObserver: NSObjectProtocol?
     private var machine = SpaceHoldVoiceMachine()
     private var holdWorkItem: DispatchWorkItem?
+    private weak var pendingEventWindow: NSWindow?
     private weak var pendingTextView: NSTextView?
     private weak var pendingWebView: SwarmWebView?
+    private var recordingIsModal = false
 
     private var resolveContext: ((NSWindow) -> Context)?
-    private var onStartVoice: ((VoiceShortcutTarget) -> Void)?
-    private var onStopVoice: ((VoiceShortcutTarget) -> Void)?
-    private var onCancelVoice: ((VoiceShortcutTarget) -> Void)?
+    private var onStartVoice: ((VoiceShortcutTarget, Bool) -> Bool)?
+    private var onStopVoice: ((VoiceShortcutTarget, Bool) -> Void)?
+    private var onCommitVoice: ((VoiceShortcutTarget, Bool) -> Void)?
+    private var onCancelVoice: ((VoiceShortcutTarget, Bool) -> Void)?
 
     deinit {
         if let eventToken { NSEvent.removeMonitor(eventToken) }
@@ -195,14 +199,16 @@ final class MacSpaceHoldMonitor {
 
     func start(
         resolveContext: @escaping @MainActor (NSWindow) -> Context,
-        onStartVoice: @escaping @MainActor (VoiceShortcutTarget) -> Void,
-        onStopVoice: @escaping @MainActor (VoiceShortcutTarget) -> Void,
-        onCancelVoice: @escaping @MainActor (VoiceShortcutTarget) -> Void
+        onStartVoice: @escaping @MainActor (VoiceShortcutTarget, Bool) -> Bool,
+        onStopVoice: @escaping @MainActor (VoiceShortcutTarget, Bool) -> Void,
+        onCommitVoice: @escaping @MainActor (VoiceShortcutTarget, Bool) -> Void,
+        onCancelVoice: @escaping @MainActor (VoiceShortcutTarget, Bool) -> Void
     ) {
         stop()
         self.resolveContext = resolveContext
         self.onStartVoice = onStartVoice
         self.onStopVoice = onStopVoice
+        self.onCommitVoice = onCommitVoice
         self.onCancelVoice = onCancelVoice
 
         let mask: NSEvent.EventTypeMask = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown]
@@ -240,11 +246,11 @@ final class MacSpaceHoldMonitor {
     func stop() {
         cancelTimer()
         if case .recording(let target) = machine.phase {
-            onStopVoice?(target)
+            onStopVoice?(target, recordingIsModal)
         }
         machine = SpaceHoldVoiceMachine()
-        pendingTextView = nil
-        pendingWebView = nil
+        clearPending()
+        recordingIsModal = false
         if let eventToken { NSEvent.removeMonitor(eventToken) }
         eventToken = nil
         if let resignKeyObserver { NotificationCenter.default.removeObserver(resignKeyObserver) }
@@ -255,11 +261,35 @@ final class MacSpaceHoldMonitor {
 
     func notifyExternalVoiceEnded() {
         cancelTimer()
+        clearPending()
+        recordingIsModal = false
         machine.handleExternalVoiceEnded()
     }
 
+    func interruptForOverlay() {
+        interrupt(allowSpaceReplay: false, stopRecording: true)
+    }
+
+    private func clearPending() {
+        pendingEventWindow = nil
+        pendingTextView = nil
+        pendingWebView = nil
+    }
+
     private func handleEvent(_ event: NSEvent) -> Bool {
-        guard let window, let eventWindow = event.window else { return false }
+        guard let window else { return false }
+        // Once a hold-Spacebar press is in flight (.pending or .recording), never drop its Space
+        // keyUp even if a menu, popover, or nested sheet changed event.window mid-hold.
+        if event.type == .keyUp, event.isSpace, machine.phase != .idle {
+            let inScopedWindow = event.window === window || event.window?.sheetParent === window
+            if !inScopedWindow {
+                interrupt(allowSpaceReplay: false, stopRecording: true)
+                return false
+            }
+            return handleSpaceKeyUp()
+        }
+
+        guard let eventWindow = event.window else { return false }
         // Stay strictly scoped to this window or a sheet directly attached to it (e.g. MediaPreviewSheet).
         guard eventWindow === window || eventWindow.sheetParent === window else { return false }
 
@@ -284,10 +314,11 @@ final class MacSpaceHoldMonitor {
                         return false
                     case .consumeRepeat:
                         return true
-                    case .consumeAndArm(_, let delay):
+                    case .consumeAndArm(let expectedTarget, let delay):
+                        pendingEventWindow = eventWindow
                         pendingTextView = ctx.textView
                         pendingWebView = ctx.webView
-                        armTimer(delay: delay)
+                        armTimer(delay: delay, expectedTarget: expectedTarget)
                         return true
                     }
                 } else {
@@ -308,34 +339,26 @@ final class MacSpaceHoldMonitor {
             case .pending:
                 interrupt(allowSpaceReplay: !event.hasEditingModifiers, stopRecording: false)
                 return false
-            case .recording:
+            case .recording(let target):
                 if event.isEscape && !event.hasEditingModifiers {
                     interrupt(allowSpaceReplay: false, stopRecording: false, cancelRecording: true)
                     return true
                 }
                 if event.isReturn && !event.hasEditingModifiers {
-                    notifyExternalVoiceEnded()
+                    let modal = recordingIsModal
+                    cancelTimer()
+                    clearPending()
+                    recordingIsModal = false
+                    machine.handleExternalVoiceEnded()
+                    onCommitVoice?(target, modal)
+                    return true
                 }
                 return false
             }
 
         case .keyUp:
             guard event.isSpace else { return false }
-            let effect = machine.handleSpaceKeyUp()
-            switch effect {
-            case .ignore:
-                return false
-            case .cancelTimerAndReplay(let action):
-                cancelTimer()
-                replayShortTap(action)
-                return true
-            case .stopVoice(let target):
-                cancelTimer()
-                pendingTextView = nil
-                pendingWebView = nil
-                onStopVoice?(target)
-                return true
-            }
+            return handleSpaceKeyUp()
 
         case .flagsChanged:
             if case .pending = machine.phase, event.hasEditingModifiers {
@@ -354,26 +377,70 @@ final class MacSpaceHoldMonitor {
         }
     }
 
-    private func armTimer(delay: TimeInterval) {
+    private func handleSpaceKeyUp() -> Bool {
+        let effect = machine.handleSpaceKeyUp()
+        switch effect {
+        case .ignore:
+            return false
+        case .cancelTimerAndReplay(let action):
+            cancelTimer()
+            replayShortTap(action)
+            return true
+        case .stopVoice(let target):
+            let modal = recordingIsModal
+            cancelTimer()
+            clearPending()
+            recordingIsModal = false
+            onStopVoice?(target, modal)
+            return true
+        }
+    }
+
+    private func armTimer(delay: TimeInterval, expectedTarget: VoiceShortcutTarget) {
         cancelTimer()
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.holdWorkItem = nil
-                guard let target = self.machine.handleHoldTimerFired() else { return }
-                // Belt-and-suspenders: if whitespace somehow entered an empty field before the
-                // threshold, clear it before starting voice dictation.
-                if let tv = self.pendingTextView,
-                   tv.window?.firstResponder === tv,
-                   !tv.hasMarkedText(),
-                   !tv.string.isEmpty,
-                   tv.string.trimmingCharacters(in: .whitespaces).isEmpty {
-                    tv.string = ""
-                    tv.didChangeText()
+                guard case .pending = self.machine.phase,
+                      let window = self.window,
+                      let pendingWin = self.pendingEventWindow,
+                      RunLoop.current.currentMode == .default,
+                      let ctx = self.resolveContext?(pendingWin),
+                      !ctx.voiceAlreadyActive,
+                      ctx.responder != .blocked,
+                      ctx.target == expectedTarget,
+                      pendingWin === window || ctx.target == .inlineReply else {
+                    self.clearPending()
+                    self.machine.cancelPending()
+                    return
                 }
-                self.pendingTextView = nil
-                self.pendingWebView = nil
-                self.onStartVoice?(target)
+                if let tv = self.pendingTextView {
+                    guard tv.window?.firstResponder === tv,
+                          !tv.hasMarkedText(),
+                          tv.string.trimmingCharacters(in: .whitespaces).isEmpty else {
+                        self.clearPending()
+                        self.machine.cancelPending()
+                        return
+                    }
+                    // Belt-and-suspenders: if whitespace somehow entered an empty field before
+                    // the threshold, clear it before starting voice dictation.
+                    if !tv.string.isEmpty {
+                        tv.string = ""
+                        tv.didChangeText()
+                    }
+                }
+                guard let target = self.machine.handleHoldTimerFired() else {
+                    self.clearPending()
+                    return
+                }
+                self.clearPending()
+                self.recordingIsModal = ctx.isModal
+                let started = self.onStartVoice?(target, ctx.isModal) ?? false
+                if !started {
+                    self.recordingIsModal = false
+                    self.machine.handleExternalVoiceEnded()
+                }
             }
         }
         holdWorkItem = item
@@ -386,6 +453,7 @@ final class MacSpaceHoldMonitor {
     }
 
     private func interrupt(allowSpaceReplay: Bool, stopRecording: Bool, cancelRecording: Bool = false) {
+        let modal = recordingIsModal
         let effect = machine.handleInterrupt(
             allowSpaceReplay: allowSpaceReplay,
             stopRecordingOnInterrupt: stopRecording,
@@ -399,22 +467,21 @@ final class MacSpaceHoldMonitor {
             replayShortTap(action)
         case .stopVoice(let target):
             cancelTimer()
-            pendingTextView = nil
-            pendingWebView = nil
-            onStopVoice?(target)
+            clearPending()
+            recordingIsModal = false
+            onStopVoice?(target, modal)
         case .cancelVoice(let target):
             cancelTimer()
-            pendingTextView = nil
-            pendingWebView = nil
-            onCancelVoice?(target)
+            clearPending()
+            recordingIsModal = false
+            onCancelVoice?(target, modal)
         }
     }
 
     private func replayShortTap(_ action: SpaceShortTapAction) {
         let tv = pendingTextView
         let web = pendingWebView
-        pendingTextView = nil
-        pendingWebView = nil
+        clearPending()
         switch action {
         case .none:
             break

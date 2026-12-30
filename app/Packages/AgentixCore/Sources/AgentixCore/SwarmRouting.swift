@@ -39,10 +39,11 @@ public enum SpaceHoldResponder: Equatable, Sendable {
     case emptyInlineReply
     /// Focused empty `MacComposerTextView` with no IME marked text and no open completion menu.
     case emptyComposer
-    /// Chat/File/Artifact `SwarmWebView` when DOM does not own keyboard focus (`!domOwnsKey`).
+    /// Chat/File/Artifact `SwarmWebView` when DOM does not own Spacebar (`!domOwnsKey`: no DOM text
+    /// input, sandboxed iframe, or keyboard-focused `:focus-visible` control).
     case passiveSwarmWebView
     /// Any non-empty text field, IME composition, interactive control, external WebView,
-    /// `SwarmWebView` with DOM input/button focus, or Remote Desktop surface.
+    /// `SwarmWebView` with DOM text input/iframe/keyboard-focused control, or Remote Desktop surface.
     case blocked
 }
 
@@ -167,9 +168,14 @@ public struct SpaceHoldVoiceMachine: Equatable, Sendable {
         }
     }
 
-    /// Clears recording state if voice ended externally (e.g. Return, Escape, or stop button).
+    /// Clears pending or recording state when pre-start validation fails or voice ended externally.
     public mutating func handleExternalVoiceEnded() {
-        if case .recording = phase {
+        phase = .idle
+    }
+
+    /// Cancels a pending hold timer without replaying a short tap (e.g. if context changed before threshold).
+    public mutating func cancelPending() {
+        if case .pending = phase {
             phase = .idle
         }
     }
@@ -395,15 +401,18 @@ public enum SwarmRouting {
         return mainCanSend ? .main : nil
     }
 
-    /// Routes keyboard dictation shortcuts (`⌘D` and hold-Spacebar). Whenever an inline `Reply`
-    /// capsule is visible, it takes strict priority over both bottom composers (even inside a
-    /// modal preview sheet such as `MediaPreviewSheet`).
+    /// Routes keyboard dictation shortcuts (`⌘D` and hold-Spacebar). A visible inline `Reply`
+    /// capsule in the active foreground surface takes priority over the bottom composers, while
+    /// background capsules occluded by a modal sheet, popover, or full-width right pane are ignored.
     public static func voiceShortcutTarget(
-        hasInlineReply: Bool,
+        hasModalInlineReply: Bool,
+        hasMainInlineReply: Bool,
+        hasPaneInlineReply: Bool,
         hasActiveChat: Bool,
         hasPage: Bool,
         isWindowKey: Bool,
         hasModalOrSheet: Bool,
+        hasPopover: Bool = false,
         hasPalette: Bool,
         hasOverlay: Bool,
         inDefaultRunLoopMode: Bool,
@@ -415,15 +424,24 @@ public enum SwarmRouting {
         paneCanVoice: Bool
     ) -> VoiceShortcutTarget? {
         guard isWindowKey,
+              !hasPopover,
               !hasPalette,
               !hasOverlay,
               inDefaultRunLoopMode else { return nil }
 
-        if hasInlineReply {
+        if hasModalOrSheet {
+            return hasModalInlineReply ? .inlineReply : nil
+        }
+
+        guard !hasPage else { return nil }
+
+        let visiblePaneReply = paneVisible && hasPaneInlineReply
+        let visibleMainReply = !(paneVisible && paneCoversMain) && hasMainInlineReply
+        if visiblePaneReply || visibleMainReply {
             return .inlineReply
         }
 
-        guard hasActiveChat, !hasPage, !hasModalOrSheet else { return nil }
+        guard hasActiveChat else { return nil }
 
         if isPaneActive || (paneVisible && paneCoversMain && hasPaneMember) {
             return (paneVisible && hasPaneMember && paneCanVoice) ? .paneComposer : nil

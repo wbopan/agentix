@@ -962,29 +962,36 @@ test("multi-line selection starting mid-line anchors strictly above line 1 witho
   expect(Math.abs((rect.y + rect.h) - Math.round(metrics.lastBottom))).toBeLessThanOrEqual(2);
 });
 
-test("pageKeyFocus tracks DOM editable focus and Reply submit uses accent highlight @gate", async ({ page }) => {
+test("pageKeyFocus tracks inputs, iframes, and keyboard-focused controls @gate", async ({ page }) => {
   await page.evaluate(() => {
     window.__swarmSent.length = 0;
-    const ta = document.createElement("textarea");
-    ta.id = "test-dom-input";
-    document.getElementById("root")!.appendChild(ta);
+    const root = document.getElementById("root")!;
+    const ta = Object.assign(document.createElement("textarea"), { id: "test-dom-input" });
+    const pad = Object.assign(document.createElement("div"), { id: "test-dom-pad", tabIndex: -1 });
+    const btn = Object.assign(document.createElement("button"), { id: "test-dom-btn", textContent: "Act" });
+    const frame = Object.assign(document.createElement("iframe"), { id: "test-dom-frame", srcdoc: "<input id='inner'>" });
+    frame.setAttribute("sandbox", "allow-scripts");
+    root.append(ta, pad, btn, frame);
     ta.focus();
   });
-  await expect.poll(() => page.evaluate(() =>
-    window.__swarmSent.filter((m) => m.action === "pageKeyFocus").map((m) => m.owned)
-  )).toEqual([true]);
-  await page.evaluate(() => { (document.getElementById("test-dom-input") as HTMLTextAreaElement).blur(); });
-  await expect.poll(() => page.evaluate(() =>
-    window.__swarmSent.filter((m) => m.action === "pageKeyFocus").map((m) => m.owned)
-  )).toEqual([true, false]);
-
+  const ownedEvents = () => page.evaluate(() => window.__swarmSent.filter((m) => m.action === "pageKeyFocus").map((m) => m.owned));
+  await expect.poll(ownedEvents).toEqual([true]);
+  await page.locator("#test-dom-btn").click();
+  await expect.poll(ownedEvents).toEqual([true, false]);
+  await page.evaluate(() => { (document.getElementById("test-dom-pad") as HTMLElement).focus(); });
+  await page.keyboard.press("Tab");
+  await expect.poll(ownedEvents).toEqual([true, false, true]);
+  await page.evaluate(() => { (document.getElementById("test-dom-pad") as HTMLElement).focus(); });
+  await expect.poll(ownedEvents).toEqual([true, false, true, false]);
+  await page.evaluate(() => { (document.getElementById("test-dom-frame") as HTMLIFrameElement).focus(); window.dispatchEvent(new Event("blur")); });
+  await expect.poll(ownedEvents).toEqual([true, false, true, false, true]);
+  await page.evaluate(() => { (document.getElementById("test-dom-frame") as HTMLIFrameElement).blur(); window.dispatchEvent(new Event("focus")); });
+  await expect.poll(ownedEvents).toEqual([true, false, true, false, true, false]);
   const colors = await page.evaluate(() => {
-    const pill = document.getElementById("selection-reply")!;
-    const btn = pill.querySelector<HTMLElement>(".sel-pill-submit")!;
+    const pill = document.getElementById("selection-reply")!, btn = pill.querySelector<HTMLElement>(".sel-pill-submit")!;
     const idleBg = getComputedStyle(btn).backgroundColor;
     pill.classList.add("has-note");
-    const activeBg = getComputedStyle(btn).backgroundColor;
-    const activeFg = getComputedStyle(btn).color;
+    const activeBg = getComputedStyle(btn).backgroundColor, activeFg = getComputedStyle(btn).color;
     pill.classList.remove("has-note");
     return { idleBg, activeBg, activeFg };
   });

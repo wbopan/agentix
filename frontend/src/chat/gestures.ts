@@ -783,12 +783,13 @@ export function createGestureController(deps: GestureDeps) {
   function pageOwnsKey(): boolean {
     const el = document.activeElement as HTMLElement | null;
     if (!el || el === document.body || el === document.documentElement) return false;
-    return Boolean(el.isContentEditable || el.closest?.(INTERACTIVE_KEY_SELECTOR));
+    return Boolean(el.tagName === "IFRAME" || el.isContentEditable || el.closest?.(INTERACTIVE_KEY_SELECTOR));
   }
   installPageKeyFocusBridge(() => {
     const el = document.activeElement as HTMLElement | null;
     if (!el || el === document.body || el === document.documentElement) return false;
-    return Boolean(el.isContentEditable || el.closest?.("input, textarea, select"));
+    if (el.tagName === "IFRAME" || el.isContentEditable || el.closest?.("input, textarea, select")) return true;
+    return Boolean(el.closest?.(INTERACTIVE_KEY_SELECTOR)?.matches?.(":focus-visible"));
   }, postToSwift);
 
   document.addEventListener("keydown", (e) => {

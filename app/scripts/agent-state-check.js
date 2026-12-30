@@ -1606,25 +1606,32 @@ if (bad) process.exit(1);
     problems.push("InlineReplyCapsule.swift / Theme.swift: InlineReplyBar must use Color.accentColor + Color.white on active submit over .replyCapsuleChrome() (high-opacity surface + shadow, no Color.paper / .glassControl washout)");
   }
   if (!replySrc.includes("final class InlineReplyVoiceHandle")
-      || !annotSrc.includes("activeVoiceHandle")
+      || !replySrc.includes("enum Surface")
+      || !annotSrc.includes("unregisterVoiceHandle(_ id: UUID)")
       || !annotSrc.includes("registerInlineReply(")) {
-    problems.push("InlineReplyCapsule.swift / PreviewAnnotator.swift: InlineReplyAnchor and FloatingRegionNoteBar must register InlineReplyVoiceHandle");
+    problems.push("InlineReplyCapsule.swift / PreviewAnnotator.swift: InlineReplyAnchor and FloatingRegionNoteBar must register surface-tagged InlineReplyVoiceHandle and unregister strictly by handle.id");
   }
   if (!shortcutsSrc.includes("SwarmRouting.voiceShortcutTarget(")
+      || !shortcutsSrc.includes("hasModalInlineReply:")
       || !shortcutsSrc.includes("toggleVoiceShortcut(model:")
       || !shortcutsSrc.includes("MacSpaceHoldMonitor()")
-      || !appSrc.includes("var activeInlineReplyHandle: InlineReplyVoiceHandle?")) {
-    problems.push("Shortcuts.swift / SwarmApp.swift: ⌘D and hold-Spacebar must route through SwarmRouting.voiceShortcutTarget and Nav.activeInlineReplyHandle");
+      || !shortcutsSrc.includes("interruptForOverlay()")
+      || !appSrc.includes("func activeInlineReplyHandle(forModal:")) {
+    problems.push("Shortcuts.swift / SwarmApp.swift: ⌘D and hold-Spacebar must route through surface-aware SwarmRouting.voiceShortcutTarget and Nav.activeInlineReplyHandle(forModal:)");
   }
   if (!keyMonSrc.includes("final class MacSpaceHoldMonitor")
       || !keyMonSrc.includes("SpaceHoldVoiceMachine")
       || !keyMonSrc.includes("func classifySpaceHoldResponder(")
+      || !keyMonSrc.includes("func interruptForOverlay()")
       || !keyMonSrc.includes("eventWindow === window || eventWindow.sheetParent === window")
       || !keyMonSrc.includes("swarmWeb.domOwnsKey")) {
-    problems.push("MacKeyMonitor.swift: MacSpaceHoldMonitor must use SpaceHoldVoiceMachine, classifySpaceHoldResponder, window/sheet scoping, and SwarmWebView.domOwnsKey");
+    problems.push("MacKeyMonitor.swift: MacSpaceHoldMonitor must use SpaceHoldVoiceMachine, classifySpaceHoldResponder, window/sheet scoping, interruptForOverlay, and SwarmWebView.domOwnsKey");
   }
-  if (!annotatorTsSrc.includes('action: "pageKeyFocus"') || !gesturesSrc.includes("installPageKeyFocusBridge(")) {
-    problems.push("frontend/src/chat/annotator.ts / gestures.ts: must emit deduplicated pageKeyFocus events so macOS hold-Spacebar never steals Space from DOM inputs/buttons");
+  if (!annotatorTsSrc.includes('action: "pageKeyFocus"')
+      || !annotatorTsSrc.includes('tagName === "IFRAME"')
+      || !gesturesSrc.includes("installPageKeyFocusBridge(")
+      || !gesturesSrc.includes(":focus-visible")) {
+    problems.push("frontend/src/chat/annotator.ts / gestures.ts: must emit deduplicated pageKeyFocus events covering editable inputs, sandboxed iframes, and :focus-visible controls");
   }
   if (problems.length) {
     console.error("reply capsule voice & space-hold guard FAILED:\n  " + problems.join("\n  "));

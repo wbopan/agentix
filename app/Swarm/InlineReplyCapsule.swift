@@ -170,7 +170,15 @@ final class InlineVoiceSession {
 /// Return/Escape while recording) drive the visible `Reply` capsule instead of the bottom composer.
 @MainActor
 final class InlineReplyVoiceHandle {
+    enum Surface: Equatable, Sendable {
+        case mainChat
+        case pane
+        case modalSheet
+    }
+
     let id = UUID()
+    var surface: Surface
+    var isFocused: () -> Bool
     var isRecording: () -> Bool
     var isActive: () -> Bool
     var toggleVoice: () -> Void
@@ -179,6 +187,8 @@ final class InlineReplyVoiceHandle {
     var cancelVoice: () -> Void
 
     init(
+        surface: Surface = .pane,
+        isFocused: @escaping () -> Bool = { false },
         isRecording: @escaping () -> Bool,
         isActive: @escaping () -> Bool,
         toggleVoice: @escaping () -> Void,
@@ -186,6 +196,8 @@ final class InlineReplyVoiceHandle {
         stopVoice: @escaping (_ commitOnFinal: Bool) -> Void,
         cancelVoice: @escaping () -> Void
     ) {
+        self.surface = surface
+        self.isFocused = isFocused
         self.isRecording = isRecording
         self.isActive = isActive
         self.toggleVoice = toggleVoice
@@ -289,6 +301,12 @@ struct InlineReplyBar: View {
                 if !next.isEmpty, voice.errorMessage != nil {
                     voice.clearError()
                 }
+            }
+            .onChange(of: focusToken) { _, _ in
+                hasMarkedText = false
+            }
+            .onChange(of: voice.isActive) { _, active in
+                if active { hasMarkedText = false }
             }
 
             Button {
@@ -411,6 +429,9 @@ private struct InlineReplyTextField: NSViewRepresentable {
         context.coordinator.parent = self
         guard let tv = scroll.documentView as? InlineReplyNSTextView else { return }
         sync(tv, with: context.coordinator)
+        if voiceActive, tv.hasMarkedText() {
+            tv.unmarkText()
+        }
         if !tv.hasMarkedText(), tv.string != text {
             tv.setProgrammaticText(text)
         }
@@ -441,6 +462,7 @@ private struct InlineReplyTextField: NSViewRepresentable {
             if parent.text != tv.string {
                 parent.text = tv.string
             }
+            parent.onMarkedTextChanged?(tv.hasMarkedText())
         }
 
         func textDidBeginEditing(_ notification: Notification) {
@@ -448,6 +470,11 @@ private struct InlineReplyTextField: NSViewRepresentable {
         }
 
         func textDidEndEditing(_ notification: Notification) {
+            if let tv = notification.object as? InlineReplyNSTextView {
+                parent.onMarkedTextChanged?(tv.hasMarkedText())
+            } else {
+                parent.onMarkedTextChanged?(false)
+            }
             parent.onFocusChanged?(false)
         }
     }
@@ -510,9 +537,13 @@ final class InlineReplyNSTextView: NSTextView {
     }
 
     func setProgrammaticText(_ value: String) {
+        if hasMarkedText() {
+            unmarkText()
+        }
         applyingProgrammaticText = true
         string = value
         applyingProgrammaticText = false
+        onMarkedTextChanged?(false)
         let len = (value as NSString).length
         setSelectedRange(NSRange(location: len, length: 0))
         scrollRangeToVisible(NSRange(location: len, length: 0))
@@ -664,7 +695,10 @@ final class InlineReplyNSTextView: NSTextView {
 
     override func resignFirstResponder() -> Bool {
         let ok = super.resignFirstResponder()
-        if ok { onFocusChanged?(false) }
+        if ok {
+            onMarkedTextChanged?(hasMarkedText())
+            onFocusChanged?(false)
+        }
         return ok
     }
 
@@ -768,6 +802,9 @@ private struct InlineReplyTextField: UIViewRepresentable {
     func updateUIView(_ field: InlineReplyUITextField, context: Context) {
         context.coordinator.parent = self
         sync(field, with: context.coordinator)
+        if voiceActive, field.markedTextRange != nil {
+            field.unmarkText()
+        }
         if field.markedTextRange == nil, (field.text ?? "") != text {
             field.text = text
         }
@@ -809,6 +846,7 @@ private struct InlineReplyTextField: UIViewRepresentable {
         }
 
         func textFieldDidEndEditing(_ textField: UITextField) {
+            parent.onMarkedTextChanged?(false)
             parent.onFocusChanged?(false)
         }
 

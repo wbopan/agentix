@@ -559,23 +559,25 @@ export function createNativeAnchorBridge(
   };
 }
 
-/** Emits deduplicated `pageKeyFocus` events so native macOS hold-Spacebar never steals Space from DOM inputs/buttons. */
+/** Emits deduplicated `pageKeyFocus` events so macOS hold-Spacebar never steals Space from DOM inputs, sandboxed iframes, or keyboard-focused controls. */
 export function installPageKeyFocusBridge(
   pageOwnsKey: () => boolean,
   postToSwift: (msg: Record<string, unknown>) => void,
 ) {
   let lastOwned = false;
-  const sync = () => {
-    const owned = pageOwnsKey();
+  const setOwned = (owned: boolean) => {
     if (owned === lastOwned) return;
     lastOwned = owned;
     postToSwift({ action: "pageKeyFocus", owned });
   };
+  const sync = () => { setOwned(pageOwnsKey()); };
   document.addEventListener("focusin", sync, { capture: true, passive: true });
   document.addEventListener("focusout", () => { queueMicrotask(sync); }, { capture: true, passive: true });
+  document.addEventListener("pointerdown", () => { if (lastOwned) queueMicrotask(sync); }, { capture: true, passive: true });
+  window.addEventListener("focus", sync);
   window.addEventListener("blur", () => {
-    if (!lastOwned) return;
-    lastOwned = false;
-    postToSwift({ action: "pageKeyFocus", owned: false });
+    // Clicking into a sandboxed HTML Artifact or `<agent-embed>` iframe blurs the outer window
+    // while setting `document.activeElement` to the `<iframe>`; keep ownership true for Space typing.
+    setOwned(document.activeElement?.tagName === "IFRAME");
   });
 }
