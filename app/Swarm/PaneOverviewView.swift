@@ -24,6 +24,8 @@ struct PaneOverviewView: View {
     let current: String
     var topPadding: CGFloat = 0
     var topScrollEdgeHard: Bool = false
+    var externalFilter: Binding<OverviewFilter>? = nil
+    var showFilterStrip: Bool = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 #if !os(macOS)
     @Environment(\.scenePhase) private var scenePhase
@@ -41,6 +43,18 @@ struct PaneOverviewView: View {
     /// The conversation this Overview is about.
     private var focusID: String { current.isEmpty ? scopeID : current }
 
+    private var currentFilter: OverviewFilter {
+        externalFilter?.wrappedValue ?? filter
+    }
+
+    private func setFilter(_ next: OverviewFilter) {
+        if let externalFilter {
+            externalFilter.wrappedValue = next
+        } else {
+            filter = next
+        }
+    }
+
     private var overview: SessionOverview {
         model.resolvedOverview(for: focusID, now: now)
     }
@@ -50,7 +64,7 @@ struct PaneOverviewView: View {
     }
 
     private var effectiveFilter: OverviewFilter {
-        availableFilters.contains(filter) ? filter : .all
+        availableFilters.contains(currentFilter) ? currentFilter : .all
     }
 
     private var mergedDeliverables: [OverviewDeliverable] {
@@ -107,7 +121,7 @@ struct PaneOverviewView: View {
         ScrollView {
             if hasAnyContent {
                 LazyVStack(alignment: .leading, spacing: 18) {
-                    if !filters.isEmpty {
+                    if showFilterStrip && !filters.isEmpty {
                         filterStrip(filters: filters, selected: activeFilter)
                     }
 
@@ -151,7 +165,7 @@ struct PaneOverviewView: View {
 #endif
         .iconPicker($picking)
         .onChange(of: focusID) { _, _ in
-            filter = .all
+            setFilter(.all)
             showArchived = false
             showAllIdle = false
             showOlderArtifacts = false
@@ -198,19 +212,13 @@ struct PaneOverviewView: View {
 
     // MARK: - Top Filter Strip (Proposal A: Threads | Files | Scheduled)
 
-    private func filterCount(for tab: OverviewFilter) -> Int? {
-        switch tab {
-        case .all: return nil
-        case .files: return filesTabCount > 0 ? filesTabCount : nil
-        case .scheduled: return overview.scheduled.isEmpty ? nil : overview.scheduled.count
-        }
-    }
-
     private func filterLabel(for tab: OverviewFilter) -> String {
-        if let count = filterCount(for: tab) {
-            return "\(tab.title) \(count)"
-        }
-        return tab.title
+        OverviewToolbarLayout.label(
+            for: tab,
+            filesCount: filesTabCount,
+            scheduledCount: overview.scheduled.count,
+            showCounts: true
+        )
     }
 
     private func filterStrip(filters: [OverviewFilter], selected: OverviewFilter) -> some View {
@@ -223,7 +231,7 @@ struct PaneOverviewView: View {
                 }
                 guard next != selected else { return }
                 Haptics.selection()
-                filter = next
+                setFilter(next)
             }
         )
         return Picker("Filter", selection: selection) {
@@ -231,7 +239,11 @@ struct PaneOverviewView: View {
                 Text(filterLabel(for: tab)).tag(tab)
             }
         }
+#if os(macOS)
+        .pickerStyle(.tabs)
+#else
         .pickerStyle(.segmented)
+#endif
         .labelsHidden()
         .id(filterSyncNonce)
         .frame(maxWidth: .infinity)

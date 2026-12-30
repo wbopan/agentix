@@ -809,6 +809,11 @@ struct SwarmPane: View {
     @State private var fileReload = 0
     @State private var agentCard: AgentCardTarget?
     @State private var pendingAgentCardAction: (@MainActor () -> Void)?
+    @State private var overviewFilter: OverviewFilter = .all
+    @State private var overviewFilterSyncNonce = 0
+#if os(macOS)
+    @State private var overviewNow: Double = Date().timeIntervalSince1970
+#endif
 
     private var isDesktop: Bool {
         if case .desktop = shown { return true }
@@ -863,10 +868,38 @@ struct SwarmPane: View {
 #if os(macOS)
         .toolbar {
             if titlebarInteractive {
-                ToolbarItem(placement: .primaryAction) {
-                    paneBar.frame(width: toolbarWidth)
+                let toolbarFilter = overviewToolbarState
+                if shown == .members, toolbarFilter.plan.showInToolbar {
+                    if isFullWidthOverlay {
+                        ToolbarItem(placement: .primaryAction) {
+                            PaneOverviewOverlayBackButton()
+                                .padding(.leading, PaneSafariBar.horizontalPad)
+                                .padding(.trailing, 4)
+                        }
+                        .sharedBackgroundVisibility(.hidden)
+                    } else {
+                        ToolbarSpacer(.fixed, placement: .primaryAction)
+                    }
+                    // Standalone ToolbarItem without `.sharedBackgroundVisibility(.hidden)` so
+                    // AppKit wraps the segmented Picker in native `NSToolbarPlatterView` / `NSGlassEffectView`.
+                    ToolbarItem(placement: .primaryAction) {
+                        overviewToolbarPicker(state: toolbarFilter)
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        HStack(spacing: 0) {
+                            Spacer(minLength: 0)
+                            PaneOverviewTrailingCluster(scopeID: scopeID)
+                        }
+                        .padding(.trailing, PaneSafariBar.horizontalPad)
+                        .frame(width: toolbarFilter.plan.trailingWidth)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .primaryAction) {
+                        paneBar.frame(width: toolbarWidth)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
                 }
-                .sharedBackgroundVisibility(.hidden)
             }
         }
 #endif
@@ -892,6 +925,20 @@ struct SwarmPane: View {
         .onChange(of: nav.machines) { _, _ in
             nav.validateRestoredPane(for: scopeID)
         }
+        .onChange(of: overviewFocusID) { _, _ in
+            overviewFilter = .all
+#if os(macOS)
+            overviewNow = Date().timeIntervalSince1970
+#endif
+        }
+#if os(macOS)
+        .onChange(of: model.overviewFetchedAt[overviewFocusID]) { _, fetchedAt in
+            if let fetchedAt { overviewNow = max(overviewNow, fetchedAt) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            overviewNow = Date().timeIntervalSince1970
+        }
+#endif
         .sheet(item: $agentCard, onDismiss: {
             if let action = pendingAgentCardAction {
                 pendingAgentCardAction = nil
@@ -907,7 +954,103 @@ struct SwarmPane: View {
         }
     }
 
+    private var overviewFocusID: String {
+        let cur = nav.active ?? ""
+        return cur.isEmpty ? scopeID : cur
+    }
+
 #if os(macOS)
+    private struct OverviewToolbarState {
+        let filters: [OverviewFilter]
+        let selected: OverviewFilter
+        let filesCount: Int
+        let scheduledCount: Int
+        let plan: OverviewToolbarLayout.Plan
+    }
+
+    private var overviewToolbarState: OverviewToolbarState {
+        let focusID = overviewFocusID
+        let ov = model.resolvedOverview(for: focusID, now: overviewNow)
+        let merged = OverviewGrouping.mergedDeliverables(
+            overview: ov,
+            localArtifacts: model.artifacts(for: focusID),
+            sessionID: focusID,
+            mainMachine: API.mainMachine
+        )
+        let hasAnyContent = !ov.tracks.isEmpty
+            || !ov.connected.isEmpty
+            || !merged.isEmpty
+            || !ov.references.isEmpty
+            || !ov.scheduled.isEmpty
+            || !ov.workspace.isEmpty
+            || !nav.webTabs(in: scopeID).isEmpty
+            || !nav.openDesktopMachines(in: scopeID).isEmpty
+        guard hasAnyContent else {
+            return OverviewToolbarState(
+                filters: [],
+                selected: .all,
+                filesCount: 0,
+                scheduledCount: 0,
+                plan: OverviewToolbarLayout.Plan(showInToolbar: false, showCounts: true, pickerWidth: 0, trailingWidth: 0)
+            )
+        }
+        let filters = OverviewGrouping.availableFilters(for: ov)
+        let recentCount = OverviewGrouping.partitionDeliverables(merged, now: overviewNow).recent.count
+        let filesCount = recentCount + ov.workspace.files.count + ov.references.count
+        let scheduledCount = ov.scheduled.count
+        let plan = OverviewToolbarLayout.resolve(
+            toolbarWidth: toolbarWidth,
+            isFullWidthOverlay: isFullWidthOverlay,
+            filters: filters,
+            filesCount: filesCount,
+            scheduledCount: scheduledCount
+        )
+        let selected = filters.contains(overviewFilter) ? overviewFilter : .all
+        return OverviewToolbarState(
+            filters: filters,
+            selected: selected,
+            filesCount: filesCount,
+            scheduledCount: scheduledCount,
+            plan: plan
+        )
+    }
+
+    private var showsOverviewFilterInToolbar: Bool {
+        titlebarInteractive && shown == .members && overviewToolbarState.plan.showInToolbar
+    }
+
+    private func overviewToolbarPicker(state: OverviewToolbarState) -> some View {
+        let selection = Binding<OverviewFilter>(
+            get: { state.selected },
+            set: { next in
+                if nav.isIgnoringDrawerTap {
+                    overviewFilterSyncNonce &+= 1
+                    return
+                }
+                guard next != state.selected else { return }
+                Haptics.selection()
+                overviewFilter = next
+            }
+        )
+        return Picker("Filter", selection: selection) {
+            ForEach(state.filters, id: \.self) { tab in
+                Text(
+                    OverviewToolbarLayout.label(
+                        for: tab,
+                        filesCount: state.filesCount,
+                        scheduledCount: state.scheduledCount,
+                        showCounts: state.plan.showCounts
+                    )
+                )
+                .tag(tab)
+            }
+        }
+        .pickerStyle(.tabs)
+        .labelsHidden()
+        .id(overviewFilterSyncNonce)
+        .frame(width: state.plan.pickerWidth)
+    }
+
     private var toolbarWidth: CGFloat {
         // Leave room for the traffic lights and sidebar toggle when the pane covers the chat.
         // In a split, adjacent toolbar items have no gap and the last item ends 4pt from the edge.
@@ -1011,11 +1154,18 @@ struct SwarmPane: View {
     }
 
     private var overview: some View {
-        PaneOverviewView(
+#if os(macOS)
+        let inToolbar = showsOverviewFilterInToolbar
+#else
+        let inToolbar = false
+#endif
+        return PaneOverviewView(
             scopeID: scopeID,
             current: nav.active ?? "",
-            topPadding: 6,
+            topPadding: inToolbar ? 14 : 6,
             topScrollEdgeHard: true,
+            externalFilter: $overviewFilter,
+            showFilterStrip: !inToolbar,
             onOpenPeer: { nav.openBeside($0) }
         )
     }
