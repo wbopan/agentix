@@ -1,36 +1,35 @@
 import type { Board } from "./board";
 import { refuse, type Row } from "./base";
+import { releaseChat } from "./chat";
 import { writePin } from "./pins";
 
 export function archive(b: Board, a: Row, self: boolean) {
   if (a.name === b.link.homeAgent?.()) refuse("cannot archive home");
   if (b.userRecycling.has(a.name)) refuse("wait for the current recycle to finish before archiving");
-  const current = b.existing(a.name);
-  const write = () => {
-    const result = clearWork(b, current, true);
-    b.sql.exec("UPDATE agents SET archived_at = ? WHERE name = ?", b.now(), current.name);
-    return { result, publish: writePin(b, current.name, "none") };
-  };
-  const { result, publish } = b.link.transaction ? b.link.transaction(write) : write();
-  // Cancellation, subscriber wakes and pin broadcasts cannot be rolled back.
-  stopTurn(b, current, self);
-  publish();
-  return result;
+  return stopWork(b, a, true, self);
 }
 
 export function kill(b: Board, a: Row) {
-  const current = b.existing(a.name);
-  stopTurn(b, current, false);
-  const result = clearWork(b, current, false);
-  b.names();
-  return result;
+  return stopWork(b, a, false, false);
 }
 
-function stopTurn(b: Board, current: Row, self: boolean) {
+function stopWork(b: Board, a: Row, archiving: boolean, self: boolean) {
+  const current = b.existing(a.name);
+  const write = () => {
+    const wake = releaseChat(b, current.name);
+    const result = clearWork(b, current, archiving);
+    if (!archiving) return { result, wake, publish: () => b.names() };
+    b.sql.exec("UPDATE agents SET archived_at = ? WHERE name = ?", b.now(), current.name);
+    return { result, wake, publish: writePin(b, current.name, "none") };
+  };
+  const { result, wake, publish } = b.link.transaction ? b.link.transaction(write) : write();
+  // Cancellation, subscriber wakes and pin broadcasts cannot be rolled back.
   if (current.working && !self) {
     b.link.send(current.machine, { type: "cancel", agent: current.name, session_id: current.session_id });
   }
-  b.finishChat(current.name);
+  for (const name of wake) b.pump(name);
+  publish();
+  return result;
 }
 
 function clearWork(b: Board, current: Row, archiving: boolean) {
@@ -38,7 +37,23 @@ function clearWork(b: Board, current: Row, archiving: boolean) {
   const later = Number(b.one("SELECT count(*) AS n FROM later WHERE sender = ?", current.name)?.n) || 0;
   const inbox = Number(b.one("SELECT count(*) AS n FROM inbox WHERE agent = ?", current.name)?.n) || 0;
   b.sql.exec("DELETE FROM ci_watches WHERE agent = ?", current.name);
-  b.sql.exec("DELETE FROM subscriptions WHERE agent = ?", current.name);
+  // Retain only already-released replies for busy/offline followers. They remain
+  // subscription deliveries, never direct mentions or authority to cite the user.
+  for (const row of b.all(`SELECT s.agent, json_group_array(DISTINCT p.seq) AS ids, a.pending_chat
+      FROM subscriptions s JOIN agents a ON a.name = s.agent JOIN posts p ON p.sender = s.sender
+      WHERE s.sender = ? AND s.agent != s.sender AND (s.channel = '*' OR s.channel = p.channel)
+        AND p.chat_batch > 0 AND p.chat_batch > s.chat_since AND p.seq > s.chat_after
+      GROUP BY s.agent`, current.name)) {
+    const ids = [...JSON.parse(row.pending_chat), ...JSON.parse(row.ids)];
+    b.sql.exec("UPDATE agents SET pending_chat = ? WHERE name = ?", JSON.stringify(ids), row.agent);
+  }
+  b.sql.exec("DELETE FROM subscriptions WHERE agent = ? OR sender = ?", current.name, current.name);
+  // Several parents may share a channel. Retire all automatic user follows
+  // together when the last member leaves, including namesake conversations.
+  const channel = b.chatChannel(current);
+  b.sql.exec(`DELETE FROM subscriptions WHERE channel = ? AND spawn_user = 1
+    AND NOT EXISTS (SELECT 1 FROM agents WHERE archived_at = 0 AND name != ?
+      AND coalesce(nullif(channel, ''), name) = ?)`, channel, current.name, channel);
   b.sql.exec("DELETE FROM later WHERE sender = ?", current.name);
   b.sql.exec("DELETE FROM inbox WHERE agent = ?", current.name);
   // Keep another sender's scheduled post and other recipients, but do not let a
@@ -53,7 +68,7 @@ function clearWork(b: Board, current: Row, archiving: boolean) {
     }
   }
   b.sql.exec(
-    "UPDATE agents SET working = 0, turn_message_id = '', retries = 0, retry_at = 0, taken = NULL, turn_targets = '[]', holding_due = 0, holding_max = 0, turn_outcome = 'idle', turn_nudge_count = 0, turn_last_send_err = '', closed_turn = 0, local_busy = 0, recycle_pending = '', last_idle_at = ?, stopped_at = ?, delivered = ? WHERE name = ?",
+    "UPDATE agents SET working = 0, turn_message_id = '', retries = 0, retry_at = 0, pending_chat = '[]', taken = NULL, turn_targets = '[]', holding_due = 0, holding_max = 0, turn_outcome = 'idle', turn_nudge_count = 0, turn_last_send_err = '', closed_turn = 0, local_busy = 0, recycle_pending = '', last_idle_at = ?, stopped_at = ?, delivered = ? WHERE name = ?",
     b.now(), b.now(), b.one("SELECT max(seq) AS seq FROM posts")?.seq ?? 0, current.name,
   );
   b.step(current.name, "system", null, archiving ? "Agent archived." : "Agent killed (turn stopped; subscriptions, scheduled wakes, and queued inputs cleared).", null);

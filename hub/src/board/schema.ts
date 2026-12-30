@@ -1,6 +1,7 @@
 // The board's tables, created on first use, and the columns added to them since (a live Durable Object's database
 // is never rebuilt).
 
+import { person } from "../text";
 import type { Sql } from "./base";
 
 const CI_SCHEMA = `
@@ -28,6 +29,7 @@ CREATE TABLE IF NOT EXISTS agents (
   delivered INTEGER NOT NULL, last_post INTEGER,
   created INTEGER NOT NULL, spawned_by TEXT,
   look TEXT NOT NULL DEFAULT '{}',
+  pending_chat TEXT NOT NULL DEFAULT '[]',
   taken TEXT, stopped_at INTEGER NOT NULL DEFAULT 0, resumes TEXT NOT NULL DEFAULT '[]',
   chat_step INTEGER NOT NULL DEFAULT 0, repo TEXT NOT NULL DEFAULT '',
   retries INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
@@ -76,7 +78,7 @@ CREATE INDEX IF NOT EXISTS posts_channel ON posts (channel, n);
 CREATE INDEX IF NOT EXISTS posts_sender ON posts (sender);
 CREATE TABLE IF NOT EXISTS mentions (name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (name, seq)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS mentions_seq ON mentions (seq, name);
-CREATE TABLE IF NOT EXISTS subscriptions (agent TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', since INTEGER NOT NULL, chat_after INTEGER NOT NULL DEFAULT 0, chat_since INTEGER NOT NULL DEFAULT 0, chat_only INTEGER NOT NULL DEFAULT 0, once INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, wakes TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (agent, channel, sender)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS subscriptions (agent TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', since INTEGER NOT NULL, chat_after INTEGER NOT NULL DEFAULT 0, chat_since INTEGER NOT NULL DEFAULT 0, chat_only INTEGER NOT NULL DEFAULT 0, spawn_user INTEGER NOT NULL DEFAULT 0, once INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, wakes TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (agent, channel, sender)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS subscriptions_channel ON subscriptions (channel, sender);
 CREATE TABLE IF NOT EXISTS steps (agent TEXT NOT NULL, step INTEGER NOT NULL, role TEXT NOT NULL, tool TEXT, text TEXT NOT NULL, ts INTEGER NOT NULL, key TEXT, tool_io TEXT, turn_start INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (agent, step)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS steps_key ON steps (agent, key) WHERE key IS NOT NULL;
@@ -206,6 +208,25 @@ export function migrate(sql: Sql, now = Date.now()): void {
     sql.exec("DELETE FROM subscriptions WHERE agent IN (SELECT name FROM agents WHERE archived_at > 0)");
   }
   addCol("agents", "spawned_by", "TEXT");
+  addCol("agents", "pending_chat", "TEXT NOT NULL DEFAULT '[]'");
+  if (addCol("subscriptions", "spawn_user", "INTEGER NOT NULL DEFAULT 0")) {
+    // Spawn inserted the user follow between child creation and its chat-only
+    // follow, both at the same channel head. If the breaker removed the latter,
+    // the child's first mention (its brief) still bounds the insertion window.
+    sql.exec(`UPDATE subscriptions AS u SET spawn_user = 1
+      WHERE u.sender = ? AND u.once = 0 AND EXISTS (
+        SELECT 1 FROM agents a
+        WHERE a.spawned_by = u.agent AND a.channel = u.channel AND a.created <= u.created
+          AND (EXISTS (SELECT 1 FROM subscriptions s WHERE s.agent = u.agent AND s.channel = u.channel
+            AND s.sender = a.name AND s.chat_only = 1 AND s.created >= u.created AND s.chat_after = u.chat_after)
+          OR EXISTS (SELECT 1 FROM posts p
+            WHERE p.seq = (SELECT min(seq) FROM mentions WHERE name = a.name)
+              AND p.sender = u.agent AND p.channel = u.channel AND p.ts >= u.created
+              AND u.chat_after = coalesce((SELECT seq FROM posts WHERE channel = p.channel AND n = p.n - 1), 0))))`, person.id);
+    sql.exec("DELETE FROM subscriptions WHERE sender IN (SELECT name FROM agents WHERE archived_at > 0)");
+    sql.exec(`DELETE FROM subscriptions WHERE spawn_user = 1 AND channel NOT IN (
+      SELECT coalesce(nullif(channel, ''), name) FROM agents WHERE archived_at = 0)`);
+  }
   addCol("client_sends", "fingerprint", "TEXT NOT NULL DEFAULT ''");
   sql.exec("CREATE INDEX IF NOT EXISTS client_sends_ts ON client_sends (ts)");
   sql.exec("CREATE INDEX IF NOT EXISTS agents_spawned_by ON agents (spawned_by)");

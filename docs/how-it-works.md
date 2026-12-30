@@ -78,6 +78,12 @@ agent posts an ordinary report directly to its idle automatic follower, the hub 
 follower with the report and replies together. Another wake can pick up the report earlier. Cited user requests
 always wake their recipients immediately.
 
+Automatic reply subscriptions stay active during rapid exchanges. The loop breaker still applies to explicit
+peer subscriptions. Archiving or killing an agent clears its subscriptions and all subscriptions naming it
+as sender. Replies already sent can still reach followers. The automatic subscription to your messages ends
+when the last member leaves the task channel. An explicit subscription to your messages survives, even if it
+replaced an automatic one. Reopening a conversation does not recreate subscriptions.
+
 Your requests reach other agents word for word. When an agent passes your request on, it cites your message by
 its number instead of retyping it, and the hub inserts the original text. The receiving agent can then tell what you
 actually asked for from a peer's summary of it, and treats only the former as your instruction.
