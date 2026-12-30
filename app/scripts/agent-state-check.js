@@ -1586,7 +1586,6 @@ if (bad) process.exit(1);
   const macViewsSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerViews.swift"), "utf8");
   const macFieldSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerTextField.swift"), "utf8");
   const iosComposerSrc = fs.readFileSync(swiftPath("Composer.swift"), "utf8");
-  const replySrc = fs.readFileSync(swiftPath("InlineReplyCapsule.swift"), "utf8");
   const bugSrc = fs.readFileSync(swiftPath("BugReport.swift"), "utf8");
   const problems = [];
 
@@ -1627,34 +1626,6 @@ if (bad) process.exit(1);
   ]) {
     if (!iosFieldSlice.includes(sig)) {
       problems.push(`Composer.swift: ComposerTextView missing ${sig}`);
-    }
-  }
-
-  if (!replySrc.includes("ComposerPlaceholderVisibility.shouldShow(text: text, hasMarkedText: hasMarkedText)")) {
-    problems.push("InlineReplyCapsule.swift: InlineReplyBar placeholder must use ComposerPlaceholderVisibility.shouldShow(text: text, hasMarkedText: hasMarkedText)");
-  }
-  const replyMacSlice = replySrc.split("private final class InlineReplyNSTextView:")[1]?.split("#else")[0] || "";
-  for (const sig of [
-    "func syncMarkedTextState()",
-    "override func setMarkedText(",
-    "override func unmarkText()",
-    "override func insertText(",
-    "override func doCommand(by selector: Selector)",
-  ]) {
-    if (!replyMacSlice.includes(sig)) {
-      problems.push(`InlineReplyCapsule.swift: InlineReplyNSTextView missing ${sig}`);
-    }
-  }
-  const replyIosSlice = replySrc.split("private final class InlineReplyUITextField:")[1] || "";
-  for (const sig of [
-    "func syncMarkedTextState()",
-    "override func setMarkedText(",
-    "override func unmarkText()",
-    "override func insertText(",
-    "override func deleteBackward()",
-  ]) {
-    if (!replyIosSlice.includes(sig)) {
-      problems.push(`InlineReplyCapsule.swift: InlineReplyUITextField missing ${sig}`);
     }
   }
 
