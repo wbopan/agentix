@@ -1,17 +1,17 @@
-description: Read before changing Overview 24h signal expiry, 4-section track grouping, persistent archive state, stable sorting, deliverable deduplication, References URL filtering, or deliverable link actions across Hub and Swift clients.
-updated: 2026-12-30
+description: Read before changing Overview signal expiry (policies.overviewExpiryHours), 4-section track grouping, persistent archive state, stable sorting, deliverable deduplication, References URL filtering, or deliverable link actions across Hub and Swift clients.
+updated: 2026-12-31
 
 # Hub and Client Overview State Reconciliation
 
-## 24h signal expiry parity (`overview.ts` <-> `AppModelConnection.swift` <-> `OverviewModels.swift`)
+## Signal expiry parity (`overview.ts` <-> `Model/AppModelConnection.swift` <-> `OverviewModels.swift`)
 
-- **Swift `reconcileOverviewTrack` silently resurrects Hub-expired `>24h` unread tracks**: `hub/src/hub/overview.ts` decays unread replies, unclicked cards, and pending approvals older than 24h (`staleSignalWindow`) to `status: "idle", unread: false`, but `AppModel.sessions` retains raw `sum.unreadAt > sum.readAt` indefinitely. Checking only `unreadAt > readAt` flips expired tracks back to `.ready/.unread`:
+- **Swift `reconcileOverviewTrack` silently resurrects Hub-expired unread tracks**: `hub/src/hub/overview.ts` decays unread replies, unclicked cards, and pending approvals older than `policies.overviewExpiryHours` (default 24h, `OverviewGrouping.staleSignalWindow`) to `status: "idle", unread: false`, but `AppModel.sessions` retains raw `sum.unreadAt > sum.readAt` indefinitely. Checking only `unreadAt > readAt` flips expired tracks back to `.ready/.unread`:
   1. Silent internal activity (`post`, `no_reply_needed`, periodic wakes) refreshes `last_ts`/`last_work` without changing `unread_at`, defeating `partitionTracks`'s `effectiveTs` check and pulling idle monitors back into active attention.
   2. `connected` peers bypass `partitionTracks` entirely, so resurrected stale unreads immediately show `Ready`.
-- **Invariant**: Enforce the 24h window in all three layers (PR #116):
-  1. **Hub (`overview.ts`)**: apply 24h decay in both final classification and the `ownedRows.length > 60` `preRank` cap, with uniform timestamp units (seconds vs ms) across `card`, `approval`, `unread`, and `last_ts`.
-  2. **Client (`AppModel.swift` / `AppModelConnection.swift`)**: gate unread freshness via `hasFreshUnread(_:now:)` (`optimisticReadAt[sid]` + `now - unreadAt <= staleSignalWindow`), apply defensive 24h decay to stale `.ready` and non-`.question` `.needsInput` on both `tracks` and `connected`, and normalize staleness *before* live-SSE `.working` overlay so SSE wakes against an older Hub are not overwritten to `.idle`.
-  3. **Fallback (`OverviewModels.swift`)**: `fallbackOverview` must populate `statusReason` so blocking `.question` tracks survive past 24h instead of decaying with cards/approvals.
+- **Invariant**: Enforce the active expiry window (`policies.overviewExpiryHours`, clamped 1..720h via `OverviewGrouping.staleSignalWindow(expiryHours:)`) in all three layers (PR #116, #211, #220):
+  1. **Hub (`overview.ts`)**: apply `overviewExpiryHours` decay in both final classification and the `ownedRows.length > 60` `preRank` cap, with uniform timestamp units (seconds vs ms) across `card`, `approval`, `unread`, and `last_ts`.
+  2. **Client (`AppModel.swift` / `Model/AppModelConnection.swift`)**: gate unread freshness via `hasFreshUnread(_:now:)` (`optimisticReadAt[sid]` + active expiry window), apply defensive decay to stale `.ready` and non-`.question` `.needsInput` on both `tracks` and `connected`, and normalize staleness *before* live-SSE `.working` overlay so SSE wakes against an older Hub are not overwritten to `.idle`.
+  3. **Fallback (`OverviewModels.swift`)**: `fallbackOverview` must populate `statusReason` so blocking `.question` tracks survive past the expiry window instead of decaying with cards/approvals.
 
 ## Persistent archive and shared `agents` status (`overview.ts`, `board/lifecycle.ts`)
 
