@@ -74,9 +74,11 @@ struct MacComposerTextField: NSViewRepresentable {
         if tv.isSelectable == voiceActive { tv.isSelectable = !voiceActive }
         let displayed = state.displayedText
         if !tv.hasMarkedText(), tv.string != displayed {
-            tv.setProgrammaticText(
-                displayed,
+            tv.syncVoiceDisplay(
+                active: voiceActive,
+                text: displayed,
                 scrollToCaret: voiceActive ? state.voicePreviewCaret : nil,
+                animateVoiceTransition: voiceActive,
                 deferStateNotify: true
             )
         }
@@ -107,6 +109,7 @@ struct MacComposerTextField: NSViewRepresentable {
                 tv.syncMarkedTextState()
                 return
             }
+            tv.finishVoiceFadeIfNeeded()
             state.text = tv.string
             tv.syncMarkedTextState()
             tv.recomputeHeight()
@@ -134,6 +137,20 @@ final class MacComposerTextView: NSTextView {
     private var bodyAttributes: [NSAttributedString.Key: Any] = [:]
     private var pendingDeferredHeight = false
     private var imeUpdateDepth = 0
+    private lazy var voiceFade = MacVoiceTextFadeController(textView: self)
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            voiceFade.detachFromWindow()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    func finishVoiceFadeIfNeeded() {
+        if voiceFade.isAnimating {
+            voiceFade.finishImmediately()
+        }
+    }
 
     /// Keeps `state.hasMarkedText` (and committed text after silent IME cancellations such as
     /// select-all -> `setMarkedText` -> `setMarkedText("")`) synchronized across the IME lifecycle.
@@ -164,6 +181,7 @@ final class MacComposerTextView: NSTextView {
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if !isProgrammaticTextChange { finishVoiceFadeIfNeeded() }
         imeUpdateDepth += 1
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         imeUpdateDepth -= 1
@@ -184,6 +202,7 @@ final class MacComposerTextView: NSTextView {
     }
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
+        if !isProgrammaticTextChange { finishVoiceFadeIfNeeded() }
         imeUpdateDepth += 1
         super.insertText(string, replacementRange: replacementRange)
         imeUpdateDepth -= 1
@@ -194,6 +213,7 @@ final class MacComposerTextView: NSTextView {
     }
 
     override func doCommand(by selector: Selector) {
+        if !isProgrammaticTextChange { finishVoiceFadeIfNeeded() }
         imeUpdateDepth += 1
         super.doCommand(by: selector)
         imeUpdateDepth -= 1
@@ -260,17 +280,50 @@ final class MacComposerTextView: NSTextView {
 
     /// Switches the persistent text view in place between live editing and read-only voice preview,
     /// avoiding view teardown/recreation and preserving scroll position when text has not changed.
-    func syncVoiceDisplay(active: Bool, text: String, scrollToCaret: Int? = nil) {
+    func syncVoiceDisplay(
+        active: Bool,
+        text: String,
+        scrollToCaret: Int? = nil,
+        animateVoiceTransition: Bool = false,
+        deferStateNotify: Bool = false
+    ) {
         if isEditable == active { isEditable = !active }
         if isSelectable == active { isSelectable = !active }
         if string != text {
-            setProgrammaticText(text, scrollToCaret: scrollToCaret)
+            if animateVoiceTransition {
+                let previous = string
+                voiceFade.transition(from: previous, to: text, animated: true) {
+                    self.setProgrammaticText(
+                        text,
+                        scrollToCaret: scrollToCaret,
+                        deferStateNotify: deferStateNotify,
+                        preserveVoiceFade: true
+                    )
+                }
+            } else {
+                setProgrammaticText(
+                    text,
+                    scrollToCaret: scrollToCaret,
+                    deferStateNotify: deferStateNotify
+                )
+            }
         } else {
+            if !animateVoiceTransition {
+                voiceFade.reset(settledText: text)
+            }
             syncMarkedTextState()
-            recomputeHeight()
+            recomputeHeight(deferStateNotify: deferStateNotify)
             if let caret = scrollToCaret {
                 revealCaret(caret)
             }
+        }
+    }
+
+    /// Smoothly fades in newly recovered voice text inserted while the composer is idle.
+    func setVoiceInsertedText(_ value: String, animated: Bool) {
+        let previous = string
+        voiceFade.transition(from: previous, to: value, animated: animated) {
+            self.setProgrammaticText(value, notifyHeightChange: false, preserveVoiceFade: true)
         }
     }
 
@@ -278,8 +331,12 @@ final class MacComposerTextView: NSTextView {
         _ value: String,
         scrollToCaret: Int? = nil,
         deferStateNotify: Bool = false,
-        notifyHeightChange: Bool = true
+        notifyHeightChange: Bool = true,
+        preserveVoiceFade: Bool = false
     ) {
+        if !preserveVoiceFade {
+            voiceFade.reset(settledText: value)
+        }
         isProgrammaticTextChange = true
         imeUpdateDepth += 1
         if hasMarkedText() {

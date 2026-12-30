@@ -97,6 +97,11 @@ struct MacComposerPanelView: View {
             hasMarkedText: state.hasMarkedText,
             voiceActive: voiceActive
         )
+        let showListening = VoiceListeningPlaceholder.shouldShow(
+            voiceActive: voiceActive,
+            displayedText: state.displayedText,
+            hasMarkedText: state.hasMarkedText
+        )
         return VStack(spacing: 0) {
             if !state.attachments.isEmpty {
                 attachmentStrip
@@ -120,6 +125,16 @@ struct MacComposerPanelView: View {
                         .padding(.top, max(6, (m.field - m.lineHeight) / 2))
                         .opacity(showPlaceholder ? 1 : 0)
                         .transaction { $0.animation = nil }
+                        .allowsHitTesting(false)
+                    let animateListening = !reduceMotion && (showListening || voiceActive)
+                    Text("Listening…")
+                        .font(.system(size: (m.baseFont * state.textScale).rounded(.toNearestOrEven)))
+                        .foregroundStyle(Color(.tertiaryLabel))
+                        .padding(.horizontal, 16)
+                        .padding(.top, max(6, (m.field - m.lineHeight) / 2))
+                        .opacity(showListening ? 1 : 0)
+                        .transaction { if !animateListening { $0.animation = nil } }
+                        .animation(animateListening ? (showListening ? Motion.arrive : Motion.leave) : nil, value: showListening)
                         .allowsHitTesting(false)
                 }
             }
