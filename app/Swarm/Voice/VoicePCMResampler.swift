@@ -1,11 +1,13 @@
 @preconcurrency import AVFoundation
+import AgentixCore
 import Foundation
 
 // MARK: - PCM Downmix, Resampling & Metering
 
 /// Safely converts arbitrary channel counts (including >2ch discrete virtual/interface devices where
 /// `AVAudioConverter` defaults to `channelMap = [-1]` silence) to mono Float32 before resampling to
-/// 16 kHz Int16 mono PCM.
+/// 16 kHz mono Float32, applying optional real-time speech conditioning (`VoiceSpeechGain`), and
+/// quantizing to 16-bit Int16 PCM.
 final class VoicePCMResampler {
     static let targetSampleRate: Double = 16_000
 
@@ -13,11 +15,13 @@ final class VoicePCMResampler {
     private let monoInputFormat: AVAudioFormat
     private let targetFormat: AVAudioFormat
     private let converter: AVAudioConverter
-    private var monoScratch: [Float] = []
+    private var speechGain: VoiceSpeechGain?
+    private var monoScratch: [Float] = [Float](repeating: 0, count: 2048)
+    private var int16Scratch: [Int16] = [Int16](repeating: 0, count: 1024)
     private var inputBuffer: AVAudioPCMBuffer
     private var outputBuffer: AVAudioPCMBuffer
 
-    init?(sourceSampleRate: Double) {
+    init?(sourceSampleRate: Double, enableSpeechGain: Bool = false) {
         guard sourceSampleRate > 0 else { return nil }
         guard let monoFmt = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
@@ -25,10 +29,10 @@ final class VoicePCMResampler {
             channels: 1,
             interleaved: false
         ), let targetFmt = AVAudioFormat(
-            commonFormat: .pcmFormatInt16,
+            commonFormat: .pcmFormatFloat32,
             sampleRate: Self.targetSampleRate,
             channels: 1,
-            interleaved: true
+            interleaved: false
         ), let converter = AVAudioConverter(from: monoFmt, to: targetFmt),
               let inBuf = AVAudioPCMBuffer(pcmFormat: monoFmt, frameCapacity: 2048),
               let outBuf = AVAudioPCMBuffer(pcmFormat: targetFmt, frameCapacity: 1024) else {
@@ -38,6 +42,7 @@ final class VoicePCMResampler {
         self.monoInputFormat = monoFmt
         self.targetFormat = targetFmt
         self.converter = converter
+        self.speechGain = enableSpeechGain ? VoiceSpeechGain(sampleRate: Self.targetSampleRate) : nil
         self.inputBuffer = inBuf
         self.outputBuffer = outBuf
     }
@@ -213,14 +218,25 @@ final class VoicePCMResampler {
             return self.inputBuffer
         }
         guard status != .error, convertError == nil, outputBuffer.frameLength > 0,
-              let channelData = outputBuffer.int16ChannelData else {
+              let channelData = outputBuffer.floatChannelData else {
             return nil
         }
 
         let outFrames = Int(outputBuffer.frameLength)
-        let samples = channelData[0]
-        let level = Self.normalizedSpeechLevel(samples: samples, frames: outFrames)
-        let pcm = Data(bytes: samples, count: outFrames * MemoryLayout<Int16>.size)
+        let floatSamples = channelData[0]
+        if speechGain != nil {
+            speechGain?.process(UnsafeMutableBufferPointer(start: floatSamples, count: outFrames))
+        }
+        if int16Scratch.count < outFrames {
+            int16Scratch = [Int16](repeating: 0, count: outFrames)
+        }
+        let (pcm, level): (Data, Float) = int16Scratch.withUnsafeMutableBufferPointer { dst in
+            guard let base = dst.baseAddress else { return (Data(), 0) }
+            VoiceSpeechGain.quantizeInt16(floatSamples, count: outFrames, into: base)
+            let lvl = Self.normalizedSpeechLevel(samples: base, frames: outFrames)
+            let bytes = Data(bytes: base, count: outFrames * MemoryLayout<Int16>.size)
+            return (bytes, lvl)
+        }
         return (pcm, level)
     }
 
