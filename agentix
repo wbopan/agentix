@@ -255,36 +255,104 @@ def service_lock(name):
 
 def pid_of(name):
     pid = read(os.path.join(DATA, name + ".pid"))
-    if not pid.isdigit():
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", pid) or int(pid) <= 1:
         return 0
     try:
         os.kill(int(pid), 0)
         return int(pid)
-    except OSError:
+    except (OSError, OverflowError):
         return 0
 
 
-def stop(name):
-    pid = pid_of(name)
-    if pid:
+def engine_owner():
+    """The engine lock records the Node PID, even on older split installations."""
+    path = os.path.join(STATE, "runner.lock")
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return 0
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            fail("invalid engine lock at " + path)
         try:
-            os.killpg(pid, signal.SIGTERM)
-        except ProcessLookupError:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raw = os.read(fd, 32).strip()
+            if not raw.isdigit() or int(raw) <= 1:
+                fail("engine state is locked by an unknown process")
+            return int(raw)
+        return 0
+    finally:
+        os.close(fd)
+
+
+def owns_group(name, pid):
+    # A PID can be reused. Match the launcher command as well as this home's
+    # data directory or engine lock, even after the checkout has moved.
+    try:
+        if not pid or os.getpgid(pid) != pid:
+            return False
+        result = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "command="],
+                                capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    cmd = result.stdout.strip()
+    if name == "tunnel":
+        return bool(re.fullmatch(r"(?:.*/)?cloudflared tunnel --no-autoupdate --url http://\S+", cmd))
+    if name == "runner":
+        return bool(re.fullmatch(r"(?:/\S*/)?node /.*/runner-ts/dist/runner\.mjs", cmd)) and engine_owner() == pid
+    return bool(re.match(r"(?:/\S*/)?node /.*/(?:hub|swarmd)/dist/hub-node\.cjs (?:--local )?"
+                         r"--port \d+ --host \S+ --data " + re.escape(HUB_DATA) + r"(?: --user |$)", cmd))
+
+
+def check_owner():
+    owner = engine_owner()
+    if owner and not any(pid_of(name) == owner and owns_group(name, owner) for name in ("hub", "runner")):
+        fail("engine state is already in use without a matching launcher PID file")
+
+
+def forget_pid(name, pid):
+    path = os.path.join(DATA, name + ".pid")
+    if read(path) == str(pid):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
             pass
+
+
+def stop(name):
+    record = read(os.path.join(DATA, name + ".pid"))
+    pid = pid_of(name)
+    if not owns_group(name, pid):
+        # Drop only the stale record, never signal an unverified process.
+        if record:
+            forget_pid(name, record)
+        return 0
+    try:
+        os.killpg(pid, signal.SIGTERM)
         for _ in range(50):
-            if not pid_of(name):
+            if pid_of(name) != pid or not owns_group(name, pid):
                 break
             time.sleep(0.1)
         else:
-            try:
+            if pid_of(name) == pid and owns_group(name, pid):
                 os.killpg(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-    try:
-        os.remove(os.path.join(DATA, name + ".pid"))
-    except OSError:
+    except ProcessLookupError:
         pass
+    forget_pid(name, pid)
     return pid
+
+
+def stop_child(name, proc):
+    """On failed startup, reap our own child regardless of what the PID file says."""
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+    forget_pid(name, proc.pid)
 
 
 def spawn(name, cmd, cwd, extra_env=None):
@@ -293,8 +361,12 @@ def spawn(name, cmd, cwd, extra_env=None):
     with open(os.path.join(LOGS, name + ".log"), "a") as log:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 start_new_session=True)
-    write(os.path.join(DATA, name + ".pid"), str(proc.pid))
-    return proc
+    try:
+        write(os.path.join(DATA, name + ".pid"), str(proc.pid))
+        return proc
+    except BaseException:
+        stop_child(name, proc)
+        raise
 
 
 def get(url, token, timeout=2, method="GET", body=None):
@@ -621,6 +693,7 @@ def up(args):
     unexpose()
     stop("runner")  # A previous launcher may still own a separate process.
     stop("hub")
+    proc = None
     try:
         mcp_url = "%s/mcp/%s" % (hub.rstrip("/"), token)
         proc = spawn("hub", ["node", BUNDLE, "--local", "--port", str(args.port), "--host", args.host,
@@ -630,7 +703,8 @@ def up(args):
         wait_for_hub(proc, hub, token, machine)
     except (Exception, SystemExit, KeyboardInterrupt):
         # Another service may own the engine lock. Never sweep its hosts or sockets.
-        stop("hub")
+        if proc is not None:
+            stop_child("hub", proc)
         raise
     try:
         repos = register_repos(hub, token)
@@ -651,7 +725,8 @@ def up(args):
         elif addresses:
             write(EXPOSE, json.dumps({"addresses": addresses}))
     except (Exception, SystemExit, KeyboardInterrupt):
-        down(args)  # Stop the Hub and its engines if startup or exposure fails.
+        unexpose()
+        stop_child("hub", proc)
         raise
     status(args, show_token=True)
 
@@ -697,7 +772,10 @@ def down(_args):
 def status(args, show_token=False):
     show = show_token or getattr(args, "show_token", False)
     hub, token = read(os.path.join(CONFIG, "hub")), read(os.path.join(HUB_DATA, "token"))
-    say("Hub     %s (%s)" % (hub or "-", "running" if pid_of("hub") else "stopped"))
+    state = "running" if owns_group("hub", pid_of("hub")) else "stopped"
+    if state == "stopped" and engine_owner():
+        state = "engine state in use outside launcher"
+    say("Hub     %s (%s)" % (hub or "-", state))
     say("Machine %s" % (read(os.path.join(CONFIG, "machine")) or "-"))
     say("Sandbox %s" % (read(os.path.join(CONFIG, "sandbox")) or "direct"))
     found = engines()
@@ -761,6 +839,9 @@ def main():
     if args.command == "status":
         return args.run(args)
     with service_lock("hub"), service_lock("runner"):
+        check_owner()
+        if args.command == "up":
+            signal.signal(signal.SIGTERM, lambda sig, frame: sys.exit(128 + sig))
         args.run(args)
 
 

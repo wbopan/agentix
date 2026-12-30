@@ -8,6 +8,7 @@ from pathlib import Path
 import plistlib
 import shlex
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -129,6 +130,57 @@ class RuntimeTest(unittest.TestCase):
             finally:
                 stop.set()
                 server.shutdown()
+
+    def test_launcher_ownership(self):
+        data = self.home / ".agentix"
+        data.mkdir()
+        hub_pid = data / "hub.pid"
+        runner_pid = data / "runner.pid"
+        unrelated = subprocess.Popen(["sleep", "90"], env=self.env, start_new_session=True)
+        try:
+            for path in (hub_pid, runner_pid):
+                path.write_text(str(unrelated.pid))
+            self.cli("./agentix", "up", "--port", self.port)
+            self.assertIsNone(unrelated.poll())
+            original = hub_pid.read_text()
+            hub_pid.rename(data / "missing")
+            try:
+                self.cli("./agentix", "up", "--port", self.env["RUNNER_PORT"], ok=False)
+                self.assertEqual((self.home / ".config/agentix/hub").read_text().strip(),
+                                 "http://127.0.0.1:" + self.port)
+                self.assertIn("engine state in use", self.cli("./agentix", "status"))
+            finally:
+                (data / "missing").rename(hub_pid)
+            self.assertEqual(hub_pid.read_text(), original)
+            runner_pid.write_text(str(unrelated.pid))
+            self.cli("./agentix", "down")
+            self.assertIsNone(unrelated.poll())
+        finally:
+            unrelated.terminate()
+            unrelated.wait(timeout=5)
+            self.cli("./agentix", "down")
+
+    def test_launcher_overlap_and_interruption(self):
+        pid = self.home / ".agentix/hub.pid"
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            starting = self.start("./agentix", "up", "--port", self.port)
+            try:
+                self.wait(starting, lambda: pid.exists() and pid.read_text().strip())
+                starting.send_signal(signal.SIGSTOP)
+                try:
+                    original = pid.read_text()
+                    self.cli("./agentix", "up", "--port", self.port, ok=False)
+                    self.cli("./agentix", "down", ok=False)
+                    self.assertEqual(pid.read_text(), original)
+                    starting.send_signal(sig)
+                finally:
+                    starting.send_signal(signal.SIGCONT)
+                self.assertNotEqual(starting.wait(timeout=15), 0)
+                self.assertFalse(pid.exists())
+                self.assertIn("(stopped)", self.cli("./agentix", "status"))
+            finally:
+                self.stop(starting)
+                self.cli("./agentix", "down")
 
     def test_conflicts(self):
         other = self.bin / "agentix-acct"
