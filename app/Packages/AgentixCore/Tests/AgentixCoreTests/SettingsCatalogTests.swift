@@ -85,15 +85,35 @@ final class SettingsCatalogTests: XCTestCase {
         XCTAssertEqual(policies.effectiveRecycleTokenThresholdK, 180)
         XCTAssertEqual(policies.effectiveAutoCompactThresholdK, 500)
         XCTAssertEqual(policies.effectiveCleanWorktreeDays, 7)
+        XCTAssertTrue(policies.effectiveRestartAutoResumeEnabled)
+        XCTAssertTrue(policies.effectiveBubbleSplittingEnabled)
 
-        policies.recycleIdleMinutes = 120
-        policies.cleanWorktreeDays = 14
-        policies.wikiSemanticRecallEnabled = true
-        XCTAssertEqual(policies.modifiedOverrideCount, 3)
+        let wireJSON = """
+        {
+          "recycleIdleMinutes": 120,
+          "recycleTokens": 250000,
+          "worktreeDays": 14,
+          "autoResumeMax": 0,
+          "maxBubbles": 1,
+          "asrHotwords": ["Agentix", "Swarm"],
+          "claudeGateways": {
+            "claude-fast": { "model": "claude-sonnet-4", "context": 200000 }
+          }
+        }
+        """
+        policies = try JSONDecoder().decode(SettingsPolicies.self, from: Data(wireJSON.utf8))
+        XCTAssertEqual(policies.modifiedOverrideCount, 7)
+        XCTAssertEqual(policies.effectiveRecycleIdleMinutes, 120)
+        XCTAssertEqual(policies.effectiveRecycleTokenThresholdK, 250)
+        XCTAssertEqual(policies.effectiveCleanWorktreeDays, 14)
+        XCTAssertFalse(policies.effectiveRestartAutoResumeEnabled)
+        XCTAssertFalse(policies.effectiveBubbleSplittingEnabled)
+        XCTAssertEqual(policies.asrHotwords, ["Agentix", "Swarm"])
+        XCTAssertEqual(policies.claudeGateways?["claude-fast"]?.context, 200_000)
 
-        let data = try JSONEncoder().encode(policies)
-        let decoded = try JSONDecoder().decode(SettingsPolicies.self, from: data)
-        XCTAssertEqual(decoded, policies)
+        let encoded = try JSONEncoder().encode(policies)
+        let roundTripped = try JSONDecoder().decode(SettingsPolicies.self, from: encoded)
+        XCTAssertEqual(roundTripped, policies)
 
         policies.resetAll()
         XCTAssertEqual(policies.modifiedOverrideCount, 0)

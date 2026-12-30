@@ -170,9 +170,7 @@ final class SettingsData {
                 var version: Int?
                 var body: SettingsPolicies?
             }
-            let decoder = JSONDecoder()
-            decoder.keyDecodingStrategy = .convertFromSnakeCase
-            if let env = try? decoder.decode(PolicyEnvelope.self, from: raw) {
+            if let env = try? JSONDecoder().decode(PolicyEnvelope.self, from: raw) {
                 policiesVersion = env.version ?? 0
                 policies = env.body ?? .empty
                 policiesBackendAvailable = true

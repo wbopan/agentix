@@ -194,11 +194,22 @@ public enum SettingsDefaults {
     public static let hapticsEnabled = true
     public static let shakeToReportBug = true
 
-    // Board & server defaults (matched to hub / runner-ts defaults)
+    // Board & server defaults (matched to protocol/src/policies.ts policyDefaults)
     public static let recycleEnabled = true
     public static let recycleIdleMinutes = 60
+    public static let recycleTokens = 180_000
     public static let recycleTokenThresholdK = 180
+    public static let compactTokens = 500_000
     public static let autoCompactThresholdK = 500
+    public static let agyCompactEnabled = true
+    public static let agyReviewPermissions = false
+    public static let claudeMode = "bypassPermissions"
+    public static let codexMode = "agent-full-access"
+    public static let claudeThinkingDisplay = "summarized"
+    public static let codexFilterMcpConflicts = false
+    public static let claudeDialogMinutes = 30
+    public static let codexRefreshHours = 6
+    public static let codexCooldownSeconds = 120
     public static let restartAutoResumeEnabled = true
     public static let restartAutoResumeMax = 2
     public static let restartAutoResumeWindowMinutes = 30
@@ -211,6 +222,7 @@ public enum SettingsDefaults {
     public static let autoAttachUserMessage = true
     public static let subscriptionLoopLimit = 8
     public static let subscriptionLoopWindowMinutes = 5
+    public static let memoryWatcherEnabled = true
     public static let memoryWatcherMessages = 10
     public static let memoryWatcherQuietMinutes = 12
     public static let wikiSemanticRecallEnabled = false
@@ -219,158 +231,234 @@ public enum SettingsDefaults {
     public static let cleanWorktreeDays = 7
     public static let buildCacheIdleHours = 12
     public static let diskHighWaterPercent = 75
+    public static let uploadDays = 7
+    public static let pluginCheckMinutes = 30
     public static let activeNotificationDelaySeconds = 90
+    public static let notifyChildren = true
+    public static let timeSensitiveQuestions = true
+    public static let asrDynamic = true
     public static let overviewSignalExpiryHours = 24
 }
 
 // MARK: - Phase-2 Ready Policies Config Abstraction (/v1/configs/policies)
 
-/// Lossless client representation of Hub `configs("policies")` overrides.
-/// Every override field is optional; nil means the server default in `SettingsDefaults` applies.
+/// Per-slot override inside `PoliciesConfig.claudeGateways`.
+public struct ClaudeGatewayPolicyOverride: Codable, Equatable, Sendable {
+    public var model: String?
+    public var context: Int?
+
+    public init(model: String? = nil, context: Int? = nil) {
+        self.model = model
+        self.context = context
+    }
+}
+
+/// Wire-compatible client representation of Hub `configs("policies")` (`protocol/src/policies.ts`).
+/// Every override field is optional; nil means the server default applies.
 public struct SettingsPolicies: Codable, Equatable, Sendable {
     public var recycleEnabled: Bool?
     public var recycleIdleMinutes: Int?
-    public var recycleTokenThresholdK: Int?
-    public var autoCompactThresholdK: Int?
-    public var restartAutoResumeEnabled: Bool?
-    public var restartAutoResumeMax: Int?
-    public var replyGateEnabled: Bool?
-    public var replyGateUserBounceMax: Int?
-    public var bubbleSplittingEnabled: Bool?
-    public var bubbleSplitMax: Int?
-    public var holdingQuietMinutes: Int?
-    public var holdingMaxMinutes: Int?
-    public var autoAttachUserMessage: Bool?
-    public var subscriptionLoopLimit: Int?
-    public var memoryWatcherMessages: Int?
-    public var memoryWatcherQuietMinutes: Int?
-    public var wikiSemanticRecallEnabled: Bool?
-    public var wikiSemanticRecallMaxFiles: Int?
-    public var sandboxMode: String?
-    public var cleanWorktreeDays: Int?
-    public var buildCacheIdleHours: Int?
-    public var diskHighWaterPercent: Int?
-    public var activeNotificationDelaySeconds: Int?
-    public var overviewSignalExpiryHours: Int?
-    public var customAsrHotwords: [String]?
+    public var recycleTokens: Int?
+    public var compactTokens: Int?
+    public var agyCompactEnabled: Bool?
+    public var agyReviewPermissions: Bool?
+    public var agyCompactTokens: Int?
+    public var claudeCompactTokens: Int?
+    public var codexCompactTokens: Int?
     public var claudeDefaultModel: String?
     public var codexDefaultModel: String?
+    public var claudeMode: String?
+    public var codexMode: String?
+    public var claudeThinkingDisplay: String?
+    public var claudeGateways: [String: ClaudeGatewayPolicyOverride]?
+    public var gatewayPlugins: [String]?
+    public var codexFilterMcpConflicts: Bool?
+    public var claudeDialogMinutes: Int?
+    public var codexProjectDocBytes: Int?
+    public var codexRefreshHours: Int?
+    public var codexCooldownSeconds: Int?
+    public var autoResumeMax: Int?
+    public var maxBubbles: Int?
+    public var replyGateMax: Int?
+    public var holdingQuietMinutes: Int?
+    public var holdingMaxMinutes: Int?
+    public var subscriptionWakeLimit: Int?
+    public var autoAttach: Bool?
+    public var overviewExpiryHours: Int?
+    public var notificationDelaySeconds: Int?
+    public var notifyChildren: Bool?
+    public var timeSensitiveQuestions: Bool?
+    public var asrHotwords: [String]?
+    public var asrDynamic: Bool?
+    public var memoryWatcherEnabled: Bool?
+    public var memoryBatchSize: Int?
+    public var memoryQuietMinutes: Int?
+    public var worktreeDays: Int?
+    public var dependencyHours: Int?
+    public var diskHighPercent: Int?
+    public var uploadDays: Int?
+    public var pluginCheckMinutes: Int?
 
     public init(
         recycleEnabled: Bool? = nil,
         recycleIdleMinutes: Int? = nil,
-        recycleTokenThresholdK: Int? = nil,
-        autoCompactThresholdK: Int? = nil,
-        restartAutoResumeEnabled: Bool? = nil,
-        restartAutoResumeMax: Int? = nil,
-        replyGateEnabled: Bool? = nil,
-        replyGateUserBounceMax: Int? = nil,
-        bubbleSplittingEnabled: Bool? = nil,
-        bubbleSplitMax: Int? = nil,
+        recycleTokens: Int? = nil,
+        compactTokens: Int? = nil,
+        agyCompactEnabled: Bool? = nil,
+        agyReviewPermissions: Bool? = nil,
+        agyCompactTokens: Int? = nil,
+        claudeCompactTokens: Int? = nil,
+        codexCompactTokens: Int? = nil,
+        claudeDefaultModel: String? = nil,
+        codexDefaultModel: String? = nil,
+        claudeMode: String? = nil,
+        codexMode: String? = nil,
+        claudeThinkingDisplay: String? = nil,
+        claudeGateways: [String: ClaudeGatewayPolicyOverride]? = nil,
+        gatewayPlugins: [String]? = nil,
+        codexFilterMcpConflicts: Bool? = nil,
+        claudeDialogMinutes: Int? = nil,
+        codexProjectDocBytes: Int? = nil,
+        codexRefreshHours: Int? = nil,
+        codexCooldownSeconds: Int? = nil,
+        autoResumeMax: Int? = nil,
+        maxBubbles: Int? = nil,
+        replyGateMax: Int? = nil,
         holdingQuietMinutes: Int? = nil,
         holdingMaxMinutes: Int? = nil,
-        autoAttachUserMessage: Bool? = nil,
-        subscriptionLoopLimit: Int? = nil,
-        memoryWatcherMessages: Int? = nil,
-        memoryWatcherQuietMinutes: Int? = nil,
-        wikiSemanticRecallEnabled: Bool? = nil,
-        wikiSemanticRecallMaxFiles: Int? = nil,
-        sandboxMode: String? = nil,
-        cleanWorktreeDays: Int? = nil,
-        buildCacheIdleHours: Int? = nil,
-        diskHighWaterPercent: Int? = nil,
-        activeNotificationDelaySeconds: Int? = nil,
-        overviewSignalExpiryHours: Int? = nil,
-        customAsrHotwords: [String]? = nil,
-        claudeDefaultModel: String? = nil,
-        codexDefaultModel: String? = nil
+        subscriptionWakeLimit: Int? = nil,
+        autoAttach: Bool? = nil,
+        overviewExpiryHours: Int? = nil,
+        notificationDelaySeconds: Int? = nil,
+        notifyChildren: Bool? = nil,
+        timeSensitiveQuestions: Bool? = nil,
+        asrHotwords: [String]? = nil,
+        asrDynamic: Bool? = nil,
+        memoryWatcherEnabled: Bool? = nil,
+        memoryBatchSize: Int? = nil,
+        memoryQuietMinutes: Int? = nil,
+        worktreeDays: Int? = nil,
+        dependencyHours: Int? = nil,
+        diskHighPercent: Int? = nil,
+        uploadDays: Int? = nil,
+        pluginCheckMinutes: Int? = nil
     ) {
         self.recycleEnabled = recycleEnabled
         self.recycleIdleMinutes = recycleIdleMinutes
-        self.recycleTokenThresholdK = recycleTokenThresholdK
-        self.autoCompactThresholdK = autoCompactThresholdK
-        self.restartAutoResumeEnabled = restartAutoResumeEnabled
-        self.restartAutoResumeMax = restartAutoResumeMax
-        self.replyGateEnabled = replyGateEnabled
-        self.replyGateUserBounceMax = replyGateUserBounceMax
-        self.bubbleSplittingEnabled = bubbleSplittingEnabled
-        self.bubbleSplitMax = bubbleSplitMax
-        self.holdingQuietMinutes = holdingQuietMinutes
-        self.holdingMaxMinutes = holdingMaxMinutes
-        self.autoAttachUserMessage = autoAttachUserMessage
-        self.subscriptionLoopLimit = subscriptionLoopLimit
-        self.memoryWatcherMessages = memoryWatcherMessages
-        self.memoryWatcherQuietMinutes = memoryWatcherQuietMinutes
-        self.wikiSemanticRecallEnabled = wikiSemanticRecallEnabled
-        self.wikiSemanticRecallMaxFiles = wikiSemanticRecallMaxFiles
-        self.sandboxMode = sandboxMode
-        self.cleanWorktreeDays = cleanWorktreeDays
-        self.buildCacheIdleHours = buildCacheIdleHours
-        self.diskHighWaterPercent = diskHighWaterPercent
-        self.activeNotificationDelaySeconds = activeNotificationDelaySeconds
-        self.overviewSignalExpiryHours = overviewSignalExpiryHours
-        self.customAsrHotwords = customAsrHotwords
+        self.recycleTokens = recycleTokens
+        self.compactTokens = compactTokens
+        self.agyCompactEnabled = agyCompactEnabled
+        self.agyReviewPermissions = agyReviewPermissions
+        self.agyCompactTokens = agyCompactTokens
+        self.claudeCompactTokens = claudeCompactTokens
+        self.codexCompactTokens = codexCompactTokens
         self.claudeDefaultModel = claudeDefaultModel
         self.codexDefaultModel = codexDefaultModel
+        self.claudeMode = claudeMode
+        self.codexMode = codexMode
+        self.claudeThinkingDisplay = claudeThinkingDisplay
+        self.claudeGateways = claudeGateways
+        self.gatewayPlugins = gatewayPlugins
+        self.codexFilterMcpConflicts = codexFilterMcpConflicts
+        self.claudeDialogMinutes = claudeDialogMinutes
+        self.codexProjectDocBytes = codexProjectDocBytes
+        self.codexRefreshHours = codexRefreshHours
+        self.codexCooldownSeconds = codexCooldownSeconds
+        self.autoResumeMax = autoResumeMax
+        self.maxBubbles = maxBubbles
+        self.replyGateMax = replyGateMax
+        self.holdingQuietMinutes = holdingQuietMinutes
+        self.holdingMaxMinutes = holdingMaxMinutes
+        self.subscriptionWakeLimit = subscriptionWakeLimit
+        self.autoAttach = autoAttach
+        self.overviewExpiryHours = overviewExpiryHours
+        self.notificationDelaySeconds = notificationDelaySeconds
+        self.notifyChildren = notifyChildren
+        self.timeSensitiveQuestions = timeSensitiveQuestions
+        self.asrHotwords = asrHotwords
+        self.asrDynamic = asrDynamic
+        self.memoryWatcherEnabled = memoryWatcherEnabled
+        self.memoryBatchSize = memoryBatchSize
+        self.memoryQuietMinutes = memoryQuietMinutes
+        self.worktreeDays = worktreeDays
+        self.dependencyHours = dependencyHours
+        self.diskHighPercent = diskHighPercent
+        self.uploadDays = uploadDays
+        self.pluginCheckMinutes = pluginCheckMinutes
     }
 
     public static let empty = SettingsPolicies()
 
     public var effectiveRecycleEnabled: Bool { recycleEnabled ?? SettingsDefaults.recycleEnabled }
     public var effectiveRecycleIdleMinutes: Int { recycleIdleMinutes ?? SettingsDefaults.recycleIdleMinutes }
-    public var effectiveRecycleTokenThresholdK: Int { recycleTokenThresholdK ?? SettingsDefaults.recycleTokenThresholdK }
-    public var effectiveAutoCompactThresholdK: Int { autoCompactThresholdK ?? SettingsDefaults.autoCompactThresholdK }
-    public var effectiveRestartAutoResumeEnabled: Bool { restartAutoResumeEnabled ?? SettingsDefaults.restartAutoResumeEnabled }
-    public var effectiveRestartAutoResumeMax: Int { restartAutoResumeMax ?? SettingsDefaults.restartAutoResumeMax }
-    public var effectiveReplyGateEnabled: Bool { replyGateEnabled ?? SettingsDefaults.replyGateEnabled }
-    public var effectiveReplyGateUserBounceMax: Int { replyGateUserBounceMax ?? SettingsDefaults.replyGateUserBounceMax }
-    public var effectiveBubbleSplittingEnabled: Bool { bubbleSplittingEnabled ?? SettingsDefaults.bubbleSplittingEnabled }
-    public var effectiveBubbleSplitMax: Int { bubbleSplitMax ?? SettingsDefaults.bubbleSplitMax }
+    public var effectiveRecycleTokenThresholdK: Int { (recycleTokens ?? SettingsDefaults.recycleTokens) / 1_000 }
+    public var effectiveAutoCompactThresholdK: Int { (compactTokens ?? SettingsDefaults.compactTokens) / 1_000 }
+    public var effectiveAgyCompactEnabled: Bool { agyCompactEnabled ?? SettingsDefaults.agyCompactEnabled }
+    public var effectiveAgyReviewPermissions: Bool { agyReviewPermissions ?? SettingsDefaults.agyReviewPermissions }
+    public var effectiveRestartAutoResumeMax: Int { autoResumeMax ?? SettingsDefaults.restartAutoResumeMax }
+    public var effectiveRestartAutoResumeEnabled: Bool { effectiveRestartAutoResumeMax > 0 }
+    public var effectiveReplyGateUserBounceMax: Int { replyGateMax ?? SettingsDefaults.replyGateUserBounceMax }
+    public var effectiveReplyGateEnabled: Bool { effectiveReplyGateUserBounceMax > 0 }
+    public var effectiveBubbleSplitMax: Int { maxBubbles ?? SettingsDefaults.bubbleSplitMax }
+    public var effectiveBubbleSplittingEnabled: Bool { effectiveBubbleSplitMax > 1 }
     public var effectiveHoldingQuietMinutes: Int { holdingQuietMinutes ?? SettingsDefaults.holdingQuietMinutes }
     public var effectiveHoldingMaxMinutes: Int { holdingMaxMinutes ?? SettingsDefaults.holdingMaxMinutes }
-    public var effectiveAutoAttachUserMessage: Bool { autoAttachUserMessage ?? SettingsDefaults.autoAttachUserMessage }
-    public var effectiveSubscriptionLoopLimit: Int { subscriptionLoopLimit ?? SettingsDefaults.subscriptionLoopLimit }
-    public var effectiveMemoryWatcherMessages: Int { memoryWatcherMessages ?? SettingsDefaults.memoryWatcherMessages }
-    public var effectiveMemoryWatcherQuietMinutes: Int { memoryWatcherQuietMinutes ?? SettingsDefaults.memoryWatcherQuietMinutes }
-    public var effectiveWikiSemanticRecallEnabled: Bool { wikiSemanticRecallEnabled ?? SettingsDefaults.wikiSemanticRecallEnabled }
-    public var effectiveWikiSemanticRecallMaxFiles: Int { wikiSemanticRecallMaxFiles ?? SettingsDefaults.wikiSemanticRecallMaxFiles }
-    public var effectiveSandboxMode: String { sandboxMode ?? SettingsDefaults.sandboxMode }
-    public var effectiveCleanWorktreeDays: Int { cleanWorktreeDays ?? SettingsDefaults.cleanWorktreeDays }
-    public var effectiveBuildCacheIdleHours: Int { buildCacheIdleHours ?? SettingsDefaults.buildCacheIdleHours }
-    public var effectiveDiskHighWaterPercent: Int { diskHighWaterPercent ?? SettingsDefaults.diskHighWaterPercent }
-    public var effectiveActiveNotificationDelaySeconds: Int { activeNotificationDelaySeconds ?? SettingsDefaults.activeNotificationDelaySeconds }
-    public var effectiveOverviewSignalExpiryHours: Int { overviewSignalExpiryHours ?? SettingsDefaults.overviewSignalExpiryHours }
+    public var effectiveAutoAttachUserMessage: Bool { autoAttach ?? SettingsDefaults.autoAttachUserMessage }
+    public var effectiveSubscriptionLoopLimit: Int { subscriptionWakeLimit ?? SettingsDefaults.subscriptionLoopLimit }
+    public var effectiveMemoryWatcherEnabled: Bool { memoryWatcherEnabled ?? SettingsDefaults.memoryWatcherEnabled }
+    public var effectiveMemoryWatcherMessages: Int { memoryBatchSize ?? SettingsDefaults.memoryWatcherMessages }
+    public var effectiveMemoryWatcherQuietMinutes: Int { memoryQuietMinutes ?? SettingsDefaults.memoryWatcherQuietMinutes }
+    public var effectiveCleanWorktreeDays: Int { worktreeDays ?? SettingsDefaults.cleanWorktreeDays }
+    public var effectiveBuildCacheIdleHours: Int { dependencyHours ?? SettingsDefaults.buildCacheIdleHours }
+    public var effectiveDiskHighWaterPercent: Int { diskHighPercent ?? SettingsDefaults.diskHighWaterPercent }
+    public var effectiveActiveNotificationDelaySeconds: Int { notificationDelaySeconds ?? SettingsDefaults.activeNotificationDelaySeconds }
+    public var effectiveOverviewSignalExpiryHours: Int { overviewExpiryHours ?? SettingsDefaults.overviewSignalExpiryHours }
 
-    /// Count of fields explicitly differing from built-in defaults.
+    /// Count of override keys explicitly set in this policies payload.
     public var modifiedOverrideCount: Int {
         var count = 0
-        if effectiveRecycleEnabled != SettingsDefaults.recycleEnabled { count += 1 }
-        if effectiveRecycleIdleMinutes != SettingsDefaults.recycleIdleMinutes { count += 1 }
-        if effectiveRecycleTokenThresholdK != SettingsDefaults.recycleTokenThresholdK { count += 1 }
-        if effectiveAutoCompactThresholdK != SettingsDefaults.autoCompactThresholdK { count += 1 }
-        if effectiveRestartAutoResumeEnabled != SettingsDefaults.restartAutoResumeEnabled { count += 1 }
-        if effectiveRestartAutoResumeMax != SettingsDefaults.restartAutoResumeMax { count += 1 }
-        if effectiveReplyGateEnabled != SettingsDefaults.replyGateEnabled { count += 1 }
-        if effectiveReplyGateUserBounceMax != SettingsDefaults.replyGateUserBounceMax { count += 1 }
-        if effectiveBubbleSplittingEnabled != SettingsDefaults.bubbleSplittingEnabled { count += 1 }
-        if effectiveBubbleSplitMax != SettingsDefaults.bubbleSplitMax { count += 1 }
-        if effectiveHoldingQuietMinutes != SettingsDefaults.holdingQuietMinutes { count += 1 }
-        if effectiveHoldingMaxMinutes != SettingsDefaults.holdingMaxMinutes { count += 1 }
-        if effectiveAutoAttachUserMessage != SettingsDefaults.autoAttachUserMessage { count += 1 }
-        if effectiveSubscriptionLoopLimit != SettingsDefaults.subscriptionLoopLimit { count += 1 }
-        if effectiveMemoryWatcherMessages != SettingsDefaults.memoryWatcherMessages { count += 1 }
-        if effectiveMemoryWatcherQuietMinutes != SettingsDefaults.memoryWatcherQuietMinutes { count += 1 }
-        if effectiveWikiSemanticRecallEnabled != SettingsDefaults.wikiSemanticRecallEnabled { count += 1 }
-        if effectiveWikiSemanticRecallMaxFiles != SettingsDefaults.wikiSemanticRecallMaxFiles { count += 1 }
-        if effectiveSandboxMode != SettingsDefaults.sandboxMode { count += 1 }
-        if effectiveCleanWorktreeDays != SettingsDefaults.cleanWorktreeDays { count += 1 }
-        if effectiveBuildCacheIdleHours != SettingsDefaults.buildCacheIdleHours { count += 1 }
-        if effectiveDiskHighWaterPercent != SettingsDefaults.diskHighWaterPercent { count += 1 }
-        if effectiveActiveNotificationDelaySeconds != SettingsDefaults.activeNotificationDelaySeconds { count += 1 }
-        if effectiveOverviewSignalExpiryHours != SettingsDefaults.overviewSignalExpiryHours { count += 1 }
-        if let hotwords = customAsrHotwords, !hotwords.isEmpty { count += 1 }
+        if recycleEnabled != nil { count += 1 }
+        if recycleIdleMinutes != nil { count += 1 }
+        if recycleTokens != nil { count += 1 }
+        if compactTokens != nil { count += 1 }
+        if agyCompactEnabled != nil { count += 1 }
+        if agyReviewPermissions != nil { count += 1 }
+        if agyCompactTokens != nil { count += 1 }
+        if claudeCompactTokens != nil { count += 1 }
+        if codexCompactTokens != nil { count += 1 }
         if let m = claudeDefaultModel, !m.isEmpty { count += 1 }
         if let m = codexDefaultModel, !m.isEmpty { count += 1 }
+        if claudeMode != nil { count += 1 }
+        if codexMode != nil { count += 1 }
+        if claudeThinkingDisplay != nil { count += 1 }
+        if let g = claudeGateways, !g.isEmpty { count += 1 }
+        if gatewayPlugins != nil { count += 1 }
+        if codexFilterMcpConflicts != nil { count += 1 }
+        if claudeDialogMinutes != nil { count += 1 }
+        if codexProjectDocBytes != nil { count += 1 }
+        if codexRefreshHours != nil { count += 1 }
+        if codexCooldownSeconds != nil { count += 1 }
+        if autoResumeMax != nil { count += 1 }
+        if maxBubbles != nil { count += 1 }
+        if replyGateMax != nil { count += 1 }
+        if holdingQuietMinutes != nil { count += 1 }
+        if holdingMaxMinutes != nil { count += 1 }
+        if subscriptionWakeLimit != nil { count += 1 }
+        if autoAttach != nil { count += 1 }
+        if overviewExpiryHours != nil { count += 1 }
+        if notificationDelaySeconds != nil { count += 1 }
+        if notifyChildren != nil { count += 1 }
+        if timeSensitiveQuestions != nil { count += 1 }
+        if let hotwords = asrHotwords, !hotwords.isEmpty { count += 1 }
+        if asrDynamic != nil { count += 1 }
+        if memoryWatcherEnabled != nil { count += 1 }
+        if memoryBatchSize != nil { count += 1 }
+        if memoryQuietMinutes != nil { count += 1 }
+        if worktreeDays != nil { count += 1 }
+        if dependencyHours != nil { count += 1 }
+        if diskHighPercent != nil { count += 1 }
+        if uploadDays != nil { count += 1 }
+        if pluginCheckMinutes != nil { count += 1 }
         return count
     }
 

@@ -198,26 +198,26 @@ struct MemoryRulesPane: View {
         )
 
         SettingsCardSection(title: "Wiki Automation & Recall", scope: "Runner host") {
+            let watcherOn = p.effectiveMemoryWatcherEnabled
             let msgs = p.effectiveMemoryWatcherMessages
             let quiet = p.effectiveMemoryWatcherQuietMinutes
-            let watcherMod = msgs != SettingsDefaults.memoryWatcherMessages || quiet != SettingsDefaults.memoryWatcherQuietMinutes
+            let watcherMod = !watcherOn
+                || msgs != SettingsDefaults.memoryWatcherMessages
+                || quiet != SettingsDefaults.memoryWatcherQuietMinutes
             SettingsPolicyDisplayRow(
                 title: "Memory Watcher Batch Trigger",
                 subtitle: "Scans every 60s and wakes memory maintenance, plus daily 04:00 Dream",
-                value: "\(msgs) msgs / \(quiet)m",
+                value: watcherOn ? "\(msgs) msgs / \(quiet)m" : "Off",
                 statusLabel: data.policyStatusLabel(isModified: watcherMod),
                 isModified: watcherMod
             )
             SettingsRowDivider()
-            let recallOn = p.effectiveWikiSemanticRecallEnabled
-            let recallFiles = p.effectiveWikiSemanticRecallMaxFiles
-            let recallMod = recallOn != SettingsDefaults.wikiSemanticRecallEnabled || recallFiles != SettingsDefaults.wikiSemanticRecallMaxFiles
             SettingsPolicyDisplayRow(
                 title: "Wiki On-Demand Semantic Recall",
                 subtitle: "Selects relevant topic files per turn and re-recalls after compaction",
-                value: recallOn ? "On / \(recallFiles) files" : "Off / \(recallFiles) files",
-                statusLabel: data.policyStatusLabel(isModified: recallMod),
-                isModified: recallMod
+                value: "Off / \(SettingsDefaults.wikiSemanticRecallMaxFiles) files",
+                statusLabel: "Server default",
+                isModified: false
             )
         }
 

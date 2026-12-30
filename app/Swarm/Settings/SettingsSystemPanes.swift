@@ -22,13 +22,12 @@ struct EnvironmentSandboxPane: View {
 
         // 1. Host Sandbox & Worktree Cleanup
         SettingsCardSection(title: "Host Sandbox & Disk Cleanup", scope: "Runner host") {
-            let sandboxMode = p.effectiveSandboxMode
             SettingsPolicyDisplayRow(
                 title: "Process Sandbox Mode",
                 subtitle: "Docker-free isolation protecting sibling worktrees and .git metadata",
-                value: sandboxMode,
-                statusLabel: data.policyStatusLabel(isModified: sandboxMode != SettingsDefaults.sandboxMode),
-                isModified: sandboxMode != SettingsDefaults.sandboxMode
+                value: SettingsDefaults.sandboxMode,
+                statusLabel: "Server default",
+                isModified: false
             )
             SettingsRowDivider()
             let wtDays = p.effectiveCleanWorktreeDays

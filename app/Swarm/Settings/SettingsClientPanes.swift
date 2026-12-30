@@ -220,7 +220,7 @@ struct VoiceInputPane: View {
         }
 
         SettingsCardSection(title: "Speech Recognition Context", scope: "Runner policy") {
-            let hotwordCount = data.policies.customAsrHotwords?.count ?? 0
+            let hotwordCount = data.policies.asrHotwords?.count ?? 0
             SettingsPolicyDisplayRow(
                 title: "Custom ASR Hotwords",
                 subtitle: "Merged with dynamic conversation vocabulary mining (up to 100 words)",
