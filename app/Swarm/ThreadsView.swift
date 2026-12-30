@@ -257,9 +257,42 @@ struct ThreadsView: View {
     }
 
     /// Board agents outside the pinned list whose name or task title matches, best match first.
+    /// Typing `"archived"` / `"已归档"` surfaces archived agents sorted by most recently archived.
     private func agentHits(excluding shown: Set<String>) -> [SearchHit] {
         let q = query.trimmingCharacters(in: .whitespaces)
         var seen = shown
+        if ArchiveUndo.matchesArchivedKeyword(q) {
+            let bySession = Dictionary(boardAgents.compactMap { a in a.session.map { ($0, a) } },
+                                       uniquingKeysWith: { a, _ in a })
+            let archivedIDs: Set<String> = model.loadedOnce
+                ? model.archivedSessions
+                : Set(boardAgents.compactMap { a -> String? in
+                    guard let conv = a.session, a.isArchived || model.archivedSessions.contains(conv) else { return nil }
+                    return conv
+                }).union(model.archivedSessions)
+            let entries: [ArchiveUndo.Entry] = archivedIDs.compactMap { conv in
+                guard seen.insert(conv).inserted else { return nil }
+                let board = bySession[conv]
+                let label = board?.label ?? AgentFacts(id: conv, model: model).name
+                return ArchiveUndo.Entry(
+                    id: conv,
+                    label: label,
+                    archivedAt: board?.archivedAt ?? 0,
+                    lastWork: board?.lastWork ?? 0
+                )
+            }
+            return ArchiveUndo.sortEntries(entries).prefix(20).map { entry in
+                let board = bySession[entry.id]
+                let archivedSeconds = entry.archivedAt > 1e11 ? entry.archivedAt / 1000 : entry.archivedAt
+                let ts = archivedSeconds > 0 ? archivedSeconds : entry.lastWork
+                return SearchHit(
+                    id: entry.id,
+                    title: entry.label,
+                    snippet: plain(board?.briefTitle ?? ""),
+                    ts: ts
+                )
+            }
+        }
         let scored: [(Int, SearchHit)] = boardAgents.compactMap { a in
             guard let conv = a.session, seen.insert(conv).inserted,
                   let score = Fuzzy.score(q, [a.label, a.name, plain(a.briefTitle)]) else { return nil }
@@ -1072,10 +1105,11 @@ private struct SearchHitRow: View {
     }
 
     var body: some View {
+        let isArchived = model.archivedSessions.contains(hit.id)
         Button(action: open) {
             HStack(alignment: .top, spacing: 0) {
                 AgentIcon(look: model.look(of: hit.id), size: RowMetrics.icon,
-                          state: model.agentState(hit.id),
+                          state: isArchived ? .idle : model.agentState(hit.id),
                           unread: false)
                     .padding(.leading, RowMetrics.lead)
                     .padding(.top, RowMetrics.searchIconTopPad)
@@ -1085,6 +1119,14 @@ private struct SearchHitRow: View {
                             .font(.system(size: RowMetrics.searchTitleFont, weight: .medium))
                             .foregroundStyle(Color.primary)
                             .lineLimit(1)
+                        if isArchived {
+                            Text("Archived")
+                                .font(.system(size: RowMetrics.searchMetaFont, weight: .medium))
+                                .foregroundStyle(Color.ink2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.pillFill, in: Capsule())
+                        }
                         Spacer(minLength: 4)
                         if hit.ts > 0 {
                             Text(ago(hit.ts))

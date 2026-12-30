@@ -561,6 +561,7 @@ final class AppModel {
     var pickerUsage: Usage?
     @ObservationIgnored var pickerUsageAt: Date?
     @ObservationIgnored var recyclingSessions = Set<String>()
+    @ObservationIgnored var archiveTasks: [String: (token: UUID, task: Task<String?, Never>)] = [:]
     @ObservationIgnored var sharedPrefs: [String: PrefValue] = [:]
     @ObservationIgnored var sharedPrefsSynced = false
     @ObservationIgnored var resetReload: Task<Void, Never>?

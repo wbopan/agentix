@@ -68,6 +68,7 @@ struct CommandCenter: View {
         /// Its mark, drawn by the row so only rows on screen read what agents do now.
         var mark: Mark?
         var checked = false
+        var archived = false
         var keys: String?
     }
 
@@ -176,10 +177,13 @@ struct CommandCenter: View {
             let looks = model.looks(of: peers, parentID: id)
             for p in peers {
                 guard let conv = p.session, !p.isSubagent, seen.insert(conv).inserted else { continue }
+                let isArchived = model.archivedSessions.contains(conv)
+                var aliases = p.name == p.label ? [] : [p.name]
+                if isArchived { aliases += ["Archived", "已归档"] }
                 out.append(Row(id: conv, kind: .agent, title: p.label,
-                               aliases: p.name == p.label ? [] : [p.name],
+                               aliases: aliases,
                                relation: PaletteRank.relation(agent: conv, at: place), detail: p.subtitle.map(plain),
-                               mark: .peer(p, looks[p.name] ?? model.look(of: conv))))
+                               mark: .peer(p, looks[p.name] ?? model.look(of: conv)), archived: isArchived))
             }
         }
         let byID = Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -205,14 +209,17 @@ struct CommandCenter: View {
                            relation: PaletteRank.relation(agent: s.id, at: place), detail: s.folderName,
                            mark: .conversation(s.id)))
         }
-        // Include any unpinned board agent from `/api/agents` so `⌘P` / `⌘O` can jump to every agent.
+        // Include any unpinned or archived board agent from `/api/agents` so `⌘P` / `⌘O` can jump to every agent.
         for a in boardAgents {
             guard let conv = a.session, seen.insert(conv).inserted else { continue }
+            let isArchived = model.loadedOnce ? model.archivedSessions.contains(conv) : (a.isArchived || model.archivedSessions.contains(conv))
+            var aliases = a.name == a.label ? [] : [a.name]
+            if isArchived { aliases += ["Archived", "已归档"] }
             out.append(Row(id: conv, kind: .agent, title: a.label,
-                           aliases: a.name == a.label ? [] : [a.name],
+                           aliases: aliases,
                            relation: PaletteRank.relation(agent: conv, at: place),
                            detail: a.briefTitle.isEmpty ? nil : plain(a.briefTitle),
-                           mark: .conversation(conv)))
+                           mark: .conversation(conv), archived: isArchived))
         }
         return out
     }
@@ -336,7 +343,7 @@ struct CommandCenter: View {
                             .buttonStyle(.plain)
                             .id(row.id)
                         if case .command(let command) = row.kind, command.id == Cmd.archive.id {
-                            button.help(Cmd.archiveHint)
+                            button.help(row.title == Cmd.archive.title ? Cmd.archiveHint : Cmd.unarchiveHint)
                         } else {
                             button
                         }
@@ -363,9 +370,9 @@ struct CommandCenter: View {
                     case .fixed(let look?, let state)?:
                         AgentIcon(look: look, size: 18, state: state)
                     case .conversation(let id)?:
-                        AgentIcon(look: model.look(of: id), size: 18, state: model.agentState(id))
+                        AgentIcon(look: model.look(of: id), size: 18, state: row.archived ? .idle : model.agentState(id))
                     case .peer(let p, let look)?:
-                        AgentIcon(look: look, size: 18, state: model.agentState(p))
+                        AgentIcon(look: look, size: 18, state: row.archived ? .idle : model.agentState(p))
                     default:
                         if let symbol = row.symbol {
                             Image(systemName: symbol).font(.system(size: 14)).foregroundStyle(Color.ink2)
@@ -380,6 +387,14 @@ struct CommandCenter: View {
                     model.agentText(detail, size: 13).font(.ui(size: 13)).foregroundStyle(Color.ink2).lineLimit(1).agentSpans()
                 }
                 Spacer(minLength: 8)
+                if row.archived {
+                    Text("Archived")
+                        .font(.ui(size: 11, weight: .medium))
+                        .foregroundStyle(Color.ink2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.pillFill, in: Capsule())
+                }
                 if row.checked {
                     Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.accentColor)
                 }

@@ -212,12 +212,18 @@ struct ChatView: View {
 #if os(macOS)
             chat
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
+                .overlay(alignment: .top) {
+                    archivedBannerOverlay(topPadding: PaneSafariBar.barHeight + 10)
+                }
                 .onAppear { applyMacPaneHeaderChrome() }
                 .onChange(of: sessionID) { _, _ in applyMacPaneHeaderChrome() }
 #else
             chat
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
                 .ignoresSafeArea(.keyboard, edges: .bottom)
+                .overlay(alignment: .top) {
+                    archivedBannerOverlay(topPadding: nav.split ? 10 : MembersView.topBarHeight + 10)
+                }
                 .onAppear { applyIOSPaneHeaderChrome() }
                 .onChange(of: nav.split) { _, _ in applyIOSPaneHeaderChrome() }
                 .onChange(of: sessionID) { _, _ in applyIOSPaneHeaderChrome() }
@@ -244,6 +250,29 @@ struct ChatView: View {
         }
     }
 
+    private var isArchivedSession: Bool {
+        !sessionID.hasPrefix("new-") && model.archivedSessions.contains(sessionID)
+    }
+
+    private var archivedBanner: some View {
+        ArchivedSessionBanner(
+            canPin: sessionID != model.homeSessionID,
+            onUnarchive: { nav.unarchive(sessionID, model: model) },
+            onPin: { Task { await model.togglePin(sessionID, pinned: false) } }
+        )
+    }
+
+    @ViewBuilder
+    private func archivedBannerOverlay(topPadding: CGFloat) -> some View {
+        Group {
+            if isArchivedSession {
+                archivedBanner
+                    .padding(.top, topPadding)
+            }
+        }
+        .animatedSwap(isArchivedSession)
+    }
+
     @ViewBuilder
     private var mainChatContent: some View {
 #if os(macOS)
@@ -255,6 +284,7 @@ struct ChatView: View {
             if chatColumnWidth != 0 {
                 MacChatHeaderBar(height: windowTopInset)
             }
+            archivedBannerOverlay(topPadding: windowTopInset + 10)
         }
         .ignoresSafeArea(.container, edges: [.top, .bottom])
 #else
@@ -262,15 +292,18 @@ struct ChatView: View {
             .ignoresSafeArea(.container, edges: [.top, .bottom])
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .overlay(alignment: .top) {
-                if nav.split {
-                    // Crisp 0.5pt bottom hairline offset up by 0.5pt so it shares the exact
-                    // `85.5..86.0pt` anchor with `PaneSafariBar`'s `.overlay(alignment: .bottom)`.
-                    Rectangle()
-                        .fill(Color.cardHairline)
-                        .frame(height: 0.5)
-                        .offset(y: -0.5)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                VStack(spacing: 0) {
+                    if nav.split {
+                        // Crisp 0.5pt bottom hairline offset up by 0.5pt so it shares the exact
+                        // `85.5..86.0pt` anchor with `PaneSafariBar`'s `.overlay(alignment: .bottom)`.
+                        Rectangle()
+                            .fill(Color.cardHairline)
+                            .frame(height: 0.5)
+                            .offset(y: -0.5)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                    archivedBannerOverlay(topPadding: 10)
                 }
             }
 #endif

@@ -59,20 +59,21 @@ struct AgentMenu: View {
             Action(title: "Rename", icon: "pencil") { nav.keys.renaming = id },
         ]
 
-        if id != model.homeSessionID && !model.archivedSessions.contains(id) {
+        let isArchived = model.archivedSessions.contains(id)
+        if id != model.homeSessionID {
             let pinState = agent.pinState
-            if pinState != "none" && pinState != "toplevel" {
+            if !isArchived, pinState != "none" && pinState != "toplevel" {
                 out.append(Action(title: "Move to Top Level", icon: "arrow.up.left") {
                     Task { await model.setPin(id, to: "toplevel") }
                 })
             }
-            let pinned = agent.pinned
+            let pinned = !isArchived && agent.pinned
             out.append(Action(title: pinned ? "Unpin" : "Pin", icon: pinned ? "pin.slash" : "pin") {
                 Task { await model.togglePin(id, pinned: pinned) }
             })
 
 #if os(iOS)
-            if pinState != "none", model.topLevelPins.count >= 2 || model.topLevelPins.contains(where: {
+            if !isArchived, pinState != "none", model.topLevelPins.count >= 2 || model.topLevelPins.contains(where: {
                 !$0.isFolded && !model.pinnedChildren(of: $0.id).isEmpty
             }) {
                 if nav.keys.reorderingSidebar {
@@ -99,17 +100,14 @@ struct AgentMenu: View {
                 Haptics.copied()
             })
         }
-        if agent.boardID(model) != nil && !model.archivedSessions.contains(id) {
+        if agent.boardID(model) != nil && !isArchived {
             out.append(Action(title: Cmd.recycle.title, icon: Cmd.recycle.symbol) {
                 Task { await model.recycle(id) }
             })
         }
-        if model.archivedSessions.contains(id) {
+        if isArchived {
             out.append(Action(title: "Unarchive", icon: "arrow.up.bin") {
-                Task {
-                    do { try await model.unarchiveAgent(id) }
-                    catch { nav.keys.archiveError = error.localizedDescription }
-                }
+                nav.unarchive(id, model: model)
             })
         } else if id != model.homeSessionID {
             out.append(Action(title: Cmd.archive.title, icon: Cmd.archive.symbol, destructive: true) {

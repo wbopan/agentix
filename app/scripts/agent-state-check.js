@@ -1575,3 +1575,42 @@ if (bad) process.exit(1);
   }
   console.log("agent detail trace scroll lint: PASSED");
 }
+
+// Archive Undo & Unarchive guard: archiving must snapshot prior pin placement, register UndoManager
+// + ArchiveUndoToast, serialize Undo after any in-flight archive, and every archived surface
+// (AgentDetailMoreMenu, AgentMenu, ChatView, PaneOverviewView, Shortcuts) must offer Unarchive.
+{
+  const shortcutsSrc = fs.readFileSync(swiftPath("Shortcuts.swift"), "utf8");
+  const actionsSrc = fs.readFileSync(swiftPath("Model/AppModelActions.swift"), "utf8");
+  const detailSrc = fs.readFileSync(swiftPath("AgentDetail/UnifiedTraceStudioView.swift"), "utf8");
+  const chatSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  const overviewSrc = fs.readFileSync(swiftPath("PaneOverviewView.swift"), "utf8");
+  const problems = [];
+  if (!shortcutsSrc.includes("ArchiveUndoToast(")
+      || !shortcutsSrc.includes("func undoArchive(")
+      || !shortcutsSrc.includes("Cmd.archivedAgents")
+      || !shortcutsSrc.includes("ctx.nav.unarchive(")) {
+    problems.push("Shortcuts.swift: must wire ArchiveUndoToast, undoArchive, Cmd.archivedAgents, and Cmd.archive Unarchive toggle");
+  }
+  if (!actionsSrc.includes("func undoArchive(")
+      || !actionsSrc.includes("func startArchiveAgent(")
+      || !actionsSrc.includes("ArchiveUndo.resolve(")) {
+    problems.push("AppModelActions.swift: must serialize archiveTasks via startArchiveAgent and restore via ArchiveUndo.resolve");
+  }
+  const detailMenuSlice = detailSrc.split("struct AgentDetailMoreMenu:")[1] || "";
+  if (!detailMenuSlice.includes("model.archivedSessions.contains(id)")
+      || !detailMenuSlice.includes('Label("Unarchive", systemImage: "arrow.up.bin")')) {
+    problems.push("UnifiedTraceStudioView.swift: AgentDetailMoreMenu must offer Unarchive (and hide Archive/Recycle) for archived sessions");
+  }
+  if (!chatSrc.includes("ArchivedSessionBanner(")) {
+    problems.push("ChatView.swift: must show ArchivedSessionBanner with Unarchive/Pin when viewing an archived session");
+  }
+  if (!overviewSrc.includes("OverviewArchivedRow(") || !overviewSrc.includes("nav.unarchive(")) {
+    problems.push("PaneOverviewView.swift: archived tracks must expose an inline Unarchive action via OverviewArchivedRow");
+  }
+  if (problems.length) {
+    console.error("archive undo/unarchive guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("archive undo/unarchive lint: PASSED");
+}

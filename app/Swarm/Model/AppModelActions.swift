@@ -350,17 +350,83 @@ extension AppModel {
     }
 
     func unarchiveAgent(_ id: String) async throws {
+        if let pending = archiveTasks[id] {
+            let err = await pending.task.value
+            if err != nil && !archivedSessions.contains(id) { return }
+        }
         try await api.unarchive(id)
         optimistic.unarchive(id)
         archivedSessions.remove(id)
-        for sid in visibleSessionIDs { await loadOverview(sid) }
+        Mentions.invalidate()
+        for sid in visibleSessionIDs { Task { await self.loadOverview(sid) } }
+    }
+
+    /// Reverses a recent archive: waits for any in-flight archive call to settle first so server
+    /// writes never reorder, then reopens and restores the previous pin placement (including promoted
+    /// children that are still top-level).
+    @discardableResult
+    func undoArchive(_ snapshot: ArchiveUndoSnapshot) async throws -> Bool {
+        if let pending = archiveTasks[snapshot.id] {
+            let err = await pending.task.value
+            if err != nil && !archivedSessions.contains(snapshot.id) { return false }
+        }
+        var topKeys = Set<String>()
+        var topIDs = Set<String>()
+        for host in topLevelPins {
+            topIDs.insert(host.id)
+            topKeys.insert(host.id)
+            topKeys.insert(hostKey(for: host.id))
+        }
+        let plan = ArchiveUndo.resolve(snapshot, topLevelPinKeys: topKeys, currentTopLevelIDs: topIDs)
+        switch plan {
+        case .unarchiveOnly:
+            try await unarchiveAgent(snapshot.id)
+            return true
+        case .restorePin(let target, let order, let folded, let children):
+            do {
+                try await applySetPin(snapshot.id, to: target, order: order)
+            } catch {
+                guard target != "toplevel" else { throw error }
+                try await applySetPin(snapshot.id, to: "toplevel", order: nil)
+            }
+            if !children.isEmpty {
+                let restoredHostKey = hostKey(for: snapshot.id)
+                for child in children {
+                    _ = await setPin(child.id, to: restoredHostKey, order: child.previousOrder)
+                }
+            }
+            if folded && target == "toplevel" {
+                await setFolded(snapshot.id, folded: true)
+            }
+            return true
+        }
     }
 
     /// Older hubs also understand kill with unpin as the archive action.
     /// Applies optimistically so the sidebar responds immediately, guards against stale in-flight
     /// snapshots, and rolls back completely if the server rejects the stop/unpin.
     func archiveAgent(_ id: String) async -> String? {
-        guard id != homeSessionID else { return "Everything cannot be archived." }
+        await startArchiveAgent(id).value
+    }
+
+    func startArchiveAgent(_ id: String) -> Task<String?, Never> {
+        guard id != homeSessionID else {
+            return Task { "Everything cannot be archived." }
+        }
+        let runToken = UUID()
+        let task = Task<String?, Never> { [weak self] in
+            guard let self else { return nil }
+            let error = await self.performArchiveAgent(id)
+            if self.archiveTasks[id]?.token == runToken {
+                self.archiveTasks.removeValue(forKey: id)
+            }
+            return error
+        }
+        archiveTasks[id] = (runToken, task)
+        return task
+    }
+
+    private func performArchiveAgent(_ id: String) async -> String? {
         let prevSessions = sessions
         let prevDetailState = details.peek(id)?.state
         let prevReport = agentStates.reports[id]
@@ -388,6 +454,7 @@ extension AppModel {
             }
             optimistic.commit(token, now: Date().timeIntervalSince1970)
             archivedSessions.insert(id)
+            Mentions.invalidate()
             for sid in visibleSessionIDs { Task { await self.loadOverview(sid) } }
             Telemetry.log("archive", session: id, ms: Date().timeIntervalSince(started) * 1000)
             return nil
@@ -499,7 +566,14 @@ extension AppModel {
             return
         }
         do {
+            if let pending = archiveTasks[id] { _ = await pending.task.value }
             let placement = try await api.pinByCreator(id)
+            // Pinning an archived agent atomically reopens it on the Hub.
+            if archivedSessions.remove(id) != nil {
+                optimistic.unarchive(id)
+                Mentions.invalidate()
+                for sid in visibleSessionIDs { Task { await self.loadOverview(sid) } }
+            }
             // The pins event can arrive before the HTTP response.
             guard listed.peek(id) == nil else { return }
             if placement.pin != "toplevel" {
@@ -525,6 +599,16 @@ extension AppModel {
     /// Enforces 1-level nesting and promotes a demoted/unpinned host's children to the end of `toplevel`.
     @discardableResult
     func setPin(_ id: String, to target: String, order: Double? = nil) async -> Bool {
+        do {
+            try await applySetPin(id, to: target, order: order)
+            return true
+        } catch {
+            reportActionError(title: target == "none" ? "Unpin Failed" : "Pin Failed", error: error)
+            return false
+        }
+    }
+
+    private func applySetPin(_ id: String, to target: String, order: Double? = nil) async throws {
         let prevSessions = sessions
         let prevDetailState = details.peek(id)?.state
         let promoted = target == "toplevel" ? [] : promotedChildrenForHost(id)
@@ -543,7 +627,11 @@ extension AppModel {
             if let order { change["pin_order"] = order }
             try await api.organize(id, change)
             optimistic.commit(token, now: Date().timeIntervalSince1970)
-            return true
+            if target != "none", archivedSessions.remove(id) != nil {
+                optimistic.unarchive(id)
+                Mentions.invalidate()
+                for sid in visibleSessionIDs { Task { await self.loadOverview(sid) } }
+            }
         } catch {
             optimistic.fail(token)
             let now = Date().timeIntervalSince1970
@@ -553,8 +641,7 @@ extension AppModel {
                 restoreDetailState(cid, previous: prev, now: now)
             }
             try? await refreshList()
-            reportActionError(title: target == "none" ? "Unpin Failed" : "Pin Failed", error: error)
-            return false
+            throw error
         }
     }
 
