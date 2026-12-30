@@ -269,7 +269,7 @@ export function builtinRow(tool: string, verb: string, summary: unknown, a: Args
       return ["send", A("post to", where), clip(squash(str0(a.title)) || text, DETAIL_MAX)];
     }
     case "user_message":
-      return ["chat", A("message", "user"), clip(str0(a.text), DETAIL_MAX)];
+      return ["chat", A("message", "user"), clip(str0(or(a.text, a.question, "")), DETAIL_MAX)];
     case "update_message":
       return ["edit", A("update", "message"), s(or(a.message_id, ""), 40)];
     case "no_reply_needed":

@@ -933,7 +933,7 @@ function checkCard(card: Card | undefined, design: CardDesign | undefined, text:
   const buttons = blocks.flatMap(b => b.type === "actions" ? b.elements : []);
   if (buttons.length && design?.options) {
     const options = design.options;
-    if (buttons.length !== options.length || buttons.some((b, i) => b.id !== options[i].id || b.label !== options[i].label)) {
+    if (buttons.length !== options.length || buttons.some((b, i) => String(b.id).trim() !== options[i].id || String(b.label).trim() !== options[i].label)) {
       refuse("card actions must match design options in order, id and label");
     }
   }

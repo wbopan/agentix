@@ -166,7 +166,12 @@ For a visual, call `post_widget` with a preview of up to 1,024 UTF-8 bytes and u
 
 Declarative markup accepts one balanced root, quoted attributes and the
 [supported elements and attributes](../protocol/src/widgets.ts). It is limited to 32,768 UTF-16
-code units, 250 elements and 16 levels. For custom HTML or SVG, use `type: "visualize"`.
+code units, 250 elements and 16 levels. Self-closing tags are allowed. For actions, use
+`press:` with a fixed ID of 1–40 ASCII letters, digits, underscores or hyphens. Use `copy:`
+or `prompt:` for local text up to 1,000 characters. Keep links in the message body.
+Action attributes cannot contain entity escapes or control characters.
+
+For custom HTML or SVG, use `type: "visualize"`.
 The hub stores its code as untrusted data. Clients must isolate it in a sandbox, keep it
 out of the host DOM and treat `sendPrompt(text)` as a proposed user reply requiring confirmation.
 

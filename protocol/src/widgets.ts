@@ -47,6 +47,17 @@ export const UI_CARD_TAG_ATTRS: Readonly<Record<string, ReadonlySet<string>>> = 
   "ui-button": new Set(["kind", "size", "action"]),
 };
 
+// Attribute values are decoded on the client. Reject escapes and invisible
+// separators before interpreting an action. A press is a stable receipt id.
+function validAction(raw: string): boolean {
+  if (/[\p{Cc}\p{Cf}]|&(?:#|[a-z][a-z0-9]*;)/iu.test(raw)) return false;
+  const value = raw.trim();
+  if (/^press:\s*[A-Za-z0-9_-]{1,40}$/.test(value)) return true;
+  const match = /^(?:copy|prompt):\s*(\S.*)$/u.exec(value);
+  if (!match || match[1].length > 1000) return false;
+  return !/[/\\]{2}|[a-z][a-z0-9+.-]*:/i.test(match[1]);
+}
+
 function validCardMarkup(code: string): boolean {
   if (code.length > 32768 || code.includes("\0")) return false;
   const tag = /<(\/?)(ui-[a-z-]+)/y;
@@ -74,12 +85,7 @@ function validCardMarkup(code: string): boolean {
       if (!field) break;
       const key = field[1].toLowerCase();
       if (!UI_CARD_TAG_ATTRS[name].has(key) || seen.has(key)) return false;
-      if (key === "action") {
-        const value = (field[2] ?? field[3]).trim();
-        // Action payloads are local text or receipt ids. Disallow numeric entity
-        // escapes so decoding cannot turn an accepted prefix into a URL scheme.
-        if (!/^(copy|prompt|press):\s*\S/.test(value) || /&#|\/\/|\b(?:javascript|data|vbscript|https?|file|mailto|tel):/i.test(value)) return false;
-      }
+      if (key === "action" && !validAction(field[2] ?? field[3])) return false;
       seen.add(key);
       pos = attr.lastIndex;
     }

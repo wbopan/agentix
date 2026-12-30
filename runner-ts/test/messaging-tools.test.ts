@@ -299,3 +299,10 @@ it("accepts real receipts only and normalizes wrapper calls", () => {
   expect(claudeTool("mcp__agentix__post_widget", args, 7, "msg_1").msg).toBeUndefined();
   expect(claudeTool("mcp__agentix__request_decision", {}, 3, "msg_1").msg).toBeUndefined();
 });
+
+it("matches hub newline normalization for widget previews and shows questions in summaries", () => {
+  const widget = { type: "ui-card", widget_code: "<ui-card>Data</ui-card>" };
+  const tool = claudeTool("mcp__agentix__post_widget", { text: "A\r\n\r\nB\rC", widget }, 3, "Sent interim msg_2.");
+  expect.soft(tool.msg.bubbles).toEqual(["A\n\nB\nC"]);
+  expect(row("user_message", "", "", { question: "Which?" }).detail).toBe("Which?");
+});

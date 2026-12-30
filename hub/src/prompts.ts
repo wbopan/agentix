@@ -85,7 +85,7 @@ export function tools() {
   ),
   tool(
     "post_widget",
-    "Publish a visual with a standalone text preview. Use ui-card for declarative markup rooted at <ui-card> with explicit closing tags, or visualize for sandboxed HTML/SVG with sendPrompt(text) to propose a user reply. Each call creates a new message and keeps the turn open.",
+    "Publish a visual with a standalone text preview. Use ui-card for declarative markup rooted at <ui-card> with quoted attributes and paired or self-closing tags, or visualize for sandboxed HTML/SVG with sendPrompt(text) to propose a user reply. Each call creates a new message and keeps the turn open.",
     widgetFields, ["text", "widget"], EAGER_META,
   ),
   tool(
@@ -108,7 +108,9 @@ export function tools() {
     {
       message_id: str("The message id returned by `send_message` (e.g. `msg_12`)."),
       text: str("Replacement Markdown text."),
-      ...cardFields,
+      card: { type: "object", description: "Replacement card using send_message.card fields and limits." },
+      card_design: { type: "object", description: "Replacement overlay using send_message.card_design fields." },
+      card_as_is: cardFields.card_as_is,
     },
     ["message_id"],
   ),

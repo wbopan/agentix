@@ -526,3 +526,11 @@ it("validates the final card and overlay together on sends and edits", () => {
   expect(send({ card: { blocks: Array(13).fill(progress) }, card_as_is: true }).isError).toBe(true);
   expect(send({ card, card_as_is: "true" }).isError).toBe(true);
 });
+
+it("matches normalized option labels and ids against scalar action fields", () => {
+  const t = setup();
+  startAgent(t.board, { name: "lead", text: "Choose", model: "claude-code/opus" });
+  const options = [{ id: " a ", label: " First " }, { id: "1", label: "1" }];
+  const card = { blocks: [{ type: "actions", elements: [options[0], { id: 1, label: 1 }] }] };
+  expect(t.call("lead", "send_message", { text: "Choose", card, card_design: { options } }).isError).toBe(false);
+});

@@ -40,3 +40,18 @@ it.each(["<script>alert(1)</script>", "<ui-item onclick='x'></ui-item>", "<ui-it
   "<ui-button action='prompt:&#104;ttps://example.com'/>", "<ui-button action='press:javascript:x'/>",
   "<ui-item href='javascript:x'></ui-item>", "<!-- -->", "</ui-card><ui-card>", "<ui-item label='><img>'></ui-item>"])(
   "rejects malformed or active markup %s", body => expect(valid("<ui-card>" + body + "</ui-card>")).toBe(false));
+
+it.each([
+  "press:javascript&colon;alert(1)", "copy:https&colon;&sol;&sol;example.com", "prompt:data&colon;text/html,1",
+  "press:java\tscript:alert(1)", "press:java\nscript:alert(1)", "copy:ht\ttps:/\t/example.com",
+  "copy:javascript\t:alert(1)", "copy:x_javascript:alert(1)", "copy:blob:value", "copy:about:blank",
+  "copy:swarm:open", "copy:sms:+123456", "copy:\\\\example.com", "prompt:h\u200bttps:example.com",
+  "prompt: Open custom: link", "copy:javascript: alert(1)", "prompt:" + "x".repeat(1001), "press:two words", "press:$group", "press:" + "a".repeat(41),
+])("rejects non-local actions %j", action => {
+  expect(valid(`<ui-card><ui-button action="${action}">Go</ui-button></ui-card>`)).toBe(false);
+});
+
+it.each(["press: pick_1", "copy: 4417#", "prompt: Choose a time ($slot)", "prompt: Review R&D"])(
+  "accepts local actions %j", action => {
+    expect(valid(`<ui-card><ui-button action="${action}">Go</ui-button></ui-card>`)).toBe(true);
+  });

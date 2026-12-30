@@ -907,7 +907,12 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       expect(tools.find(t => t.name === name)?._meta).toMatchObject({ "antigravity/alwaysLoad": true });
     }
     const fields = tools.find(t => t.name === "send_message")!.inputSchema.properties;
-    expect(fields.card).toHaveProperty("properties.blocks.items.oneOf");
+    expect(fields.card).toHaveProperty("properties.blocks.items.type", "object");
+    expect(fields.card).toHaveProperty("properties.blocks.items.properties.type.enum", [
+      "header", "section", "fields", "columns", "table", "progress", "route", "time", "context", "divider", "actions",
+    ]);
+    expect(fields.card).toHaveProperty("properties.blocks.items.properties.elements.items.required", ["id", "label"]);
+    expect(JSON.stringify(fields)).not.toMatch(/"(oneOf|anyOf|const)":|"additionalProperties":\{/);
     expect(fields.card_design).toHaveProperty("properties.options");
     expect((await call("request_decision", { ...decision, recommended: 2 })).isError).toBe(true);
     expect((await call("post_widget", { text: "x", widget: { ...widget, widget_code: "<ui-card><script></script></ui-card>" } })).isError).toBe(true);

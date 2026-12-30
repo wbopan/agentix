@@ -223,7 +223,7 @@ export function boardResult(tool: string, shown: Record<string, unknown>, args: 
     const msg = messaging.buildUserMessagePayload(parsed.data, output);
     if ("widget" in parsed.data) {
       msg.widget = parsed.data.widget;
-      msg.bubbles = [parsed.data.text];
+      msg.bubbles = messaging.splitMessageBubbles(parsed.data.text, true);
     }
     shown.msg = msg;
     return;
