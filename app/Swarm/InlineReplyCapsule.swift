@@ -546,14 +546,20 @@ final class InlineReplyNSTextView: NSTextView {
     func clearMarkedTextForVoice() {
         guard hasMarkedText() else { return }
         applyingProgrammaticText = true
-        unmarkText()
+        inputContext?.discardMarkedText()
+        if hasMarkedText() {
+            unmarkText()
+        }
         applyingProgrammaticText = false
     }
 
     func setProgrammaticText(_ value: String) {
         applyingProgrammaticText = true
         if hasMarkedText() {
-            unmarkText()
+            inputContext?.discardMarkedText()
+            if hasMarkedText() {
+                unmarkText()
+            }
         }
         string = value
         applyingProgrammaticText = false
@@ -952,6 +958,11 @@ private final class InlineReplyUITextField: UITextField {
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         super.setMarkedText(markedText, selectedRange: selectedRange)
+        onMarkedTextChanged?(markedTextRange != nil)
+    }
+
+    override func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
+        super.setAttributedMarkedText(markedText, selectedRange: selectedRange)
         onMarkedTextChanged?(markedTextRange != nil)
     }
 

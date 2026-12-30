@@ -168,7 +168,11 @@ final class ComposerView: NSView {
         let wasReadOnly = config.readOnly
         config = next
         state.config = next
-        if next.readOnly, !wasReadOnly, state.voicePhase != .idle { exitVoice(restore: true) }
+        if next.readOnly, !wasReadOnly {
+            if state.voicePhase != .idle { exitVoice(restore: true) }
+            state.textView?.discardMarkedTextIfNeeded()
+            state.hasMarkedText = false
+        }
         if let draft {
             if next.screen == .chat {
                 let split = AnnotationCodec.split(draft)
@@ -891,8 +895,11 @@ final class ComposerView: NSView {
         state.text = value
         if let tv = state.textView {
             if state.voicePhase == .idle { tv.setProgrammaticText(value, notifyHeightChange: false) }
-        } else if value.isEmpty {
-            state.measuredFieldHeight = ComposerMetrics.field
+        } else {
+            state.hasMarkedText = false
+            if value.isEmpty {
+                state.measuredFieldHeight = ComposerMetrics.field
+            }
         }
         relayout(animated: canAnimate)
     }
@@ -1207,8 +1214,11 @@ final class ComposerView: NSView {
         }
         if let tv = state.textView {
             tv.syncVoiceDisplay(active: false, text: state.text, scrollToCaret: scrollToCaret)
-        } else if state.text.isEmpty {
-            state.measuredFieldHeight = ComposerMetrics.field
+        } else {
+            state.hasMarkedText = false
+            if state.text.isEmpty {
+                state.measuredFieldHeight = ComposerMetrics.field
+            }
         }
         relayout(animated: shouldAnimate)
     }

@@ -645,41 +645,211 @@ final class ShakeMonitor {
 // MARK: Sheet
 
 #if os(macOS)
-/// The note: the system text editor, the cursor already in it. Voice dictation appends through
+/// Native `NSTextView` for the bug report note: keeps IME pre-edit composition and placeholder
+/// visibility synchronized without SwiftUI `TextEditor` overlay overlap.
+@MainActor
+private final class BugNoteNSTextView: NSTextView {
+    var onSubmit: (() -> Void)?
+    var onCommittedTextSync: ((String) -> Void)?
+    private(set) var isProgrammaticUpdate = false
+    private var imeUpdateDepth = 0
+    private var didAutoFocus = false
+
+    private final class PassThroughLabel: NSTextField {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    let placeholderField: NSTextField = {
+        let f = PassThroughLabel(labelWithString: "What happened")
+        f.textColor = .placeholderTextColor
+        f.isEditable = false
+        f.isSelectable = false
+        f.isBezeled = false
+        f.isBordered = false
+        f.drawsBackground = false
+        f.lineBreakMode = .byTruncatingTail
+        f.translatesAutoresizingMaskIntoConstraints = false
+        return f
+    }()
+
+    func configure() {
+        isRichText = false
+        importsGraphics = false
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isContinuousSpellCheckingEnabled = false
+        writingToolsBehavior = .none
+        allowsUndo = true
+        drawsBackground = false
+        font = .systemFont(ofSize: ui(17))
+        textColor = .labelColor
+        insertionPointColor = .labelColor
+        textContainerInset = NSSize(width: 0, height: 2)
+        self.textContainer?.lineFragmentPadding = 2
+        if placeholderField.superview == nil {
+            placeholderField.font = font
+            addSubview(placeholderField)
+            NSLayoutConstraint.activate([
+                placeholderField.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+                placeholderField.leadingAnchor.constraint(equalTo: leadingAnchor),
+                placeholderField.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            ])
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard !didAutoFocus, let win = window else { return }
+        didAutoFocus = true
+        DispatchQueue.main.async { [weak self, weak win] in
+            guard let self, let win, self.window === win else { return }
+            if win.firstResponder !== self {
+                win.makeFirstResponder(self)
+            }
+        }
+    }
+
+    func setProgrammaticText(_ value: String) {
+        isProgrammaticUpdate = true
+        imeUpdateDepth += 1
+        if hasMarkedText() {
+            inputContext?.discardMarkedText()
+            if hasMarkedText() {
+                unmarkText()
+            }
+        }
+        string = value
+        imeUpdateDepth -= 1
+        updatePlaceholder()
+        isProgrammaticUpdate = false
+        let end = (value as NSString).length
+        let range = NSRange(location: end, length: 0)
+        setSelectedRange(range)
+        scrollRangeToVisible(range)
+    }
+
+    func updatePlaceholder() {
+        guard imeUpdateDepth == 0 else { return }
+        let marked = hasMarkedText()
+        if !marked, !isProgrammaticUpdate {
+            onCommittedTextSync?(string)
+        }
+        placeholderField.isHidden = !ComposerPlaceholderVisibility.shouldShow(
+            text: string,
+            hasMarkedText: marked
+        )
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        imeUpdateDepth += 1
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { updatePlaceholder() }
+    }
+
+    override func unmarkText() {
+        imeUpdateDepth += 1
+        super.unmarkText()
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { updatePlaceholder() }
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        imeUpdateDepth += 1
+        super.insertText(string, replacementRange: replacementRange)
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { updatePlaceholder() }
+    }
+
+    override func doCommand(by selector: Selector) {
+        imeUpdateDepth += 1
+        super.doCommand(by: selector)
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { updatePlaceholder() }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        imeUpdateDepth += 1
+        let ok = super.resignFirstResponder()
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { updatePlaceholder() }
+        return ok
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !hasMarkedText(),
+           (event.keyCode == 36 || event.keyCode == 76),
+           event.modifierFlags.contains(.command) {
+            onSubmit?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+/// The note: native AppKit text view, the cursor already in it. Voice dictation appends through
 /// `syncVersion`; typing only writes the draft.
-private struct BugNoteField: View {
+private struct BugNoteField: NSViewRepresentable {
     let draft: BugDraft
     let syncVersion: Int
     let onSubmit: () -> Void
-    @State private var text = ""
-    @FocusState private var focused: Bool
 
-    var body: some View {
-        TextEditor(text: $text)
-            .font(.system(size: ui(17)))
-            .scrollContentBackground(.hidden)
-            .focused($focused)
-            .overlay(alignment: .topLeading) {
-                if text.isEmpty {
-                    Text("What happened")
-                        .font(.system(size: ui(17)))
-                        .foregroundStyle(.placeholder)
-                        .padding(.leading, 5)
-                        .allowsHitTesting(false)
-                }
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        let draft: BugDraft
+        var lastSyncVersion: Int
+        init(draft: BugDraft, syncVersion: Int) {
+            self.draft = draft
+            self.lastSyncVersion = syncVersion
+        }
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? BugNoteNSTextView else { return }
+            if !tv.isProgrammaticUpdate {
+                draft.note = tv.string
             }
-            .accessibilityLabel("What happened")
-            .onKeyPress(.return, phases: .down) { press in
-                guard press.modifiers.contains(.command) else { return .ignored }
-                onSubmit()
-                return .handled
-            }
-            .onAppear {
-                text = draft.note
-                focused = true
-            }
-            .onChange(of: text) { _, value in draft.note = value }
-            .onChange(of: syncVersion) { _, _ in text = draft.note }
+            tv.updatePlaceholder()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(draft: draft, syncVersion: syncVersion) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 112))
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+
+        let tv = BugNoteNSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        tv.configure()
+        tv.delegate = context.coordinator
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.minSize = NSSize(width: 0, height: 112)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.containerSize = NSSize(width: scroll.contentSize.width, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.widthTracksTextView = true
+        tv.onSubmit = onSubmit
+        tv.onCommittedTextSync = { [weak draft] committed in
+            guard let draft, draft.note != committed else { return }
+            draft.note = committed
+        }
+        tv.setAccessibilityLabel("What happened")
+        tv.setProgrammaticText(draft.note)
+        scroll.documentView = tv
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let tv = scroll.documentView as? BugNoteNSTextView else { return }
+        tv.onSubmit = onSubmit
+        if context.coordinator.lastSyncVersion != syncVersion {
+            context.coordinator.lastSyncVersion = syncVersion
+            tv.setProgrammaticText(draft.note)
+        }
     }
 }
 #else
@@ -734,7 +904,41 @@ private final class BugNoteTextView: UITextView {
     }
 
     func updatePlaceholder() {
-        placeholderLabel.isHidden = !text.isEmpty || markedTextRange != nil
+        placeholderLabel.isHidden = !ComposerPlaceholderVisibility.shouldShow(
+            text: text ?? "",
+            hasMarkedText: markedTextRange != nil
+        )
+    }
+
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+        updatePlaceholder()
+    }
+
+    override func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
+        super.setAttributedMarkedText(markedText, selectedRange: selectedRange)
+        updatePlaceholder()
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        updatePlaceholder()
+    }
+
+    override func insertText(_ text: String) {
+        super.insertText(text)
+        updatePlaceholder()
+    }
+
+    override func deleteBackward() {
+        super.deleteBackward()
+        updatePlaceholder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        updatePlaceholder()
+        return ok
     }
 }
 
@@ -753,6 +957,14 @@ private struct BugNoteField: UIViewRepresentable {
         }
         func textViewDidChange(_ textView: UITextView) {
             draft.note = textView.text ?? ""
+            (textView as? BugNoteTextView)?.updatePlaceholder()
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            (textView as? BugNoteTextView)?.updatePlaceholder()
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
             (textView as? BugNoteTextView)?.updatePlaceholder()
         }
     }

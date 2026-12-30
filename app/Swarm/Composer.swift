@@ -816,8 +816,16 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         textView.selectedRange = selected
     }
 
+    func syncPlaceholderVisibility() {
+        placeholder.isHidden = !ComposerPlaceholderVisibility.shouldShow(
+            text: textView.text ?? "",
+            hasMarkedText: textView.markedTextRange != nil,
+            voiceActive: voice.phase != .idle
+        )
+    }
+
     private func textChanged(userEdit: Bool, animated: Bool = false) {
-        placeholder.isHidden = !(textView.text ?? "").isEmpty || voice.phase != .idle
+        syncPlaceholderVisibility()
         syncActionButton()
         // Keystrokes that stay on the same line need no panel layout. TextKit
         // notifies us when the text wraps, including after an IME commits.
@@ -852,6 +860,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
+        syncPlaceholderVisibility()
         if textView.markedTextRange == nil, complete != nil { updateComplete(typed: false) }
     }
 
@@ -864,6 +873,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     func textViewDidEndEditing(_ textView: UITextView) {
         updateGlassPress()
         textView.inputView = nil
+        syncPlaceholderVisibility()
         closeComplete()
         onEvent?(.layout(animated: false))
     }
@@ -1878,7 +1888,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         [voiceCancel, voiceStop, voiceSend].forEach { $0.isEnabled = !finalizing && !voice.hold }
         voiceStop.spinning = finalizing && voice.finishMode == "stop"
         voiceSend.spinning = finalizing && voice.finishMode == "send"
-        placeholder.isHidden = active || !text.isEmpty
+        syncPlaceholderVisibility()
         renderVoicePreview()
         renderHold()
         // Position the voice bar, its buttons and the 24 waveform bars synchronously without animation
@@ -2249,6 +2259,31 @@ final class ComposerTextView: UITextView {
         didSet {
             if oldValue.height != contentSize.height { owner?.syncFieldHeight(animated: true) }
         }
+    }
+
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+        owner?.syncPlaceholderVisibility()
+    }
+
+    override func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
+        super.setAttributedMarkedText(markedText, selectedRange: selectedRange)
+        owner?.syncPlaceholderVisibility()
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        owner?.syncPlaceholderVisibility()
+    }
+
+    override func insertText(_ text: String) {
+        super.insertText(text)
+        owner?.syncPlaceholderVisibility()
+    }
+
+    override func deleteBackward() {
+        super.deleteBackward()
+        owner?.syncPlaceholderVisibility()
     }
 
     /// A field that took the cursor quietly (`ComposerView.focus(quiet:)`) gets its keyboard.
