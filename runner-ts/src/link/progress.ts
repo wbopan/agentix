@@ -10,7 +10,12 @@ import { DONE } from "../transcript/shape";
 import { readObject, writeJsonAtomic } from "../env/fsx";
 import { log } from "../env/log";
 
-const MINUTES = { off: [], active: [2, 5, 10, 15], standard: [3, 6, 12, 20], relaxed: [5, 15, 25] };
+const MINUTES = {
+  off: [],
+  active: [2, 5, 10, 30, 60],
+  standard: [3, 10, 20, 60, 120],
+  relaxed: [5, 15, 30, 90, 180],
+};
 type Preset = keyof typeof MINUTES;
 
 function readPreset(root: string): Preset {
@@ -18,7 +23,6 @@ function readPreset(root: string): Preset {
   return value === "off" || value === "active" || value === "relaxed" ? value : "standard";
 }
 
-const MAX_NUDGES = 3;
 const MIN_TOOLS = 3;
 type Event = Extract<HubMessage, { type: "progress" }>["event"];
 
@@ -71,7 +75,6 @@ export class Progress {
   private refreshAt = 0;
   private since = 0;
   private stage = 0;
-  private count = 0;
   private held = false;
   private waiting = false;
   private closed = false;
@@ -114,8 +117,7 @@ export class Progress {
     this.outcome(false);
     this.pending = { id: randomUUID(), at, stage: this.stage };
     this.record("progress_nudge_sent", { ...this.pending, preset: this.preset, minutes: MINUTES[this.preset][this.stage] });
-    this.count++;
-    this.stage++;
+    this.stage = Math.min(this.stage + 1, MINUTES[this.preset].length - 1);
     this.since = at;
   }
 
@@ -154,7 +156,7 @@ export class Progress {
     const blocked = waiting || s.compacting || s.subagentOf || !s.inflight || s.stoppedAt * 1000 >= this.since;
     this.consume(Boolean(blocked));
     if (this.pending && toolsSince(s, this.pending.at) >= 2) this.outcome(false);
-    if (blocked || this.steering || this.count >= MAX_NUDGES) return;
+    if (blocked || this.steering) return;
     const now = Date.now();
     if (now - this.since < MINUTES.active[0] * 60_000) return;
     // No disk access on short turns. Refresh at most once a second during long silence.

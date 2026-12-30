@@ -116,45 +116,62 @@ it.each(["no_reply", "answered", "interim", "held"] as const)("withdraws unconsu
   expect(f.events()).toEqual([]);
 });
 
-it.each(["injected", "promptRequired"])("steers Codex through ACP with outcome %s and no idle fallback", async outcome => {
+it.each([
+  ["standard", "injected", [10, 20, 60, 120, 120, 120]],
+  ["active", "injected", [5, 10, 30, 60, 60, 60]],
+  ["relaxed", "injected", [15, 30, 90, 180, 180, 180]],
+  ["standard", "promptRequired", [10]],
+] as const)("steers Codex on %s with outcome %s and no idle fallback", async (preset, outcome, intervals) => {
   const f = fixture("codex");
+  writeFileSync(join(f.state, "policies.json"), JSON.stringify({ progressNudge: preset }));
   const { e, sessionId } = await f.engine({ FAKE_STEER_OUTCOME: outcome }, "codex");
   f.store.pools.codexByAccount.set("codex", e);
   Object.assign(f.s, { id: sessionId });
   f.tracker.event("interim");
   const commands = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
-  for (const [i, minutes] of [6, 12, 20].entries()) {
+  const calls = vi.spyOn(e, "call");
+  const steers = () => calls.mock.calls.filter(([method]) => method === "_session/steering");
+  for (const [i, minutes] of intervals.entries()) {
     // The two calls that missed reminder #2 also count toward the third threshold.
     if (i === 2) {
       f.advance(minutes * minute - 101);
       f.calls(1);
-      expect(commands().filter(c => c.method === "_session/steering")).toHaveLength(i);
+      expect(steers()).toHaveLength(i);
       f.advance(1);
     } else {
       f.advance(minutes * minute - 1);
       f.calls(2);
       f.advance(1);
-      expect(commands().filter(c => c.method === "_session/steering")).toHaveLength(i);
+      expect(steers()).toHaveLength(i);
       f.calls(1);
     }
-    await vi.waitFor(() => expect(f.events().some(r => r.stage === i + 1)).toBe(true), wait);
+    const kind = outcome === "injected" ? "progress_nudge_sent" : "progress_nudge_failed";
+    await vi.waitFor(() => expect(f.events().filter(r => r.kind === kind)).toHaveLength(i + 1), wait);
+    expect(f.events()[0]).toMatchObject({ stage: Math.min(i + 1, 4) });
     expect(commands().at(-1)).toMatchObject({ method: "_session/steering", params: {
       sessionId, _meta: { steering: { idleBehavior: "promptRequired" } },
       prompt: [{ type: "text", text: expect.stringContaining("notify=false") }],
     } });
     if (outcome !== "injected") break;
+    expect(f.events()[0]).toMatchObject({ minutes, preset });
+    expect(commands().at(-1).params.prompt[0].text).toContain(`at least ${minutes} minutes`);
     f.advance(100);
     if (i === 1) f.calls(2);
     else f.tracker.event("interim");
   }
-  f.advance(40 * minute);
-  f.calls(4);
+  f.advance(24 * 60 * minute);
+  f.calls(2);
+  expect(steers()).toHaveLength(intervals.length);
+  if (outcome !== "injected") {
+    f.calls(2);
+    expect(steers()).toHaveLength(1);
+  }
   expect(commands().filter(c => c.method === "session/prompt")).toEqual([]);
-  expect(commands().filter(c => c.method === "_session/steering")).toHaveLength(outcome === "injected" ? 3 : 1);
+  expect(commands().filter(c => c.method === "_session/steering")).toHaveLength(intervals.length);
   if (outcome === "injected") {
-    expect(f.events().filter(r => r.kind === "progress_nudge_sent")).toHaveLength(3);
+    expect(f.events().filter(r => r.kind === "progress_nudge_sent")).toHaveLength(intervals.length);
     expect(f.events().filter(r => r.compliant === false)).toHaveLength(1);
-    expect(f.events().filter(r => r.compliant === true && r.step === 1)).toHaveLength(2);
+    expect(f.events().filter(r => r.compliant === true && r.step === 1)).toHaveLength(intervals.length - 1);
   } else expect(f.events()).toMatchObject([{ kind: "progress_nudge_failed" }]);
 });
 
@@ -207,9 +224,9 @@ it("runs a user turn through the HTTP hub, runner CLI, installed hook, MCP recei
 
 it.each([
   ["active", 2, 5],
-  ["standard", 3, 6],
+  ["standard", 3, 10],
   ["relaxed", 5, 15],
-  ["unknown", 3, 6],
+  ["unknown", 3, 10],
 ] as const)("honors %s before and after acknowledgement and withdraws on off", (preset, first, next) => {
   const f = fixture("cli");
   const set = (progressNudge: string) => writeFileSync(join(f.state, "policies.json"), JSON.stringify({ progressNudge }));
@@ -230,6 +247,24 @@ it.each([
   f.advance(60 * minute);
   expect(existsSync(f.token)).toBe(false);
   expect(f.events()).toEqual([]);
+});
+
+it.each([2, 3])("restarts silence and tool counting after an interim send followed by %i calls", n => {
+  const f = fixture("claude");
+  f.tracker.event("interim");
+  f.advance(9 * minute);
+  f.calls(3);
+  f.tracker.event("interim");
+  f.advance(10 * minute - 1);
+  f.calls(n);
+  expect(existsSync(f.token)).toBe(false);
+  f.advance(1);
+  if (n === 2) {
+    f.advance(120 * minute);
+    expect(existsSync(f.token)).toBe(false);
+    f.calls(1);
+  }
+  expect(readFileSync(f.token, "utf8")).toContain("at least 10 minutes");
 });
 
 it("keeps Codex steering off for an entire silent request", () => {
@@ -254,7 +289,7 @@ it.each(["held", "question", "both"])("starts a fresh silence interval after a %
   f.s.question = null;
   f.tracker.tick();
   expect(existsSync(f.token)).toBe(false);
-  f.advance((mode === "held" ? 3 : 6) * minute - 1);
+  f.advance((mode === "held" ? 3 : 10) * minute - 1);
   f.calls(3);
   expect(existsSync(f.token)).toBe(false);
   f.advance(1);
