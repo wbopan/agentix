@@ -174,6 +174,7 @@ struct InlineReplyBar: View {
     let onCancel: () -> Void
     var onWillFocus: (() -> Void)? = nil
     var onFocusChanged: ((Bool) -> Void)? = nil
+    @State private var hasMarkedText = false
 
     private var hasText: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -198,7 +199,7 @@ struct InlineReplyBar: View {
         let activeSubmit = hasText || isRecording
         HStack(spacing: 4) {
             ZStack(alignment: .leading) {
-                if text.isEmpty {
+                if ComposerPlaceholderVisibility.shouldShow(text: text, hasMarkedText: hasMarkedText) {
                     Text(isRecording ? "Listening…" : (voice.errorMessage ?? "Reply"))
                         .font(.ui(size: isTouch ? 14 : 13.5))
                         .foregroundStyle(
@@ -234,7 +235,13 @@ struct InlineReplyBar: View {
                         }
                     },
                     onWillFocus: onWillFocus,
-                    onFocusChanged: onFocusChanged
+                    onFocusChanged: onFocusChanged,
+                    onMarkedTextChanged: { marked in
+                        hasMarkedText = marked
+                        if marked, voice.errorMessage != nil {
+                            voice.clearError()
+                        }
+                    }
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -320,6 +327,7 @@ private struct InlineReplyTextField: NSViewRepresentable {
     let onCancel: () -> Void
     let onWillFocus: (() -> Void)?
     let onFocusChanged: ((Bool) -> Void)?
+    let onMarkedTextChanged: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -377,6 +385,11 @@ private struct InlineReplyTextField: NSViewRepresentable {
         tv.onCancel = { [weak coordinator] in coordinator?.parent.onCancel() }
         tv.onWillFocus = { [weak coordinator] in coordinator?.parent.onWillFocus?() }
         tv.onFocusChanged = { [weak coordinator] focused in coordinator?.parent.onFocusChanged?(focused) }
+        tv.onMarkedTextChanged = { [weak coordinator] marked in coordinator?.parent.onMarkedTextChanged(marked) }
+        tv.onCommittedTextSync = { [weak coordinator] committed in
+            guard let coordinator, coordinator.parent.text != committed else { return }
+            coordinator.parent.text = committed
+        }
         tv.autoFocusIfNeeded(token: focusToken, enabled: autoFocus && !voiceActive)
     }
 
@@ -388,9 +401,10 @@ private struct InlineReplyTextField: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? InlineReplyNSTextView else { return }
-            if parent.text != tv.string {
+            if !tv.isApplyingProgrammaticText, parent.text != tv.string {
                 parent.text = tv.string
             }
+            tv.syncMarkedTextState()
         }
 
         func textDidBeginEditing(_ notification: Notification) {
@@ -414,10 +428,14 @@ private final class InlineReplyNSTextView: NSTextView {
     var onCancel: (() -> Void)?
     var onWillFocus: (() -> Void)?
     var onFocusChanged: ((Bool) -> Void)?
+    var onMarkedTextChanged: ((Bool) -> Void)?
+    var onCommittedTextSync: ((String) -> Void)?
 
     private var pendingFocusToken: String?
     private var lastFocusedToken: String?
-    private var applyingProgrammaticText = false
+    private(set) var isApplyingProgrammaticText = false
+    private var lastReportedMarkedText = false
+    private var unmarkDepth = 0
     private nonisolated(unsafe) var mouseUpMonitor: Any?
     private nonisolated(unsafe) var mouseDownMonitor: Any?
     private var doubleClickDeferItem: DispatchWorkItem?
@@ -459,12 +477,47 @@ private final class InlineReplyNSTextView: NSTextView {
     }
 
     func setProgrammaticText(_ value: String) {
-        applyingProgrammaticText = true
+        isApplyingProgrammaticText = true
         string = value
-        applyingProgrammaticText = false
+        syncMarkedTextState()
+        isApplyingProgrammaticText = false
         let len = (value as NSString).length
         setSelectedRange(NSRange(location: len, length: 0))
         scrollRangeToVisible(NSRange(location: len, length: 0))
+    }
+
+    func syncMarkedTextState() {
+        guard unmarkDepth == 0 else { return }
+        let marked = hasMarkedText()
+        if !marked, !isApplyingProgrammaticText {
+            onCommittedTextSync?(string)
+        }
+        if marked != lastReportedMarkedText {
+            lastReportedMarkedText = marked
+            onMarkedTextChanged?(marked)
+        }
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        syncMarkedTextState()
+    }
+
+    override func unmarkText() {
+        unmarkDepth += 1
+        super.unmarkText()
+        unmarkDepth -= 1
+        syncMarkedTextState()
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        super.insertText(string, replacementRange: replacementRange)
+        syncMarkedTextState()
+    }
+
+    override func doCommand(by selector: Selector) {
+        super.doCommand(by: selector)
+        syncMarkedTextState()
     }
 
     func autoFocusIfNeeded(token: String, enabled: Bool) {
@@ -585,7 +638,7 @@ private final class InlineReplyNSTextView: NSTextView {
     }
 
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
-        if applyingProgrammaticText { return true }
+        if isApplyingProgrammaticText { return true }
         guard allowUserEdits else { return false }
         return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
     }
@@ -598,6 +651,7 @@ private final class InlineReplyNSTextView: NSTextView {
 
     override func resignFirstResponder() -> Bool {
         let ok = super.resignFirstResponder()
+        syncMarkedTextState()
         if ok { onFocusChanged?(false) }
         return ok
     }
@@ -675,6 +729,7 @@ private struct InlineReplyTextField: UIViewRepresentable {
     let onCancel: () -> Void
     let onWillFocus: (() -> Void)?
     let onFocusChanged: ((Bool) -> Void)?
+    let onMarkedTextChanged: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -712,6 +767,7 @@ private struct InlineReplyTextField: UIViewRepresentable {
         field.onCopySelection = { [weak coordinator] in coordinator?.parent.onCopySelection() }
         field.onCancel = { [weak coordinator] in coordinator?.parent.onCancel() }
         field.onWillFocus = { [weak coordinator] in coordinator?.parent.onWillFocus?() }
+        field.onMarkedTextChanged = { [weak coordinator] marked in coordinator?.parent.onMarkedTextChanged(marked) }
         field.autoFocusIfNeeded(token: focusToken, enabled: autoFocus && !voiceActive)
     }
 
@@ -726,6 +782,7 @@ private struct InlineReplyTextField: UIViewRepresentable {
             if parent.text != next {
                 parent.text = next
             }
+            (sender as? InlineReplyUITextField)?.syncMarkedTextState()
         }
 
         func textField(
@@ -758,9 +815,45 @@ private final class InlineReplyUITextField: UITextField {
     var onCopySelection: (() -> Void)?
     var onCancel: (() -> Void)?
     var onWillFocus: (() -> Void)?
+    var onMarkedTextChanged: ((Bool) -> Void)?
 
     private var pendingFocusToken: String?
     private var lastFocusedToken: String?
+    private var lastReportedMarkedText = false
+
+    func syncMarkedTextState() {
+        let marked = markedTextRange != nil
+        if marked != lastReportedMarkedText {
+            lastReportedMarkedText = marked
+            onMarkedTextChanged?(marked)
+        }
+    }
+
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+        syncMarkedTextState()
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        syncMarkedTextState()
+    }
+
+    override func insertText(_ text: String) {
+        super.insertText(text)
+        syncMarkedTextState()
+    }
+
+    override func deleteBackward() {
+        super.deleteBackward()
+        syncMarkedTextState()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        syncMarkedTextState()
+        return ok
+    }
 
     func autoFocusIfNeeded(token: String, enabled: Bool) {
         guard enabled else { return }

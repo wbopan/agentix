@@ -871,8 +871,11 @@ final class ComposerView: NSView {
         state.text = value
         if let tv = state.textView {
             if state.voicePhase == .idle { tv.setProgrammaticText(value, notifyHeightChange: false) }
-        } else if value.isEmpty {
-            state.measuredFieldHeight = ComposerMetrics.field
+        } else {
+            state.hasMarkedText = false
+            if value.isEmpty {
+                state.measuredFieldHeight = ComposerMetrics.field
+            }
         }
         relayout(animated: canAnimate)
     }
@@ -1187,8 +1190,11 @@ final class ComposerView: NSView {
         }
         if let tv = state.textView {
             tv.syncVoiceDisplay(active: false, text: state.text, scrollToCaret: scrollToCaret)
-        } else if state.text.isEmpty {
-            state.measuredFieldHeight = ComposerMetrics.field
+        } else {
+            state.hasMarkedText = false
+            if state.text.isEmpty {
+                state.measuredFieldHeight = ComposerMetrics.field
+            }
         }
         relayout(animated: shouldAnimate)
     }

@@ -1575,3 +1575,109 @@ if (bad) process.exit(1);
   }
   console.log("agent detail trace scroll lint: PASSED");
 }
+
+// Custom placeholder overlays over NSTextView / UITextView / UITextField must hide immediately
+// during IME pre-edit composition (marked text) and restore immediately when composition is
+// canceled or deleted back to empty. AppKit NSTextView does not post textDidChange during
+// setMarkedText / setMarkedText(""), so every native input must sync marked-text state across
+// setMarkedText, unmarkText, insertText, and doCommand(by:) / deleteBackward.
+{
+  const macStateSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerState.swift"), "utf8");
+  const macViewsSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerViews.swift"), "utf8");
+  const macFieldSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerTextField.swift"), "utf8");
+  const iosComposerSrc = fs.readFileSync(swiftPath("Composer.swift"), "utf8");
+  const replySrc = fs.readFileSync(swiftPath("InlineReplyCapsule.swift"), "utf8");
+  const bugSrc = fs.readFileSync(swiftPath("BugReport.swift"), "utf8");
+  const problems = [];
+
+  if (!macStateSrc.includes("var hasMarkedText = false")) {
+    problems.push("MacComposerState.swift: must track var hasMarkedText = false for IME placeholder visibility");
+  }
+  if (!macViewsSrc.includes("ComposerPlaceholderVisibility.shouldShow(")
+      || !macViewsSrc.includes("hasMarkedText: state.hasMarkedText")) {
+    problems.push("MacComposerViews.swift: showPlaceholder must gate on ComposerPlaceholderVisibility.shouldShow(..., hasMarkedText: state.hasMarkedText, ...)");
+  }
+  if (macViewsSrc.includes(".animation(quickAnim, value: showPlaceholder)")) {
+    problems.push("MacComposerViews.swift: placeholder opacity must toggle immediately without fade overlap over typed or marked text");
+  }
+  for (const sig of [
+    "func syncMarkedTextState()",
+    "override func setMarkedText(",
+    "override func unmarkText()",
+    "override func insertText(",
+    "override func doCommand(by selector: Selector)",
+    "override func resignFirstResponder()",
+  ]) {
+    if (!macFieldSrc.includes(sig)) {
+      problems.push(`MacComposerTextField.swift: MacComposerTextView missing ${sig}`);
+    }
+  }
+
+  if (!iosComposerSrc.includes("func syncPlaceholderVisibility()")
+      || !iosComposerSrc.includes("ComposerPlaceholderVisibility.shouldShow(")
+      || !iosComposerSrc.includes("hasMarkedText: textView.markedTextRange != nil")) {
+    problems.push("Composer.swift: iOS ComposerView must sync placeholder via ComposerPlaceholderVisibility.shouldShow(..., hasMarkedText: textView.markedTextRange != nil, ...)");
+  }
+  const iosFieldSlice = iosComposerSrc.slice(iosComposerSrc.indexOf("final class ComposerTextView:"));
+  for (const sig of [
+    "override func setMarkedText(",
+    "override func unmarkText()",
+    "override func insertText(",
+    "override func deleteBackward()",
+  ]) {
+    if (!iosFieldSlice.includes(sig)) {
+      problems.push(`Composer.swift: ComposerTextView missing ${sig}`);
+    }
+  }
+
+  if (!replySrc.includes("ComposerPlaceholderVisibility.shouldShow(text: text, hasMarkedText: hasMarkedText)")) {
+    problems.push("InlineReplyCapsule.swift: InlineReplyBar placeholder must use ComposerPlaceholderVisibility.shouldShow(text: text, hasMarkedText: hasMarkedText)");
+  }
+  const replyMacSlice = replySrc.split("private final class InlineReplyNSTextView:")[1]?.split("#else")[0] || "";
+  for (const sig of [
+    "func syncMarkedTextState()",
+    "override func setMarkedText(",
+    "override func unmarkText()",
+    "override func insertText(",
+    "override func doCommand(by selector: Selector)",
+  ]) {
+    if (!replyMacSlice.includes(sig)) {
+      problems.push(`InlineReplyCapsule.swift: InlineReplyNSTextView missing ${sig}`);
+    }
+  }
+  const replyIosSlice = replySrc.split("private final class InlineReplyUITextField:")[1] || "";
+  for (const sig of [
+    "func syncMarkedTextState()",
+    "override func setMarkedText(",
+    "override func unmarkText()",
+    "override func insertText(",
+    "override func deleteBackward()",
+  ]) {
+    if (!replyIosSlice.includes(sig)) {
+      problems.push(`InlineReplyCapsule.swift: InlineReplyUITextField missing ${sig}`);
+    }
+  }
+
+  const bugNoteSlice = bugSrc.split("// MARK: Sheet")[1]?.split("private struct BugReportPreview:")[0] || "";
+  if (bugNoteSlice.includes("TextEditor(text:")) {
+    problems.push("BugReport.swift: macOS BugNoteField must use native NSTextView instead of SwiftUI TextEditor overlay (which overlaps IME marked text)");
+  }
+  for (const sig of [
+    "private final class BugNoteNSTextView:",
+    "ComposerPlaceholderVisibility.shouldShow(",
+    "override func setMarkedText(_ string: Any",
+    "override func setMarkedText(_ markedText: String?",
+    "override func doCommand(by selector: Selector)",
+    "override func deleteBackward()",
+  ]) {
+    if (!bugNoteSlice.includes(sig)) {
+      problems.push(`BugReport.swift: missing ${sig} for IME placeholder sync`);
+    }
+  }
+
+  if (problems.length) {
+    console.error("IME placeholder visibility guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("IME placeholder visibility lint: PASSED");
+}

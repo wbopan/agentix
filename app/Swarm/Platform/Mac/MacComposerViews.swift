@@ -71,6 +71,7 @@ struct MacComposerPanelView: View {
                     && !hoveringPanel
                     && !state.isDropTargeted
                     && state.text.isEmpty
+                    && !state.hasMarkedText
                     && state.attachments.isEmpty
                     && state.annotations.isEmpty
                     && state.voicePhase == .idle
@@ -91,7 +92,11 @@ struct MacComposerPanelView: View {
         let panelShape = RoundedRectangle(cornerRadius: m.radius, style: .continuous)
         let fieldShape = RoundedRectangle(cornerRadius: m.radius - m.pad, style: .continuous)
         let voiceActive = state.voicePhase != .idle
-        let showPlaceholder = !voiceActive && state.text.isEmpty
+        let showPlaceholder = ComposerPlaceholderVisibility.shouldShow(
+            text: state.text,
+            hasMarkedText: state.hasMarkedText,
+            voiceActive: voiceActive
+        )
         return VStack(spacing: 0) {
             if !state.attachments.isEmpty {
                 attachmentStrip
@@ -114,7 +119,6 @@ struct MacComposerPanelView: View {
                         .padding(.horizontal, 16)
                         .padding(.top, max(6, (m.field - m.lineHeight) / 2))
                         .opacity(showPlaceholder ? 1 : 0)
-                        .animation(quickAnim, value: showPlaceholder)
                         .allowsHitTesting(false)
                 }
             }
