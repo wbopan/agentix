@@ -94,11 +94,14 @@ it("searches current and archived history and reads the workspace without sync",
   db.prepare("INSERT INTO artifact_approvals VALUES ('chat','draft.md',?,0,'')").run(now);
   expect(await get("sessions/chat/overview")).toMatchObject({ deliverables: [expect.objectContaining({ needs_review: false })] });
   expect(await get("sessions/missing")).toMatchObject({ session: { can_send: false, items: [{ text: "legacy" }] } });
-  const write = await fetch("http://127.0.0.1:" + n + "/v1/sessions/missing/messages", {
+  const post = (path: string, body: object) => fetch("http://127.0.0.1:" + n + "/v1/sessions/" + path, {
     method: "POST", headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
-    body: JSON.stringify({ text: "must not start a new turn" }),
+    body: JSON.stringify(body),
   });
+  db.exec("UPDATE agents SET stopped_at = 1 WHERE name = 'missing'");
+  const write = await post("missing/messages", { text: "must not start a new turn" });
   expect(write.status).toBe(503);
+  expect(db.prepare("SELECT stopped_at FROM agents WHERE name = 'missing'").get()?.stopped_at).toBe(1);
   expect(await get("sessions/blank")).toMatchObject({ session: { items: [] } });
   const hidden = await fetch("http://127.0.0.1:" + n + "/v1/sessions/blank/items/a", { headers: { Authorization: "Bearer tok" } });
   expect(hidden.status).toBe(404);
@@ -120,4 +123,23 @@ it("searches current and archived history and reads the workspace without sync",
   expect(await get("search?q=legacy&limit=1.1")).toMatchObject({ hits: [expect.objectContaining({ id: expect.any(String) })] });
   db.exec(`INSERT INTO items VALUES ('other','before',0,'{"kind":"user","text":"deep match"}')`);
   expect(await get("search?q=deep")).toMatchObject({ hits: [{ id: "other", snippet: "deep match" }] });
+
+  // An import must not hide a prior outcome or route a retired session to its read-only copy.
+  db.prepare("INSERT INTO retired(session,machine,at,agent) VALUES ('prev','m1',?,'chat')").run(now * 1000);
+  const body = { text: "/recycle", client_msg_id: "history-replay", supports_recycle: true };
+  const first = await post("prev/messages", body);
+  expect(first.status).toBe(200);
+  const outcome = await first.json();
+  expect(outcome).toMatchObject({ already_recycled: true, recycled_to: "chat" });
+  db.exec("INSERT INTO sessions(id,machine,summary,detail,archived,worker,sort,stamp) VALUES ('prev','m1','{}','{}',1,0,1,'')");
+  const replay = await post("prev/messages", body);
+  expect.soft(replay.status).toBe(200);
+  expect.soft(replay.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
+  expect.soft(await replay.json()).toEqual(outcome);
+  expect.soft((await post("prev/messages", { ...body, text: "/recycle changed" })).status).toBe(409);
+  const fresh = await post("prev/messages", { ...body, client_msg_id: "fresh" });
+  expect.soft(fresh.status).toBe(200);
+  expect.soft(await fresh.json()).toEqual(outcome);
+  expect.soft((await post("chat/read", { device_id: "test" })).status).toBe(200);
+  expect((await get("sessions/chat") as { session: { read_at: number } }).session.read_at).toBeGreaterThan(0);
 });

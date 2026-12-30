@@ -628,8 +628,6 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const isSession = parts[0] === "v1" && parts[1] === "sessions" && parts[2] === id;
 
-  const imported = isSession && h.local && !h.local.hasTranscript(id) && h.mirror.owner(id);
-  if (imported && request.method !== "GET" && !["read", "organize"].includes(parts[3])) return offline();
   const homeName = id.startsWith("home-") && h.appState.homeAgent();
   const home = homeName && id === reservationID(homeName) ? h.board.agent(homeName) : undefined;
   if (home?.session_id === id && request.method === "POST" && parts[3] === "read") return json({ ok: true });
@@ -658,6 +656,8 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
     return response;
   }
 
+  const imported = isSession && h.local && !h.local.hasTranscript(id) && h.mirror.owner(id);
+  if (imported && request.method !== "GET" && !["read", "organize"].includes(parts[3])) return offline();
   const { hint, sockets } = sessionTargets(h, id);
 
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "model") {
@@ -753,7 +753,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         h.boardLiveInFlight = undefined;
         h.boardLiveCache.delete(machine);
         h.boardLiveAt = 0;
-        if (h.mirror.owner(id)) h.mirror.markRead(id);
+        if (!h.local && h.mirror.owner(id)) h.mirror.markRead(id);
       }
       // A conversation's detail is a snapshot at the runner's number: the app keeps the changes the stream brought
       // while it loaded that are numbered after it, in this object's numbering.
@@ -789,7 +789,6 @@ async function sendSessionMessage(
   const rawText = msgBody.text ?? "";
   const hasAttachments = !!msgBody.attachments?.length;
   const manualCmd = !msgBody.by ? parseManualRecycleCommand(rawText) : { matched: false as const };
-  if (!manualCmd.matched) h.board.clearStopped(id);
   const redirectToActive = async (targetSid: string, targetAgent: string, overrideText?: string): Promise<Response> => {
     const redirUrl = new URL(url.toString());
     redirUrl.pathname = `/v1/sessions/${encodeURIComponent(targetSid)}/messages`;
@@ -829,9 +828,13 @@ async function sendSessionMessage(
     }
     skipAutoRecycle = true;
   }
+  // Replays and redirects do not write to the imported transcript.
+  const current = home && h.board.agent(home.name);
+  if (home && current?.session_id && current.session_id !== id) return redirectToActive(current.session_id, home.name);
+  const retiredActive = !home && h.board.activeSessionForRetired(id);
+  if (!retiredActive && h.local && !h.local.hasTranscript(id) && h.mirror.owner(id)) return offline();
+  if (!manualCmd.matched) h.board.clearStopped(id);
   if (home) {
-    const current = h.board.agent(home.name);
-    if (current?.session_id && current.session_id !== id) return redirectToActive(current.session_id, home.name);
     if (!home.engine) return json({ error: "Configure a runner engine to start Everything." }, 503);
     if (current?.working || h.userRecycleInFlight.has(id)) return json({ error: "home is starting" }, 409);
     const handoffText = homeRole();
@@ -847,7 +850,6 @@ async function sendSessionMessage(
     return json({ ok: true, recycled_to: res.newSid, agent: res.agent, session: res.session, item: res.item });
   }
   // P0-1: Never deliver a user message into a retired session when its agent already moved to a newer session.
-  const retiredActive = h.board.activeSessionForRetired(id);
   if (retiredActive) {
     if (manualCmd.matched) {
       if (!manualCmd.followUp && !hasAttachments) {
