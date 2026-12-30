@@ -415,4 +415,99 @@ final class OverviewTests: XCTestCase {
         XCTAssertTrue(decoded.hasActiveWait)
         XCTAssertEqual(decoded.waitingSubtitle, "Waiting on external webhook")
     }
+
+    func testOverviewToolbarLayoutResponsiveTiersAndWidthInvariants() {
+        let threeTabs: [OverviewFilter] = [.all, .files, .scheduled]
+        let twoTabs: [OverviewFilter] = [.all, .files]
+
+        // Empty filters never claim the toolbar.
+        let empty = OverviewToolbarLayout.resolve(
+            toolbarWidth: 460,
+            isFullWidthOverlay: false,
+            filters: [],
+            filesCount: 0,
+            scheduledCount: 0
+        )
+        XCTAssertFalse(empty.showInToolbar)
+
+        // Standard split pane (420pt -> toolbarWidth 416pt): 3 tabs with counts fit in toolbar.
+        let wide = OverviewToolbarLayout.resolve(
+            toolbarWidth: 416,
+            isFullWidthOverlay: false,
+            filters: threeTabs,
+            filesCount: 34,
+            scheduledCount: 3
+        )
+        XCTAssertTrue(wide.showInToolbar)
+        XCTAssertTrue(wide.showCounts)
+        XCTAssertGreaterThanOrEqual(wide.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
+        XCTAssertEqual(
+            OverviewToolbarLayout.splitLeadingOverhead + wide.pickerWidth + wide.trailingWidth,
+            416,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(OverviewToolbarLayout.label(for: .files, filesCount: 34, scheduledCount: 3, showCounts: wide.showCounts), "Files 34")
+        XCTAssertEqual(OverviewToolbarLayout.label(for: .scheduled, filesCount: 34, scheduledCount: 3, showCounts: wide.showCounts), "Scheduled 3")
+
+        // Medium split pane (380pt -> toolbarWidth 376pt): 3 tabs drop counts to stay in toolbar without clipping.
+        let medium = OverviewToolbarLayout.resolve(
+            toolbarWidth: 376,
+            isFullWidthOverlay: false,
+            filters: threeTabs,
+            filesCount: 34,
+            scheduledCount: 3
+        )
+        XCTAssertTrue(medium.showInToolbar)
+        XCTAssertFalse(medium.showCounts)
+        XCTAssertGreaterThanOrEqual(medium.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
+        XCTAssertEqual(
+            OverviewToolbarLayout.splitLeadingOverhead + medium.pickerWidth + medium.trailingWidth,
+            376,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(OverviewToolbarLayout.label(for: .files, filesCount: 34, scheduledCount: 3, showCounts: medium.showCounts), "Files")
+
+        // Minimum split pane (300pt -> toolbarWidth 296pt):
+        // 3 tabs fall back cleanly to content area; 2 tabs with counts still fit in toolbar.
+        let narrowThree = OverviewToolbarLayout.resolve(
+            toolbarWidth: 296,
+            isFullWidthOverlay: false,
+            filters: threeTabs,
+            filesCount: 34,
+            scheduledCount: 3
+        )
+        XCTAssertFalse(narrowThree.showInToolbar)
+
+        let narrowTwo = OverviewToolbarLayout.resolve(
+            toolbarWidth: 296,
+            isFullWidthOverlay: false,
+            filters: twoTabs,
+            filesCount: 34,
+            scheduledCount: 0
+        )
+        XCTAssertTrue(narrowTwo.showInToolbar)
+        XCTAssertTrue(narrowTwo.showCounts)
+        XCTAssertGreaterThanOrEqual(narrowTwo.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
+        XCTAssertEqual(
+            OverviewToolbarLayout.splitLeadingOverhead + narrowTwo.pickerWidth + narrowTwo.trailingWidth,
+            296,
+            accuracy: 0.001
+        )
+
+        // Full-width overlay accounts for the leading `<` Back-to-Chat button cleanly.
+        let overlay = OverviewToolbarLayout.resolve(
+            toolbarWidth: 444,
+            isFullWidthOverlay: true,
+            filters: threeTabs,
+            filesCount: 34,
+            scheduledCount: 3
+        )
+        XCTAssertTrue(overlay.showInToolbar)
+        XCTAssertFalse(overlay.showCounts)
+        XCTAssertEqual(
+            OverviewToolbarLayout.overlayLeadingOverhead + overlay.pickerWidth + overlay.trailingWidth,
+            444,
+            accuracy: 0.001
+        )
+    }
 }

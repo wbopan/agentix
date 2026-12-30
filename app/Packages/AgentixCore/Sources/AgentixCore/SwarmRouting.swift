@@ -362,6 +362,20 @@ public enum SwarmRouting {
         return nil
     }
 
+    /// Returns whether the current run-loop state permits unfocused Return-to-send on macOS.
+    /// AppKit dispatches `NSEvent.addLocalMonitorForEvents` from `NSApplication.sendEvent(_:)`
+    /// after `nextEventMatchingMask` has exited `CFRunLoopRunInMode`, so `RunLoop.current.currentMode`
+    /// is `nil` during normal key delivery and `.default` during `WKScriptMessageHandler` IPC.
+    /// Non-default modes (`.eventTracking`, `.modalPanel`) and active `NSMenu` tracking are blocked.
+    public static func allowsUnfocusedEnterRunLoop(
+        mode: RunLoop.Mode?,
+        isMenuTracking: Bool
+    ) -> Bool {
+        guard !isMenuTracking else { return false }
+        guard let mode else { return true }
+        return mode == .default
+    }
+
     /// Decides whether an unmodified Return / numpad Enter press while unfocused should submit
     /// the main or right-pane composer, enforcing all modal/input/visibility safety boundaries.
     public static func unfocusedEnterTarget(

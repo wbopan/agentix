@@ -426,6 +426,7 @@ final class ComposerView: NSView {
               NSApp.modalWindow == nil,
               MacWindows.frontmostModal(for: win) == nil,
               !ModelPickerPresenter.hasShownPopover(in: win),
+              !MacKeyMonitor.isMenuTracking,
               config.screen == .chat,
               !config.readOnly,
               state.voicePhase == .idle,

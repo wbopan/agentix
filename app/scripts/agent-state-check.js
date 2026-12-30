@@ -335,6 +335,7 @@ if (bad) process.exit(1);
     drawerProblems.push("PaneOverviewView.swift: thread rows and Overview must not render retired inline image cards (OverviewDeliverableCard)");
   }
   const themeSrc = stripComments(fs.readFileSync(swiftPath("Theme.swift"), "utf8"));
+  const paneSrc = stripComments(fs.readFileSync(swiftPath("SwarmPane.swift"), "utf8"));
   const filterStripStart = overviewSrc.indexOf("private func filterStrip(");
   const filterStripEnd = filterStripStart >= 0 ? overviewSrc.indexOf("private var allContent:", filterStripStart) : -1;
   const filterStripSlice = filterStripStart >= 0 && filterStripEnd > filterStripStart
@@ -343,12 +344,30 @@ if (bad) process.exit(1);
   if (
     !filterStripSlice.includes("Picker(") ||
     !filterStripSlice.includes(".pickerStyle(.segmented)") ||
+    !filterStripSlice.includes(".pickerStyle(.tabs)") ||
     !filterStripSlice.includes("filterSyncNonce &+= 1") ||
     !filterStripSlice.includes(".id(filterSyncNonce)") ||
     filterStripSlice.includes(".glassControl(") ||
     /\bsegThumb(?:Fill|Border)\b/.test(overviewSrc + "\n" + themeSrc)
   ) {
-    drawerProblems.push("PaneOverviewView.swift: filterStrip must use native SwiftUI Picker(.segmented) with drawer-tap resync instead of a custom glass capsule");
+    drawerProblems.push("PaneOverviewView.swift: filterStrip must use native SwiftUI Picker (.tabs on macOS fallback, .segmented on iOS) with drawer-tap resync instead of a custom glass capsule");
+  }
+  const macToolbarPickerStart = paneSrc.indexOf("private func overviewToolbarPicker(");
+  const macToolbarPickerEnd = macToolbarPickerStart >= 0 ? paneSrc.indexOf("private var toolbarWidth:", macToolbarPickerStart) : -1;
+  const macToolbarPickerSlice = macToolbarPickerStart >= 0 && macToolbarPickerEnd > macToolbarPickerStart
+    ? paneSrc.slice(macToolbarPickerStart, macToolbarPickerEnd)
+    : "";
+  if (
+    !paneSrc.includes("OverviewToolbarLayout.resolve(") ||
+    !macToolbarPickerSlice.includes("Picker(") ||
+    !macToolbarPickerSlice.includes(".pickerStyle(.tabs)") ||
+    !macToolbarPickerSlice.includes("overviewFilterSyncNonce &+= 1") ||
+    !macToolbarPickerSlice.includes(".id(overviewFilterSyncNonce)") ||
+    macToolbarPickerSlice.includes(".glassControl(") ||
+    /titlebarInteractive\s*&&\s*shown\s*==\s*\.members/.test(paneSrc) ||
+    /ToolbarItem\s*\(\s*placement:\s*\.primaryAction\s*\)\s*\{\s*overviewToolbarPicker\([^}]*\}\s*\.sharedBackgroundVisibility\s*\(\s*\.hidden\s*\)/.test(paneSrc)
+  ) {
+    drawerProblems.push("SwarmPane.swift: macOS Overview filter Picker must live in a standalone ToolbarItem without .sharedBackgroundVisibility(.hidden), compute overviewToolbarState only on Overview without gating content layout on titlebarInteractive, and keep overviewFilterSyncNonce resync");
   }
   if (/\bpoppingPage\b/.test(appSrcForTabs) || /\bdropsPage\b/.test(appSrcForTabs)) {
     drawerProblems.push("SwarmApp.swift: iPhone right-drawer swipe must slide directly back to main chat while preserving the active subpage (never pop subpage-to-Overview or reset pane on swipe-close)");
@@ -1457,17 +1476,21 @@ if (bad) process.exit(1);
       || !keyMonSrc.includes("hasMarkedText()")
       || !keyMonSrc.includes("current is WKWebView")
       || !keyMonSrc.includes("responder is NSText")
-      || !keyMonSrc.includes("responder is NSOutlineView")
-      || !keyMonSrc.includes("responder is NSTableView")
+      || !keyMonSrc.includes("table.editedRow >= 0 || table.numberOfSelectedRows > 0")
+      || !keyMonSrc.includes("NSMenu.didBeginTrackingNotification")
+      || !keyMonSrc.includes("NSMenu.didEndTrackingNotification")
+      || !keyMonSrc.includes("static var isMenuTracking: Bool")
       || !keyMonSrc.includes("responder is NSButton")) {
-    problems.push("MacKeyMonitor.swift: must expose startUnfocusedEnter and classifyUnfocusedEnterResponder guarding modifiers, repeats, IME, NSText, NSButton, NSOutlineView/NSTableView, and WKWebView");
+    problems.push("MacKeyMonitor.swift: must expose startUnfocusedEnter, isMenuTracking (NSMenu tracking notifications), and classifyUnfocusedEnterResponder guarding modifiers, repeats, IME, NSText, NSButton, selected/editing NSTableView, and WKWebView");
   }
   if (!shortcutsSrc.includes("SwarmRouting.unfocusedEnterTarget(")
       || !shortcutsSrc.includes("unfocusedEnterKeys.startUnfocusedEnter")
       || !shortcutsSrc.includes("ModelPickerPresenter.hasShownPopover(in: window)")
-      || !shortcutsSrc.includes("RunLoop.current.currentMode == .default")
+      || !shortcutsSrc.includes("SwarmRouting.allowsUnfocusedEnterRunLoop(")
+      || !shortcutsSrc.includes("MacKeyMonitor.isMenuTracking")
+      || shortcutsSrc.includes("inDefaultRunLoopMode: RunLoop.current.currentMode == .default")
       || !shortcutsSrc.includes("hasActiveInlineReply")) {
-    problems.push("Shortcuts.swift: KeyboardHost/Nav must route unfocused Return through SwarmRouting.unfocusedEnterTarget with modal/popover/run-loop/inline-reply guards");
+    problems.push("Shortcuts.swift: KeyboardHost/Nav must route unfocused Return through SwarmRouting.unfocusedEnterTarget and SwarmRouting.allowsUnfocusedEnterRunLoop (never raw RunLoop.current.currentMode == .default, which is nil in NSEvent local monitors)");
   }
   const unfocusedCase = chatViewSrc.split("case .unfocusedEnter:")[1]?.split("case .")[0] || "";
   if (!unfocusedCase.includes("!host.isHidden")

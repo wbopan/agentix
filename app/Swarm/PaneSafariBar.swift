@@ -116,6 +116,78 @@ struct PaneOverviewAddMenu: View {
     }
 }
 
+/// Grouped `[ + | Right Pane ]` Liquid Glass capsule for Overview's trailing header controls.
+struct PaneOverviewTrailingCluster: View {
+    @Environment(Nav.self) private var nav
+    let scopeID: String
+
+    private var slotWidth: CGFloat {
+#if os(macOS)
+        PaneSafariBar.circleSize - 2
+#else
+        PaneSafariBar.circleSize
+#endif
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Menu {
+                PaneOverviewAddMenu.menuContent(nav: nav, scopeID: scopeID)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: PaneSafariBar.iconSize, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: slotWidth, height: PaneSafariBar.circleSize)
+                    .hitArea(.rect)
+            }
+            .modifier(QuietMenu())
+            .contentShape(.rect)
+            .padHoverHighlight()
+            .help("Add")
+            .accessibilityLabel("Add")
+
+            Rectangle()
+                .fill(Color.cardHairline)
+                .frame(width: 0.5, height: PaneSafariBar.circleSize * 0.42)
+
+            Button { nav.togglePane() } label: {
+                BarGlyph(kind: .pane, size: PaneSafariBar.glyphSize)
+                    .foregroundStyle(Color.primary)
+                    .frame(width: slotWidth, height: PaneSafariBar.circleSize)
+                    .hitArea(.rect)
+            }
+            .buttonStyle(.plain)
+            .contentShape(.rect)
+            .padHoverHighlight()
+            .help("Hide Right Pane")
+            .accessibilityLabel("Hide Right Pane")
+        }
+        .padding(.horizontal, 2)
+        .frame(height: PaneSafariBar.circleSize)
+        .glassControl(.capsule)
+    }
+}
+
+/// Leading `<` Back-to-Chat glass circle shown when Overview covers the full window width (`over`).
+struct PaneOverviewOverlayBackButton: View {
+    @Environment(Nav.self) private var nav
+
+    var body: some View {
+        Button {
+            nav.togglePane()
+        } label: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                .foregroundStyle(Color.primary)
+                .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                .glassControl(.circle)
+        }
+        .buttonStyle(.plain)
+        .help("Back to Chat")
+        .accessibilityLabel("Back to Chat")
+    }
+}
+
 struct PaneSafariBar: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
@@ -277,41 +349,7 @@ struct PaneSafariBar: View {
 
     /// Grouped `[ + | Right Pane ]` Liquid Glass capsule for Overview's trailing header controls.
     private var overviewTrailingCluster: some View {
-        HStack(spacing: 0) {
-            Menu {
-                PaneOverviewAddMenu.menuContent(nav: nav, scopeID: scopeID)
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: Self.iconSize, weight: .medium))
-                    .foregroundStyle(Color.primary)
-                    .frame(width: clusterSlotWidth, height: Self.circleSize)
-                    .hitArea(.rect)
-            }
-            .modifier(QuietMenu())
-            .contentShape(.rect)
-            .padHoverHighlight()
-            .help("Add")
-            .accessibilityLabel("Add")
-
-            Rectangle()
-                .fill(Color.cardHairline)
-                .frame(width: 0.5, height: Self.circleSize * 0.42)
-
-            Button { nav.togglePane() } label: {
-                BarGlyph(kind: .pane, size: Self.glyphSize)
-                    .foregroundStyle(Color.primary)
-                    .frame(width: clusterSlotWidth, height: Self.circleSize)
-                    .hitArea(.rect)
-            }
-            .buttonStyle(.plain)
-            .contentShape(.rect)
-            .padHoverHighlight()
-            .help("Hide Right Pane")
-            .accessibilityLabel("Hide Right Pane")
-        }
-        .padding(.horizontal, 2)
-        .frame(height: Self.circleSize)
-        .glassControl(.capsule)
+        PaneOverviewTrailingCluster(scopeID: scopeID)
     }
 
     /// Grouped `[ Open in Main | Right Pane ]` Liquid Glass capsule for a peer chat in the right pane.
@@ -431,18 +469,7 @@ struct PaneSafariBar: View {
             .help("Back to \(stackedAgent.map(agentName) ?? "Overview")")
             .accessibilityLabel("Back to \(stackedAgent.map(agentName) ?? "Overview")")
         } else if isFullWidthOverlay {
-            Button {
-                nav.togglePane()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: Self.iconSize, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                    .frame(width: Self.circleSize, height: Self.circleSize)
-                    .glassControl(.circle)
-            }
-            .buttonStyle(.plain)
-            .help("Back to Chat")
-            .accessibilityLabel("Back to Chat")
+            PaneOverviewOverlayBackButton()
         }
     }
 
