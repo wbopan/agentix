@@ -56,16 +56,39 @@ struct ArchiveUndoTests {
         #expect(plan == .restorePin(target: "toplevel", order: nil, folded: false, reattachChildren: []))
     }
 
-    @Test("Archived keyword matching supports English and Chinese search terms without false positives.")
-    func archivedKeywordMatching() {
-        #expect(ArchiveUndo.matchesArchivedKeyword("arch"))
-        #expect(ArchiveUndo.matchesArchivedKeyword("Archived"))
-        #expect(ArchiveUndo.matchesArchivedKeyword("unarchive"))
-        #expect(ArchiveUndo.matchesArchivedKeyword("归档"))
-        #expect(ArchiveUndo.matchesArchivedKeyword("已归档"))
-        #expect(!ArchiveUndo.matchesArchivedKeyword("a"))
-        #expect(!ArchiveUndo.matchesArchivedKeyword(""))
-        #expect(!ArchiveUndo.matchesArchivedKeyword("lead"))
+    @Test("Fallback to toplevel triggers only for 400/404 host errors, never transient 5xx or network failures.")
+    func fallbackOnlyOnHostMissingStatus() {
+        #expect(ArchiveUndo.shouldFallbackToTopLevel(statusCode: 400))
+        #expect(ArchiveUndo.shouldFallbackToTopLevel(statusCode: 404))
+        #expect(!ArchiveUndo.shouldFallbackToTopLevel(statusCode: 500))
+        #expect(!ArchiveUndo.shouldFallbackToTopLevel(statusCode: 503))
+        #expect(!ArchiveUndo.shouldFallbackToTopLevel(statusCode: nil))
+    }
+
+    @Test("Archived keyword parsing avoids hijacking short English prefixes and preserves trailing filters.")
+    func archivedKeywordParsing() {
+        let exact = ArchiveUndo.parseArchivedSearch("archived")
+        #expect(exact.isArchivedQuery && exact.filterTerm == "")
+
+        let prefix4 = ArchiveUndo.parseArchivedSearch("arch")
+        #expect(prefix4.isArchivedQuery && prefix4.filterTerm == "")
+
+        let unarchive = ArchiveUndo.parseArchivedSearch("unarchive")
+        #expect(unarchive.isArchivedQuery && unarchive.filterTerm == "")
+
+        let withFilter = ArchiveUndo.parseArchivedSearch("archive lead")
+        #expect(withFilter.isArchivedQuery && withFilter.filterTerm == "lead")
+
+        let zh = ArchiveUndo.parseArchivedSearch("已归档 评审")
+        #expect(zh.isArchivedQuery && zh.filterTerm == "评审")
+
+        let zhShort = ArchiveUndo.parseArchivedSearch("归档")
+        #expect(zhShort.isArchivedQuery && zhShort.filterTerm == "")
+
+        // Short English prefixes and ordinary words must NOT be hijacked as archived queries.
+        for normal in ["a", "ar", "arc", "un", "una", "unit-tests", "artifact", "architecture", "lead", ""] {
+            #expect(!ArchiveUndo.matchesArchivedKeyword(normal), "must not match '\(normal)'")
+        }
     }
 
     @Test("Archived entries sort by archivedAt desc, then lastWork desc, then label asc.")
@@ -79,5 +102,76 @@ struct ArchiveUndoTests {
         ]
         let sorted = ArchiveUndo.sortEntries(entries)
         #expect(sorted.map(\.id) == ["s2", "s3", "s1", "s5", "s4"])
+    }
+
+    @Test("Multi-step synchronous UndoManager + ArchiveUndoGate restores B then A cleanly without loop.")
+    func multiStepUndoRedoOrderWithFoundationUndoManager() {
+        final class Target {}
+        let target = Target()
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        var gate = ArchiveUndoGate()
+        var log: [String] = []
+
+        func registerUndo(token: UUID, id: String) {
+            manager.beginUndoGrouping()
+            manager.registerUndo(withTarget: target) { _ in
+                guard gate.consumeUndo(token: token, allowRedo: true) else { return }
+                registerRedo(token: token, id: id)
+                log.append("undo:\(id)")
+            }
+            manager.endUndoGrouping()
+        }
+
+        func registerRedo(token: UUID, id: String) {
+            manager.registerUndo(withTarget: target) { _ in
+                guard gate.consumeRedo(token: token) else { return }
+                registerUndo(token: token, id: id)
+                log.append("redo:\(id)")
+            }
+        }
+
+        let tA = gate.recordArchive(sessionID: "A")
+        registerUndo(token: tA, id: "A")
+        let tB = gate.recordArchive(sessionID: "B")
+        registerUndo(token: tB, id: "B")
+
+        manager.undo()
+        manager.undo()
+        #expect(log == ["undo:B", "undo:A"])
+        #expect(manager.canRedo)
+
+        manager.redo()
+        #expect(log == ["undo:B", "undo:A", "redo:A"])
+
+        // Invalidating A makes a subsequent undo a clean no-op.
+        gate.invalidate(sessionID: "A")
+        manager.undo()
+        #expect(log == ["undo:B", "undo:A", "redo:A"])
+    }
+
+    @Test("Toast Undo consumes token without pushing to Undo stack, and invalidation blocks stale Cmd+Z.")
+    func toastUndoAndInvalidationPreventStaleUndo() {
+        var gate = ArchiveUndoGate()
+        let tA = gate.recordArchive(sessionID: "A")
+        // Toast Undo consumes with allowRedo: false.
+        #expect(gate.consumeUndo(token: tA, allowRedo: false))
+        // Subsequent Cmd+Z with the same token is a no-op.
+        #expect(!gate.consumeUndo(token: tA, allowRedo: true))
+        #expect(!gate.consumeRedo(token: tA))
+        #expect(gate.isEmpty)
+
+        // Expiry / dismiss invalidates token.
+        let tB = gate.recordArchive(sessionID: "B")
+        gate.invalidate(token: tB)
+        #expect(!gate.consumeUndo(token: tB, allowRedo: true))
+        #expect(gate.isEmpty)
+
+        // Server switch clears everything.
+        _ = gate.recordArchive(sessionID: "C")
+        let tD = gate.recordArchive(sessionID: "D")
+        gate.invalidateAll()
+        #expect(!gate.consumeUndo(token: tD, allowRedo: true))
+        #expect(gate.isEmpty)
     }
 }

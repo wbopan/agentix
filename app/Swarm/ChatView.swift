@@ -213,7 +213,7 @@ struct ChatView: View {
             chat
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
                 .overlay(alignment: .top) {
-                    archivedBannerOverlay(topPadding: PaneSafariBar.barHeight + 10)
+                    archivedBannerOverlay(topPadding: 10)
                 }
                 .onAppear { applyMacPaneHeaderChrome() }
                 .onChange(of: sessionID) { _, _ in applyMacPaneHeaderChrome() }
@@ -258,7 +258,10 @@ struct ChatView: View {
         ArchivedSessionBanner(
             canPin: sessionID != model.homeSessionID,
             onUnarchive: { nav.unarchive(sessionID, model: model) },
-            onPin: { Task { await model.togglePin(sessionID, pinned: false) } }
+            onPin: {
+                nav.keys.invalidateArchiveUndo(sessionID: sessionID)
+                Task { await model.togglePin(sessionID, pinned: false) }
+            }
         )
     }
 

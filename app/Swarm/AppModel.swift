@@ -562,13 +562,31 @@ final class AppModel {
     @ObservationIgnored var pickerUsageAt: Date?
     @ObservationIgnored var recyclingSessions = Set<String>()
     @ObservationIgnored var archiveTasks: [String: (token: UUID, task: Task<String?, Never>)] = [:]
+    @ObservationIgnored var unarchiveTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored var localArchivedAt: [String: Double] = [:]
+    @ObservationIgnored var listFetchGeneration: UInt64 = 0
+    @ObservationIgnored var appliedListFetchGeneration: UInt64 = 0
     @ObservationIgnored var sharedPrefs: [String: PrefValue] = [:]
     @ObservationIgnored var sharedPrefsSynced = false
     @ObservationIgnored var resetReload: Task<Void, Never>?
+    var serverGeneration = 0
+
+    private func resetForServerSwitch() {
+        serverGeneration &+= 1
+        archivedSessions.removeAll()
+        localArchivedAt.removeAll()
+        archiveTasks.removeAll()
+        unarchiveTasks.removeAll()
+        optimistic = OptimisticStore()
+        listFetchGeneration &+= 1
+        appliedListFetchGeneration = listFetchGeneration
+        Mentions.invalidate()
+    }
 
     var base: String {
         didSet {
             UserDefaults.standard.set(base, forKey: "base")
+            resetForServerSwitch()
             restart()
             NotificationManager.shared.syncPushRegistrationIfNeeded()
         }
@@ -576,6 +594,7 @@ final class AppModel {
     var token: String {
         didSet {
             UserDefaults.standard.set(token, forKey: "token")
+            resetForServerSwitch()
             restart()
             NotificationManager.shared.syncPushRegistrationIfNeeded()
         }

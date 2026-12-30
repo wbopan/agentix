@@ -21,6 +21,7 @@ public struct ArchiveUndoSnapshot: Equatable, Sendable {
     public let promotedChildren: [PromotedChildState]
     public let wasOpenInMain: Bool
     public let wasOpenInPane: Bool
+    public let originScopeID: String?
     public let archivedAt: Double
 
     public init(
@@ -32,6 +33,7 @@ public struct ArchiveUndoSnapshot: Equatable, Sendable {
         promotedChildren: [PromotedChildState] = [],
         wasOpenInMain: Bool = false,
         wasOpenInPane: Bool = false,
+        originScopeID: String? = nil,
         archivedAt: Double = 0
     ) {
         self.id = id
@@ -42,6 +44,7 @@ public struct ArchiveUndoSnapshot: Equatable, Sendable {
         self.promotedChildren = promotedChildren
         self.wasOpenInMain = wasOpenInMain
         self.wasOpenInPane = wasOpenInPane
+        self.originScopeID = originScopeID
         self.archivedAt = archivedAt
     }
 
@@ -62,6 +65,69 @@ public enum ArchiveUndoPlan: Equatable, Sendable {
         folded: Bool,
         reattachChildren: [ArchiveUndoSnapshot.PromotedChildState]
     )
+}
+
+/// Tracks active archive Undo / Redo tokens so expired, dismissed, manually unarchived, failed,
+/// or cross-server entries registered with `UndoManager` become clean no-ops instead of firing stale actions.
+public struct ArchiveUndoGate: Equatable, Sendable {
+    private struct Record: Equatable, Sendable {
+        let token: UUID
+        let sessionID: String
+    }
+
+    private var undoable: [Record] = []
+    private var redoable: [Record] = []
+
+    public init() {}
+
+    public var isEmpty: Bool { undoable.isEmpty && redoable.isEmpty }
+
+    /// Records a newly archived session and returns its unique token.
+    /// Any previous tokens for the same session are superseded.
+    @discardableResult
+    public mutating func recordArchive(sessionID: String, token: UUID = UUID()) -> UUID {
+        invalidate(sessionID: sessionID)
+        undoable.append(Record(token: token, sessionID: sessionID))
+        return token
+    }
+
+    /// Consumes `token` for an Undo transition; moves it to `redoable` when `allowRedo` is true.
+    @discardableResult
+    public mutating func consumeUndo(token: UUID, allowRedo: Bool) -> Bool {
+        guard let idx = undoable.firstIndex(where: { $0.token == token }) else { return false }
+        let rec = undoable.remove(at: idx)
+        if allowRedo {
+            redoable.append(rec)
+        }
+        return true
+    }
+
+    /// Consumes `token` for a Redo transition and moves it back to `undoable`.
+    @discardableResult
+    public mutating func consumeRedo(token: UUID) -> Bool {
+        guard let idx = redoable.firstIndex(where: { $0.token == token }) else { return false }
+        let rec = redoable.remove(at: idx)
+        undoable.append(rec)
+        return true
+    }
+
+    /// Invalidates one specific token (e.g. toast expiry or manual Dismiss).
+    public mutating func invalidate(token: UUID) {
+        undoable.removeAll { $0.token == token }
+        redoable.removeAll { $0.token == token }
+    }
+
+    /// Invalidates all undo/redo tokens for a session (e.g. manual Unarchive, Pin, or archive rollback).
+    public mutating func invalidate(sessionID: String) {
+        undoable.removeAll { $0.sessionID == sessionID }
+        redoable.removeAll { $0.sessionID == sessionID }
+    }
+
+    /// Clears every token (e.g. switching Hub server `base` or `token`).
+    public mutating func invalidateAll() {
+        undoable.removeAll()
+        redoable.removeAll()
+    }
 }
 
 /// Pure policy helpers for archive Undo restoration and global archived-agent discovery.
@@ -106,16 +172,38 @@ public enum ArchiveUndo {
         )
     }
 
-    /// Keywords that explicitly ask to list archived agents in Search or Command Center.
-    private static let archivedKeywords = ["archived", "archive", "unarchive", "已归档", "归档"]
+    /// Only fall back from a child host target to `"toplevel"` when the Hub explicitly rejected
+    /// the host (400/404). Transient 5xx or network errors should surface rather than flattening hierarchy.
+    public static func shouldFallbackToTopLevel(statusCode: Int?) -> Bool {
+        statusCode == 400 || statusCode == 404
+    }
 
-    /// True when a query asks for archived agents (e.g. `"arch"`, `"archived"`, `"已归档"`).
-    public static func matchesArchivedKeyword(_ query: String) -> Bool {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard trimmed.count >= 2 else { return false }
-        return archivedKeywords.contains { kw in
-            kw.hasPrefix(trimmed) || trimmed.hasPrefix(kw)
+    /// Parses a sidebar search query to detect an explicit archived-agent search while preserving
+    /// any trailing filter text (e.g. `"archived lead"` -> `(true, "lead")`).
+    /// Requires >= 4 characters for English prefixes (`"arch"`, `"unar"`) so short prefixes like
+    /// `"ar"`, `"arc"`, `"un"` never hijack normal agent search (`artifact`, `architecture`, `unit-tests`).
+    public static func parseArchivedSearch(_ query: String) -> (isArchivedQuery: Bool, filterTerm: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, "") }
+        let parts = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        let first = String(parts[0]).lowercased()
+        let rest = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let matched: Bool
+        if first == "归档" || first == "已归档" {
+            matched = true
+        } else if first.count >= 4 {
+            matched = ["archived", "archive", "unarchive"].contains { kw in
+                kw.hasPrefix(first)
+            }
+        } else {
+            matched = false
         }
+        return (matched, matched ? rest : trimmed)
+    }
+
+    /// True when a query explicitly asks for archived agents (e.g. `"arch"`, `"archived"`, `"已归档"`).
+    public static func matchesArchivedKeyword(_ query: String) -> Bool {
+        parseArchivedSearch(query).isArchivedQuery
     }
 
     /// Lightweight sortable descriptor for listing archived agents most-recently-archived first.

@@ -257,11 +257,14 @@ struct ThreadsView: View {
     }
 
     /// Board agents outside the pinned list whose name or task title matches, best match first.
-    /// Typing `"archived"` / `"已归档"` surfaces archived agents sorted by most recently archived.
+    /// Typing `"archived"` / `"已归档"` (optionally followed by a filter term) surfaces archived
+    /// agents sorted by most recently archived while keeping regular matches available.
     private func agentHits(excluding shown: Set<String>) -> [SearchHit] {
         let q = query.trimmingCharacters(in: .whitespaces)
         var seen = shown
-        if ArchiveUndo.matchesArchivedKeyword(q) {
+        let parsed = ArchiveUndo.parseArchivedSearch(q)
+        var out: [SearchHit] = []
+        if parsed.isArchivedQuery {
             let bySession = Dictionary(boardAgents.compactMap { a in a.session.map { ($0, a) } },
                                        uniquingKeysWith: { a, _ in a })
             let archivedIDs: Set<String> = model.loadedOnce
@@ -271,26 +274,35 @@ struct ThreadsView: View {
                     return conv
                 }).union(model.archivedSessions)
             let entries: [ArchiveUndo.Entry] = archivedIDs.compactMap { conv in
-                guard seen.insert(conv).inserted else { return nil }
+                guard !seen.contains(conv) else { return nil }
                 let board = bySession[conv]
                 let label = board?.label ?? AgentFacts(id: conv, model: model).name
+                if !parsed.filterTerm.isEmpty {
+                    let fields = [label, board?.name ?? "", plain(board?.briefTitle ?? "")]
+                    guard Fuzzy.score(parsed.filterTerm, fields) != nil else { return nil }
+                }
+                let archivedAt = max(board?.archivedAt ?? 0, model.localArchivedAt[conv] ?? 0)
                 return ArchiveUndo.Entry(
                     id: conv,
                     label: label,
-                    archivedAt: board?.archivedAt ?? 0,
+                    archivedAt: archivedAt,
                     lastWork: board?.lastWork ?? 0
                 )
             }
-            return ArchiveUndo.sortEntries(entries).prefix(20).map { entry in
+            for entry in ArchiveUndo.sortEntries(entries).prefix(20) {
+                guard seen.insert(entry.id).inserted else { continue }
                 let board = bySession[entry.id]
                 let archivedSeconds = entry.archivedAt > 1e11 ? entry.archivedAt / 1000 : entry.archivedAt
                 let ts = archivedSeconds > 0 ? archivedSeconds : entry.lastWork
-                return SearchHit(
+                out.append(SearchHit(
                     id: entry.id,
                     title: entry.label,
                     snippet: plain(board?.briefTitle ?? ""),
                     ts: ts
-                )
+                ))
+            }
+            if !parsed.filterTerm.isEmpty {
+                return out
             }
         }
         let scored: [(Int, SearchHit)] = boardAgents.compactMap { a in
@@ -298,7 +310,8 @@ struct ThreadsView: View {
                   let score = Fuzzy.score(q, [a.label, a.name, plain(a.briefTitle)]) else { return nil }
             return (score, SearchHit(id: conv, title: a.label, snippet: plain(a.briefTitle), ts: a.lastWork ?? 0))
         }
-        return scored.sorted { $0.0 != $1.0 ? $0.0 > $1.0 : $0.1.ts > $1.1.ts }.prefix(8).map(\.1)
+        out.append(contentsOf: scored.sorted { $0.0 != $1.0 ? $0.0 > $1.0 : $0.1.ts > $1.1.ts }.prefix(8).map(\.1))
+        return out
     }
 
     @ViewBuilder

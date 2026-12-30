@@ -69,6 +69,7 @@ struct AgentMenu: View {
             }
             let pinned = !isArchived && agent.pinned
             out.append(Action(title: pinned ? "Unpin" : "Pin", icon: pinned ? "pin.slash" : "pin") {
+                if !pinned { nav.keys.invalidateArchiveUndo(sessionID: id) }
                 Task { await model.togglePin(id, pinned: pinned) }
             })
 
@@ -126,6 +127,8 @@ struct AgentFacts {
     let peer: PeerAgent?
     let pinState: String
     let look: Look
+    /// Board-known label or id fallback when an unpinned/archived session has no cached summary or peer row.
+    let boardFallbackName: String?
     /// For a built-in subagent, the conversation whose tool call started it.
     let parentConversation: String?
 
@@ -135,6 +138,11 @@ struct AgentFacts {
         peer = model.peer(for: id)
         pinState = model.pinState(of: id)
         look = model.look(of: id)
+        let boardID = model.boardIDs[id]
+        let boardLabel = boardID.flatMap { model.boardLabels[$0]?.label }
+            ?? model.boardLabels.values.first(where: { $0.session == id })?.label
+        boardFallbackName = (boardLabel?.isEmpty == false ? boardLabel : nil)
+            ?? (boardID?.isEmpty == false ? boardID : nil)
         parentConversation = peer?.parentConversation ?? model.details.peek(id)?.state.swarm
     }
 
@@ -154,6 +162,7 @@ struct AgentFacts {
     var name: String {
         if let title = summary?.title, !title.isEmpty { return plain(title) }
         if let peer { return peer.label }
+        if let boardFallbackName, !boardFallbackName.isEmpty { return plain(boardFallbackName) }
         return "Agent"
     }
 

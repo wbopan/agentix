@@ -324,6 +324,7 @@ struct AgentDetailMoreMenu: View {
                 if id != model.homeSessionID {
                     Button {
                         let targetID = id
+                        if !pinned { nav.keys.invalidateArchiveUndo(sessionID: targetID) }
                         Task { await model.togglePin(targetID, pinned: pinned) }
                     } label: {
                         Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")

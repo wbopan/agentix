@@ -82,9 +82,14 @@ struct MacComposerTextField: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         let state: MacComposerState
+        private let textUndoManager = UndoManager()
         var pendingInsert: (location: Int, text: String, composing: Bool)?
 
         init(state: MacComposerState) { self.state = state }
+
+        func undoManager(for view: NSTextView) -> UndoManager? {
+            textUndoManager
+        }
 
         func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
             if let rep = replacementString {

@@ -24,8 +24,8 @@ struct BoardAgent: Decodable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         isHome = try c.decodeIfPresent(Bool.self, forKey: .isHome)
         spawnedBy = try c.decodeIfPresent(String.self, forKey: .spawnedBy)
-        lastWork = try c.decodeIfPresent(Double.self, forKey: .lastWork)
-        archivedAt = try c.decodeIfPresent(Double.self, forKey: .archivedAt)
+        lastWork = (try? c.decodeIfPresent(Double.self, forKey: .lastWork)) ?? nil
+        archivedAt = (try? c.decodeIfPresent(Double.self, forKey: .archivedAt)) ?? nil
         state = try c.decodeIfPresent(String.self, forKey: .state)
         name = try c.decode(String.self, forKey: .name)
         let display = (try? c.decodeIfPresent(String.self, forKey: .displayName)) ?? nil

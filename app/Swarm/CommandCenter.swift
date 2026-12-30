@@ -248,6 +248,12 @@ struct CommandCenter: View {
                 boardLoads = Mentions.loads
                 boardAgents = Mentions.cachedAgents
                 buildIndex()
+                if case .pick(Cmd.archivedAgentsTitle, _)? = stack.last {
+                    stack[stack.count - 1] = .pick(
+                        Cmd.archivedAgentsTitle,
+                        Cmd.archivedAgentChoices(model: model, nav: nav)
+                    )
+                }
             }
             if let q = nav.keys.paletteQuery { query += q; nav.keys.paletteQuery = nil }
             if case .pick(_, let choices)? = stack.last { picked = choices.firstIndex(where: \.checked) ?? 0 }

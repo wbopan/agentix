@@ -256,23 +256,33 @@ enum Cmd {
         return nil
     }
     static let pin = make("pin", "Pin", ["置顶", "取消置顶", "固定"], "pin", .chats, "p", [.command, .option],
-                          name: { $0.agent?.pinned == true ? "Unpin" : "Pin" },
+                          name: { ctx in
+                              let isArchived = ctx.target.map { ctx.model.archivedSessions.contains($0) } ?? false
+                              return (!isArchived && ctx.agent?.pinned == true) ? "Unpin" : "Pin"
+                          },
                           needs: movableAgent) { ctx in
         guard let id = ctx.target, let agent = ctx.agent, !agent.isSubagent else { return nil }
-        Task { await ctx.model.togglePin(id, pinned: agent.pinned) }
+        let isArchived = ctx.model.archivedSessions.contains(id)
+        let pinned = !isArchived && agent.pinned
+        if !pinned { ctx.nav.keys.invalidateArchiveUndo(sessionID: id) }
+        Task { await ctx.model.togglePin(id, pinned: pinned) }
         return nil
     }
     static let pinUnder = make("pinUnder", "Pin Under…", ["挂到下面", "归属", "移到顶层"], "arrow.turn.down.right", .chats,
                                needs: { ctx in
                                    guard let id = ctx.target, let agent = ctx.agent, !agent.isSubagent, id != ctx.model.homeSessionID else { return false }
-                                   if agent.pinState != "none" && agent.pinState != "toplevel" { return true }
+                                   let isArchived = ctx.model.archivedSessions.contains(id)
+                                   if !isArchived && agent.pinState != "none" && agent.pinState != "toplevel" { return true }
                                    return ctx.model.topLevelPins.contains { $0.id != id }
                                }) { ctx in
         guard let id = ctx.target, let agent = ctx.agent else { return nil }
         let model = ctx.model
+        let nav = ctx.nav
+        let isArchived = model.archivedSessions.contains(id)
         var rows: [Choice] = []
-        if agent.pinState != "toplevel" {
+        if isArchived || agent.pinState != "toplevel" {
             rows.append(Choice(id: "toplevel", title: "Move to Top Level", symbol: "arrow.up.left") {
+                nav.keys.invalidateArchiveUndo(sessionID: id)
                 Task { await model.setPin(id, to: "toplevel") }
                 return nil
             })
@@ -282,7 +292,8 @@ enum Cmd {
             let title = plain(host.title).isEmpty ? "Agent" : plain(host.title)
             rows.append(Choice(id: "host:" + host.id, title: title, look: model.look(of: host.id),
                                state: model.agentState(host.id),
-                               checked: agent.pinState == hostKey || agent.pinState == host.id) {
+                               checked: !isArchived && (agent.pinState == hostKey || agent.pinState == host.id)) {
+                nav.keys.invalidateArchiveUndo(sessionID: id)
                 Task { await model.setPin(id, to: hostKey) }
                 return nil
             })
@@ -344,23 +355,24 @@ enum Cmd {
         }
         return nil
     }
-    static let archivedAgents = make("archivedAgents", "Archived Agents", ["已归档", "归档列表", "找回归档", "恢复归档"], "archivebox", .chats,
-                                     needs: { !$0.model.archivedSessions.isEmpty }) { ctx in
-        let model = ctx.model
-        let nav = ctx.nav
+    static let archivedAgentsTitle = "Archived Agents"
+
+    @MainActor
+    static func archivedAgentChoices(model: AppModel, nav: Nav) -> [Choice] {
         let bySession = Dictionary(Mentions.cachedAgents.compactMap { a in a.session.map { ($0, a) } },
                                    uniquingKeysWith: { a, _ in a })
         let entries: [ArchiveUndo.Entry] = model.archivedSessions.map { sid in
             let board = bySession[sid]
             let label = board?.label ?? AgentFacts(id: sid, model: model).name
+            let archivedAt = max(board?.archivedAt ?? 0, model.localArchivedAt[sid] ?? 0)
             return ArchiveUndo.Entry(
                 id: sid,
                 label: label,
-                archivedAt: board?.archivedAt ?? 0,
+                archivedAt: archivedAt,
                 lastWork: board?.lastWork ?? 0
             )
         }
-        let rows = ArchiveUndo.sortEntries(entries).map { entry in
+        return ArchiveUndo.sortEntries(entries).map { entry in
             let board = bySession[entry.id]
             let detail = board.flatMap { $0.briefTitle.isEmpty ? nil : plain($0.briefTitle) }
             return Choice(
@@ -374,7 +386,11 @@ enum Cmd {
                 return nil
             }
         }
-        return .pick("Archived Agents", rows)
+    }
+
+    static let archivedAgents = make("archivedAgents", archivedAgentsTitle, ["已归档", "归档列表", "找回归档", "恢复归档"], "archivebox", .chats,
+                                     needs: { !$0.model.archivedSessions.isEmpty }) { ctx in
+        .pick(archivedAgentsTitle, archivedAgentChoices(model: ctx.model, nav: ctx.nav))
     }
     static let copyID = make("copyID", "Copy ID", ["复制 ID"], "doc.on.doc", .chats, "c", [.command, .shift],
                              needs: { $0.agent?.copyableBoardID($0.model) != nil }) {
@@ -570,33 +586,89 @@ final class Keys {
     /// An agent's Change Avatar picker, opened from its menu (`AgentMenu`).
     var picking: IconPickerTarget?
     struct ArchiveUndoNotice: Equatable, Identifiable {
-        let id = UUID()
+        let token: UUID
         let snapshot: ArchiveUndoSnapshot
+        var id: UUID { token }
     }
+
+    /// Dedicated UndoManager target for archive actions so clearing expired/cross-server archive
+    /// undo entries never strips unrelated actions (such as Rename on `Nav`).
+    @MainActor
+    final class ArchiveUndoTarget {}
 
     @ObservationIgnored fileprivate var archiving = Set<String>()
     @ObservationIgnored fileprivate var unarchiving = Set<String>()
+    @ObservationIgnored fileprivate let archiveUndoTarget = ArchiveUndoTarget()
+    @ObservationIgnored fileprivate var archiveUndoGate = ArchiveUndoGate()
     @ObservationIgnored private var archiveUndoDismissTask: Task<Void, Never>?
     var archiveUndo: ArchiveUndoNotice?
     var archiveError: String?
 
-    func showArchiveUndo(_ snapshot: ArchiveUndoSnapshot) {
+    @discardableResult
+    func registerArchiveUndo(_ snapshot: ArchiveUndoSnapshot) -> UUID {
+        let token = archiveUndoGate.recordArchive(sessionID: snapshot.id)
+        showArchiveUndoToast(token: token, snapshot: snapshot)
+        return token
+    }
+
+    func showArchiveUndoToast(token: UUID, snapshot: ArchiveUndoSnapshot) {
         archiveUndoDismissTask?.cancel()
-        let notice = ArchiveUndoNotice(snapshot: snapshot)
+        let notice = ArchiveUndoNotice(token: token, snapshot: snapshot)
         archiveUndo = notice
         archiveUndoDismissTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(ArchiveUndo.toastDurationSeconds))
-            guard !Task.isCancelled, let self, self.archiveUndo?.id == notice.id else { return }
-            self.archiveUndo = nil
-            self.archiveUndoDismissTask = nil
+            guard !Task.isCancelled, let self, self.archiveUndo?.token == token else { return }
+            self.invalidateArchiveUndo(token: token)
         }
     }
 
-    func clearArchiveUndo(id: String? = nil) {
-        if let id, archiveUndo?.snapshot.id != id { return }
+    func consumeArchiveUndo(token: UUID, allowRedo: Bool) -> Bool {
+        let ok = archiveUndoGate.consumeUndo(token: token, allowRedo: allowRedo)
+        if archiveUndo?.token == token {
+            archiveUndoDismissTask?.cancel()
+            archiveUndoDismissTask = nil
+            archiveUndo = nil
+        }
+        if archiveUndoGate.isEmpty {
+            undo?.removeAllActions(withTarget: archiveUndoTarget)
+        }
+        return ok
+    }
+
+    func consumeArchiveRedo(token: UUID) -> Bool {
+        archiveUndoGate.consumeRedo(token: token)
+    }
+
+    func invalidateArchiveUndo(token: UUID) {
+        archiveUndoGate.invalidate(token: token)
+        if archiveUndo?.token == token {
+            archiveUndoDismissTask?.cancel()
+            archiveUndoDismissTask = nil
+            archiveUndo = nil
+        }
+        if archiveUndoGate.isEmpty {
+            undo?.removeAllActions(withTarget: archiveUndoTarget)
+        }
+    }
+
+    func invalidateArchiveUndo(sessionID: String) {
+        archiveUndoGate.invalidate(sessionID: sessionID)
+        if archiveUndo?.snapshot.id == sessionID {
+            archiveUndoDismissTask?.cancel()
+            archiveUndoDismissTask = nil
+            archiveUndo = nil
+        }
+        if archiveUndoGate.isEmpty {
+            undo?.removeAllActions(withTarget: archiveUndoTarget)
+        }
+    }
+
+    func invalidateAllArchiveUndo() {
+        archiveUndoGate.invalidateAll()
         archiveUndoDismissTask?.cancel()
         archiveUndoDismissTask = nil
         archiveUndo = nil
+        undo?.removeAllActions(withTarget: archiveUndoTarget)
     }
 
     /// True when the user last interacted with (or currently focuses) the right-hand pane.
@@ -784,7 +856,9 @@ extension Nav {
     /// responds with zero wait; `archiveAgent` rolls back the sidebar row and reports an error on failure.
     func archive(_ id: String, model: AppModel) {
         guard id != model.homeSessionID, !model.archivedSessions.contains(id),
-              !AgentFacts(id: id, model: model).isSubagent, keys.archiving.insert(id).inserted else { return }
+              !AgentFacts(id: id, model: model).isSubagent,
+              !keys.unarchiving.contains(id),
+              keys.archiving.insert(id).inserted else { return }
         let facts = AgentFacts(id: id, model: model)
         let summary = model.summary(id)
         let detailState = model.details.peek(id)?.state
@@ -802,6 +876,7 @@ extension Nav {
             promotedChildren: promoted,
             wasOpenInMain: current == id,
             wasOpenInPane: pane == .member(id) || agentPane == .member(id),
+            originScopeID: current,
             archivedAt: Date().timeIntervalSince1970
         )
 
@@ -815,27 +890,78 @@ extension Nav {
             agentPane = .members
         }
 
-        keys.showArchiveUndo(snapshot)
-        let manager = keys.undo
-        manager?.registerUndo(withTarget: self) { nav in
-            Task { @MainActor in nav.undoArchive(snapshot, model: model) }
-        }
-        manager?.setActionName("Archive")
+        let token = keys.registerArchiveUndo(snapshot)
+        registerArchiveUndoInManager(token: token, snapshot: snapshot, model: model)
 
         let archiveTask = model.startArchiveAgent(id)
         Task {
             defer { keys.archiving.remove(id) }
             if let error = await archiveTask.value {
-                keys.clearArchiveUndo(id: id)
+                keys.invalidateArchiveUndo(sessionID: id)
                 Haptics.error()
                 keys.archiveError = error
             }
         }
     }
 
+    private func registerArchiveUndoInManager(token: UUID, snapshot: ArchiveUndoSnapshot, model: AppModel) {
+        guard let manager = keys.undo else { return }
+        manager.registerUndo(withTarget: keys.archiveUndoTarget) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.keys.consumeArchiveUndo(token: token, allowRedo: true) else { return }
+                // Synchronous registration while `manager.isUndoing == true` places redo on the Redo stack.
+                self.registerArchiveRedoInManager(token: token, snapshot: snapshot, model: model)
+                self.undoArchive(snapshot, model: model)
+            }
+        }
+        manager.setActionName("Archive")
+    }
+
+    private func registerArchiveRedoInManager(token: UUID, snapshot: ArchiveUndoSnapshot, model: AppModel) {
+        guard let manager = keys.undo else { return }
+        manager.registerUndo(withTarget: keys.archiveUndoTarget) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.keys.consumeArchiveRedo(token: token) else { return }
+                // Synchronous registration while `manager.isRedoing == true` restores the Undo stack entry.
+                self.registerArchiveUndoInManager(token: token, snapshot: snapshot, model: model)
+                self.performRedoArchive(snapshot, token: token, model: model)
+            }
+        }
+        manager.setActionName("Archive")
+    }
+
+    private func performRedoArchive(_ snapshot: ArchiveUndoSnapshot, token: UUID, model: AppModel) {
+        let id = snapshot.id
+        guard id != model.homeSessionID, !model.archivedSessions.contains(id),
+              keys.archiving.insert(id).inserted else { return }
+        Haptics.interrupt()
+        pruneArchivedSession(id)
+        if current == id {
+            home()
+        } else if pane == .member(id) {
+            pane = .members
+        } else if agentPane == .member(id) {
+            agentPane = .members
+        }
+        keys.showArchiveUndoToast(token: token, snapshot: snapshot)
+        let archiveTask = model.startArchiveAgent(id)
+        Task {
+            defer { keys.archiving.remove(id) }
+            if let error = await archiveTask.value {
+                keys.invalidateArchiveUndo(sessionID: id)
+                Haptics.error()
+                keys.archiveError = error
+            }
+        }
+    }
+
+    func triggerToastUndo(_ notice: Keys.ArchiveUndoNotice, model: AppModel) {
+        guard keys.consumeArchiveUndo(token: notice.token, allowRedo: false) else { return }
+        undoArchive(notice.snapshot, model: model)
+    }
+
     func undoArchive(_ snapshot: ArchiveUndoSnapshot, model: AppModel) {
         let id = snapshot.id
-        keys.clearArchiveUndo(id: id)
         guard model.archivedSessions.contains(id) || model.archiveTasks[id] != nil else { return }
         guard keys.unarchiving.insert(id).inserted else { return }
         Task {
@@ -846,15 +972,14 @@ extension Nav {
                 Haptics.success()
                 if snapshot.wasOpenInMain {
                     open(id)
-                } else if snapshot.wasOpenInPane, pane == .members {
+                } else if snapshot.wasOpenInPane,
+                          current != id,
+                          current == snapshot.originScopeID,
+                          pane == .members {
                     pane = .member(id)
                 }
-                let manager = keys.undo
-                manager?.registerUndo(withTarget: self) { nav in
-                    Task { @MainActor in nav.archive(id, model: model) }
-                }
-                manager?.setActionName("Archive")
             } catch {
+                keys.invalidateArchiveUndo(sessionID: id)
                 Haptics.error()
                 model.reportActionError(title: "Unarchive Failed", error: error)
             }
@@ -862,7 +987,7 @@ extension Nav {
     }
 
     func unarchive(_ id: String, model: AppModel) {
-        keys.clearArchiveUndo(id: id)
+        keys.invalidateArchiveUndo(sessionID: id)
         guard keys.unarchiving.insert(id).inserted else { return }
         Task {
             defer { keys.unarchiving.remove(id) }
@@ -1096,7 +1221,7 @@ struct SwarmCommands: Commands {
             item(Cmd.changeModel)
             item(Cmd.copyID)
             Divider()
-            item(Cmd.archive).help(Cmd.archiveHint)
+            item(Cmd.archive).help(archiveMenuHelp)
             item(Cmd.archivedAgents)
         }
         // Named "Agents": on Mac Catalyst a CommandMenu sharing the app's name collides with the
@@ -1239,6 +1364,11 @@ struct SwarmCommands: Commands {
     }
 #endif
 
+    private var archiveMenuHelp: String {
+        guard let target = nav?.focusedSessionID else { return Cmd.archiveHint }
+        return model.archivedSessions.contains(target) ? Cmd.unarchiveHint : Cmd.archiveHint
+    }
+
     /// The menu bar acts on the conversation the keyboard is in.
     private func context(_ nav: Nav) -> CommandContext {
         CommandContext(nav: nav, model: model, openWindow: openWindow, target: nav.focusedSessionID)
@@ -1306,8 +1436,8 @@ struct KeyboardHost: ViewModifier {
                 if let notice = keys.archiveUndo, keys.palette == nil {
                     ArchiveUndoToast(
                         title: notice.snapshot.title,
-                        onUndo: { nav.undoArchive(notice.snapshot, model: model) },
-                        onDismiss: { keys.clearArchiveUndo(id: notice.snapshot.id) }
+                        onUndo: { nav.triggerToastUndo(notice, model: model) },
+                        onDismiss: { keys.invalidateArchiveUndo(token: notice.token) }
                     )
                     .padding(.top, archiveUndoTopPadding)
                     .transition(reduceMotion
@@ -1375,6 +1505,7 @@ struct KeyboardHost: ViewModifier {
             }
 #endif
             .onChange(of: undo, initial: true) { _, u in keys.undo = u }
+            .onChange(of: model.serverGeneration) { _, _ in keys.invalidateAllArchiveUndo() }
             .task {
                 // Screenshots: `-palette all` (or ">", "@") opens the command center at launch.
                 if let prefix = UserDefaults.standard.string(forKey: "palette") {
@@ -1458,7 +1589,7 @@ struct KeyboardHost: ViewModifier {
 
     private var archiveUndoTopPadding: CGFloat {
 #if os(macOS)
-        60
+        10
 #else
         nav.split ? 58 : 54
 #endif

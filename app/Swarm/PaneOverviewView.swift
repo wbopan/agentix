@@ -584,7 +584,24 @@ struct PaneOverviewView: View {
                     case .working: .working
                     case .idle: track.hasActiveWait ? .working : .idle
                     }
-                    trackRow(track, look: resolvedLook(for: track, in: looks), bucket: bucket)
+                    if bucket == .archived {
+                        OverviewArchivedRow(
+                            track: track,
+                            look: resolvedLook(for: track, in: looks),
+                            subtitle: plain(track.missionText),
+                            timeText: trackTimestamp(track),
+                            onOpen: {
+                                guard !nav.isIgnoringDrawerTap else { return }
+                                if let session = track.session { onOpenPeer(session) }
+                            },
+                            onUnarchive: {
+                                guard !nav.isIgnoringDrawerTap, let session = track.session else { return }
+                                nav.unarchive(session, model: model)
+                            }
+                        )
+                    } else {
+                        trackRow(track, look: resolvedLook(for: track, in: looks), bucket: bucket)
+                    }
                 }
             }
         }
@@ -1208,6 +1225,14 @@ private struct OverviewArchivedRow: View {
 #endif
     }
 
+    private var showTimeLabel: Bool {
+#if os(macOS)
+        !showInlineUnarchive
+#else
+        true
+#endif
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: 6) {
             Button(action: onOpen) {
@@ -1222,7 +1247,7 @@ private struct OverviewArchivedRow: View {
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Spacer(minLength: 6)
-                            if !showInlineUnarchive, let timeText {
+                            if showTimeLabel, let timeText {
                                 Text(timeText)
                                     .font(.ui(size: 12))
                                     .monospacedDigit()
@@ -1246,12 +1271,22 @@ private struct OverviewArchivedRow: View {
 
             if showInlineUnarchive, track.session != nil {
                 Button(action: onUnarchive) {
+#if os(macOS)
                     Image(systemName: "arrow.up.bin")
                         .font(.system(size: ui(12.5), weight: .medium))
                         .foregroundStyle(Color.accentColor)
                         .frame(width: 28, height: 28)
                         .background(Color.pillFill, in: .circle)
                         .hitArea(.circle)
+#else
+                    Image(systemName: "arrow.up.bin")
+                        .font(.system(size: ui(13.5), weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 30, height: 30)
+                        .background(Color.pillFill, in: .circle)
+                        .frame(width: 44, height: 44)
+                        .hitArea(.circle)
+#endif
                 }
                 .buttonStyle(.plain)
                 .help("Unarchive")

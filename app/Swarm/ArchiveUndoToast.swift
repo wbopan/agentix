@@ -12,16 +12,20 @@ struct ArchiveUndoToast: View {
             Image(systemName: "archivebox")
                 .font(.system(size: ui(13), weight: .medium))
                 .foregroundStyle(Color.ink2)
+                .fixedSize()
             Text("Archived \(title)")
                 .font(.ui(size: 13.5, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
+                .truncationMode(.tail)
             Button("Undo", action: onUndo)
                 .buttonStyle(.plain)
                 .font(.ui(size: 13.5, weight: .semibold))
                 .foregroundStyle(Color.accentColor)
                 .padding(.horizontal, 4)
                 .padding(.vertical, 2)
+                .fixedSize()
+                .layoutPriority(1)
                 .hitArea(.capsule)
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
@@ -31,6 +35,8 @@ struct ArchiveUndoToast: View {
                     .hitArea(.circle)
             }
             .buttonStyle(.plain)
+            .fixedSize()
+            .layoutPriority(1)
             .accessibilityLabel("Dismiss")
         }
         .padding(.leading, 14)
@@ -59,12 +65,15 @@ struct ArchivedSessionBanner: View {
                     .font(.ui(size: 13, weight: .medium))
                     .foregroundStyle(Color.ink2)
             }
+            .fixedSize()
             Button("Unarchive", action: onUnarchive)
                 .buttonStyle(.plain)
                 .font(.ui(size: 13, weight: .semibold))
                 .foregroundStyle(Color.accentColor)
                 .padding(.horizontal, 4)
                 .padding(.vertical, 2)
+                .fixedSize()
+                .layoutPriority(1)
                 .hitArea(.capsule)
             if canPin {
                 Rectangle()
@@ -76,6 +85,8 @@ struct ArchivedSessionBanner: View {
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 2)
+                    .fixedSize()
+                    .layoutPriority(1)
                     .hitArea(.capsule)
             }
         }
