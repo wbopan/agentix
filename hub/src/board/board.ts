@@ -214,7 +214,7 @@ export class Board {
     )!.seq;
     if (cited) {
       for (const item of cited.items) {
-        if (item.from === person.id) this.sql.exec("INSERT INTO post_citations (ref, seq) VALUES (?, ?)", item.ref, seq);
+        if (item.from === person.id) this.sql.exec("INSERT OR IGNORE INTO post_citations (ref, seq) VALUES (?, ?)", item.ref, seq);
       }
     }
     this.sql.exec("UPDATE agents SET last_post = ? WHERE name = ?", seq, sender);

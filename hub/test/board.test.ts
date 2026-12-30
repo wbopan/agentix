@@ -1,3 +1,4 @@
+import { SCHEMA } from "../src/board/schema";
 import { boardSnapshot } from "../src/board/recycle";
 import { startAgent } from "./fixtures";
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
@@ -2210,6 +2211,33 @@ describe("auto-resume on restart", () => {
     expect(cite("right", "left").isError).toBe(true);
     expect(cite("right", "leaf").isError).toBe(false);
     expect(cite("leaf", "left").isError).toBe(true);
+  });
+
+  it("upgrades pre-citation posts and skips ordinary history on every citation backfill", () => {
+    let db!: DatabaseSync;
+    const t = setup(d => {
+      db = d;
+      db.exec(SCHEMA.replace("cite_items TEXT NOT NULL DEFAULT '',", ""));
+      db.exec("INSERT INTO posts(channel,sender,text,cite,ts) VALUES ('work','peer','go','legacy',0)");
+    });
+    const plans: string[] = [];
+    const sql = { exec(query: string, ...args: string[]) {
+      if (query.startsWith("INSERT OR IGNORE INTO post_citations")) {
+        plans.push(JSON.stringify(db.prepare("EXPLAIN QUERY PLAN " + query).all(...args)));
+      }
+      return t.sql.exec(query, ...args);
+    } };
+    const reopen = () => new Board(sql, t.board.link, t.board.now);
+    expect(reopen().all("SELECT * FROM post_citations")).toEqual([]);
+    // An older hub can still write a structured citation while the new hub is rolled back.
+    const items = JSON.stringify([{ from: "ada", ref: "lead#1", text: "start" }]);
+    t.sql.exec("INSERT INTO posts(channel,sender,text,cite,cite_items,ts) VALUES ('work','peer','go','start',?,1)", items);
+    t.sql.exec("INSERT INTO posts(channel,sender,text,ts) VALUES ('work','peer','report',2)");
+    for (let i = 0; i < 2; i++) {
+      expect(reopen().all("SELECT * FROM post_citations")).toEqual([{ ref: "lead#1", seq: 2 }]);
+    }
+    expect(plans).toHaveLength(3);
+    for (const plan of plans) expect(plan).toContain("SEARCH p USING INDEX posts_cited");
   });
 
   it("backfills addressed citations but ignores disconnected history and stale automatic triggers", () => {

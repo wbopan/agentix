@@ -42,7 +42,7 @@ export function tools() {
   const { id, name: P, him, his } = person;
   const autoAttachProp = {
     type: "boolean", default: true,
-    description: `Automatically pass on the triggering message from ${P}, received directly or by citation. Omit the citation for the whole post if any target is yourself, an original addressee or upstream for that message. Set false for blind reviews and internal coordination. Scheduled posts and broadcasts never auto-attach.`,
+    description: `Automatically pass on the triggering message from ${P}, received directly or by citation. The hub omits the citation for the whole post if any target is yourself, an original addressee or upstream for that message. Set false for blind reviews and internal coordination. Scheduled posts and broadcasts never auto-attach.`,
   };
   const contextIdsProp = {
     type: "array",

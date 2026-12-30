@@ -150,11 +150,13 @@ export function migrate(sql: Sql, now = Date.now()): void {
   // Index historical structured citations, including any written during a rollback.
   // Free-form legacy quotes and peer-authored context cannot grant forwarding rights.
   sql.exec(CITATION_SCHEMA);
+  // Older databases only gain cite_items above. Keep ordinary posts out of the startup scan.
+  sql.exec("CREATE INDEX IF NOT EXISTS posts_cited ON posts (seq) WHERE cite != '' AND cite_items != ''");
   sql.exec(`INSERT OR IGNORE INTO post_citations (ref, seq)
     SELECT item.value ->> '$.ref', p.seq FROM posts p
     CROSS JOIN json_each(CASE WHEN json_valid(p.cite_items) THEN p.cite_items ELSE '[]' END) item
     WHERE p.seq > coalesce((SELECT max(seq) FROM post_citations), 0)
-      AND p.cite != '' AND item.type = 'object' AND item.value ->> '$.from' = ?
+      AND p.cite != '' AND p.cite_items != '' AND item.type = 'object' AND item.value ->> '$.from' = ?
       AND item.value ->> '$.text' != '' AND item.value ->> '$.ref' != ''`, person.id);
   addCol("posts", "silent", "INTEGER NOT NULL DEFAULT 0");
   // chat_batch is zero for ordinary posts, -1 while a reply is open and positive in release order.
