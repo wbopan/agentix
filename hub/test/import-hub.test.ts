@@ -48,6 +48,19 @@ it("copies a real SQLite DO through the Worker, verifies pages and sequences and
             \`);
             return new Response("ok");
           }
+          if (new URL(req.url).pathname === "/api/lag") {
+            this.ctx.storage.sql.exec("UPDATE sqlite_sequence SET seq=1 WHERE name='posts'");
+            return new Response("ok");
+          }
+          if (new URL(req.url).pathname === "/api/drift") {
+            this.ctx.storage.sql.exec(\`
+              UPDATE sqlite_sequence SET seq=1001 WHERE name='posts';
+              DROP TABLE plans;
+              CREATE TABLE plans (lead TEXT PRIMARY KEY, body INTEGER NOT NULL);
+              INSERT INTO plans VALUES ('a',42);
+            \`);
+            return new Response("ok");
+          }
           if (new URL(req.url).pathname === "/api/unknown") {
             this.ctx.storage.sql.exec("CREATE TABLE unknown (id INTEGER)");
             return new Response("ok");
@@ -152,6 +165,18 @@ it("copies a real SQLite DO through the Worker, verifies pages and sequences and
       expect(old.prepare("SELECT * FROM plans").all()).toEqual([{ lead: "a", body: '["plan"]' }]);
       expect(old.prepare("SELECT * FROM progress").all()).toEqual([{ agent: "a", body: "[]" }]);
     } finally { old.close(); }
+    const verifyFailure = async (scenario: string, reason: string) => {
+      const folder = join(directory, scenario);
+      await expect(promisify(execFile)(process.execPath, [join(directory, "import-hub.cjs"), origin, folder],
+        { env: { HUB_KEY: "admin" }, timeout: 12000 })).rejects.toThrow(reason);
+      expect(existsSync(join(folder, "hub.db"))).toBe(false);
+    };
+    expect((await fetch(origin + "/api/lag", { headers })).status).toBe(200);
+    await verifyFailure("lag", "Sequence behind imported rows in posts");
+    // The target TEXT column would silently coerce the exported number to a string.
+    expect((await fetch(origin + "/api/drift", { headers })).status).toBe(200);
+    expect(await (await fetch(url + "?table=plans", { headers })).json()).toMatchObject({ rows: [[1, "a", 42]] });
+    await verifyFailure("drift", "Content mismatch in plans");
     expect((await fetch(origin + "/api/unknown", { headers })).status).toBe(200);
     expect((await fetch(url, { headers })).status).toBe(409);
     expect((await fetch(url + "?table=unknown", { headers })).status).toBe(400);

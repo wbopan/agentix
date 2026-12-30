@@ -1,4 +1,5 @@
 // Copy a stopped board into a new database. Never execute SQL supplied by the server.
+import { createHash } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -29,6 +30,25 @@ function schema(db: DatabaseSync) {
   ensureAlarm(db);
 }
 
+function restoreSequences(db: DatabaseSync, sequences: Manifest["sequences"]) {
+  const watermarks = new Map(sequences.map(({ name, seq }) => [name, seq]));
+  if (watermarks.size !== sequences.length) throw new Error("Duplicate sequence");
+  for (const row of db.prepare("SELECT name,seq FROM sqlite_sequence").all()) {
+    if ((watermarks.get(String(row.name)) ?? 0) < Number(row.seq)) {
+      throw new Error(`Sequence behind imported rows in ${row.name}`);
+    }
+  }
+  db.exec("DELETE FROM sqlite_sequence");
+  for (const { name, seq } of sequences) {
+    if (!tables.includes(name) || !Number.isSafeInteger(seq) || seq < 0) throw new Error("Invalid sequence");
+    db.prepare("INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)").run(name, seq);
+  }
+  const restored = db.prepare("SELECT name,seq FROM sqlite_sequence ORDER BY name").all();
+  if (restored.length !== sequences.length || restored.some(r => watermarks.get(String(r.name)) !== r.seq)) {
+    throw new Error("Sequence mismatch");
+  }
+}
+
 async function copy(db: DatabaseSync, origin: URL, key: string) {
   async function read<T>(params: Record<string, string> = {}): Promise<T> {
     const url = new URL("/api/admin/export", origin);
@@ -48,11 +68,18 @@ async function copy(db: DatabaseSync, origin: URL, key: string) {
       const legacy = legacyTables.get(table);
       if (legacy) db.exec(legacy);
       else if (!tables.includes(table)) throw new Error("Unsupported source table");
-      const local = db.prepare(`PRAGMA table_info("${table}")`).all().map(r => r.name);
+      const info = db.prepare(`PRAGMA table_info("${table}")`).all();
+      const local = info.map(r => String(r.name));
+      const source = createHash("sha256");
+      let fields: string[] | undefined;
       let after: string | null = null;
       let copied = 0;
       do {
         const page: Page = await read<Page>({ table, revision, limit: "1000", ...(after === null ? {} : { after }) });
+        fields ??= page.columns;
+        if (!fields.length || new Set(fields).size !== fields.length || JSON.stringify(fields) !== JSON.stringify(page.columns)) {
+          throw new Error(`Inconsistent columns in ${table}`);
+        }
         if (legacy && (page.columns.length !== local.length + 1 || !page.columns.includes("__rid")
           || local.some(name => !page.columns.includes(String(name))))) throw new Error(`Incompatible columns in ${table}`);
         const columns = page.columns.map(name => {
@@ -61,21 +88,35 @@ async function copy(db: DatabaseSync, origin: URL, key: string) {
           return `"${name}"`;
         });
         const insert = db.prepare(`INSERT INTO "${table}" (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`);
-        for (const row of page.rows) insert.run(...row);
+        for (const row of page.rows) {
+          if (row.length !== fields.length) throw new Error(`Invalid row in ${table}`);
+          source.update(JSON.stringify(row) + "\n");
+          insert.run(...row);
+        }
         copied += page.rows.length;
         if (copied > expected || (page.next !== null && (!page.rows.length || page.next === after))) throw new Error(`Invalid page in ${table}`);
         after = page.next;
       } while (after !== null);
       const actual = db.prepare(`SELECT count(*) AS n FROM "${table}"`).get()!.n;
       if (actual !== expected) throw new Error(`${table}: expected ${expected}, got ${actual}`);
+      // Replay the export's indexed order and original column projection. Newer
+      // schema defaults aren't source data. Stream the rows even for large histories.
+      const order = fields.includes("__rid") ? ["rowid"] : info.filter(r => r.pk)
+        .sort((a, b) => Number(a.pk) - Number(b.pk)).map(r => `"${r.name}"`);
+      if (!order.length) throw new Error(`Missing ordering key in ${table}`);
+      const projection = fields.map(name => name === "__rid" ? "rowid AS __rid" : `"${name}"`);
+      const rows = db.prepare(`SELECT ${projection.join(",")} FROM "${table}" ORDER BY ${order.join(",")}`);
+      const target = createHash("sha256");
+      for (const row of rows.iterate()) target.update(JSON.stringify(fields.map(name => row[name])) + "\n");
+      if (!source.digest().equals(target.digest())) throw new Error(`Content mismatch in ${table}`);
       console.log(`${table}: ${actual}/${expected}`);
     }
-    db.exec("DELETE FROM sqlite_sequence");
-    for (const { name, seq } of sequences) {
-      if (!tables.includes(name) || !Number.isSafeInteger(seq)) throw new Error("Invalid sequence");
-      db.prepare("INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)").run(name, seq);
-    }
+    restoreSequences(db, sequences);
     restoreAlarm(db);
+    const integrity = db.prepare("PRAGMA integrity_check").all();
+    if (integrity.length !== 1 || integrity[0].integrity_check !== "ok" || db.prepare("PRAGMA foreign_key_check").get()) {
+      throw new Error("Imported database failed integrity checks");
+    }
     if (JSON.stringify(await read<Manifest>()) !== JSON.stringify(manifest)) throw new Error("Source changed during export");
     db.exec("COMMIT");
   } catch (e) {
