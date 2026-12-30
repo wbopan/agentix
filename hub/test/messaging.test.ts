@@ -146,10 +146,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     ].join("\n") + "\n\n还剩一件事需要确认。";
     const withLeadBlank = "查清了，草稿也写好了。\n\n- **第一点**：原因已定位。\n- **第二点**：测试已补齐。\n\n还剩一件事需要确认。";
     expect(splitMessageBubbles(withLeadBlank)).toEqual([withLeadBlank]);
-    expect(splitMessageBubbles(reply)).toEqual([
-      "查清了，草稿也写好了。\n- **第一点**：原因已定位。\n- **第二点**：测试已补齐。",
-      "还剩一件事需要确认。",
-    ]);
+    expect(splitMessageBubbles(reply)).toEqual([reply]);
     const withFence = "示例：\n\n```python\na = 1\n\nb = 2\n```\n\n收尾一句。";
     expect(splitMessageBubbles(withFence)).toEqual([
       "示例：",

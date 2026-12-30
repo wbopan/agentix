@@ -33,12 +33,14 @@ export function splitMessageBubbles(
   if (hasCard || limit === 1) return [text];
 
   // Split on blank lines outside fenced code blocks. Keep indentation for nested lists.
-  const rawBlocks: string[] = [];
+  const rawBlocks: { raw: string; endsInList: boolean }[] = [];
+  let endsInList = false;
   let cur: string[] = [];
   let fence: string | null = null;
   for (const line of text.split("\n")) {
     const fm = FENCE_RE.exec(line);
     if (fm) {
+      endsInList = false;
       const mark = fm[1];
       if (fence === null) {
         fence = mark;
@@ -50,36 +52,46 @@ export function splitMessageBubbles(
     }
     if (fence === null && line.trim() === "") {
       if (cur.length) {
-        rawBlocks.push(cur.join("\n").trimEnd());
+        rawBlocks.push({ raw: cur.join("\n").trimEnd(), endsInList });
         cur = [];
       }
       continue;
     }
+    // A lead-in and the first list item may share a block. Indented paragraphs
+    // after a blank line continue the list, but a top-level paragraph ends it.
+    if (fence === null) {
+      if (!cur.length && !/^[ \t]/.test(line)) endsInList = false;
+      if (LIST_LINE_RE.test(line.trimStart())) endsInList = true;
+      else if (HEADING_RE.test(line) || TABLE_LINE_RE.test(line) || QUOTE_LINE_RE.test(line)) endsInList = false;
+    }
     cur.push(line);
   }
-  if (cur.length) rawBlocks.push(cur.join("\n").trimEnd());
-  if (rawBlocks.length <= 1) return rawBlocks;
+  if (cur.length) rawBlocks.push({ raw: cur.join("\n").trimEnd(), endsInList });
+  if (rawBlocks.length <= 1) return [text];
 
   const legacy = receipt !== undefined && !receipt.includes(LIST_NOTE);
   const merged: string[] = [];
-  for (const [i, raw] of rawBlocks.entries()) {
+  for (const [i, { raw }] of rawBlocks.entries()) {
     const block = raw.trimStart();
     // Old sends classified the entire accumulated bubble by its first line.
     // New sends compare adjacent blocks, so a list only absorbs one closing paragraph.
     const last = merged.length - 1;
-    const prev = legacy ? merged[last] : rawBlocks[i - 1]?.trimStart();
+    const previous = rawBlocks[i - 1];
+    const prev = legacy ? merged[last] : previous?.raw.trimStart();
+    const afterList = !legacy && previous?.endsInList;
     if (prev && (
       isHeading(merged[last]) ||
       (LIST_LINE_RE.test(block) && !isStructured(prev) && (!legacy || !LIST_LINE_RE.test(prev))) ||
-      (!legacy && LIST_LINE_RE.test(prev) && !isStructured(block) && !isHeading(block))
+      (afterList && !isStructured(block) && !isHeading(block))
     )) {
-      const nested = !legacy && LIST_LINE_RE.test(prev) && LIST_LINE_RE.test(block);
-      merged[last] += `\n\n${nested ? raw : block}`;
+      merged[last] += `\n\n${afterList ? raw : block}`;
     } else {
       merged.push(block);
     }
   }
 
+  // A one-ID receipt replays the normalized original text without splitting.
+  if (!legacy && merged.length === 1) return [text];
   if (merged.length > limit) {
     return [...merged.slice(0, limit - 1), merged.slice(limit - 1).join("\n\n")];
   }

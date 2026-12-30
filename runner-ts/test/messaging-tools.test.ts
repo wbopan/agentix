@@ -106,6 +106,8 @@ describe("explicit messaging", () => {
   it.each(["-", "*", "+", "1.", "2)"])("replays Hub list boundaries for %s", marker => {
     const list = `${marker} item\n  - child`;
     for (const expected of [
+      [`A:\n${list}\n\n  - nested\n\nB`, "C"],
+      [`${marker} one\n\n   Detail\n\nB`, "C"],
       [`A\n\n${list}\n\nB`, "C"],
       [`${list}\n\nA`, "B"],
       ["A", `B\n\n${list}\n\nC`],
