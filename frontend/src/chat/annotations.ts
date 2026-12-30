@@ -36,6 +36,11 @@ export interface DraftAnnotation {
 const OPEN_TAG = "<annotations>";
 const CLOSE_TAG = "</annotations>";
 const ESCAPED_CLOSE_TAG = "<\\/annotations>";
+const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+export type AnnotationSegment =
+  | { kind: "annotations"; annotations: DraftAnnotation[] }
+  | { kind: "text"; text: string };
 
 export function singleLine(raw: string): string {
   return String(raw || "").replace(/\s+/g, " ").trim();
@@ -251,6 +256,113 @@ function parseEntries(inner: string): DraftAnnotation[] {
   return out;
 }
 
+function isRenderableAnnotation(ann: DraftAnnotation): boolean {
+  if (ann.kind === "region") return true;
+  return Boolean(ann.excerpt || ann.note.trim() || (ann.source.kind !== "chat" && ann.source.label));
+}
+
+/**
+ * Splits a string (such as a single or multi-message `cite` payload) into ordered plain-text and
+ * `<annotations>...</annotations>` segments, ignoring fenced code blocks and malformed blocks.
+ */
+export function splitAnnotationSegments(raw: string): AnnotationSegment[] {
+  const text = String(raw || "").replace(/\r\n?/g, "\n");
+  if (!text.includes(OPEN_TAG)) {
+    return text.trim() ? [{ kind: "text", text }] : [];
+  }
+  const lines = text.split("\n");
+  const segments: AnnotationSegment[] = [];
+  let textLines: string[] = [];
+  let fence = "";
+  let annSeq = 0;
+
+  const flushText = () => {
+    const joined = textLines.join("\n").replace(/^\n+|\n+$/g, "");
+    if (joined) segments.push({ kind: "text", text: joined });
+    textLines = [];
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const fm = FENCE_LINE_RE.exec(line);
+    if (fence) {
+      if (fm && fm[1][0] === fence[0] && fm[1].length >= fence.length && !fm[2].trim()) {
+        fence = "";
+      }
+      textLines.push(line);
+      continue;
+    }
+    if (fm && (fm[1][0] !== "`" || !fm[2].includes("`"))) {
+      fence = fm[1];
+      textLines.push(line);
+      continue;
+    }
+    if (line === OPEN_TAG) {
+      let closeIdx = -1;
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j] === OPEN_TAG) break;
+        if (lines[j] === CLOSE_TAG) {
+          closeIdx = j;
+          break;
+        }
+      }
+      if (closeIdx > i) {
+        const innerLines = lines.slice(i + 1, closeIdx);
+        const firstNonEmpty = innerLines.find((l) => l.length > 0);
+        if (firstNonEmpty && parseHeader(firstNonEmpty)) {
+          const parsed = parseEntries(innerLines.join("\n"));
+          if (parsed.length && parsed.every(isRenderableAnnotation)) {
+            flushText();
+            const uniqueAnns = parsed.map((ann) => {
+              annSeq += 1;
+              return { ...ann, id: `ann-${annSeq}` };
+            });
+            segments.push({ kind: "annotations", annotations: uniqueAnns });
+            i = closeIdx;
+            continue;
+          }
+        }
+      }
+    }
+    textLines.push(line);
+  }
+  flushText();
+  return segments;
+}
+
+/** Formats any `<annotations>...</annotations>` blocks in text as readable Markdown quotes + notes. */
+export function annotationsToMarkdown(raw: string): string {
+  const segments = splitAnnotationSegments(raw);
+  if (!segments.some((s) => s.kind === "annotations")) return raw;
+  const parts: string[] = [];
+  for (const seg of segments) {
+    if (seg.kind === "text") {
+      if (seg.text.trim()) parts.push(seg.text);
+      continue;
+    }
+    for (const ann of seg.annotations) {
+      const showSource = ann.source.kind !== "chat" && Boolean(ann.source.label);
+      const sourceText = showSource
+        ? (ann.source.kind === "pdf" && ann.source.page && !ann.source.label.includes("p.")
+          ? `${ann.source.label} p.${ann.source.page}`
+          : ann.source.label)
+        : "";
+      const quoteLines: string[] = [];
+      if (sourceText) quoteLines.push(`> **${sourceText}**`);
+      if (ann.kind === "text" && ann.excerpt) {
+        for (const ln of ann.excerpt.replace(/\r\n?/g, "\n").split("\n")) {
+          quoteLines.push(ln ? `> ${ln}` : ">");
+        }
+      } else if (ann.kind === "region" && !sourceText) {
+        quoteLines.push(`> *${ann.attachmentName || "Region"}*`);
+      }
+      if (quoteLines.length) parts.push(quoteLines.join("\n"));
+      if (ann.note.trim()) parts.push(ann.note.trim());
+    }
+  }
+  return parts.join("\n\n");
+}
+
 /** Splits a leading `<annotations>...</annotations>` block from user message text (does NOT match legacy `> `). */
 export function splitLeadingAnnotations(raw: string): { annotations: DraftAnnotation[]; body: string } {
   const text = String(raw || "").replace(/\r\n?/g, "\n");
@@ -269,8 +381,12 @@ export function splitLeadingAnnotations(raw: string): { annotations: DraftAnnota
   }
   if (closeIdx < 0) return { annotations: [], body: raw };
   const inner = text.slice(OPEN_TAG.length + 1, closeIdx);
+  const innerLines = inner.split("\n");
+  if (innerLines.some((l) => l === OPEN_TAG)) return { annotations: [], body: raw };
+  const firstNonEmpty = innerLines.find((l) => l.length > 0);
+  if (!firstNonEmpty || !parseHeader(firstNonEmpty)) return { annotations: [], body: raw };
   const parsed = parseEntries(inner);
-  if (!parsed.length) return { annotations: [], body: raw };
+  if (!parsed.length || !parsed.every(isRenderableAnnotation)) return { annotations: [], body: raw };
   let body = text.slice(closeIdx + CLOSE_TAG.length + 1);
   while (body.startsWith("\n")) body = body.slice(1);
   return { annotations: parsed, body };

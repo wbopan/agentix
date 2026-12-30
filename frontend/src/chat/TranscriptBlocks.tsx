@@ -5,7 +5,7 @@ import {
   BOARD_DIR_GLYPH, cachedImgDims, firstLine, QUOTE_CHEVRON_SVG, resolveMediaUrl,
   singleMediaBox, sym, type AgentHelpers,
 } from "./agents";
-import { splitLeadingAnnotations, type DraftAnnotation } from "./annotations";
+import { splitAnnotationSegments, splitLeadingAnnotations, type AnnotationSegment, type DraftAnnotation } from "./annotations";
 import { AnsweredCard, ArtifactCard, AttachedOutputs, InteractiveCard, QuickReplies, type CardRenderCtx } from "./Cards";
 import {
   boardBody, boardWho, formatClock, formatNote, L as LBase, MONTHS_EN,
@@ -58,6 +58,7 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
 
   const citedText = typeof item.cite === "string" ? item.cite.trim() : "";
   const relayNote = citedText ? String(item.text || "").trim() : "";
+  let citedSegments: AnnotationSegment[] = [];
   let sentAnnotations: DraftAnnotation[] = [];
   let annGeneralBody = "";
   let hasDetachedQuote = false;
@@ -65,11 +66,30 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
   let quoteIsOpen = false;
   let quoteHtml = "";
   let textHtml = "";
-  let hasBubbleBody = Boolean(citedText);
+  let hasBubbleBody = false;
 
   if (citedText) {
-    textHtml = `<div class="user-cited">${agents.userTextHtml(citedText, false, id ? `${id}:cite` : "")}</div>` +
-      (relayNote ? `<div class="user-relay-note">${agents.userTextHtml(relayNote, true, id ? `${id}:note` : "")}</div>` : "");
+    const segs = splitAnnotationSegments(citedText);
+    if (segs.some((s) => s.kind === "annotations")) {
+      citedSegments = segs;
+      for (const seg of segs) {
+        if (seg.kind === "annotations") sentAnnotations.push(...seg.annotations);
+      }
+    } else {
+      hasBubbleBody = true;
+      const parsed = splitLeadingQuote(citedText);
+      if (parsed.quote && parsed.body.trim()) {
+        hasDetachedQuote = true;
+        quoteFoldKey = `${id || "u"}:lead`;
+        quoteIsOpen = openQuoteFolds.has(quoteFoldKey);
+        quoteHtml = agents.renderUserSegment(parsed.quote, false, false);
+        textHtml = `<div class="user-cited">${agents.userTextHtml(parsed.body, false, id ? `${id}:cite` : "")}</div>` +
+          (relayNote ? `<div class="user-relay-note">${agents.userTextHtml(relayNote, true, id ? `${id}:note` : "")}</div>` : "");
+      } else {
+        textHtml = `<div class="user-cited">${agents.userTextHtml(citedText, false, id ? `${id}:cite` : "")}</div>` +
+          (relayNote ? `<div class="user-relay-note">${agents.userTextHtml(relayNote, true, id ? `${id}:note` : "")}</div>` : "");
+      }
+    }
   } else if (item.text) {
     const annParsed = splitLeadingAnnotations(item.text);
     if (annParsed.annotations.length) {
@@ -154,9 +174,72 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
     annotation?: DraftAnnotation;
     regionImage?: { thumb: string; full: string };
     bodyText?: string;
+    relayNote?: string;
   }
   const replyGroups: ReplyGroup[] = [];
-  if (sentAnnotations.length) {
+  if (citedSegments.length) {
+    let lastAnnStart = -1;
+    for (let sIdx = 0; sIdx < citedSegments.length; sIdx += 1) {
+      const seg = citedSegments[sIdx];
+      if (seg.kind === "annotations") {
+        lastAnnStart = replyGroups.length;
+        for (const ann of seg.annotations) {
+          const noteText = ann.note.trim();
+          replyGroups.push({
+            key: `${id || "u"}:ann:${ann.id}`,
+            annotation: ann,
+            regionImage: annImageMap.get(ann.id),
+            bodyText: noteText || undefined,
+          });
+        }
+        continue;
+      }
+      const textSeg = seg.text.trim();
+      if (!textSeg) continue;
+      const parsedQuote = splitLeadingQuote(textSeg);
+      const hasLeadQuote = Boolean(parsedQuote.quote && parsedQuote.body.trim());
+      if (lastAnnStart >= 0 && !hasLeadQuote) {
+        const batchLen = replyGroups.length - lastAnnStart;
+        const lastGroup = replyGroups[replyGroups.length - 1];
+        if (batchLen === 1 && !lastGroup.bodyText) {
+          lastGroup.bodyText = textSeg;
+          lastAnnStart = -1;
+          continue;
+        }
+        if (
+          batchLen > 1 &&
+          !lastGroup.bodyText &&
+          replyGroups.slice(lastAnnStart, -1).some((g) => Boolean(g.bodyText))
+        ) {
+          lastGroup.bodyText = textSeg;
+          lastAnnStart = -1;
+          continue;
+        }
+      }
+      lastAnnStart = -1;
+      if (hasLeadQuote) {
+        replyGroups.push({
+          key: `${id || "u"}:seg:${sIdx}`,
+          annotation: {
+            id: `lead-${sIdx}`,
+            kind: "text",
+            source: { kind: "chat", label: "Chat" },
+            excerpt: parsedQuote.quote,
+            note: "",
+          },
+          bodyText: parsedQuote.body.trim(),
+        });
+      } else {
+        replyGroups.push({
+          key: `${id || "u"}:seg:${sIdx}`,
+          bodyText: textSeg,
+        });
+      }
+    }
+    if (relayNote && replyGroups.length) {
+      replyGroups[replyGroups.length - 1].relayNote = relayNote;
+    }
+  } else if (sentAnnotations.length) {
     for (const ann of sentAnnotations) {
       const noteText = ann.note.trim();
       replyGroups.push({
@@ -183,7 +266,6 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
       }
     }
   }
-  const hasAnnotations = replyGroups.length > 0;
 
   return (
     <>
@@ -238,9 +320,15 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
                 : "";
               const hasTextQuote = Boolean(ann && ann.kind === "text" && ann.excerpt);
               const annQuoteHtml = hasTextQuote && ann ? agents.renderUserSegment(ann.excerpt, false, false) : "";
-              const bubbleHtml = group.bodyText
-                ? agents.userTextHtml(group.bodyText, false, bubbleKey)
+              const bodyPart = group.bodyText
+                ? (citedText
+                  ? `<div class="user-cited">${agents.userTextHtml(group.bodyText, false, bubbleKey)}</div>`
+                  : agents.userTextHtml(group.bodyText, false, bubbleKey))
                 : "";
+              const relayPart = group.relayNote
+                ? `<div class="user-relay-note">${agents.userTextHtml(group.relayNote, true, id ? `${id}:note` : "")}</div>`
+                : "";
+              const bubbleHtml = bodyPart + relayPart;
               return (
                 <div key={group.key} className={ann ? "user-reply-pair" : "user-reply-trailing"}>
                   {ann && ann.kind === "region" ? (
@@ -275,7 +363,7 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
                   {bubbleHtml ? (
                     <div className={`user-bubble${bubbleOpen ? " open" : ""}`}>
                       <div className="user-card">
-                        <div className="user-text" dangerouslySetInnerHTML={{ __html: bubbleHtml }} />
+                        <div className={`user-text${citedText ? " has-cite" : ""}`} dangerouslySetInnerHTML={{ __html: bubbleHtml }} />
                         {bubbleKey ? (
                           <button className="user-more" type="button" data-user-more={bubbleKey}>
                             <span className="more">Show More</span>

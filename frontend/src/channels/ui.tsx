@@ -2,6 +2,7 @@
 // page's state — the channel list, the posts, the graph's settings and time range. The diagram and
 // the graph are drawn by hand into the elements this tree hands over (dom.ts `els`).
 import { memo, useState, useSyncExternalStore } from "react";
+import { annotationsToMarkdown } from "../chat/annotations";
 import { esc } from "../shared/html";
 import type { SwarmMarkdown as SwarmMarkdownApi } from "../markdown";
 const SwarmMarkdown: typeof SwarmMarkdownApi = window.SwarmMarkdown;
@@ -43,7 +44,7 @@ function body(text: string, looksVer: number) {
   let html = bodyCache.get(text);
   if (html === undefined) {
     // The @ids a post opens with are its addressees, shown in its head already.
-    const t = String(text || "").replace(/^\s*(?:@[\w.-]+[ \t,，]*)+/, "").replace(/^\s+/, "");
+    const t = annotationsToMarkdown(String(text || "").replace(/^\s*(?:@[\w.-]+[ \t,，]*)+/, "").replace(/^\s+/, ""));
     try { html = SwarmMarkdown.render(t); } catch (_) { html = `<p>${esc(t)}</p>`; }
     if (bodyCache.size >= BODY_CACHE_MAX) {
       const oldest = bodyCache.keys().next().value;

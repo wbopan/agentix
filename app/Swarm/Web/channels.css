@@ -144,6 +144,9 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: def
 .post .post-cite { margin-top: 5px; padding: 4px 10px; border-radius: var(--r-row); background: var(--sel);
   color: var(--ink); font-size: var(--font-body); line-height: 1.45; box-shadow: inset 2px 0 var(--accent);
   -webkit-user-select: text; user-select: text; overflow-wrap: anywhere; text-autospace: normal; text-wrap: pretty; hanging-punctuation: first allow-end last; }
+.post .post-cite p, .post .post-cite blockquote { margin: 0 0 4px; }
+.post .post-cite > :last-child, .post .post-cite blockquote > :last-child { margin-bottom: 0; }
+.post .post-cite blockquote { padding-left: 8px; color: var(--ink2); box-shadow: inset 2px 0 var(--line); }
 .post .bd { margin-top: 3px; font-size: var(--font-body); line-height: 1.5; -webkit-user-select: text; user-select: text; overflow-wrap: anywhere; text-autospace: normal; text-wrap: pretty; hanging-punctuation: first allow-end last; }
 .bd p, .bd ul, .bd ol, .bd pre, .bd blockquote, .bd table { margin: 0 0 6px; }
 .bd > :last-child { margin-bottom: 0; }

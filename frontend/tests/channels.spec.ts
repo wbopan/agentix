@@ -29,7 +29,7 @@ async function runChannelsTest(browser, baseUrl, outDir) {
     { seq: 1, channel: "archive", sender: "old-a", to: ["old-b"], title: "old1", text: "@old-b from 10 days ago", ts: now - 240 * HOUR },
     { seq: 2, channel: "gamma", sender: "agent-38", to: ["agent-39"], title: "g1", text: "@agent-39 from 2 days ago", ts: now - 48 * HOUR },
     { seq: 3, channel: "beta", sender: "agent-3", to: ["agent-4"], title: "b1", text: "@agent-4 hi", ts: now - 5000 },
-    { seq: 4, channel: "alpha", sender: "agent-0", to: ["agent-1"], title: "a1", text: "@agent-1 go", ts: now - 4000 },
+    { seq: 4, channel: "alpha", sender: "agent-0", to: ["agent-1"], title: "a1", cite: "<annotations>\n[1] text (Chat)\nQuote: Disallow circular citations\nNote: Allow chain forwarding\n</annotations>", text: "@agent-1 go", ts: now - 4000 },
     { seq: 5, channel: "alpha", sender: "agent-1", to: ["agent-2"], title: "a2", text: "@agent-2 go", ts: now - 3000 },
   ];
   const userPosts = [
@@ -195,6 +195,13 @@ async function runChannelsTest(browser, baseUrl, outDir) {
   assert(st.msgs === 5 && st.lanes === 9, `channels: the diagram draws each post across one lane per agent: ${JSON.stringify(st)}`);
   assert(JSON.stringify(st.list) === JSON.stringify(["", "alpha", "beta", "gamma"]), `channels: the list ranks channels by size in 3d: ${JSON.stringify(st)}`);
   assert(st.selected === "", `channels: the menu is told All Channels: ${JSON.stringify(st)}`);
+  const citeRender = await page.evaluate(() => {
+    const el = document.querySelector('.post[data-seq="4"] .post-cite');
+    const bq = el?.querySelector("blockquote");
+    return { text: el?.textContent || "", bq: bq?.textContent || "" };
+  });
+  assert(!citeRender.text.includes("<annotations>") && citeRender.bq.includes("Disallow circular citations") && citeRender.text.includes("Allow chain forwarding"),
+    `channels: .post-cite renders <annotations> as blockquote + note without raw tags: ${JSON.stringify(citeRender)}`);
   if (outDir) await page.screenshot({ path: path.join(outDir, "channels-mac-light.png") });
 
   await page.click('#chlist .ch[data-ch="alpha"]');
