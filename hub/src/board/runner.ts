@@ -1,10 +1,17 @@
 // What runners report: hello, sessions, steps and the end of turns, and resuming turns a restart cut short.
 
-import type { BoardMessage, Hello, OwnEnd, TurnEnd } from "@agentix/protocol";
+import type { HubMessage, BoardMessage, Hello, OwnEnd, TurnEnd } from "@agentix/protocol";
 import type { Board } from "./board";
 import { buildReplyGateBounce, extractSentAtMessageId, stripHiddenBlocks } from "../messages";
 import { cut, person, say } from "../text";
 import { AUTO_RESUME_MAX, AUTO_RESUME_WINDOW, RETRY_BASE, RETRY_MAX, STOP_GRACE, type ReservedUserChat, type Row } from "./base";
+
+/** Only the hub can attest to a real user input or a successful messaging call. */
+export function progress(b: Board, a: Row, event: Extract<HubMessage, { type: "progress" }>["event"]): void {
+  if (a.session_id && (event === "person" || a.turn_source === "person") && b.machineCap(a.machine, "progress")) {
+    b.link.send(a.machine, { type: "progress", session: a.session_id, event });
+  }
+}
 
 /** Reply Gate: when an agent ends a turn cleanly without calling `send_message(last_message=true)`
  *  or `no_reply_needed`, injects a bounce check (capped by wake source) so plain-text drafts are never silently dropped. */
@@ -176,6 +183,7 @@ export function acceptDirectInput(b: Board, reserved: ReservedUserChat, item?: R
     // own_turn arrived while the HTTP acknowledgement was in flight.
     b.sql.exec("UPDATE agents SET turn_message_id = ? WHERE name = ?", reserved.ref, a.name);
   }
+  if (!a.working || (a.working === 2 && a.turn_outcome === "pending")) progress(b, a, "person");
 }
 
 function startOwnTurn(b: Board, a: Row, messageId = ""): void {
@@ -189,6 +197,7 @@ function startOwnTurn(b: Board, a: Row, messageId = ""): void {
 /** A runner connected: remember what it offers, resume turns cut short by a restart, deliver what waited. */
 export function hello(b: Board, machine: string, m: Hello): void {
   const caps = JSON.stringify({
+    progress: Number(m.progress) || 0,
     messaging: Number(m.messaging) || 0,
     recycle: Number(m.recycle) || 0,
     message_id: Number(m.message_id) || 0,
@@ -324,6 +333,9 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
         startOwnTurn(b, a);
       }
     }
+    if (m.type === "own_turn" && a.working === 2 && a.turn_source === "person" && a.turn_message_id && a.turn_outcome === "pending") {
+      progress(b, a, "person");
+    }
     if (m.type !== "step") return;
   }
   if (m.type === "session") {
@@ -383,12 +395,15 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
           triggerId, nextHolding, a.name,
         );
       }
+      if (!alreadyClosedInFlight) progress(b, a, "person");
       if (nextHolding > 0) b.link.alarm?.(nextHolding);
     } else if (inserted && m.role === "tool" && (toolName === "ask_question" || toolName === "AskUserQuestion")) {
       if (a.turn_outcome === "pending") {
+        progress(b, a, "held");
         b.sql.exec("UPDATE agents SET turn_outcome = 'held' WHERE name = ?", a.name);
       }
     } else if (inserted && a.turn_outcome === "held" && (m.role === "assistant" || (m.role === "tool" && toolName !== "ask_question" && toolName !== "AskUserQuestion"))) {
+      progress(b, a, "resume");
       // The agent resumed generating/acting after ask_question was answered in the same turn: re-arm Reply Gate.
       b.sql.exec("UPDATE agents SET turn_outcome = 'pending' WHERE name = ?", a.name);
     }

@@ -137,6 +137,9 @@ also serves the maintenance scripts. Existing deadlines and active turns keep th
   thresholds. Manual recycling remains available. Set `autoResumeMax` or `replyGateMax`
   to zero to disable the corresponding retry. Board wakes have at most one reply reminder.
   `maxBubbles: 1` keeps a reply together. Explicit citation choices override `autoAttach`.
+  Set `progressNudge` to `off`, `active`, `standard` (default) or `relaxed` to control
+  [mid-turn progress reminders](runtime.md#mid-turn-progress-reminders). The runner applies
+  preset changes on its next refresh, including during a turn.
 - **Models.** Use a model ID including its effort suffix from `GET /v1/meta` for
   `claudeDefaultModel` or `codexDefaultModel`. Availability depends on the runner and
   account. The default applies to new conversations. Antigravity retains its existing

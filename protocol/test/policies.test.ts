@@ -10,7 +10,15 @@ describe("board policies", () => {
     expect(HubMessage.parse({ type: "config", name: "policies", version: 1, body })).toMatchObject({ body });
   });
 
+  it("matches the runner's progress reminder presets", () => {
+    expect(policyDefaults.progressNudge).toBe("standard");
+    for (const progressNudge of ["off", "active", "standard", "relaxed"]) {
+      expect(PoliciesConfig.parse({ progressNudge })).toEqual({ progressNudge });
+    }
+  });
+
   it.each([
+    { progressNudge: "fast" }, { progressNudge: false },
     { unexpected: 1 }, { recycleEnabled: 1 }, { recycleTokens: "180000" }, { recycleIdleMinutes: 0 },
     { maxBubbles: 7 }, { worktreeDays: 1.2 }, { diskHighPercent: 101 }, { holdingQuietMinutes: 11 },
     { holdingMaxMinutes: 4, holdingQuietMinutes: 5 }, { notificationDelaySeconds: 300 },

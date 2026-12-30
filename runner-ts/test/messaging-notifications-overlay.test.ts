@@ -231,6 +231,25 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
     store.telemetry.close();
   });
 
+  it("never dispatches an alert for a silent progress update when work stops", () => {
+    const dir = makeTemp();
+    const store = new Store({ stateDir: join(dir, "state"), agyDir: join(dir, "agy"), readOnly: true });
+    const sid = "00000000-0000-4000-8000-000000000446";
+    store.claude[sid] = { cwd: dir, created: Date.now() / 1000 };
+    store.boardNotify.set(sid, true);
+    const s = store.get(sid);
+    const ts = Date.now() / 1000;
+    const msg = buildUserMessagePayload({ text: "progress", notify: false, last_message: false }, "Sent interim msg_2");
+    s.inflight = 1;
+    s.steps.set(1, { kind: 14, status: 3, size: 1, items: [{ id: "u", kind: "user", text: "check", step: 1, ts: ts - 10 }] });
+    s.steps.set(2, { kind: 132, status: 3, size: 1, items: [{ id: "m", kind: "tool", tool: { name: "user_message", status: "done", msg }, step: 2, ts }] });
+    s.stepsVer++;
+    expect(store.notifications.process(false, 100)[0].filter(j => j.kind === "alert")).toEqual([]);
+    s.inflight = 0;
+    for (const t of [110, 130]) expect(store.notifications.process(false, t)[0].filter(j => j.kind === "alert")).toEqual([]);
+    store.telemetry.close();
+  });
+
   it("enforces explicit messaging Reply Gate (send_message / no_reply_needed) and suppresses silent/NO_REPLY alerts", () => {
     const msgPayload = buildUserMessagePayload({ text: "Done!\n\nNext bubble", last_message: true, notify: true }, "Sent msg_1, msg_2 (2 bubbles).");
     const msgItem = { id: "m1", kind: "tool", tool: { name: "user_message", status: "done", msg: msgPayload } };

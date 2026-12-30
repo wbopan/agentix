@@ -233,6 +233,7 @@ export function boardInput(item: Record<string, unknown>, sid?: string | null): 
   let by = item.by;
   if ("by" in item) { const { by: _, ...rest } = item; item = rest; }
   let text = typeof item.text === "string" ? item.text : "";
+  if (text.trimStart().startsWith("[agentix] <agentix-nudge>")) return [];
   if (INSTRUCTIONS_TAGS.some((t) => text.includes(t))) text = text.replace(INSTRUCTIONS, "\n\n").trim();
   by = by || authorOf(sid, text);
   if (by === "runner" || text.startsWith(RUNNER_NOTE) || text.startsWith("[System check]")) {

@@ -33,6 +33,7 @@ export const Hello = z.looseObject({
   default: z.boolean().nullish(),
   on_demand: z.boolean().nullish(),
   /** Capability versions: explicit messaging, recycle, pre-recorded message ids (read with `Number()`). */
+  progress: capability.nullish(),
   messaging: capability.nullish(),
   recycle: capability.nullish(),
   message_id: capability.nullish(),
@@ -151,6 +152,8 @@ export const SendTurn = z.object({
   repo: opt(z.string()),
   session_id: sid.nullable(),
   text: z.string(),
+  /** Only a direct request or a verified user handoff. */
+  person_turn: opt(z.literal(true)),
   /** The `channel#n` the person's message was recorded as. */
   message_id: opt(z.string()),
   /** Recycle: the conversation this one replaces, and what to send there if a new one cannot start. */
@@ -185,6 +188,7 @@ export const Names = z.object({
 export const HubMessage = z.discriminatedUnion("type", [
   SendTurn,
   Names,
+  z.object({ type: z.literal("progress"), session: sid, event: z.enum(["person", "interim", "answered", "no_reply", "held", "resume"]) }),
   z.object({ type: z.literal("cancel"), agent: z.string(), session_id: sid.nullable() }),
   z.object({ type: z.literal("organize"), session: z.string(), title: opt(z.string()), shape: opt(z.string()), color: opt(z.string()) }),
   z.object({ type: z.literal("error"), session: z.string(), text: z.string() }),

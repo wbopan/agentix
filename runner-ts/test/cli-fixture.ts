@@ -69,11 +69,12 @@ export function setup() {
     });
     return { child, base, post };
   }
-  async function engine(extra: NodeJS.ProcessEnv = {}, kind: "claude" | "agy" = "claude") {
-    const path = kind === "agy" ? join(socketRoot(state), "acp", basename(agySocket(home, AGY_DEFAULT))) : socketPath;
+  async function engine(extra: NodeJS.ProcessEnv = {}, kind: "claude" | "agy" | "codex" = "claude") {
+    const path = kind === "agy" ? join(socketRoot(state), "acp", basename(agySocket(home, AGY_DEFAULT)))
+      : kind === "codex" ? join(socketRoot(state), "codex-acp.sock") : socketPath;
     const argv = [node, join(dist, "agyhost.mjs")];
     const e = new EngineProcess({
-      kind, cwd: home, home, stateDir: state, account: kind === "agy" ? AGY_DEFAULT : "claude-code", socketPath: path,
+      kind, cwd: home, home, stateDir: state, account: kind === "agy" ? AGY_DEFAULT : kind === "codex" ? "codex" : "claude-code", socketPath: path,
       spawnHost: () => ({ argv: [...argv, home, path, node, resolve(__dirname, "fixtures/fake-acp.mjs")], cwd: home, env: { ...env, ...extra } }),
     }, { notify() {}, request: async () => ({}), promptDone() {}, exited() {} });
     e.start();
