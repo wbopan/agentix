@@ -1,7 +1,7 @@
 // One tracker per in-flight follow. The hub authorizes user turns and confirms
 // successful sends, including MCP calls nested inside a Codex exec cell.
 import { randomUUID } from "node:crypto";
-import { existsSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { HubMessage } from "@agentix/protocol";
 import type { Store } from "../store/index";
@@ -37,6 +37,22 @@ function remove(path: string): void {
   }
 }
 
+/** Called only by the new lock owner, before it starts following turns. */
+export function clearOrphanedNudges(root: string): void {
+  const dir = join(root, "nudge");
+  try {
+    if (!lstatSync(dir).isDirectory()) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^[\w-]+\.json(?:\.sent)?$/.test(entry.name)) continue;
+      const path = join(dir, entry.name);
+      const token = readObject(path);
+      if (typeof token.text === "string" && token.text.startsWith("[agentix] <agentix-nudge>")) remove(path);
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") log("progress startup cleanup failed", e);
+  }
+}
+
 // Count completed top-level calls, never nested MCP renderings or status updates.
 // A tool already running at injection (including the hook's own tool) is excluded.
 function toolsSince(s: Session, since: number): number {
@@ -57,6 +73,7 @@ export class Progress {
   private stage = 0;
   private count = 0;
   private held = false;
+  private waiting = false;
   private closed = false;
   private steering = false;
   private token = "";
@@ -75,7 +92,7 @@ export class Progress {
     }
     if (event === "resume") { this.held = false; return; }
     this.consume(true);
-    if (event === "held") { this.held = true; return; }
+    if (event === "held") { this.held = this.waiting = true; return; }
     this.outcome(event === "interim" || event === "answered");
     if (event === "interim") {
       this.stage = Math.max(1, this.stage);
@@ -129,7 +146,12 @@ export class Progress {
   tick(): void {
     if (this.closed || !this.since) return;
     const s = this.s;
-    const blocked = this.held || s.question || s.compacting || s.subagentOf || !s.inflight || s.stoppedAt * 1000 >= this.since;
+    // After an interim reply, ACP can be the only source of question state.
+    // Start a fresh interval once both sources have released the question.
+    const waiting = this.held || Boolean(s.question);
+    if (this.waiting && !waiting) this.since = Date.now();
+    this.waiting = waiting;
+    const blocked = waiting || s.compacting || s.subagentOf || !s.inflight || s.stoppedAt * 1000 >= this.since;
     this.consume(Boolean(blocked));
     if (this.pending && toolsSince(s, this.pending.at) >= 2) this.outcome(false);
     if (blocked || this.steering || this.count >= MAX_NUDGES) return;

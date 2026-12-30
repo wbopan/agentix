@@ -17,7 +17,8 @@ def consume(engine, event):
         sid = event.get("session_id")
         if event.get("agent_id") or event.get("isSidechain") or event.get("hook_event_name") != "PostToolUse":
             return {}
-        if event.get("tool_name") in ("mcp__agentix__send_message", "mcp__agentix__no_reply_needed"):
+        if re.fullmatch(r"mcp__(?:plugin_[\w-]*_|claude_ai_)?agentix__(?:send_message|no_reply_needed)",
+                        event.get("tool_name", "")):
             return {}
     else:
         return {}

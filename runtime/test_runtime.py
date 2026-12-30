@@ -27,7 +27,7 @@ class RuntimeTest(unittest.TestCase):
         self.home = Path(tmp.name)
         self.bin = self.home / ".local/bin"
         self.bin.mkdir(parents=True)
-        for name in ("node", "npm", "sh", "dirname", "ps", "python3", "git", "perl", "sleep"):
+        for name in ("node", "npm", "sh", "cat", "dirname", "ps", "python3", "git", "perl", "sleep"):
             (self.bin / name).symlink_to(shutil.which(name))
         with socket.socket() as hub, socket.socket() as runner:
             hub.bind(("127.0.0.1", 0))
@@ -76,10 +76,26 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(groups[0]["matcher"], "Read")
         command = groups[1]["hooks"][0]["command"]
         self.assertEqual(json.loads(self.cli("sh", "-c", command, data="{}")), {})
+        large = json.dumps({"tool_response": "x" * 1_048_576})
+        self.assertEqual(json.loads(self.cli("sh", "-c", command, data=large)), {})
         saved = claude.read_text()
         agy.write_text('{"agentix-progress":{}}')
         self.cli("python3", "runtime/plugin.py", "--install-progress-hooks", ok=False)
         self.assertEqual(claude.read_text(), saved)
+
+    def test_progress_invalid_settings(self):
+        claude = self.home / ".claude/settings.json"
+        claude.parent.mkdir(parents=True)
+        for hooks in [None, {"PostToolUse": None}, {"PostToolUse": [{"hooks": [
+                {"type": "command", "command": "agentix-progress old"}]}]}]:
+            with self.subTest(hooks=hooks):
+                original = json.dumps({"hooks": hooks})
+                claude.write_text(original)
+                result = subprocess.run(["python3", "runtime/plugin.py", "--install-progress-hooks"],
+                                        env=self.env, cwd=ROOT, text=True, capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(claude.read_text(), original)
 
     def test_long_lived_instructions(self):
         stop = threading.Event()

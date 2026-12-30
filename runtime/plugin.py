@@ -61,13 +61,21 @@ def install_progress():
         raise SystemExit("Expected JSON objects for engine settings")
     # Most invocations have no pending token on this machine. Avoid starting Python.
     command = ('set -- "$HOME/.local/share/agentix/nudge/"*.json; '
-               'if [ ! -f "$1" ]; then while IFS= read -r line; do :; done; echo "{}"; exit 0; fi; '
+               'if [ ! -f "$1" ]; then cat >/dev/null; echo "{}"; exit 0; fi; '
                'exec python3 -S "$HOME/.gemini/bin/agentix-progress" ')
     entry = {"PreInvocation": [{"type": "command", "command": command + "cli"}]}
     if config.setdefault("agentix-progress", entry) != entry:
         raise SystemExit("Existing agentix-progress hook differs")
-    hooks = settings.setdefault("hooks", {}).setdefault("PostToolUse", [])
+    events = settings.setdefault("hooks", {})
+    if not isinstance(events, dict):
+        raise SystemExit("Expected a Claude hooks object")
+    hooks = events.setdefault("PostToolUse", [])
+    if not isinstance(hooks, list):
+        raise SystemExit("Expected a Claude PostToolUse list")
     group = {"hooks": [{"type": "command", "command": command + "claude"}]}
+    for existing in hooks:
+        if existing != group and "agentix-progress" in json.dumps(existing):
+            raise SystemExit("Existing Claude agentix-progress hook differs")
     if group not in hooks:
         hooks.append(group)
     source = (HERE / "progress_hook.py").read_text()

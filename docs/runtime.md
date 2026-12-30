@@ -83,7 +83,8 @@ to disable these hooks.
 By default, on direct requests and verified user handoffs, the runner asks for a brief progress update after
 three minutes without a reply. Once the agent sends an update or receives a reminder, further
 reminders require three more completed tool calls and follow intervals of 6, 12 and 20 minutes.
-Every successful send resets the silence timer. Each turn gets at most three reminders.
+Every successful send resets the silence timer. The timer also restarts when a question is
+answered, so time spent waiting for the user does not count. Each turn gets at most three reminders.
 The agent is asked to use `send_message(last_message=false, notify=false)` and keep working.
 A reminder itself never posts to the conversation or sends a push notification.
 

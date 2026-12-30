@@ -19,6 +19,7 @@ import { acquireRunnerLock } from "./env/lock";
 import { log, now as nowSec, sleep, STARTED } from "./env/log";
 import { AGY_CLI, HOME, PORT, STATE } from "./env/paths";
 import { installEnvProxyFetch } from "./env/proxy";
+import { clearOrphanedNudges } from "./link/progress";
 import { Link, startLink } from "./link/index";
 import { loadOverlay } from "./overlay";
 import { PluginStats } from "./plugins/pluginstats";
@@ -88,6 +89,7 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
     if (!lockProc) {
       throw new Error(`another runner holds the runner lock for ${stateDir}`);
     }
+    clearOrphanedNudges(stateDir);
   }
 
   const backend: Backend = readOnly ? "direct" : (opts.sandbox ?? sandboxBackend());

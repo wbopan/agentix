@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { buildSync } from "esbuild";
@@ -8,6 +8,7 @@ import { acquireRunnerLock } from "../src/env/lock";
 import { CodexSession } from "../src/engines/codex-session";
 import { Progress } from "../src/link/progress";
 import { Store } from "../src/store/index";
+import { boardInput } from "../src/transcript/board";
 import { Session } from "../src/transcript/session";
 import { port, setup, wait } from "./cli-fixture";
 
@@ -60,6 +61,13 @@ it.each(["cli", "claude"])("delivers the %s hook once at three minutes and measu
   expect(existsSync(f.token)).toBe(true);
   expect(hook(source, source === "cli" ? { parentConversationId: "root" } : { agent_id: "child" })).toEqual({});
   if (source === "cli") expect(hook(source, { invocationNum: 0 })).toEqual({});
+  if (source === "claude") {
+    for (const prefix of ["agentix", "claude_ai_agentix", "plugin_agentix_agentix"]) {
+      for (const tool of ["send_message", "no_reply_needed"]) {
+        expect(hook(source, { tool_name: `mcp__${prefix}__${tool}` })).toEqual({});
+      }
+    }
+  }
   const result = hook(source);
   const text = source === "cli" ? result.injectSteps[0].systemMessage.systemMessage : result.hookSpecificOutput.additionalContext;
   expect(text).toContain("send_message(last_message=false, notify=false)");
@@ -84,9 +92,12 @@ it.each(["cli", "claude", "codex"])("excludes background work, holds, compaction
   f.s.question = null;
   f.s.compacting = true;
   f.tracker.tick();
+  f.advance(4 * minute);
+  expect(existsSync(f.token)).toBe(false);
   f.s.compacting = false;
   f.s.meta.parent = "parent";
   f.tracker.tick();
+  expect(existsSync(f.token)).toBe(false);
   delete f.s.meta.parent;
   f.s.inflight = 0;
   f.tracker.tick();
@@ -227,4 +238,43 @@ it("keeps Codex steering off for an entire silent request", () => {
   f.advance(60 * minute);
   f.calls(4);
   expect(f.events()).toEqual([]);
+});
+
+it.each(["held", "question", "both"])("starts a fresh silence interval after a %s wait", mode => {
+  const f = fixture("claude");
+  if (mode !== "held") f.tracker.event("interim");
+  f.advance(10_000);
+  f.calls(3);
+  if (mode !== "question") f.tracker.event("held");
+  if (mode !== "held") f.s.question = {};
+  f.advance(10 * minute);
+  expect(existsSync(f.token)).toBe(false);
+  if (mode !== "question") f.tracker.event("resume");
+  f.tracker.tick();
+  f.s.question = null;
+  f.tracker.tick();
+  expect(existsSync(f.token)).toBe(false);
+  f.advance((mode === "held" ? 3 : 6) * minute - 1);
+  f.calls(3);
+  expect(existsSync(f.token)).toBe(false);
+  f.advance(1);
+  expect(existsSync(f.token)).toBe(true);
+});
+
+it("hides indented nudge markers in board inputs", () => {
+  expect(boardInput({ text: "  [agentix] <agentix-nudge>hidden</agentix-nudge>" })).toEqual([]);
+});
+
+it("cleans orphaned reminders only on exclusive runner startup", async () => {
+  const f = setup();
+  const dir = join(f.state, "nudge");
+  mkdirSync(dir);
+  const paths = ["old.json", "used.json.sent"].map(name => join(dir, name));
+  for (const path of paths) writeFileSync(path, JSON.stringify({ source: "cli", text: "[agentix] <agentix-nudge>old</agentix-nudge>", pid: 123 }));
+  writeFileSync(join(dir, "other.json"), "{}");
+  await f.runner("", { RUNNER_NO_AGY: "1" });
+  expect(paths.map(path => existsSync(path))).toEqual([true, true]);
+  await f.runner();
+  expect(paths.map(path => existsSync(path))).toEqual([false, false]);
+  expect(existsSync(join(dir, "other.json"))).toBe(true);
 });
