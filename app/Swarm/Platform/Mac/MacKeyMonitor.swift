@@ -9,6 +9,13 @@ import WebKit
 final class MacKeyMonitor {
     weak var window: NSWindow?
     private nonisolated(unsafe) var token: Any?
+    private static let menuTracker = MenuTrackingObserver()
+
+    /// True while any `NSMenu` (menu bar, context menu, SwiftUI `Menu`, or pop-up) is tracking.
+    static var isMenuTracking: Bool {
+        menuTracker.installIfNeeded()
+        return menuTracker.isTracking
+    }
 
     deinit {
         if let token { NSEvent.removeMonitor(token) }
@@ -38,6 +45,7 @@ final class MacKeyMonitor {
     /// Watches unmodified, non-repeat Return / numpad Enter keyDown events for this window so a
     /// composer with sendable content can submit even when focus is outside the text field.
     func startUnfocusedEnter(_ onReturn: @escaping @MainActor (NSWindow) -> Bool) {
+        Self.menuTracker.installIfNeeded()
         start { [weak self] event in
             guard event.isReturn, !event.hasEditingModifiers, !event.isARepeat,
                   let window = self?.window else { return false }
@@ -85,6 +93,14 @@ final class MacKeyMonitor {
     private static func isInteractiveTextOrControl(_ responder: NSResponder) -> Bool {
         if responder is NSText { return true }
         if let tf = responder as? NSTextField, tf.isEditable { return true }
+        if let table = responder as? NSTableView {
+            // Selectionless SwiftUI sidebar Lists (`NSOutlineView` with `SelectionManagerBox<Never>`)
+            // take firstResponder on click without selecting or editing any row; Return is a no-op there.
+            return table.editedRow >= 0 || table.numberOfSelectedRows > 0
+        }
+        if let collection = responder as? NSCollectionView {
+            return !collection.selectionIndexPaths.isEmpty
+        }
         if responder is NSSearchField
             || responder is NSComboBox
             || responder is NSDatePicker
@@ -94,13 +110,49 @@ final class MacKeyMonitor {
             || responder is NSSwitch
             || responder is NSSlider
             || responder is NSStepper
-            || responder is NSColorWell
-            || responder is NSOutlineView
-            || responder is NSTableView
-            || responder is NSCollectionView {
+            || responder is NSColorWell {
             return true
         }
         return false
+    }
+
+    @MainActor
+    private final class MenuTrackingObserver: NSObject {
+        private var installed = false
+        private var activeMenus: Set<ObjectIdentifier> = []
+        private var anonymousDepth = 0
+
+        var isTracking: Bool { !activeMenus.isEmpty || anonymousDepth > 0 }
+
+        func installIfNeeded() {
+            guard !installed else { return }
+            installed = true
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(menuDidBeginTracking(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+            center.addObserver(self, selector: #selector(menuDidEndTracking(_:)), name: NSMenu.didEndTrackingNotification, object: nil)
+            center.addObserver(self, selector: #selector(appDidResignActive(_:)), name: NSApplication.didResignActiveNotification, object: nil)
+        }
+
+        @objc private func menuDidBeginTracking(_ note: Notification) {
+            if let menu = note.object as? NSMenu {
+                activeMenus.insert(ObjectIdentifier(menu))
+            } else {
+                anonymousDepth += 1
+            }
+        }
+
+        @objc private func menuDidEndTracking(_ note: Notification) {
+            if let menu = note.object as? NSMenu {
+                activeMenus.remove(ObjectIdentifier(menu))
+            } else {
+                anonymousDepth = max(0, anonymousDepth - 1)
+            }
+        }
+
+        @objc private func appDidResignActive(_ note: Notification) {
+            activeMenus.removeAll()
+            anonymousDepth = 0
+        }
     }
 }
 
