@@ -542,7 +542,7 @@ export function taskWakeSteps(steps: Steps): Set<number> {
   return wakes;
 }
 
-/** Step indices of turns whose final finished reply is NO_REPLY (or that only sent silent explicit messages), and
+/** Step indices of turns whose final finished reply is NO_REPLY (or that only edited or declined a reply), and
  *  of `/compact` turns. They stay in the transcript but send no push, mark nothing unread and do not reorder the
  *  sidebar; unretried errors still notify. */
 export function silentTurnSteps(steps: Steps): Set<number> {
@@ -553,20 +553,18 @@ export function silentTurnSteps(steps: Steps): Set<number> {
     if (!turn.length) return;
     const all = () => turn.forEach(([idx]) => silent.add(idx));
     if (isCompactTurn(turn)) { all(); turn = []; return; }
-    // Explicit messaging: any done user message that notifies makes the turn audible; otherwise a done
-    // no_reply_needed, update_message or quiet user message marks it silent.
-    let audible = false;
+    // A quiet send is still visible. Its notify flag controls only the alert.
+    let visible = false;
     let silentExplicit = false;
     for (const [, kind, status, items] of turn) {
       if (kind !== 132 || !DONE.has(status)) continue;
       for (const it of items) {
         if (messaging.isUserMessageItem(it)) {
-          if (messaging.userMessageNotify(it)) audible = true;
-          else silentExplicit = true;
+          visible = true;
         } else if (messaging.isNoReplyItem(it) || messaging.isUpdateMessageItem(it)) silentExplicit = true;
       }
     }
-    if (audible) { turn = []; return; }
+    if (visible) { turn = []; return; }
     if (silentExplicit) { all(); turn = []; return; }
     let lastAgent: Item | null = null;
     for (let i = turn.length - 1; i >= 0 && !lastAgent; i--) {

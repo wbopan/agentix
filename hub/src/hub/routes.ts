@@ -1,6 +1,7 @@
 // The routes: the app's /v1 API, the board's /api, the runners' /sync uplink and the app's stream of changes.
 
 import { api as wire, parseOr } from "@agentix/protocol";
+import { takeArchiveReply } from "../board/lifecycle";
 import type { Hub } from "./hub";
 import { ManualRecycleError, Refusal, refuse, type Row, type UserRecyclePlan } from "../board";
 import { channelOf, say } from "../text";
@@ -348,7 +349,8 @@ export async function sync(h: Hub, request: Request, parts: string[], url: URL):
   }
   if (request.method === "POST" && parts[0] === "push") {
     const pushBody = await bodyOf(request, wire.SyncPush);
-    if (pushBody.push_type === "alert" && pushBody.session && !h.board.notifiableBySession(pushBody.session)) {
+    if (pushBody.push_type === "alert" && pushBody.session && !h.board.notifiableBySession(pushBody.session)
+        && !takeArchiveReply(h.board, machine, pushBody.session, pushBody.message_id)) {
       const badge = h.pusher.badge(machine, pushBody.badge);
       h.trace("push_suppressed_unpinned", { machine, session: pushBody.session });
       return json({ sent: 0, devices: 0, suppressed: true, badge });

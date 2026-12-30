@@ -5,6 +5,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { CodexSession } from "../src/engines/codex-session";
 import { toolIO } from "../src/transcript/tool-io";
 import { stepFrame, stepText, stepVersion } from "../src/link/env-ops";
+import { swarmdPushBody } from "../src/store/notifications";
 import { Store } from "../src/store/index";
 import { onAcpNotify } from "../src/store/turns";
 import { newStreamState } from "../src/transcript/shape";
@@ -23,10 +24,10 @@ function rollout() {
   };
   const exec = (input: string) => append({ type: "custom_tool_call", call_id: "c", name: "exec", input });
   const result = (output = "") => append({ type: "custom_tool_call_output", call_id: "c", output });
-  const sent = (id: string, text: string, receipt: string, server = "agentix") => append({
+  const sent = (id: string, text: string, receipt: string, server = "agentix", notify = true, last_message = true) => append({
     type: "item_completed", item: {
       type: "McpToolCall", server, tool: "send_message", id, status: "completed",
-      arguments: { text, last_message: true }, result: { content: [{ type: "text", text: receipt }] },
+      arguments: { text, last_message, notify }, result: { content: [{ type: "text", text: receipt }] },
     },
   }, "event_msg");
   store.sessions.set(session.id, session);
@@ -286,4 +287,176 @@ it("keeps sensitive reads local while retaining ordinary file previews", () => {
   }
   expect(toolIO({ Path: "src/env.ts" }, undefined, "ok").output).toBe("ok");
   expect(toolIO({}, "cat .env", "local fixture").output).toBeUndefined();
+});
+
+function notificationTurn() {
+  const { store, session, exec, sent, result } = rollout();
+  onTestFinished(() => store.telemetry.close());
+  const n = store.notifications;
+  const start = Date.now() / 1000;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const at = (seconds: number) => {
+    vi.setSystemTime((start + seconds) * 1000);
+    store.now = () => start + seconds;
+  };
+  const directory = (notify: boolean, archive_reply?: string) =>
+    store.boardDirectory({ agents: { demo: { session: session.id, notify, archive_reply } } });
+  directory(true);
+  n.sessionState(session.id, start - 10);
+  const send = (id: number, notify = true, last = true) => {
+    exec("await tools.mcp__agentix__send_message(load('reply'))");
+    sent("exec-" + id, "Reply " + id, "Sent msg_" + id, "agentix", notify, last);
+    result();
+  };
+  const flush = (t: number) => {
+    const [first] = n.process(false, t);
+    const [second] = n.process(false, t + 3);
+    return [...first, ...second];
+  };
+  return { n, session, at, send, flush, directory };
+}
+
+it("marks a quiet message unread without alerting or replacing a pending alert", () => {
+  const { n, session, at, send, flush } = notificationTurn();
+  at(1);
+  n.updatePresence("phone", "other", true);
+  send(1);
+  expect(flush(1)).toEqual([]);
+  const st = n.sessionState(session.id);
+  expect(st.deferred_until).toBeDefined();
+  const first = st.unread_at;
+  at(10);
+  send(2, false);
+  expect(flush(10)).toEqual([]);
+  expect(st.unread_at).toBeGreaterThan(first);
+  at(95);
+  expect(flush(95)).toMatchObject([{ body: "Reply 1" }]);
+});
+
+it.each([false, true])("tracks quiet-only replies with viewer=%s", viewer => {
+  const { n, session, at, send, flush } = notificationTurn();
+  if (viewer) n.updatePresence("phone", session.id, true);
+  at(1);
+  send(1, false);
+  expect(flush(1)).toEqual([]);
+  expect(n.unreadCount()).toBe(viewer ? 0 : 1);
+  expect(n.sessionState(session.id).deferred_until).toBeFalsy();
+  expect(flush(100)).toEqual([]);
+});
+
+it("keeps a live interim reply through a six-minute turn, debounce and foreground delay", () => {
+  const { n, session, at, send, flush } = notificationTurn();
+  session.turn = true;
+  send(1, true, false);
+  expect(flush(1)).toEqual([]);
+  at(370);
+  session.turn = false;
+  n.updatePresence("phone", "other", true);
+  expect(flush(370)).toEqual([]);
+  expect(n.unreadCount()).toBe(1);
+  at(461);
+  expect(flush(461)).toMatchObject([{ body: "Reply 1" }]);
+  expect(flush(470)).toEqual([]);
+});
+
+it("does not resurrect an old message first seen after restart", () => {
+  const { n, session, at, send, flush } = notificationTurn();
+  send(1);
+  at(370);
+  session.turn = true;
+  expect(n.process(true, 370)[0]).toEqual([]);
+  session.turn = false;
+  expect(flush(375)).toEqual([]);
+  expect(n.unreadCount()).toBe(0);
+});
+
+it("sends only the self-archive delivery, without reviving the badge", () => {
+  const { n, session, at, send, flush, directory } = notificationTurn();
+  send(1);
+  directory(false, "msg_1");
+  at(1);
+  const jobs = flush(1);
+  expect(jobs).toMatchObject([{ body: "Reply 1", badge: 0 }]);
+  expect(swarmdPushBody(jobs[0])).toMatchObject({ message_id: "msg_1" });
+  expect(n.syncState().active_alerts).toEqual([session.id]);
+  send(2);
+  expect(flush(10)).toEqual([]);
+});
+
+it("finishes the previous debounce even while a background turn is busy", () => {
+  const { n, session, at, send, flush } = notificationTurn();
+  at(1);
+  send(1);
+  expect(n.process(false, 1)[0]).toEqual([]);
+  session.turn = true;
+  at(4);
+  expect(flush(4)).toMatchObject([{ body: "Reply 1" }]);
+  expect(n.unreadCount()).toBe(1);
+});
+
+it.each(["no_reply_needed", "update_message", "/compact"])("keeps %s silent", tool => {
+  const { n, session, at, flush } = notificationTurn();
+  at(1);
+  session.steps.set(1, { kind: 14, status: 3, size: 1, items: [
+    { kind: "inbox", text: tool === "/compact" ? tool : "wake" },
+  ] });
+  session.steps.set(2, { kind: 132, status: 3, size: 1, items: [
+    { kind: "tool", tool: { name: tool === "/compact" ? "user_message" : tool, status: "done" } },
+  ] });
+  expect(flush(1)).toEqual([]);
+  expect(n.sessionState(session.id).unread_at).toBe(0);
+});
+
+it("respects an explicit read of an interim message before a long turn ends", () => {
+  const { n, session, at, send, flush } = notificationTurn();
+  session.turn = true;
+  send(1, true, false);
+  expect(flush(1)).toEqual([]);
+  at(30);
+  n.markRead(session);
+  at(370);
+  session.turn = false;
+  expect(flush(370)).toEqual([]);
+  expect(n.unreadCount()).toBe(0);
+});
+
+it("does not alert after leaving a viewed interim reply", () => {
+  const { n, session, at, send, flush } = notificationTurn();
+  session.turn = true;
+  n.updatePresence("phone", session.id, true);
+  send(1, true, false);
+  expect(flush(1)).toEqual([]);
+  n.updatePresence("phone", "", false);
+  at(370);
+  session.turn = false;
+  expect(flush(370)).toEqual([]);
+  expect(n.unreadCount()).toBe(0);
+  at(371);
+  send(2);
+  expect(flush(375)).toMatchObject([{ body: "Reply 2" }]);
+});
+
+it("delivers a new reply after the previous grace period expired during another busy turn", () => {
+  const { n, session, at, send, flush } = notificationTurn();
+  const foreground = (t: number) => {
+    at(t);
+    n.updatePresence("phone", "other", true);
+  };
+  foreground(1);
+  send(1);
+  expect(flush(1)).toEqual([]);
+  expect(n.sessionState(session.id).deferred_until).toBeDefined();
+  session.turn = true;
+  foreground(50);
+  send(2, true, false);
+  expect(flush(50)).toEqual([]);
+  foreground(95);
+  expect(flush(95)).toEqual([]);
+  foreground(320);
+  session.turn = false;
+  send(3);
+  expect(flush(320)).toMatchObject([{ body: "Reply 3" }]);
+  expect(n.sessionState(session.id).deferred_until).toBeUndefined();
+  expect(flush(325)).toEqual([]);
 });
