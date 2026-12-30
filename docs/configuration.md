@@ -139,7 +139,10 @@ also serves the maintenance scripts. Existing deadlines and active turns keep th
   `maxBubbles: 1` keeps a reply together. Explicit citation choices override `autoAttach`.
   Set `progressNudge` to `off`, `active`, `standard` (default) or `relaxed` to control
   [mid-turn progress reminders](runtime.md#mid-turn-progress-reminders). The runner applies
-  preset changes on its next refresh, including during a turn.
+  preset changes on its next refresh, including during a turn. Each enabled preset repeats
+  its final interval while work continues, every 60 minutes for `active`, 120 for `standard`
+  and 180 for `relaxed`. After the first update or reminder, each reminder requires at
+  least three new completed top-level tool calls.
 - **Models.** Use a model ID including its effort suffix from `GET /v1/meta` for
   `claudeDefaultModel` or `codexDefaultModel`. Availability depends on the runner and
   account. The default applies to new conversations. Antigravity retains its existing

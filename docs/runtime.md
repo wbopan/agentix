@@ -82,23 +82,25 @@ to disable these hooks.
 
 By default, on direct requests and verified user handoffs, the runner asks for a brief progress update after
 three minutes without a reply. Once the agent sends an update or receives a reminder, further
-reminders require three more completed tool calls and follow intervals of 6, 12 and 20 minutes.
-Every successful send resets the silence timer. The timer also restarts when a question is
-answered, so time spent waiting for the user does not count. Each turn gets at most three reminders.
+reminders require three more completed top-level tool calls. By default the next intervals are
+10, 20 and 60 minutes, then two hours for every subsequent reminder.
+Each successful interim send restarts the silence timer and tool count without moving back to
+a shorter interval. Both also restart when a question is answered, so waiting time does not count.
 The agent is asked to use `send_message(last_message=false, notify=false)` and keep working.
 A reminder itself never posts to the conversation or sends a push notification.
 
 The runner reads the optional `progressNudge` key from its local `policies.json` snapshot.
 Missing or unrecognized values use `standard`. Changing the preset withdraws unclaimed reminders
-on the next policy refresh. Intervals below are in minutes. The first column applies only
-before the first acknowledgement or reminder.
+on the next policy refresh. Intervals below are in minutes. Initial silence applies only
+before the first acknowledgement or reminder. The last interval repeats for the rest of the
+turn, subject to the same tool requirement.
 
 | Preset | Initial silence | Subsequent intervals |
 | --- | --- | --- |
 | `off` | Disabled | Disabled |
-| `active` | 2 | 5, 10, 15 |
-| `standard` | 3 | 6, 12, 20 |
-| `relaxed` | 5 | 15, 25 |
+| `active` | 2 | 5, 10, 30, 60 |
+| `standard` | 3 | 10, 20, 60, 120 |
+| `relaxed` | 5 | 15, 30, 90, 180 |
 
 Codex uses active-turn ACP steering. For Antigravity and Claude Code, run
 `python3 runtime/plugin.py --install-progress-hooks` in the runner account and restart the
@@ -113,7 +115,8 @@ In `telemetry.db`, join `progress_nudge_sent` and `progress_nudge_outcome` event
 The outcome records whether the hub accepted a `send_message` call within the next two
 top-level tool steps, including a final reply. Step is estimated from completed calls visible
 to the runner when the hub receipt arrives. Parallel calls and delayed transcript writes can
-affect the step number. Group by `data.engine` and `data.stage` (0 through 3 in interval order).
+affect the step number. Group by `data.engine` and `data.stage` (0 through 4 in interval order).
+Repeated reminders at the last interval stay at stage 4.
 Keep missing outcomes separate from recorded misses. A refused or failed steer produces
 `progress_nudge_failed` and never starts another turn.
 
