@@ -28,6 +28,7 @@ const valid = (widget_code: string, type = "ui-card") => PostWidget.safeParse({ 
 it("accepts supported elements with inert attributes and bounds both widget formats", () => {
   for (const t of Object.keys(UI_CARD_TAG_ATTRS).slice(1)) expect(valid(`<ui-card><${t}>1</${t}></ui-card>`)).toBe(true);
   expect(valid('<ui-card><ui-topline value="32"/><ui-button action="prompt:More">More</ui-button></ui-card>')).toBe(true);
+  expect(valid('<ui-card><ui-route fromSub="X"/><ui-chart markLabel="Today"/><ui-versus awayTone="blue"/></ui-card>')).toBe(true);
   expect(valid("<svg></svg>", "visualize")).toBe(true);
   expect(valid("日".repeat(22000), "visualize")).toBe(false);
   expect(valid(" ", "visualize")).toBe(false);
@@ -35,5 +36,7 @@ it("accepts supported elements with inert attributes and bounds both widget form
 
 it.each(["<script>alert(1)</script>", "<ui-item onclick='x'></ui-item>", "<ui-item style='color:red'></ui-item>",
   "<ui-card></ui-card>", "<ui-item></ui-day>", "<ui-item title='x' title='y'></ui-item>", "<ui-button action='javascript:x'/>", "<ui-item",
+  "<ui-route fromsub='a' fromSub='b'/>", "<ui-button action='copy:https://example.com'/>",
+  "<ui-button action='prompt:&#104;ttps://example.com'/>", "<ui-button action='press:javascript:x'/>",
   "<ui-item href='javascript:x'></ui-item>", "<!-- -->", "</ui-card><ui-card>", "<ui-item label='><img>'></ui-item>"])(
   "rejects malformed or active markup %s", body => expect(valid("<ui-card>" + body + "</ui-card>")).toBe(false));

@@ -50,7 +50,7 @@ export const UI_CARD_TAG_ATTRS: Readonly<Record<string, ReadonlySet<string>>> = 
 function validCardMarkup(code: string): boolean {
   if (code.length > 32768 || code.includes("\0")) return false;
   const tag = /<(\/?)(ui-[a-z-]+)/y;
-  const attr = /\s+([a-z-]+)\s*=\s*(?:"([^"<>]*)"|'([^'<>]*)')/y;
+  const attr = /\s+([a-zA-Z-]+)\s*=\s*(?:"([^"<>]*)"|'([^'<>]*)')/y;
   const end = /\s*(\/?)>/y;
   const stack: string[] = [];
   let pos = 0;
@@ -72,12 +72,15 @@ function validCardMarkup(code: string): boolean {
       attr.lastIndex = pos;
       const field = attr.exec(code);
       if (!field) break;
-      if (!UI_CARD_TAG_ATTRS[name].has(field[1]) || seen.has(field[1])) return false;
-      if (field[1] === "action") {
+      const key = field[1].toLowerCase();
+      if (!UI_CARD_TAG_ATTRS[name].has(key) || seen.has(key)) return false;
+      if (key === "action") {
         const value = (field[2] ?? field[3]).trim();
-        if (!/^(copy|prompt|press):\s*\S/.test(value) || /:\s*(javascript|data|vbscript):/i.test(value)) return false;
+        // Action payloads are local text or receipt ids. Disallow numeric entity
+        // escapes so decoding cannot turn an accepted prefix into a URL scheme.
+        if (!/^(copy|prompt|press):\s*\S/.test(value) || /&#|\/\/|\b(?:javascript|data|vbscript|https?|file|mailto|tel):/i.test(value)) return false;
       }
-      seen.add(field[1]);
+      seen.add(key);
       pos = attr.lastIndex;
     }
     end.lastIndex = pos;
