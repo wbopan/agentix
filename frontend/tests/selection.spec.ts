@@ -998,3 +998,121 @@ test("pageKeyFocus tracks inputs, iframes, and keyboard-focused controls @gate",
   expect(colors.activeBg).not.toBe(colors.idleBg);
   expect(colors.activeFg).toBe("rgb(255, 255, 255)");
 });
+
+test("cited inbox messages render <annotations> and legacy leading quotes as detached quote pills @gate", async ({ page }) => {
+  const ts = Math.floor(Date.now() / 1000);
+  const longExcerpt = Array.from({ length: 6 }, (_, i) => `Quoted requirement line ${i + 1} with enough detail to exceed three visual lines in the pill.`).join("\n  ");
+  const longRelay = Array.from({ length: 24 }, (_, i) => `Coordinator context paragraph ${i + 1} for independent bubble clamping verification.`).join("\n\n");
+  await page.evaluate(({ ts, longExcerpt, longRelay }) => {
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "selection",
+      upsert: [
+        {
+          id: "c-ann-relay", ord: 30, kind: "inbox", sender: "review", ts: ts + 700,
+          cite: "<annotations>\n[1] text (Chat)\nQuote: Disallow forwarding received citations to downstream workers.\nNote: Allow chain forwarding from A to B to C, and only block circular loops.\n</annotations>",
+          text: "Follow up on this and report back to @review.",
+        },
+        {
+          id: "c-ann-pure", ord: 31, kind: "inbox", sender: "review", ts: ts + 710,
+          cite: "<annotations>\n[1] text (report.pdf)\nPage: 3\nQuote: Baseline latency stayed under 40ms.\nNote: Include this chart in the appendix.\n</annotations>",
+          text: "",
+        },
+        {
+          id: "c-ann-quote-only", ord: 32, kind: "inbox", sender: "review", ts: ts + 720,
+          cite: "<annotations>\n[1] text (Chat)\nQuote: Keep the retry timeout at 15 seconds.\n</annotations>",
+          text: "Check the retry helper before changing it.",
+        },
+        {
+          id: "c-ann-multi", ord: 33, kind: "inbox", sender: "review", ts: ts + 730,
+          cite: "First plain user message.\n\n<annotations>\n[1] text (Chat)\nQuote: Second quoted snippet\nNote: Second annotated note\n</annotations>",
+          text: "Handle both messages in one PR.",
+        },
+        {
+          id: "c-legacy-quote", ord: 34, kind: "inbox", sender: "review", ts: ts + 740,
+          cite: "> Legacy quoted line\n\nUpdate the handler accordingly.",
+          text: "Ping @review once verified.",
+        },
+        {
+          id: "c-code-fence", ord: 35, kind: "inbox", sender: "review", ts: ts + 750,
+          cite: "Example wire format:\n```\n<annotations>\n[1] text (Chat)\nQuote: literal inside fence\nNote: keep literal\n</annotations>\n```",
+          text: "",
+        },
+        {
+          id: "c-ann-clamp", ord: 36, kind: "inbox", sender: "review", ts: ts + 760,
+          cite: `<annotations>\n[1] text (Chat)\nQuote: ${longExcerpt}\nNote: Short note from user.\n</annotations>`,
+          text: longRelay,
+        },
+      ],
+    });
+  }, { ts, longExcerpt, longRelay });
+
+  // 1. Primary reported case: cited <annotations> + coordinator relay note.
+  const b1 = page.locator('[data-block-id="c-ann-relay"]');
+  await expect(b1.locator(".user-from .member-ref")).toBeVisible();
+  await expect(b1).not.toContainText("<annotations>");
+  await expect(b1).not.toContainText("</annotations>");
+  await expect(b1.locator(".user-reply-pair")).toHaveCount(1);
+  await expect(b1.locator(".user-quote-pill .user-quote-body")).toContainText("Disallow forwarding received citations to downstream workers.");
+  await expect(b1.locator(".user-bubble .user-text.has-cite .user-cited")).toHaveText("Allow chain forwarding from A to B to C, and only block circular loops.");
+  await expect(b1.locator(".user-bubble .user-text.has-cite .user-relay-note")).toContainText("Follow up on this and report back to");
+  await expect(b1.locator(".user-bubble .user-relay-note .member-ref")).toBeVisible();
+  const order1 = await b1.evaluate((el) => {
+    const q = el.querySelector(".user-quote-pill")!.getBoundingClientRect();
+    const c = el.querySelector(".user-cited")!.getBoundingClientRect();
+    const n = el.querySelector(".user-relay-note")!.getBoundingClientRect();
+    return { quoteAboveCited: q.bottom <= c.top + 1, citedAboveNote: c.bottom <= n.top + 1 };
+  });
+  expect(order1.quoteAboveCited).toBe(true);
+  expect(order1.citedAboveNote).toBe(true);
+
+  // 2. Pure cited <annotations> without relay note, preserving non-chat source + page label.
+  const b2 = page.locator('[data-block-id="c-ann-pure"]');
+  await expect(b2).not.toContainText("<annotations>");
+  await expect(b2.locator(".user-quote-pill .user-quote-source")).toHaveText("report.pdf p.3");
+  await expect(b2.locator(".user-quote-pill .user-quote-body")).toContainText("Baseline latency stayed under 40ms.");
+  await expect(b2.locator(".user-bubble .user-cited")).toHaveText("Include this chart in the appendix.");
+  await expect(b2.locator(".user-relay-note")).toHaveCount(0);
+
+  // 3. Quote-only cited <annotations> + relay note: no empty .user-cited and no orphan top divider.
+  const b3 = page.locator('[data-block-id="c-ann-quote-only"]');
+  await expect(b3).not.toContainText("<annotations>");
+  await expect(b3.locator(".user-quote-pill .user-quote-body")).toContainText("Keep the retry timeout at 15 seconds.");
+  await expect(b3.locator(".user-cited")).toHaveCount(0);
+  await expect(b3.locator(".user-bubble .user-relay-note")).toHaveText("Check the retry helper before changing it.");
+  const b3Divider = await b3.locator(".user-relay-note").evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { borderTopWidth: cs.borderTopWidth, marginTop: cs.marginTop };
+  });
+  expect(b3Divider.borderTopWidth).toBe("0px");
+  expect(b3Divider.marginTop).toBe("0px");
+
+  // 4. Multi-message citation (plain text + <annotations> + relay note).
+  const b4 = page.locator('[data-block-id="c-ann-multi"]');
+  await expect(b4).not.toContainText("<annotations>");
+  await expect(b4.locator(".user-bubble")).toHaveCount(2);
+  await expect(b4.locator(".user-bubble").nth(0).locator(".user-cited")).toHaveText("First plain user message.");
+  await expect(b4.locator(".user-reply-pair .user-quote-pill .user-quote-body")).toContainText("Second quoted snippet");
+  await expect(b4.locator(".user-bubble").nth(1).locator(".user-cited")).toHaveText("Second annotated note");
+  await expect(b4.locator(".user-bubble").nth(1).locator(".user-relay-note")).toHaveText("Handle both messages in one PR.");
+
+  // 5. Cited legacy leading `> ` quote detaches cleanly into a quote pill above the cited bubble.
+  const b5 = page.locator('[data-block-id="c-legacy-quote"]');
+  await expect(b5.locator(".user-quote-pill .user-quote-body")).toHaveText("Legacy quoted line");
+  await expect(b5.locator(".user-card .user-cited")).toHaveText("Update the handler accordingly.");
+  await expect(b5.locator(".user-card .user-relay-note .member-ref")).toBeVisible();
+
+  // 6. <annotations> inside a fenced code block stays literal.
+  const b6 = page.locator('[data-block-id="c-code-fence"]');
+  await expect(b6.locator(".user-quote-pill")).toHaveCount(0);
+  await expect(b6.locator(".user-cited")).toContainText("<annotations>");
+  await expect(b6.locator(".user-cited")).toContainText("literal inside fence");
+
+  // 7. Long quote fold and bubble Show More both work on cited <annotations>.
+  const b7 = page.locator('[data-block-id="c-ann-clamp"]');
+  await expect(b7.locator(".user-quote-fold")).toHaveClass(/\bclamp\b/);
+  await b7.locator(".user-quote-toggle").click();
+  await expect(b7.locator(".user-quote-fold")).toHaveClass(/\bopen\b/);
+  await expect(b7.locator(".user-bubble")).toHaveClass(/\bclamp\b/);
+  await b7.locator(".user-more").click();
+  await expect(b7.locator(".user-bubble")).toHaveClass(/\bopen\b/);
+});

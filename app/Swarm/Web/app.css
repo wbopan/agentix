@@ -1082,6 +1082,11 @@ html[data-platform="mac"] .user-text { padding: 9.5px 15px; }
   font-size: var(--font-sub);
   line-height: var(--line-user);
 }
+.user-relay-note:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
 
 /* iOS 26 Messages-style subtle bottom flick tucked flush within the right margin (0 px right overhang). */
 .user-tail {
