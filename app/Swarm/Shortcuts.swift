@@ -698,7 +698,10 @@ extension Nav {
             hasOverlay: hasOverlayOpen(model: model),
             hasInlineReply: hasActiveInlineReply,
             isVoiceRecording: isVoiceRecording,
-            inDefaultRunLoopMode: RunLoop.current.currentMode == .default,
+            inDefaultRunLoopMode: SwarmRouting.allowsUnfocusedEnterRunLoop(
+                mode: RunLoop.current.currentMode,
+                isMenuTracking: MacKeyMonitor.isMenuTracking
+            ),
             responder: responder,
             isPaneActive: isPaneActive,
             paneVisible: isRightPaneVisible,

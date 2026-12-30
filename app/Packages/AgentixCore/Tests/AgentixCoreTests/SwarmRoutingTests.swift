@@ -266,4 +266,20 @@ struct SwarmRoutingTests {
         #expect(eval(responder: .webView) == nil, "WKWebView handles Return via JS pageOwnsKey or web page")
         #expect(eval(responder: .remoteDesktop) == nil, "Remote Desktop view owns Return")
     }
+
+    @Test("macOS unfocused Return run-loop mode guard allows nil (NSApplication.sendEvent) and .default while blocking menus and modal/tracking loops")
+    func unfocusedEnterRunLoopModeGuard() {
+        #expect(SwarmRouting.allowsUnfocusedEnterRunLoop(mode: nil, isMenuTracking: false),
+                "NSEvent.addLocalMonitorForEvents runs inside NSApplication.sendEvent with currentMode == nil")
+        #expect(SwarmRouting.allowsUnfocusedEnterRunLoop(mode: .default, isMenuTracking: false),
+                "WKScriptMessageHandler IPC runs inside RunLoop.Mode.default")
+        #expect(!SwarmRouting.allowsUnfocusedEnterRunLoop(mode: nil, isMenuTracking: true),
+                "open NSMenu tracking blocks unfocused Return even when currentMode is nil")
+        #expect(!SwarmRouting.allowsUnfocusedEnterRunLoop(mode: .default, isMenuTracking: true),
+                "open NSMenu tracking blocks unfocused Return in default mode")
+        #expect(!SwarmRouting.allowsUnfocusedEnterRunLoop(mode: RunLoop.Mode(rawValue: "NSEventTrackingRunLoopMode"), isMenuTracking: false),
+                "event tracking run-loop mode blocks unfocused Return")
+        #expect(!SwarmRouting.allowsUnfocusedEnterRunLoop(mode: RunLoop.Mode(rawValue: "NSModalPanelRunLoopMode"), isMenuTracking: false),
+                "modal panel run-loop mode blocks unfocused Return")
+    }
 }

@@ -1476,17 +1476,21 @@ if (bad) process.exit(1);
       || !keyMonSrc.includes("hasMarkedText()")
       || !keyMonSrc.includes("current is WKWebView")
       || !keyMonSrc.includes("responder is NSText")
-      || !keyMonSrc.includes("responder is NSOutlineView")
-      || !keyMonSrc.includes("responder is NSTableView")
+      || !keyMonSrc.includes("table.editedRow >= 0 || table.numberOfSelectedRows > 0")
+      || !keyMonSrc.includes("NSMenu.didBeginTrackingNotification")
+      || !keyMonSrc.includes("NSMenu.didEndTrackingNotification")
+      || !keyMonSrc.includes("static var isMenuTracking: Bool")
       || !keyMonSrc.includes("responder is NSButton")) {
-    problems.push("MacKeyMonitor.swift: must expose startUnfocusedEnter and classifyUnfocusedEnterResponder guarding modifiers, repeats, IME, NSText, NSButton, NSOutlineView/NSTableView, and WKWebView");
+    problems.push("MacKeyMonitor.swift: must expose startUnfocusedEnter, isMenuTracking (NSMenu tracking notifications), and classifyUnfocusedEnterResponder guarding modifiers, repeats, IME, NSText, NSButton, selected/editing NSTableView, and WKWebView");
   }
   if (!shortcutsSrc.includes("SwarmRouting.unfocusedEnterTarget(")
       || !shortcutsSrc.includes("unfocusedEnterKeys.startUnfocusedEnter")
       || !shortcutsSrc.includes("ModelPickerPresenter.hasShownPopover(in: window)")
-      || !shortcutsSrc.includes("RunLoop.current.currentMode == .default")
+      || !shortcutsSrc.includes("SwarmRouting.allowsUnfocusedEnterRunLoop(")
+      || !shortcutsSrc.includes("MacKeyMonitor.isMenuTracking")
+      || shortcutsSrc.includes("inDefaultRunLoopMode: RunLoop.current.currentMode == .default")
       || !shortcutsSrc.includes("hasActiveInlineReply")) {
-    problems.push("Shortcuts.swift: KeyboardHost/Nav must route unfocused Return through SwarmRouting.unfocusedEnterTarget with modal/popover/run-loop/inline-reply guards");
+    problems.push("Shortcuts.swift: KeyboardHost/Nav must route unfocused Return through SwarmRouting.unfocusedEnterTarget and SwarmRouting.allowsUnfocusedEnterRunLoop (never raw RunLoop.current.currentMode == .default, which is nil in NSEvent local monitors)");
   }
   const unfocusedCase = chatViewSrc.split("case .unfocusedEnter:")[1]?.split("case .")[0] || "";
   if (!unfocusedCase.includes("!host.isHidden")
