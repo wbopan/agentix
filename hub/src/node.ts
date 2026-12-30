@@ -497,7 +497,7 @@ function arg(name: string, fallback: string): string {
 
 if (typeof require !== "undefined" && require.main === module) {
   if (process.argv.includes("--help") || process.argv.includes("-h")) {
-    console.log("usage: hub-node.cjs [--local] [--port 41100] [--host 127.0.0.1] [--data ~/.agentix/hub] [--user id] [--name name] [--pronoun he|she|they] [--lang en|zh] [--ablate broadcast,fresh] [--web public-dir]");
+    console.log("usage: hub-node.cjs [--local [--runner-lock-fd FD]] [--port 41100] [--host 127.0.0.1] [--data ~/.agentix/hub] [--user id] [--name name] [--pronoun he|she|they] [--lang en|zh] [--ablate broadcast,fresh] [--web public-dir]");
     process.exit(0);
   }
   const data = arg("data", path.join(os.homedir(), ".agentix", "hub"));
@@ -515,6 +515,16 @@ if (typeof require !== "undefined" && require.main === module) {
 
 async function launch(options: HostOptions) {
   const { data } = options;
+  const flags = process.argv.filter(v => v === "--runner-lock-fd" || v.startsWith("--runner-lock-fd="));
+  let lockFd: number | undefined;
+  if (flags.length) {
+    const value = arg("runner-lock-fd", "");
+    lockFd = Number(value);
+    if (!process.argv.includes("--local") || flags.length !== 1 || !/^\d+$/.test(value)
+        || !Number.isSafeInteger(lockFd) || lockFd < 3) {
+      throw new Error("Expected --local --runner-lock-fd FD with an inherited descriptor >= 3");
+    }
+  }
   if (process.argv.includes("--local")) {
     // Never hand the server's credentials to engine hosts or their child processes.
     const credentials: NodeJS.ProcessEnv = {};
@@ -525,8 +535,8 @@ async function launch(options: HostOptions) {
     credentials.APNS_TOPIC = process.env.APNS_TOPIC;
     options.credentials = credentials;
     const file = path.resolve(__dirname, "../../runner-ts/dist/local.mjs");
-    const runtime: { open(): Promise<LocalEngine> } = await import(file);
-    options.local = await runtime.open();
+    const runtime: { open(fd?: number): Promise<LocalEngine> } = await import(file);
+    options.local = await runtime.open(lockFd);
   }
   const host = start(options);
   let closing = false;

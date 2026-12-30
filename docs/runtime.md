@@ -59,6 +59,25 @@ read-only fallback when a transcript is missing. A successfully loaded empty fil
 Search returns title matches first, then one matching message per conversation. A search that exceeds
 45 seconds returns HTTP 504.
 
+### Hand off a lock from a custom service
+
+If a Linux supervisor prepares shared engine state before startup, it must acquire an
+exclusive, nonblocking `flock` on `~/.local/share/agentix/runner.lock` before making
+changes. Open the regular file for reading and writing without truncating it or
+following symlinks. Keep the descriptor private during preparation. Make it
+inheritable only for the final exec of `node hub/dist/hub-node.cjs --local
+--runner-lock-fd 3`, replacing 3 with the actual descriptor number (at least 3).
+Use the same open file description throughout. Do not release the lock, reopen
+the file, or leave copies in a supervisor or helper.
+
+Use the lowest available descriptor, normally 3. This handoff requires Linux procfs.
+The Hub verifies that the process itself already holds the exclusive flock on that
+file description and that Node has set close-on-exec. Some runtimes leave high
+descriptors inheritable. The Hub refuses these, duplicates and unverifiable locks
+before starting engines. It writes its PID and holds the descriptor until process
+exit. Ordinary launches without this option
+continue to acquire the lock themselves.
+
 ## Diagnose a slow request
 
 The runner logs `http_inflight` when a handler is still waiting after 20 seconds. If a relayed GET

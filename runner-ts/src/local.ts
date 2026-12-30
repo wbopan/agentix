@@ -30,13 +30,13 @@ function overviewItem(item: Item, cwd: string | null): Item {
   return slim;
 }
 
-export async function open(): Promise<LocalEngine> {
+export async function open(runnerLockFd?: number): Promise<LocalEngine> {
   const machine = machineName();
   if (!machine) throw new Error("Missing local machine identity");
   if (process.env.AGENTIX_STATE === "r2" || process.env.RUNNER_NO_AGY) {
     throw new Error("Local Hub requires writable local state without R2 sync");
   }
-  const runtime = await startRunner({ machine, disableLink: true, disableShared: true, disableR2: true });
+  const runtime = await startRunner({ machine, runnerLockFd, disableLink: true, disableShared: true, disableR2: true });
   const { store, router } = runtime;
   // Discovery also creates directory placeholders for missing files. A successful
   // read (including an empty transcript) or a live turn supersedes imported data.
