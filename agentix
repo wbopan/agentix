@@ -286,17 +286,38 @@ def engine_owner():
         os.close(fd)
 
 
-def owns_group(name, pid):
+def process_identity(pid):
+    """Return a live process's start time and command. Zombies own no listening sockets."""
+    if not pid:
+        return None
+    try:
+        result = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "stat=", "-o", "lstart=", "-o", "command="],
+                                capture_output=True, text=True, timeout=5, env={**os.environ, "LC_ALL": "C"})
+        fields = result.stdout.split(None, 6)
+        if not fields:
+            os.kill(pid, 0)
+            fail("cannot verify process %d" % pid)
+        if fields[0].startswith("Z"):
+            return None
+        if result.returncode or len(fields) != 7:
+            fail("cannot verify process %d" % pid)
+        return fields[1:6], fields[6].strip()
+    except ProcessLookupError:
+        return None
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        fail("cannot inspect process %d: %s" % (pid, exc))
+
+
+def owns_group(name, pid, identity=None):
     # A PID can be reused. Match the launcher command as well as this home's
     # data directory or engine lock, even after the checkout has moved.
+    identity = identity or process_identity(pid)
     try:
-        if not pid or os.getpgid(pid) != pid:
+        if not identity or os.getpgid(pid) != pid:
             return False
-        result = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "command="],
-                                capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
+    except ProcessLookupError:
         return False
-    cmd = result.stdout.strip()
+    cmd = identity[1]
     if name == "tunnel":
         return bool(re.fullmatch(r"(?:.*/)?cloudflared tunnel --no-autoupdate --url http://\S+", cmd))
     if name == "runner":
@@ -323,20 +344,39 @@ def forget_pid(name, pid):
 def stop(name):
     record = read(os.path.join(DATA, name + ".pid"))
     pid = pid_of(name)
-    if not owns_group(name, pid):
+    identity = process_identity(pid)
+    if not identity or not owns_group(name, pid, identity):
         # Drop only the stale record, never signal an unverified process.
         if record:
             forget_pid(name, record)
         return 0
+
+    def running():
+        current = process_identity(pid)
+        if not current or current[0] != identity[0]:
+            return False
+        if current != identity:
+            fail("command changed for %s process %d during shutdown" % (name, pid))
+        return True
+
     try:
-        os.killpg(pid, signal.SIGTERM)
-        for _ in range(50):
-            if pid_of(name) != pid or not owns_group(name, pid):
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            if not running():
                 break
-            time.sleep(0.1)
-        else:
-            if pid_of(name) == pid and owns_group(name, pid):
-                os.killpg(pid, signal.SIGKILL)
+            if pid_of(name) != pid or not owns_group(name, pid, identity):
+                if not running():
+                    break
+                fail("lost ownership of %s process %d during shutdown" % (name, pid))
+            # Leave the engine lock helper alive until Node exits or we escalate.
+            if sig == signal.SIGTERM and name != "tunnel":
+                os.kill(pid, sig)
+            else:
+                os.killpg(pid, sig)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and running():
+                time.sleep(0.1)
+        if running():
+            fail("%s process %d is still running" % (name, pid))
     except ProcessLookupError:
         pass
     forget_pid(name, pid)

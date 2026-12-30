@@ -160,6 +160,34 @@ class RuntimeTest(unittest.TestCase):
             unrelated.wait(timeout=5)
             self.cli("./agentix", "down")
 
+    def test_launcher_stops_unresponsive_legacy_runner(self):
+        try:
+            self.cli("./agentix", "up", "--port", self.port)
+        finally:
+            self.cli("./agentix", "down")
+        runner = subprocess.Popen(["node", str(ROOT / "runner-ts/dist/runner.mjs")], cwd=ROOT, env=self.env,
+                                  start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        pid = self.home / ".agentix/runner.pid"
+        pid.write_text(str(runner.pid))
+        try:
+            url = "http://127.0.0.1:" + self.env["RUNNER_PORT"] + "/v1/sessions"
+
+            def ready():
+                with urllib.request.urlopen(url, timeout=2) as reply:
+                    return reply.status == 200
+
+            self.wait(runner, ready)
+            runner.send_signal(signal.SIGSTOP)
+            self.cli("./agentix", "down")
+            self.assertIsNotNone(runner.poll(), "down reported success while the old runner was still alive")
+            self.assertFalse(pid.exists())
+            with socket.socket() as client:
+                self.assertNotEqual(client.connect_ex(("127.0.0.1", int(self.env["RUNNER_PORT"]))), 0)
+        finally:
+            if runner.poll() is None:
+                runner.kill()
+            self.stop(runner)
+
     def test_launcher_overlap_and_interruption(self):
         pid = self.home / ".agentix/hub.pid"
         for sig in (signal.SIGTERM, signal.SIGINT):
