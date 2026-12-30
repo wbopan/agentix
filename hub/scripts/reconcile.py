@@ -74,10 +74,12 @@ def mirrors(db):
 
 
 def compare_board(source, restored, emit):
-    for table in ("mirror_uploads", "mirror_stage"):
-        for label, db in (("source", source), ("restore", restored)):
-            for sid, in db.execute(f"SELECT DISTINCT session FROM {table}"):
-                emit("pending", kind=table, session=sid, side=label)
+    # Completed batches keep a stamped receipt so clients can retry a lost response.
+    for label, db in (("source", source), ("restore", restored)):
+        for sid, in db.execute("SELECT session FROM mirror_uploads WHERE stamp=''"):
+            emit("pending", kind="mirror_uploads", session=sid, side=label)
+        for sid, in db.execute("SELECT DISTINCT session FROM mirror_stage"):
+            emit("pending", kind="mirror_stage", session=sid, side=label)
     expected, actual = mirrors(source), mirrors(restored)
     for sid in sorted(expected.keys() | actual.keys()):
         before, after = expected.get(sid), actual.get(sid)
@@ -87,7 +89,10 @@ def compare_board(source, restored, emit):
              restored_items=after[2] if after else None)
 
     for kind, sql in (
-        ("retired", "SELECT session,machine,agent,at FROM retired"),
+        # Pagination breaks equal retirement times by insertion order, independently per agent.
+        ("retired", """SELECT session,machine,agent,at,
+                    CASE WHEN agent IS NOT NULL THEN row_number() OVER (
+                      PARTITION BY agent,at ORDER BY rowid DESC) END FROM retired"""),
         ("assignment", "SELECT session_id,machine,name FROM agents WHERE session_id<>''"),
     ):
         old = set(source.execute(sql))
@@ -102,22 +107,51 @@ def compare_board(source, restored, emit):
 
 def attachments(db):
     refs = Counter()
-    for mid, raw in db.execute("SELECT id,attached_outputs FROM user_messages WHERE attached_outputs != '[]'"):
+    for mid, agent, raw in db.execute(
+            "SELECT id,agent,attached_outputs FROM user_messages WHERE attached_outputs != '[]'"):
         outputs = json.loads(raw)
         require(isinstance(outputs, list))
         for item in outputs:
             if item["kind"] != "link":
                 require(item["kind"] == "file" and isinstance(item["ref"], str) and item["ref"])
-                refs[mid, item["ref"]] += 1
+                refs[mid, agent, item["ref"]] += 1
     return refs
 
 
+def parse_metadata(raw):
+    try:
+        value = json.loads(raw)
+        if not isinstance(value, dict) or value.keys() - {"customMetadata", "httpMetadata"}:
+            return None
+        if not all(isinstance(v, dict) for v in value.values()):
+            return None
+        if not all(isinstance(v, str) for v in value.get("customMetadata", {}).values()):
+            return None
+        json.dumps(value, allow_nan=False)
+        return value
+    except (TypeError, ValueError):
+        return None
+
+
+def archive_metadata_valid(metadata):
+    custom = metadata.get("customMetadata", {})
+    version = custom.get("version", "")
+    if not re.fullmatch("[1-9][0-9]{0,15}", version) or int(version) > 2**53 - 1:
+        return False
+    try:
+        json.dumps(json.loads(custom.get("meta", "{}")), allow_nan=False)
+        return True
+    except ValueError:
+        return False
+
+
 def objects(db, record):
-    result = {}
+    result, metadata = {}, {}
     latest = None
-    for rid, key, uploaded, typ, size in db.execute(
-            "SELECT rowid,key,uploaded,typeof(body),length(body) FROM objects"):
+    for rid, key, uploaded, typ, size, raw in db.execute(
+            "SELECT rowid,key,uploaded,typeof(body),length(body),metadata FROM objects"):
         require(typ == "blob" and isinstance(key, str) and key)
+        metadata[key] = parse_metadata(raw)
         # Read slices on Python versions predating sqlite3.Blob.
         digest = hashlib.sha256()
         step = 1024 * 1024
@@ -130,10 +164,10 @@ def objects(db, record):
         latest = uploaded if latest is None else max(latest, uploaded)
     require(record["databases"][BUCKET] == dict(objects=len(result), max_uploaded_ms=latest,
                                                  bytes=sum(r[0] for r in result.values())))
-    return result
+    return result, metadata
 
 
-def check_files(inventory, refs, blobs, core, cold, emit):
+def check_files(inventory, refs, blobs, metadata, core, cold, emit):
     # Only exact object names go into this map. Never interpret one as a pathname.
     seen_keys, seen_refs, seen_uploads = set(), set(), set()
     origins = defaultdict(set)
@@ -152,7 +186,7 @@ def check_files(inventory, refs, blobs, core, cold, emit):
                 versions[mid, ref].add((row["size"], row["sha256"]))
             rows.append(row)
 
-    for mid, ref in sorted(refs.keys() - seen_refs):
+    for mid, ref in sorted(refs - seen_refs):
         emit("unmapped", kind="file", message_id=mid, ref=ref, source_machine=None)
     for row in rows:
         machine, mid, ref, key, path, size, sha = (row[k] for k in (
@@ -170,10 +204,20 @@ def check_files(inventory, refs, blobs, core, cold, emit):
             issues.append("missing_fingerprint")
         if key:
             seen_keys.add(key)
+            if "\0" in key:
+                # Node 22 truncates these names while listing a bucket.
+                issues.append("unsafe_key")
             if key not in blobs:
                 issues.append("missing_object")
-            elif blobs[key] != [size, sha]:
-                issues.append("object_mismatch")
+            else:
+                if blobs[key] != [size, sha]:
+                    issues.append("object_mismatch")
+                archive = not key.startswith(("artifacts/", "durable/", "artifacts-trash/")) and re.fullmatch(
+                    r"[A-Za-z0-9._-]+/(?:org|(?:conv|files)/.+)", key, re.DOTALL)
+                if metadata[key] is None or (archive and not archive_metadata_valid(metadata[key])):
+                    issues.append("invalid_metadata")
+                if (archive or "metadata" in row) and (row.get("metadata") is None or row["metadata"] != metadata[key]):
+                    issues.append("metadata_mismatch")
         if path:
             restore = cold
             if path.startswith(UPLOADS):
@@ -222,11 +266,15 @@ def reconcile(args, emit):
             require(db.execute("SELECT coalesce(max(g),999999999999) FROM hub_events").fetchone() == (snapshot["head"],))
         compare_board(src, dst, emit)
         refs, actual = attachments(src), attachments(dst)
-        require(actual == Counter((item["message_id"], item["ref"]) for item in snapshot["attachments"]))
-        for mid, ref in sorted(refs.keys() | actual.keys()):
-            if refs[mid, ref] != actual[mid, ref]:
-                emit("changed", kind="reference", message_id=mid, ref=ref)
-        check_files(regular(args.inventory.parent, args.inventory.name), refs, objects(bucket, record), core, cold, emit)
+        require(actual == Counter((item["message_id"], item["agent"], item["ref"])
+                                  for item in snapshot["attachments"]))
+        for mid, agent, ref in sorted(refs.keys() | actual.keys()):
+            if refs[mid, agent, ref] != actual[mid, agent, ref]:
+                emit("changed", kind="reference", message_id=mid, agent=agent, ref=ref)
+        # Message ownership matters to Overview, but does not establish the original machine.
+        keys = {(mid, ref) for mid, _, ref in refs}
+        blobs, metadata = objects(bucket, record)
+        check_files(regular(args.inventory.parent, args.inventory.name), keys, blobs, metadata, core, cold, emit)
     emit("ok", kind="generation", source=record["source"], bucket_source=record["bucket_source"],
          cold_source=cold.record["source"] if cold else None, boot=snapshot["boot"], head=snapshot["head"])
 

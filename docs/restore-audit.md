@@ -41,6 +41,21 @@ from the current agent or match a file by its basename.
 - List each prefix separately even for identical content. The bucket reads
   `artifacts/` first. Different bytes at the fallback key are a conflict.
 
+Machine archives under `<machine>/conv/`, `<machine>/files/` and `<machine>/org` also
+require a `metadata` field on every inventory row. Capture the complete original
+metadata object independently, including the version and the original encoded
+`meta` string. For example:
+
+```json
+{"customMetadata":{"version":"42","meta":"{}"},"httpMetadata":{"contentType":"application/gzip"}}
+```
+
+A lost version could let an older upload replace a newer archive. The check compares
+metadata as JSON objects and validates a positive, safe integer version string. For
+other objects the metadata field is optional and compared when supplied. The command
+rejects unreadable metadata and flags keys containing NUL because Node 22 can truncate
+them during listing. Keep each original key intact for investigation.
+
 ## Restore directories
 
 Each directory has a `home/` tree and a version 1 `manifest.json` with `group`
@@ -60,9 +75,12 @@ the supplied inventories reconcile. Exit 1 indicates differences. Any other exit
 interruption, or missing final generation row invalidates the report. Use a new report
 path on each run. Keep reports private because they identify machines and files.
 
-Review unresolved active and retired session mappings, pending mirror uploads, changed
-transcript items, missing or extra objects, unknown file origins and conflicting copies
-before switching. A matched mirror verifies the stored history, not an engine's ability
-to resume it. This check cannot detect originals absent from both the frozen inputs
-and the restore. It does not verify arbitrary links in message text, reconstruct missing
+Review unresolved active and retired session mappings, changes to retirement order
+or attachment ownership, pending mirror uploads, changed transcript items, missing or
+extra objects, unknown file origins and conflicting copies before switching.
+A stamped upload receipt allows a safe retry. An empty stamp or
+remaining staged items indicate unfinished work. Verifying stored history does not
+establish whether an engine can resume a session. This check cannot detect originals
+absent from both the frozen inputs and the restore.
+It does not verify arbitrary links in message text, reconstruct missing
 source files or replace the backup system's full restore checks.

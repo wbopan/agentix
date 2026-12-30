@@ -14,6 +14,9 @@ const reference = { source_machine: "previous", message_id: "m", ref: "~/artifac
 const key = "artifacts/group/paper.txt";
 const legacy = "durable/group/paper.txt";
 const bucket = ".agentix/hub/state/objects.db";
+const archive = "previous/conv/archive";
+const metadata = { customMetadata: { version: "42", meta: '{"name":"sample"}' },
+  httpMetadata: { contentType: "application/gzip" } };
 const upload = ".local/share/agentix/uploads/s/photo";
 
 it("reconciles independent source bytes, references and retired mirrors against an offline restore", async () => {
@@ -34,13 +37,26 @@ it("reconciles independent source bytes, references and retired mirrors against 
         method: "PUT", body: "new", headers: { Authorization: "Bearer test", "X-Artifact-Sha256": hash("old") },
       });
       expect(r.status).toBe(200);
+      const base = "http://127.0.0.1:" + port;
+      const headers = { Authorization: "Bearer test" };
+      const sync = await fetch(base + "/sync/session?machine=previous", {
+        method: "POST", headers, body: JSON.stringify({ machine: "previous", id: "chat", stamp: "done",
+          summary: {}, detail: {}, upload_id: "first", batch: 0, base_version: 0, first: true, items: [{ id: "i" }] }),
+      });
+      expect(await sync.json()).toEqual({ items: 1 });
+      expect(await (await fetch(base + "/sync/manifest?machine=previous&versioned=1", { headers })).json())
+        .toMatchObject({ stamps: { chat: "done" }, counts: { chat: 1 } });
+      expect((await fetch(base + "/state/" + archive, {
+        method: "PUT", headers: { ...headers, "X-State-Version": "42", "X-State-Meta": metadata.customMetadata.meta },
+        body: Buffer.alloc(1048577),
+      })).status).toBe(200);
       const db = new DatabaseSync(join(data, "hub.db"));
       try {
         db.exec(`
           INSERT INTO sessions(id,machine,summary,detail,archived,worker,sort,stamp)
             VALUES ('s','previous','{}','{}',1,0,0,'1');
           INSERT INTO items VALUES ('s','item',1,'{"text":"hi"}');
-          INSERT INTO retired VALUES ('s','previous',1,'a');
+          INSERT INTO retired VALUES ('s','previous',1,'a'),('chat','previous',1,'a');
           INSERT INTO user_messages(id,seq,agent,channel,text,created_at,updated_at,attached_outputs)
             VALUES ('m',1,'a','a','test',1,1,'[{"kind":"file","ref":"~/artifacts/group/paper.txt"}]');
         `);
@@ -60,8 +76,7 @@ it("reconciles independent source bytes, references and retired mirrors against 
       const db = new DatabaseSync(path);
       try { db.exec(sql); } finally { db.close(); }
     }
-    change(store, "INSERT INTO objects SELECT 'durable/group/paper.txt',1,'{}',body FROM objects");
-    change(store, "INSERT INTO objects VALUES ('previous/conv/archive',1,'{}',zeroblob(1048577))");
+    change(store, "INSERT INTO objects SELECT 'durable/group/paper.txt',1,'{}',body FROM objects WHERE key='artifacts/group/paper.txt'");
     function index(base: string, names: string[]) {
       return Object.fromEntries(names.map(name => {
         const bytes = readFileSync(join(base, "home", name));
@@ -73,12 +88,12 @@ it("reconciles independent source bytes, references and retired mirrors against 
     }));
     type Candidate = {
       source_machine: string | null; message_id: string | null; ref: string | null; object_key: string | null;
-      target_rel: string | null; size: number; sha256: string; status?: string;
+      target_rel: string | null; size: number; sha256: string; status?: string; metadata?: typeof metadata;
     };
     const rows: Candidate[] = [
       { ...reference, object_key: key, target_rel: key, size: 3, sha256: hash("new") },
       { ...reference, object_key: legacy, target_rel: null, size: 3, sha256: hash("new") },
-      { source_machine: "previous", message_id: null, ref: null, object_key: "previous/conv/archive",
+      { source_machine: "previous", message_id: null, ref: null, object_key: archive, metadata,
         target_rel: null, size: 1048577, sha256: hash(Buffer.alloc(1048577)) },
       { source_machine: "local", message_id: null, ref: null, object_key: null, target_rel: upload,
         size: 3, sha256: hash("pic") },
@@ -107,6 +122,41 @@ it("reconciles independent source bytes, references and retired mirrors against 
       expect.objectContaining({ kind: "retired", status: "ok" }),
       expect.objectContaining({ kind: "alias", preferred: key, fallback: legacy, status: "ok" }),
     ]));
+    change(source, `
+      UPDATE mirror_uploads SET stamp='' WHERE session='chat';
+      INSERT INTO mirror_stage VALUES ('chat','staged',2,'{}');
+    `);
+    expect(check(1)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: "pending", kind: "mirror_uploads", session: "chat" }),
+      expect.objectContaining({ status: "pending", kind: "mirror_stage", session: "chat" }),
+    ]));
+    change(source, "DELETE FROM mirror_stage WHERE session='chat'; UPDATE mirror_uploads SET stamp='done' WHERE session='chat'");
+    expect(check(1, rows.map(row => ({ ...row, metadata: undefined })))).toContainEqual(
+      expect.objectContaining({ object_key: archive, issues: ["metadata_mismatch"] }));
+    change(store, `UPDATE objects SET metadata=json_set(metadata,'$.customMetadata.version','41') WHERE key='${archive}'`);
+    expect(check(1)).toContainEqual(expect.objectContaining({ object_key: archive, issues: ["metadata_mismatch"] }));
+    change(store, `UPDATE objects SET metadata='{' WHERE key='${archive}'`);
+    expect(check(1)).toContainEqual(expect.objectContaining({
+      object_key: archive, issues: expect.arrayContaining(["invalid_metadata"]),
+    }));
+    change(store, `UPDATE objects SET metadata='${JSON.stringify(metadata)}' WHERE key='${archive}'`);
+    const nulKey = archive + "\0alt";
+    const withCollision = [...rows, { ...rows[2], object_key: nulKey }];
+    change(store, `
+      INSERT INTO objects SELECT key||char(0)||'alt',uploaded,metadata,body FROM objects WHERE key='${archive}';
+      UPDATE objects SET metadata='{}' WHERE key='${archive}';
+    `);
+    change(source, "UPDATE retired SET rowid=10 WHERE session='s'; UPDATE user_messages SET agent='other'");
+    expect(check(1, withCollision)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: "changed", kind: "retired", session: "s" }),
+      expect.objectContaining({ status: "changed", kind: "reference", message_id: "m" }),
+      expect.objectContaining({ object_key: archive, issues: expect.arrayContaining(["metadata_mismatch"]) }),
+      expect.objectContaining({ object_key: nulKey, issues: expect.arrayContaining(["unsafe_key"]) }),
+    ]));
+    change(source, "UPDATE retired SET rowid=1 WHERE session='s'; UPDATE user_messages SET agent='a'");
+    change(store, `DELETE FROM objects WHERE instr(key,char(0))>0;
+      UPDATE objects SET metadata='${JSON.stringify(metadata)}' WHERE key='${archive}'`);
+    expect(check(0)).toContainEqual(expect.objectContaining({ kind: "generation", status: "ok" }));
     expect(check(1, rows.slice(0, 2))).toContainEqual(
       expect.objectContaining({ kind: "object", object_key: "previous/conv/archive", status: "unexpected" }));
     expect(check(1, rows.slice(2))).toContainEqual(expect.objectContaining({ ref: reference.ref, status: "unmapped" }));
