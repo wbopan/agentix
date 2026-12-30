@@ -119,6 +119,7 @@ struct MacComposerPanelView: View {
                         .padding(.horizontal, 16)
                         .padding(.top, max(6, (m.field - m.lineHeight) / 2))
                         .opacity(showPlaceholder ? 1 : 0)
+                        .transaction { $0.animation = nil }
                         .allowsHitTesting(false)
                 }
             }

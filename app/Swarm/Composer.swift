@@ -2257,6 +2257,11 @@ final class ComposerTextView: UITextView {
         owner?.syncPlaceholderVisibility()
     }
 
+    override func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
+        super.setAttributedMarkedText(markedText, selectedRange: selectedRange)
+        owner?.syncPlaceholderVisibility()
+    }
+
     override func unmarkText() {
         super.unmarkText()
         owner?.syncPlaceholderVisibility()

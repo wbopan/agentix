@@ -1596,11 +1596,14 @@ if (bad) process.exit(1);
       || !macViewsSrc.includes("hasMarkedText: state.hasMarkedText")) {
     problems.push("MacComposerViews.swift: showPlaceholder must gate on ComposerPlaceholderVisibility.shouldShow(..., hasMarkedText: state.hasMarkedText, ...)");
   }
-  if (macViewsSrc.includes(".animation(quickAnim, value: showPlaceholder)")) {
-    problems.push("MacComposerViews.swift: placeholder opacity must toggle immediately without fade overlap over typed or marked text");
+  if (macViewsSrc.includes(".animation(quickAnim, value: showPlaceholder)")
+      || !macViewsSrc.includes(".transaction { $0.animation = nil }")) {
+    problems.push("MacComposerViews.swift: placeholder opacity must toggle immediately with .transaction { $0.animation = nil } and no fade overlap");
   }
   for (const sig of [
     "_ = tv.layoutManager",
+    "private var imeUpdateDepth = 0",
+    "inputContext?.discardMarkedText()",
     "func syncMarkedTextState()",
     "override func setMarkedText(",
     "override func unmarkText()",
@@ -1621,6 +1624,7 @@ if (bad) process.exit(1);
   const iosFieldSlice = iosComposerSrc.slice(iosComposerSrc.indexOf("final class ComposerTextView:"));
   for (const sig of [
     "override func setMarkedText(",
+    "override func setAttributedMarkedText(",
     "override func unmarkText()",
     "override func insertText(",
     "override func deleteBackward()",
@@ -1636,9 +1640,12 @@ if (bad) process.exit(1);
   }
   for (const sig of [
     "private final class BugNoteNSTextView:",
+    "private var imeUpdateDepth = 0",
+    "inputContext?.discardMarkedText()",
     "ComposerPlaceholderVisibility.shouldShow(",
     "override func setMarkedText(_ string: Any",
     "override func setMarkedText(_ markedText: String?",
+    "override func setAttributedMarkedText(",
     "override func doCommand(by selector: Selector)",
     "override func deleteBackward()",
   ]) {

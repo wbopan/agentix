@@ -168,7 +168,11 @@ final class ComposerView: NSView {
         let wasReadOnly = config.readOnly
         config = next
         state.config = next
-        if next.readOnly, !wasReadOnly, state.voicePhase != .idle { exitVoice(restore: true) }
+        if next.readOnly, !wasReadOnly {
+            if state.voicePhase != .idle { exitVoice(restore: true) }
+            state.textView?.discardMarkedTextIfNeeded()
+            state.hasMarkedText = false
+        }
         if let draft {
             if next.screen == .chat {
                 let split = AnnotationCodec.split(draft)

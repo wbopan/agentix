@@ -652,7 +652,7 @@ private final class BugNoteNSTextView: NSTextView {
     var onSubmit: (() -> Void)?
     var onCommittedTextSync: ((String) -> Void)?
     private(set) var isProgrammaticUpdate = false
-    private var unmarkDepth = 0
+    private var imeUpdateDepth = 0
     private var didAutoFocus = false
 
     private final class PassThroughLabel: NSTextField {
@@ -712,15 +712,25 @@ private final class BugNoteNSTextView: NSTextView {
 
     func setProgrammaticText(_ value: String) {
         isProgrammaticUpdate = true
+        imeUpdateDepth += 1
+        if hasMarkedText() {
+            inputContext?.discardMarkedText()
+            if hasMarkedText() {
+                unmarkText()
+            }
+        }
         string = value
+        imeUpdateDepth -= 1
         updatePlaceholder()
         isProgrammaticUpdate = false
         let end = (value as NSString).length
-        setSelectedRange(NSRange(location: end, length: 0))
+        let range = NSRange(location: end, length: 0)
+        setSelectedRange(range)
+        scrollRangeToVisible(range)
     }
 
     func updatePlaceholder() {
-        guard unmarkDepth == 0 else { return }
+        guard imeUpdateDepth == 0 else { return }
         let marked = hasMarkedText()
         if !marked, !isProgrammaticUpdate {
             onCommittedTextSync?(string)
@@ -732,30 +742,38 @@ private final class BugNoteNSTextView: NSTextView {
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        imeUpdateDepth += 1
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
-        updatePlaceholder()
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { updatePlaceholder() }
     }
 
     override func unmarkText() {
-        unmarkDepth += 1
+        imeUpdateDepth += 1
         super.unmarkText()
-        unmarkDepth -= 1
-        updatePlaceholder()
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { updatePlaceholder() }
     }
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
+        imeUpdateDepth += 1
         super.insertText(string, replacementRange: replacementRange)
-        updatePlaceholder()
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { updatePlaceholder() }
     }
 
     override func doCommand(by selector: Selector) {
+        imeUpdateDepth += 1
         super.doCommand(by: selector)
-        updatePlaceholder()
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { updatePlaceholder() }
     }
 
     override func resignFirstResponder() -> Bool {
+        imeUpdateDepth += 1
         let ok = super.resignFirstResponder()
-        updatePlaceholder()
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { updatePlaceholder() }
         return ok
     }
 
@@ -799,7 +817,7 @@ private struct BugNoteField: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 112))
         scroll.drawsBackground = false
-        scroll.hasVerticalScroller = false
+        scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
@@ -897,6 +915,11 @@ private final class BugNoteTextView: UITextView {
         updatePlaceholder()
     }
 
+    override func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
+        super.setAttributedMarkedText(markedText, selectedRange: selectedRange)
+        updatePlaceholder()
+    }
+
     override func unmarkText() {
         super.unmarkText()
         updatePlaceholder()
@@ -934,6 +957,14 @@ private struct BugNoteField: UIViewRepresentable {
         }
         func textViewDidChange(_ textView: UITextView) {
             draft.note = textView.text ?? ""
+            (textView as? BugNoteTextView)?.updatePlaceholder()
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            (textView as? BugNoteTextView)?.updatePlaceholder()
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
             (textView as? BugNoteTextView)?.updatePlaceholder()
         }
     }
