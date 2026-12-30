@@ -56,7 +56,7 @@ function makeHub() {
   const { sql } = makeSql();
   const sockets: { ws: any; tags: string[] }[] = [];
   const ctx: any = {
-    storage: { sql, setAlarm() {} },
+    storage: { sql, async getAlarm() { return null; }, setAlarm() {} },
     setWebSocketAutoResponse() {},
     getWebSocketAutoResponseTimestamp() { return null; },
     acceptWebSocket(ws: any, tags: string[]) { sockets.push({ ws, tags }); },
@@ -758,4 +758,45 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
     const afterPeer = afterRes.peers.find((p: any) => p.session === "S-UNPINNED");
     expect(afterPeer).toMatchObject({ name: worker, unread_at: 4000, read_at: 4050 });
   });
+});
+
+it.each(["before", "after", "manual", "unpinned", "quiet"])("gates self-archive push delivery (%s)", async mode => {
+  const { hub, connectRunner } = makeHub();
+  const { ws, inbound } = connectRunner("cloud", { default: true }, () => ({ body: {} }));
+  hub.webSocketMessage(ws, JSON.stringify({
+    type: "hello", home: "~", default: true, engines: { "claude-code": { models: ["opus"], default: "opus" } }, busy: [],
+  }));
+  const board: Board = (hub as any).board;
+  const sid = "S-DELIVERY";
+  const name = board.adopt("cloud", { session_id: sid }).name;
+  if (mode !== "unpinned") board.setPin(name, "toplevel");
+  board.receive("cloud", { type: "own_turn", session_id: sid });
+  const call = (tool: string, args: object) => {
+    const response = board.call(board.agent(name)!, tool, args);
+    expect(response.isError, response.text).toBe(false);
+    return response.text;
+  };
+  if (mode === "before") call("update", { archived: true });
+  const receipt = call("send_message", { text: "Finished", notify: mode !== "quiet", last_message: true });
+  const id = receipt.match(/msg_\d+/)![0];
+  if (mode === "manual") board.archive(board.agent(name)!, false);
+  else if (mode !== "before") call("update", { archived: true });
+  board.receive("cloud", { type: "own_end", session_id: sid, stop: "end_turn" });
+  const late = call("send_message", { text: "After the turn" }).match(/msg_\d+/)![0];
+  const allowed = mode === "before" || mode === "after";
+  const entry = inbound.filter(m => m.type === "names").at(-1).agents[name];
+  expect(entry.notify).toBe(false);
+  expect(entry.archive_reply).toBe(allowed ? id : undefined);
+  const push = async (message_id: string) => {
+    const res = await hub.fetch(new Request("https://hub.test/sync/push?machine=cloud", {
+      method: "POST", headers: { Authorization: "Bearer hub-secret" },
+      body: JSON.stringify({ push_type: "alert", session: sid, message_id, payload: { aps: {} }, badge: 0 }),
+    }));
+    expect(res.status).toBe(200);
+    return await res.json() as { suppressed?: boolean };
+  };
+  expect((await push(late)).suppressed).toBe(true);
+  expect(Boolean((await push(id)).suppressed)).toBe(!allowed);
+  expect((await push(id)).suppressed).toBe(true);
+  expect(board.agent(name)!.pin).toBe("none");
 });

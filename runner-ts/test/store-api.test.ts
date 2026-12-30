@@ -10,6 +10,7 @@ import { listen } from "../src/api/server";
 import { ClaudeSession } from "../src/engines/claude-session";
 import { PluginStats } from "../src/plugins/pluginstats";
 import { Store } from "../src/store/index";
+import { boardInput } from "../src/transcript/board";
 import { tarGzip } from "../src/sync/moving";
 import { AgentUse } from "../src/usage/agentuse";
 
@@ -373,4 +374,58 @@ describe("Store + Router + real HTTP/SSE server", () => {
     ]);
     expect((stdEv?.state as { models?: unknown } | undefined)?.models).toBeUndefined();
   });
+});
+
+it.each(["board", "runner", null])("preserves deferred replies across background HTTP sends by %s", async by => {
+  const state = makeTemp();
+  const store = new Store({ agyDir: state, stateDir: state, readOnly: false });
+  const sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const start = Date.now() / 1000;
+  store.now = () => start;
+  store.claude[sid] = { cwd: state, created: start - 10 };
+  const s = store.get(sid);
+  const pluginStats = new PluginStats({ state, convDirs: [state], claudeDir: null, codexDir: null, enabled: () => ({}) });
+  const agentUse = new AgentUse(join(state, "usage.db"), [state], undefined, "", "");
+  const router = buildRouter({ store, pluginStats, agentUse, startedAt: start });
+  const server = await listen(req => router.handle(req), 0);
+  cleanups.push(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    pluginStats.stop();
+    agentUse.stop();
+    store.telemetry.close();
+  });
+  const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+  store.boardNotify.set(sid, true);
+  const n = store.notifications;
+  const st = n.sessionState(sid, start - 10);
+  n.updatePresence("phone", "another", true);
+  s.steps.set(1, { kind: 132, status: 3, size: 1, items: [{
+    id: "s1", kind: "tool", ts: start, tool: { name: "user_message", status: "done", msg: { bubbles: ["Done"] } },
+  }] });
+  n.process(false, 1);
+  expect(n.process(false, 4)[0]).toEqual([]);
+  expect(st.deferred_until).toBe(start + 90);
+  s.turn = true; // Queue against a running turn without starting an engine.
+  store.now = () => start + 20;
+  const response = await fetch(base + "/v1/sessions/" + sid + "/messages", {
+    method: "POST", body: JSON.stringify({ text: "follow up", by, invert: true }),
+  });
+  expect(response.status).toBe(202);
+  expect(st.unread_at > st.read_at).toBe(Boolean(by));
+  expect(st.deferred_until).toBe(by ? start + 90 : undefined);
+  if (by) {
+    const items = boardInput({ id: "s2", kind: "user", text: "follow up" }, sid);
+    expect(items[0].kind).toBe("inbox");
+    s.steps.set(2, { kind: 14, status: 3, size: 1, items });
+    s.steps.set(3, { kind: 132, status: 3, size: 1, items: [{
+      id: "s3", kind: "tool", tool: { name: "no_reply_needed", status: "done" },
+    }] });
+    s.turn = false;
+    expect(n.process(false, 25)[0]).toEqual([]);
+    expect(st.unread_at).toBeGreaterThan(st.read_at);
+    expect(st.deferred_until).toBe(start + 90);
+  }
+  store.now = () => start + 91;
+  n.updatePresence("phone", "another", true);
+  expect(n.process(false, 95)[0].map(j => j.body)).toEqual(by ? ["Done"] : []);
 });
