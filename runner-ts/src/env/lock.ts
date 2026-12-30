@@ -2,9 +2,35 @@
 // the machine's hub identity. Python and Node take the same flock(2) on runner.lock. A small Perl process
 // holds it for Node until stdin closes on exit (including SIGKILL).
 
-import { spawn, ChildProcess } from "node:child_process";
-import { closeSync, constants, fstatSync, mkdirSync, openSync } from "node:fs";
+import { spawn, spawnSync, ChildProcess } from "node:child_process";
+import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
+
+/** A service can exec the local Hub after preparing state under an exclusive lock.
+ * The inherited descriptor stays open until Node exits, including during shutdown. */
+export function adoptRunnerLock(state: string, fd: number): void {
+  const path = join(state, "runner.lock");
+  const invalid = new Error("Invalid inherited runner lock");
+  const file = fstatSync(fd, { bigint: true });
+  const matches = () => {
+    const target = lstatSync(path, { bigint: true });
+    return target.isFile() && target.nlink === 1n && file.dev === target.dev && file.ino === target.ino;
+  };
+  if (!matches()) throw invalid;
+  // A separate open must be unable to acquire even a shared lock. Reasserting
+  // EX on the inherited description must then succeed without unlocking first.
+  const probe = spawnSync("perl", ["-e", String.raw`
+    use Fcntl qw(:flock O_RDWR O_NOFOLLOW O_NONBLOCK);
+    sysopen(my $other, $ARGV[0], O_RDWR | O_NOFOLLOW | O_NONBLOCK) or exit 1;
+    exit 1 if flock($other, LOCK_SH | LOCK_NB);
+    exit 1 unless $!{EWOULDBLOCK};
+    flock(STDIN, LOCK_EX | LOCK_NB) or exit 1;
+  `, path], { stdio: [fd, "ignore", "ignore"], timeout: 3000 });
+  if (probe.status !== 0 || !matches()) throw invalid;
+  ftruncateSync(fd, 0);
+  const pid = String(process.pid) + "\n";
+  if (writeSync(fd, pid, 0) !== pid.length) throw invalid;
+}
 
 const HOLD = String.raw`
 use Fcntl qw(:flock :seek);

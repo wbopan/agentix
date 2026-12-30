@@ -15,7 +15,7 @@ import { claudeAccounts, claudeGateway } from "./engines/claude";
 import { codexAccounts } from "./engines/codex";
 import { machineName } from "./env/identity";
 import { beginShutdown, shuttingDown } from "./env/lifecycle";
-import { acquireRunnerLock } from "./env/lock";
+import { acquireRunnerLock, adoptRunnerLock } from "./env/lock";
 import { log, now as nowSec, sleep, STARTED } from "./env/log";
 import { AGY_CLI, HOME, PORT, STATE } from "./env/paths";
 import { installEnvProxyFetch } from "./env/proxy";
@@ -49,6 +49,7 @@ export interface StartRunnerOptions {
   agyDir?: string;
   readOnly?: boolean;
   skipLock?: boolean;
+  runnerLockFd?: number;
   disableLink?: boolean;
   disableShared?: boolean;
   disableR2?: boolean;
@@ -73,10 +74,11 @@ async function bindHttpWithRetry(handle: ApiHandler, port: number, timeoutMs = 3
 }
 
 export async function startRunner(opts: StartRunnerOptions = {}): Promise<RunnerInstance> {
+  const stateDir = opts.stateDir ?? STATE;
+  if (opts.runnerLockFd !== undefined) adoptRunnerLock(stateDir, opts.runnerLockFd);
   installEnvProxyFetch();
   await loadOverlay();
   const port = opts.port ?? PORT;
-  const stateDir = opts.stateDir ?? STATE;
   const agyDir = opts.agyDir ?? AGY_CLI;
   const readOnly = opts.readOnly ?? Boolean(process.env.RUNNER_NO_AGY);
   const machine = opts.machine ?? machineName();
@@ -85,9 +87,9 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
 
   let lockProc: ChildProcess | null = null;
   if (!readOnly && !opts.skipLock) {
-    lockProc = await acquireRunnerLock(stateDir);
-    if (!lockProc) {
-      throw new Error(`another runner holds the runner lock for ${stateDir}`);
+    if (opts.runnerLockFd === undefined) {
+      lockProc = await acquireRunnerLock(stateDir);
+      if (!lockProc) throw new Error(`another runner holds the runner lock for ${stateDir}`);
     }
     clearOrphanedNudges(stateDir);
   }
