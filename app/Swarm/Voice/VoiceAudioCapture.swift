@@ -10,9 +10,10 @@ import CoreAudio
 /// Real-time 16 kHz / 16-bit mono Int16 PCM capture with 200 ms (6,400 B) chunking and 20 Hz RMS metering.
 /// Isolated from `@MainActor` so the audio callback never blocks or touches UI state directly.
 ///
-/// - Mac Catalyst captures directly from CoreAudio HAL (`AudioDeviceCreateIOProcIDWithBlock`) on the
-///   user-selected `AudioDeviceID` (or current macOS default input), because Mac Catalyst's `AVAudioEngine`
-///   wraps RemoteIO and rejects `kAudioOutputUnitProperty_CurrentDevice` (`-10879`).
+/// - macOS captures directly from CoreAudio HAL (`AudioDeviceCreateIOProcIDWithBlock`) on the
+///   user-selected `AudioDeviceID` (or current macOS default input) for low-latency startup, full
+///   non-default microphone selection without system audio ducking or Bluetooth HFP/SCO fallback,
+///   and conditions the resampled 16 kHz mono float stream with `VoiceSpeechGain`.
 /// - iOS / iPadOS uses `AVAudioSession.setPreferredInput(_:)` + `AVAudioEngine`.
 final class VoiceAudioCapture: @unchecked Sendable {
     static let targetSampleRate: Double = 16_000
@@ -427,7 +428,7 @@ final class VoiceAudioCapture: @unchecked Sendable {
             throw NSError(domain: "SwarmVoice", code: 2, userInfo: [NSLocalizedDescriptionKey: "Microphone format unavailable"])
         }
         let sampleRate = asbd.mSampleRate > 0 ? asbd.mSampleRate : CoreAudioInputHAL.nominalSampleRate(for: deviceID)
-        guard let resampler = VoicePCMResampler(sourceSampleRate: sampleRate) else {
+        guard let resampler = VoicePCMResampler(sourceSampleRate: sampleRate, enableSpeechGain: true) else {
             throw NSError(domain: "SwarmVoice", code: 3, userInfo: [NSLocalizedDescriptionKey: "Audio converter unavailable"])
         }
 
