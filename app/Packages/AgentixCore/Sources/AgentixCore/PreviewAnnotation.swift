@@ -352,8 +352,53 @@ public enum InlineReplyLayout {
     public static let minWidth: CGFloat = 180
     public static let macHeight: CGFloat = 36
     public static let touchHeight: CGFloat = 40
+    /// Upper vertical bound for auto-growing iOS/iPadOS inline Reply notes before internal scrolling.
+    public static let iosMaxHeight: CGFloat = 116
     public static let macGap: CGFloat = 8
     public static let touchGap: CGFloat = 10
+
+    /// Corner radius matching a true `Capsule()` at single-line height and staying smooth when a
+    /// multiline iOS/iPadOS Reply box grows vertically up to `iosMaxHeight`.
+    public static func cornerRadius(isTouch: Bool) -> CGFloat {
+        (isTouch ? touchHeight : macHeight) / 2
+    }
+
+    /// Computes the maximum vertical height an iOS/iPadOS inline Reply box may expand to within
+    /// the visible space between `topLimit` and `bottomLimit` (already cleared of soft keyboard).
+    public static func resolvedMaxHeight(
+        containerHeight: CGFloat,
+        topLimit: CGFloat = 8,
+        bottomLimit: CGFloat? = nil,
+        isTouch: Bool = false
+    ) -> CGFloat {
+        let baseH = isTouch ? touchHeight : macHeight
+        let effectiveBottom = min(
+            containerHeight - edgePadding,
+            bottomLimit ?? (containerHeight - edgePadding)
+        )
+        let available = max(baseH, effectiveBottom - topLimit)
+        return min(iosMaxHeight, available).rounded(.down)
+    }
+
+    /// Clamps a measured multiline content height to `[baseHeight, resolvedMaxHeight]`.
+    public static func resolvedHeight(
+        measuredHeight: CGFloat?,
+        containerHeight: CGFloat,
+        topLimit: CGFloat = 8,
+        bottomLimit: CGFloat? = nil,
+        isTouch: Bool = false
+    ) -> CGFloat {
+        let baseH = isTouch ? touchHeight : macHeight
+        guard let measuredHeight, measuredHeight.isFinite else { return baseH }
+        let maxH = resolvedMaxHeight(
+            containerHeight: containerHeight,
+            topLimit: topLimit,
+            bottomLimit: bottomLimit,
+            isTouch: isTouch
+        )
+        let clamped = min(max(measuredHeight, baseH), maxH)
+        return (clamped * 2).rounded() / 2
+    }
 
     /// Anchors the `Reply` capsule at the top-left edge directly above the first visible line of the
     /// selection, clamping within `[edgePadding, containerWidth - edgePadding]` and falling back
@@ -363,10 +408,22 @@ public enum InlineReplyLayout {
         selectionRect: CGRect?,
         topLimit: CGFloat = 8,
         bottomLimit: CGFloat? = nil,
-        isTouch: Bool = false
+        isTouch: Bool = false,
+        height: CGFloat? = nil
     ) -> InlineReplyPlacement {
-        let curH = isTouch ? touchHeight : macHeight
-        let curW = min(defaultWidth, max(minWidth, containerSize.width - edgePadding * 2))
+        let curH = height == nil
+            ? (isTouch ? touchHeight : macHeight)
+            : resolvedHeight(
+                measuredHeight: height,
+                containerHeight: containerSize.height,
+                topLimit: topLimit,
+                bottomLimit: bottomLimit,
+                isTouch: isTouch
+            )
+        let maxFitWidth = max(0, containerSize.width - edgePadding * 2)
+        let curW = maxFitWidth < minWidth
+            ? maxFitWidth
+            : min(defaultWidth, max(minWidth, maxFitWidth))
         let gap = isTouch ? touchGap : macGap
         let effectiveBottom = min(
             containerSize.height - edgePadding,

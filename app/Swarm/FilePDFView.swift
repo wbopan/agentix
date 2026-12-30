@@ -29,7 +29,8 @@ struct FilePDFView: View {
     @State private var error: String?
     @State private var retryCount = 0
     @State private var selection: PreviewTextSelection?
-    @State private var inlineReplyActive = false
+    @State private var inlineReplyHasInput = false
+    @State private var inlineReplyFocused = false
     @State private var lastSeenSelectionKey: String?
     @State private var shouldAutoFocusSelection = false
     @State private var bridge = PDFViewBridge()
@@ -37,6 +38,10 @@ struct FilePDFView: View {
     @State private var regionInteracting = false
     @State private var pinnedRegions: [PinnedRegionMark] = []
     @State private var viewportVersion = 0
+
+    private var inlineReplyActive: Bool {
+        inlineReplyHasInput || inlineReplyFocused
+    }
 
     private var capturingRegion: Bool {
         controller?.capturingRegion == true || optionHeld || regionInteracting
@@ -60,16 +65,18 @@ struct FilePDFView: View {
                                     shouldAutoFocusSelection = true
                                 }
                                 withAnimation(Motion.quick) { selection = next }
-                            } else if bridge.hasSelection && inlineReplyActive {
-                                // Selection still exists in PDFView, just scrolled out of viewport while the user
-                                // is typing or recording in the inline Reply capsule: preserve their in-progress draft.
+                            } else if inlineReplyActive {
+                                // Keep the mounted inline Reply box intact while the user is focused,
+                                // typing, or recording (including when iOS PDFView clears selection on
+                                // resignFirstResponder or when scrolling the selection off-screen).
                                 return
                             } else {
                                 bridge.setPersistentHighlight(false)
                                 shouldAutoFocusSelection = false
                                 if !bridge.hasSelection {
                                     lastSeenSelectionKey = nil
-                                    inlineReplyActive = false
+                                    inlineReplyHasInput = false
+                                    inlineReplyFocused = false
                                 }
                                 withAnimation(Motion.quick) { selection = nil }
                             }
@@ -78,7 +85,7 @@ struct FilePDFView: View {
                             viewportVersion &+= 1
                         },
                         onQuoteMenu: {
-                            annotateCurrentSelection(note: "")
+                            _ = annotateCurrentSelection(note: "")
                         }
                     )
                     if !pinnedRegions.isEmpty {
@@ -117,7 +124,10 @@ struct FilePDFView: View {
                             topLimit: overlayTopInset + 8,
                             autoFocus: shouldAutoFocusSelection,
                             onInputActivityChanged: { hasInput, voiceActive in
-                                inlineReplyActive = hasInput || voiceActive
+                                inlineReplyHasInput = hasInput || voiceActive
+                            },
+                            onFocusChanged: { focused in
+                                inlineReplyFocused = focused
                             },
                             onHighlightChanged: { active in
                                 bridge.setPersistentHighlight(active)
@@ -130,7 +140,8 @@ struct FilePDFView: View {
                                 annotateCurrentSelection(note: note)
                             },
                             onDismiss: {
-                                inlineReplyActive = false
+                                inlineReplyHasInput = false
+                                inlineReplyFocused = false
                                 lastSeenSelectionKey = nil
                                 shouldAutoFocusSelection = false
                                 bridge.clearSelection()
@@ -199,7 +210,8 @@ struct FilePDFView: View {
             hasRawData = false
             document = nil
             loadedIdentity = ""
-            inlineReplyActive = false
+            inlineReplyHasInput = false
+            inlineReplyFocused = false
             lastSeenSelectionKey = nil
             shouldAutoFocusSelection = false
             bridge.clearSelection()
@@ -213,7 +225,8 @@ struct FilePDFView: View {
                 rawBox.clear()
                 hasRawData = false
                 selection = nil
-                inlineReplyActive = false
+                inlineReplyHasInput = false
+                inlineReplyFocused = false
                 lastSeenSelectionKey = nil
                 shouldAutoFocusSelection = false
                 bridge.clearSelection()
@@ -316,7 +329,8 @@ struct FilePDFView: View {
                     return
                 }
                 if document != nil {
-                    inlineReplyActive = false
+                    inlineReplyHasInput = false
+                    inlineReplyFocused = false
                     lastSeenSelectionKey = nil
                     shouldAutoFocusSelection = false
                     bridge.clearSelection()
@@ -334,8 +348,9 @@ struct FilePDFView: View {
         }
     }
 
-    private func annotateCurrentSelection(note: String) {
-        guard let sel = selection else { return }
+    @discardableResult
+    private func annotateCurrentSelection(note: String) -> Bool {
+        guard let sel = selection else { return false }
         let label = sel.page.map { "\(ref.name) p.\($0)" } ?? ref.name
         let src = DraftAnnotation.Source(kind: "pdf", label: label, location: ref.path, page: sel.page)
         guard let ann = AnnotationCodec.makeText(
@@ -344,13 +359,15 @@ struct FilePDFView: View {
             source: src,
             before: sel.before,
             after: sel.after
-        ) else { return }
-        inlineReplyActive = false
+        ) else { return false }
+        guard nav.deliverPreviewAnnotation(ann) else { return false }
+        inlineReplyHasInput = false
+        inlineReplyFocused = false
         lastSeenSelectionKey = nil
         shouldAutoFocusSelection = false
         bridge.clearSelection()
         withAnimation(Motion.quick) { selection = nil }
-        _ = nav.deliverPreviewAnnotation(ann)
+        return true
     }
 
     private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize, note: String) {

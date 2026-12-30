@@ -256,6 +256,11 @@ final class ArtifactWebHost {
         set { inner.onAction = newValue }
     }
 
+    var onAnnotateText: ((DraftAnnotation) -> Bool)? {
+        get { inner.onAnnotateText }
+        set { inner.onAnnotateText = newValue }
+    }
+
     func setInsets(top: Double, bottom: Double) {
         inner.topInset = top
         inner.bottomInset = bottom

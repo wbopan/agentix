@@ -27,6 +27,7 @@ final class WebTab: Identifiable {
     var selectedText: PreviewTextSelection?
     /// True when the user has typed or started voice inside this tab's inline `Reply` capsule.
     var hasActiveInlineReply = false
+    var isInlineReplyFocused = false
     /// Only auto-focus `InlineReplyAnchor` on a fresh selection, never when scrolling an existing
     /// selection back into view while the user is typing in the main chat composer.
     var shouldAutoFocusSelection = false
@@ -255,14 +256,16 @@ final class WebTab: Identifiable {
                 if self.selectedText != next {
                     withAnimation(Motion.quick) { self.selectedText = next }
                 }
-            } else if offscreen && self.hasActiveInlineReply {
-                // Keep the mounted inline Reply capsule intact while the user scrolls past the selection.
+            } else if self.hasActiveInlineReply || self.isInlineReplyFocused {
+                // Keep the mounted inline Reply box intact while the user is focused, typing, or
+                // recording (including iOS WKWebView focus transfer or off-screen scroll).
                 return
             } else {
                 self.shouldAutoFocusSelection = false
                 if !offscreen {
                     self.lastSeenSelectionKey = nil
                     self.hasActiveInlineReply = false
+                    self.isInlineReplyFocused = false
                 }
                 if self.selectedText != nil {
                     withAnimation(Motion.quick) { self.selectedText = nil }
@@ -430,6 +433,10 @@ final class WebTab: Identifiable {
         try {
           var sel = window.getSelection();
           if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+            if (highlightRequested && lastRange && !lastRange.collapsed && lastRange.commonAncestorContainer && lastRange.commonAncestorContainer.isConnected) {
+              applyPersistentHighlight(true);
+              return;
+            }
             highlightRequested = false;
             lastRange = null;
             applyPersistentHighlight(false);
@@ -494,8 +501,20 @@ final class WebTab: Identifiable {
           mh.postMessage({ text: text.slice(0, 4000), before: before, after: after, rect: rect, offscreen: false, scrollX: sx, scrollY: sy });
         } catch (_) {}
       }
+      document.addEventListener("touchstart", function(){
+        if (highlightRequested) {
+          highlightRequested = false;
+          lastRange = null;
+          applyPersistentHighlight(false);
+        }
+      }, { capture: true, passive: true });
       document.addEventListener("mousedown", function(e){
         cancelDblTimer();
+        if (highlightRequested) {
+          highlightRequested = false;
+          lastRange = null;
+          applyPersistentHighlight(false);
+        }
         if (e.button === 0) {
           isPointerSelecting = true;
           dragStartX = e.clientX;
@@ -657,6 +676,7 @@ final class WebTab: Identifiable {
     func clearSelection() {
         selectedText = nil
         hasActiveInlineReply = false
+        isInlineReplyFocused = false
         shouldAutoFocusSelection = false
         lastSeenSelectionKey = nil
         guard let made else { return }
@@ -1143,6 +1163,9 @@ struct PageView: View {
                     onInputActivityChanged: { hasInput, voiceActive in
                         tab.hasActiveInlineReply = hasInput || voiceActive
                     },
+                    onFocusChanged: { focused in
+                        tab.isInlineReplyFocused = focused
+                    },
                     onHighlightChanged: { active in
                         tab.setPersistentHighlight(active)
                     },
@@ -1235,7 +1258,8 @@ struct PageView: View {
             }
     }
 
-    private func annotateSelection(_ sel: PreviewTextSelection, note: String) {
+    @discardableResult
+    private func annotateSelection(_ sel: PreviewTextSelection, note: String) -> Bool {
         let label = tab.address.isEmpty ? (tab.title.isEmpty ? "Webpage" : tab.title) : tab.address
         let src = DraftAnnotation.Source(kind: "web", label: label, location: tab.sourceLabel)
         guard let ann = AnnotationCodec.makeText(
@@ -1244,9 +1268,10 @@ struct PageView: View {
             source: src,
             before: sel.before,
             after: sel.after
-        ) else { return }
+        ) else { return false }
+        guard nav.deliverPreviewAnnotation(ann) else { return false }
         tab.clearSelection()
-        _ = nav.deliverPreviewAnnotation(ann)
+        return true
     }
 
     private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize, note: String) {

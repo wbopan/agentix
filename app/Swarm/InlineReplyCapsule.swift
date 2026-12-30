@@ -219,12 +219,14 @@ struct InlineReplyBar: View {
     let focusToken: String
     var autoFocus: Bool = true
     var isTouch: Bool = false
+    var maxHeight: CGFloat = InlineReplyLayout.iosMaxHeight
     var voice: InlineVoiceSession
     let onCopySelection: () -> Void
     let onSubmit: () -> Void
     let onCancel: () -> Void
     var onWillFocus: (() -> Void)? = nil
     var onFocusChanged: ((Bool) -> Void)? = nil
+    var onHeightChanged: ((CGFloat) -> Void)? = nil
 
     @State private var hasMarkedText = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -245,6 +247,33 @@ struct InlineReplyBar: View {
         isTouch ? 30 : 26
     }
 
+    private var buttonHitWidth: CGFloat {
+#if os(iOS)
+        isTouch ? 36 : 30
+#else
+        micSize
+#endif
+    }
+
+    private var verticalTextPadding: CGFloat {
+#if os(iOS)
+        isTouch ? 6 : 4
+#else
+        0
+#endif
+    }
+
+    private var placeholderTopInset: CGFloat {
+#if os(iOS)
+        let font = UIFont.systemFont(ofSize: isTouch ? 14 : 13.5)
+        let lineHeight = ceil(font.lineHeight)
+        let innerHeight = max(lineHeight, barHeight - verticalTextPadding * 2)
+        return max(1, ((innerHeight - lineHeight) / 2).rounded(.down))
+#else
+        0
+#endif
+    }
+
     var body: some View {
         let isRecording = voice.phase == .recording
         let isFinalizing = voice.phase == .finalizing
@@ -259,13 +288,23 @@ struct InlineReplyBar: View {
             displayedText: text,
             hasMarkedText: hasMarkedText
         )
-        HStack(spacing: 4) {
-            ZStack(alignment: .leading) {
+#if os(iOS)
+        let rowAlignment: VerticalAlignment = .bottom
+        let rowSpacing: CGFloat = 2
+        let placeholderAlignment: Alignment = .topLeading
+#else
+        let rowAlignment: VerticalAlignment = .center
+        let rowSpacing: CGFloat = 4
+        let placeholderAlignment: Alignment = .leading
+#endif
+        HStack(alignment: rowAlignment, spacing: rowSpacing) {
+            ZStack(alignment: placeholderAlignment) {
                 Text(voice.errorMessage ?? "Reply")
                     .font(.ui(size: isTouch ? 14 : 13.5))
                     .foregroundStyle(hasVoiceError ? Color.red : Color.ink2.opacity(0.75))
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .padding(.top, placeholderTopInset)
                     .opacity(showBasePlaceholder ? 1 : 0)
                     .transaction { if !animateBasePlaceholder { $0.animation = nil } }
                     .animation(
@@ -279,6 +318,7 @@ struct InlineReplyBar: View {
                     .foregroundStyle(Color.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .padding(.top, placeholderTopInset)
                     .opacity(showListening ? 1 : 0)
                     .transaction { if !animateListening { $0.animation = nil } }
                     .animation(animateListening ? (showListening ? Motion.arrive : Motion.leave) : nil, value: showListening)
@@ -290,6 +330,8 @@ struct InlineReplyBar: View {
                     autoFocus: autoFocus,
                     voiceActive: voice.isActive,
                     controlHeight: barHeight,
+                    maxHeight: max(barHeight, maxHeight),
+                    verticalOuterPadding: verticalTextPadding,
                     fontSize: isTouch ? 14 : 13.5,
                     onCopySelection: onCopySelection,
                     onSubmit: {
@@ -310,10 +352,18 @@ struct InlineReplyBar: View {
                     onFocusChanged: onFocusChanged,
                     onMarkedTextChanged: { marked in
                         if hasMarkedText != marked { hasMarkedText = marked }
-                    }
+                    },
+                    onHeightChanged: onHeightChanged
                 )
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(
+                minWidth: 0,
+                maxWidth: .infinity,
+                minHeight: max(1, barHeight - verticalTextPadding * 2),
+                maxHeight: .infinity
+            )
+            .clipped()
+            .padding(.vertical, verticalTextPadding)
             .padding(.leading, 14)
             .onChange(of: text) { _, next in
                 if !next.isEmpty, voice.errorMessage != nil {
@@ -347,8 +397,13 @@ struct InlineReplyBar: View {
                     }
                 }
                 .opacity(isFinalizing && !isFinalizingStop ? 0.38 : 1)
+#if os(iOS)
+                .frame(width: buttonHitWidth, height: barHeight)
+                .hitArea(.rect)
+#else
                 .frame(width: micSize, height: micSize)
                 .hitArea(.circle)
+#endif
             }
             .buttonStyle(.plain)
             .disabled(isFinalizing)
@@ -363,28 +418,44 @@ struct InlineReplyBar: View {
                 }
             } label: {
                 ZStack {
-                    Circle()
-                        .fill(activeSubmit ? Color.accentColor : Color(platform: ComposerFill.control))
-                        .animation(Motion.quick, value: activeSubmit)
-                    if isFinalizingSend {
-                        NativeSpinner(size: 12)
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: ui(isTouch ? 13 : 12), weight: .semibold))
-                            .foregroundStyle(activeSubmit ? Color.white : Color.secondary)
+                    ZStack {
+                        Circle()
+                            .fill(activeSubmit ? Color.accentColor : Color(platform: ComposerFill.control))
+                            .animation(Motion.quick, value: activeSubmit)
+                        if isFinalizingSend {
+                            NativeSpinner(size: 12)
+                        } else {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: ui(isTouch ? 13 : 12), weight: .semibold))
+                                .foregroundStyle(activeSubmit ? Color.white : Color.secondary)
+                        }
                     }
+                    .frame(width: submitSize, height: submitSize)
                 }
                 .opacity(isFinalizing && !isFinalizingSend ? 0.38 : 1)
+#if os(iOS)
+                .frame(width: buttonHitWidth, height: barHeight)
+                .hitArea(.rect)
+#else
                 .frame(width: submitSize, height: submitSize)
                 .hitArea(.circle)
+#endif
             }
             .buttonStyle(.plain)
             .disabled(isFinalizing)
             .accessibilityLabel("Submit reply")
         }
-        .padding(.trailing, 5)
+        .padding(.trailing, isTouch ? 2 : 5)
+#if os(iOS)
+        .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: max(barHeight, maxHeight))
+        .replyCapsuleChrome(
+            cornerRadius: InlineReplyLayout.cornerRadius(isTouch: isTouch),
+            absorbTaps: true
+        )
+#else
         .frame(height: barHeight)
         .replyCapsuleChrome()
+#endif
     }
 }
 
@@ -398,6 +469,8 @@ private struct InlineReplyTextField: NSViewRepresentable {
     let autoFocus: Bool
     let voiceActive: Bool
     let controlHeight: CGFloat
+    let maxHeight: CGFloat
+    let verticalOuterPadding: CGFloat
     let fontSize: CGFloat
     let onCopySelection: () -> Void
     let onSubmit: () -> Void
@@ -405,6 +478,7 @@ private struct InlineReplyTextField: NSViewRepresentable {
     let onWillFocus: (() -> Void)?
     let onFocusChanged: ((Bool) -> Void)?
     let onMarkedTextChanged: ((Bool) -> Void)?
+    let onHeightChanged: ((CGFloat) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -870,6 +944,8 @@ private struct InlineReplyTextField: UIViewRepresentable {
     let autoFocus: Bool
     let voiceActive: Bool
     let controlHeight: CGFloat
+    let maxHeight: CGFloat
+    let verticalOuterPadding: CGFloat
     let fontSize: CGFloat
     let onCopySelection: () -> Void
     let onSubmit: () -> Void
@@ -877,120 +953,252 @@ private struct InlineReplyTextField: UIViewRepresentable {
     let onWillFocus: (() -> Void)?
     let onFocusChanged: ((Bool) -> Void)?
     let onMarkedTextChanged: ((Bool) -> Void)?
+    let onHeightChanged: ((CGFloat) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
-    func makeUIView(context: Context) -> InlineReplyUITextField {
-        let field = InlineReplyUITextField(frame: .zero)
-        field.borderStyle = .none
-        field.backgroundColor = .clear
-        field.font = .systemFont(ofSize: fontSize)
-        field.textColor = .label
-        field.returnKeyType = .send
-        field.enablesReturnKeyAutomatically = false
-        field.autocorrectionType = .default
-        field.spellCheckingType = .no
-        field.smartQuotesType = .no
-        field.smartDashesType = .no
-        field.writingToolsBehavior = .none
-        field.accessibilityLabel = "Reply"
-        field.delegate = context.coordinator
-        field.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged(_:)), for: .editingChanged)
-        sync(field, with: context.coordinator)
-        return field
+    func makeUIView(context: Context) -> InlineReplyUITextView {
+        let tv = InlineReplyUITextView(frame: .zero)
+        tv.backgroundColor = .clear
+        tv.isOpaque = false
+        tv.textContainer.lineFragmentPadding = 0
+        tv.showsHorizontalScrollIndicator = false
+        tv.showsVerticalScrollIndicator = false
+        tv.alwaysBounceVertical = false
+        tv.alwaysBounceHorizontal = false
+        tv.isScrollEnabled = true
+        tv.keyboardDismissMode = .none
+        tv.returnKeyType = .send
+        tv.enablesReturnKeyAutomatically = false
+        tv.autocorrectionType = .default
+        tv.spellCheckingType = .no
+        tv.smartQuotesType = .no
+        tv.smartDashesType = .no
+        tv.writingToolsBehavior = .none
+        tv.accessibilityLabel = "Reply"
+        tv.accessibilityIdentifier = "inline-reply-input"
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tv.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        tv.delegate = context.coordinator
+        tv.applyLayoutStyle(
+            fontSize: fontSize,
+            baseHeight: controlHeight,
+            maxHeight: maxHeight,
+            verticalOuterPadding: verticalOuterPadding
+        )
+        sync(tv, with: context.coordinator)
+        return tv
     }
 
-    func updateUIView(_ field: InlineReplyUITextField, context: Context) {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: InlineReplyUITextView, context: Context) -> CGSize? {
+        let width = max(1, proposal.width ?? uiView.bounds.width)
+        let height = uiView.clampedInnerHeight(forWidth: width)
+        return CGSize(width: width, height: height)
+    }
+
+    func updateUIView(_ tv: InlineReplyUITextView, context: Context) {
         context.coordinator.parent = self
-        sync(field, with: context.coordinator)
+        tv.applyLayoutStyle(
+            fontSize: fontSize,
+            baseHeight: controlHeight,
+            maxHeight: maxHeight,
+            verticalOuterPadding: verticalOuterPadding
+        )
+        sync(tv, with: context.coordinator)
         if context.coordinator.lastFocusToken != focusToken {
             context.coordinator.lastFocusToken = focusToken
             context.coordinator.wasVoiceActive = voiceActive
-            field.resetVoiceFade(settledText: text)
+            tv.resetVoiceFade(settledText: text)
         }
         let wasVoiceActive = context.coordinator.wasVoiceActive
         let isVoiceUpdate = voiceActive || wasVoiceActive
         context.coordinator.wasVoiceActive = voiceActive
-        if voiceActive, field.markedTextRange != nil {
-            field.unmarkText()
+        if voiceActive, tv.markedTextRange != nil {
+            tv.unmarkText()
         }
-        if field.markedTextRange == nil, (field.text ?? "") != text {
+        if tv.markedTextRange == nil, (tv.text ?? "") != text {
             if isVoiceUpdate {
-                field.setVoiceProgrammaticText(text, voiceActive: voiceActive, animated: true)
+                tv.setVoiceProgrammaticText(text, voiceActive: voiceActive, animated: true)
             } else {
-                field.setProgrammaticText(text)
+                tv.setProgrammaticText(text)
             }
         } else if wasVoiceActive && !voiceActive {
-            field.endVoiceMode()
+            tv.endVoiceMode()
         }
+        tv.reportHeightIfNeeded()
     }
 
-    private func sync(_ field: InlineReplyUITextField, with coordinator: Coordinator) {
-        field.isEnabled = true
-        field.selectionTextProvider = { [weak coordinator] in coordinator?.parent.selectionText ?? "" }
-        field.onCopySelection = { [weak coordinator] in coordinator?.parent.onCopySelection() }
-        field.onCancel = { [weak coordinator] in coordinator?.parent.onCancel() }
-        field.onWillFocus = { [weak coordinator] in coordinator?.parent.onWillFocus?() }
-        field.onMarkedTextChanged = { [weak coordinator] marked in coordinator?.parent.onMarkedTextChanged?(marked) }
-        field.autoFocusIfNeeded(token: focusToken, enabled: autoFocus && !voiceActive)
+    private func sync(_ tv: InlineReplyUITextView, with coordinator: Coordinator) {
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.allowUserEdits = !voiceActive
+        tv.selectionTextProvider = { [weak coordinator] in coordinator?.parent.selectionText ?? "" }
+        tv.onCopySelection = { [weak coordinator] in coordinator?.parent.onCopySelection() }
+        tv.onCancel = { [weak coordinator] in coordinator?.parent.onCancel() }
+        tv.onWillFocus = { [weak coordinator] in coordinator?.parent.onWillFocus?() }
+        tv.onMarkedTextChanged = { [weak coordinator] marked in coordinator?.parent.onMarkedTextChanged?(marked) }
+        tv.onHeightChanged = { [weak coordinator] height in coordinator?.parent.onHeightChanged?(height) }
+        tv.autoFocusIfNeeded(token: focusToken, enabled: autoFocus && !voiceActive)
     }
 
     @MainActor
-    final class Coordinator: NSObject, UITextFieldDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate {
         var parent: InlineReplyTextField
         var wasVoiceActive = false
         var lastFocusToken = ""
 
         init(parent: InlineReplyTextField) { self.parent = parent }
 
-        @objc func editingChanged(_ sender: UITextField) {
-            if let replyField = sender as? InlineReplyUITextField {
-                replyField.finishVoiceFadeIfNeeded()
-                replyField.flushVoiceFadeRestoreIfNeeded()
+        func textViewDidChange(_ textView: UITextView) {
+            if let replyView = textView as? InlineReplyUITextView {
+                replyView.finishVoiceFadeIfNeeded()
+                replyView.reportHeightIfNeeded()
+                replyView.scrollCaretToVisibleIfNeeded()
             }
-            let next = sender.text ?? ""
+            let next = textView.text ?? ""
             if parent.text != next {
                 parent.text = next
             }
-            parent.onMarkedTextChanged?(sender.markedTextRange != nil)
+            parent.onMarkedTextChanged?(textView.markedTextRange != nil)
         }
 
-        func textField(
-            _ textField: UITextField,
-            shouldChangeCharactersIn range: NSRange,
-            replacementString string: String
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            parent.onMarkedTextChanged?(textView.markedTextRange != nil)
+        }
+
+        func textView(
+            _ textView: UITextView,
+            shouldChangeTextIn range: NSRange,
+            replacementText string: String
         ) -> Bool {
-            !parent.voiceActive
+            guard !parent.voiceActive else { return false }
+            if string == "\n", textView.markedTextRange == nil {
+                if let replyView = textView as? InlineReplyUITextView, replyView.consumeShiftNewlineFlag() {
+                    return true
+                }
+                parent.onSubmit()
+                return false
+            }
+            return true
         }
 
-        func textFieldDidBeginEditing(_ textField: UITextField) {
+        func textViewDidBeginEditing(_ textView: UITextView) {
             parent.onFocusChanged?(true)
         }
 
-        func textFieldDidEndEditing(_ textField: UITextField) {
+        func textViewDidEndEditing(_ textView: UITextView) {
             parent.onMarkedTextChanged?(false)
             parent.onFocusChanged?(false)
-        }
-
-        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            if textField.markedTextRange != nil { return true }
-            parent.onSubmit()
-            return false
         }
     }
 }
 
 @MainActor
-private final class InlineReplyUITextField: UITextField {
+private final class InlineReplyUITextView: UITextView {
+    var allowUserEdits = true
     var selectionTextProvider: (() -> String)?
     var onCopySelection: (() -> Void)?
     var onCancel: (() -> Void)?
     var onWillFocus: (() -> Void)?
     var onMarkedTextChanged: ((Bool) -> Void)?
+    var onHeightChanged: ((CGFloat) -> Void)?
 
+    private var baseHeight: CGFloat = InlineReplyLayout.touchHeight
+    private var maxHeightLimit: CGFloat = InlineReplyLayout.iosMaxHeight
+    private var verticalOuterPadding: CGFloat = 6
+    private var lastReportedHeight: CGFloat = 0
+    private var pendingScrollToEnd = false
     private var pendingFocusToken: String?
     private var lastFocusedToken: String?
-    private lazy var voiceFade = IOSVoiceFieldFadeController(textField: self)
+    private var allowNextShiftNewline = false
+    private lazy var voiceFade = IOSVoiceTextFadeController(textView: self)
+
+    private var innerBaseHeight: CGFloat {
+        max(1, baseHeight - verticalOuterPadding * 2)
+    }
+
+    private var innerMaxHeight: CGFloat {
+        max(innerBaseHeight, maxHeightLimit - verticalOuterPadding * 2)
+    }
+
+    func applyLayoutStyle(
+        fontSize: CGFloat,
+        baseHeight: CGFloat,
+        maxHeight: CGFloat,
+        verticalOuterPadding: CGFloat
+    ) {
+        let clampedMax = max(baseHeight, maxHeight)
+        let styleChanged = abs(self.baseHeight - baseHeight) > 0.25
+            || abs(self.maxHeightLimit - clampedMax) > 0.25
+            || abs(self.verticalOuterPadding - verticalOuterPadding) > 0.25
+            || font?.pointSize != fontSize
+        self.baseHeight = baseHeight
+        self.maxHeightLimit = clampedMax
+        self.verticalOuterPadding = verticalOuterPadding
+        guard styleChanged else { return }
+        let uiFont = UIFont.systemFont(ofSize: fontSize)
+        font = uiFont
+        textColor = .label
+        typingAttributes = [.font: uiFont, .foregroundColor: UIColor.label]
+        let lineHeight = ceil(uiFont.lineHeight)
+        let insetY = max(1, ((innerBaseHeight - lineHeight) / 2).rounded(.down))
+        textContainerInset = UIEdgeInsets(top: insetY, left: 0, bottom: insetY, right: 2)
+        reportHeightIfNeeded()
+    }
+
+    func clampedInnerHeight(forWidth width: CGFloat) -> CGFloat {
+        let measureWidth = max(1, width)
+        let fitting = sizeThatFits(CGSize(width: measureWidth, height: .greatestFiniteMagnitude)).height
+        let clamped = min(max(ceil(fitting), innerBaseHeight), innerMaxHeight)
+        showsVerticalScrollIndicator = fitting > innerMaxHeight + 1
+        return clamped
+    }
+
+    func reportHeightIfNeeded() {
+        let width = bounds.width > 1 ? bounds.width : 180
+        let inner = clampedInnerHeight(forWidth: width)
+        let total = min(maxHeightLimit, max(baseHeight, inner + verticalOuterPadding * 2))
+        guard abs(total - lastReportedHeight) > 0.5 else { return }
+        lastReportedHeight = total
+        invalidateIntrinsicContentSize()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.onHeightChanged?(self.lastReportedHeight)
+        }
+    }
+
+    func scrollCaretToVisibleIfNeeded() {
+        guard showsVerticalScrollIndicator, markedTextRange == nil else { return }
+        let range = selectedRange
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isTracking else { return }
+            if range.location >= (self.text as NSString).length {
+                let maxY = max(0, self.contentSize.height - self.bounds.height)
+                if abs(self.contentOffset.y - maxY) > 1 {
+                    self.setContentOffset(CGPoint(x: 0, y: maxY), animated: false)
+                }
+            } else if self.isFirstResponder {
+                self.scrollRangeToVisible(range)
+            }
+        }
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let width = bounds.width > 1 ? bounds.width : UIView.noIntrinsicMetric
+        let height = bounds.width > 1 ? clampedInnerHeight(forWidth: bounds.width) : innerBaseHeight
+        return CGSize(width: width, height: height)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        reportHeightIfNeeded()
+        if pendingScrollToEnd, bounds.height > 1, contentSize.height > bounds.height + 1 {
+            pendingScrollToEnd = false
+            let maxY = max(0, contentSize.height - bounds.height)
+            setContentOffset(CGPoint(x: 0, y: maxY), animated: false)
+        }
+    }
 
     func resetVoiceFade(settledText: String) {
         voiceFade.reset(settledText: settledText)
@@ -1003,23 +1211,29 @@ private final class InlineReplyUITextField: UITextField {
     }
 
     func endVoiceMode() {
-        voiceFade.endVoiceMode()
-    }
-
-    func flushVoiceFadeRestoreIfNeeded() {
-        voiceFade.flushDeferredRestoreIfNeeded()
+        voiceFade.finishImmediately()
     }
 
     func setProgrammaticText(_ value: String) {
         voiceFade.reset(settledText: value)
         text = value
+        let len = (value as NSString).length
+        selectedRange = NSRange(location: len, length: 0)
+        pendingScrollToEnd = !value.isEmpty
+        reportHeightIfNeeded()
+        scrollCaretToVisibleIfNeeded()
     }
 
     func setVoiceProgrammaticText(_ value: String, voiceActive: Bool, animated: Bool) {
         let previous = text ?? ""
-        voiceFade.transition(from: previous, to: value, animated: animated, voiceActive: voiceActive) {
+        voiceFade.transition(from: previous, to: value, animated: animated && voiceActive) {
             self.text = value
         }
+        let len = (value as NSString).length
+        selectedRange = NSRange(location: len, length: 0)
+        pendingScrollToEnd = !value.isEmpty
+        reportHeightIfNeeded()
+        scrollCaretToVisibleIfNeeded()
     }
 
     func autoFocusIfNeeded(token: String, enabled: Bool) {
@@ -1035,14 +1249,27 @@ private final class InlineReplyUITextField: UITextField {
     }
 
     private func attemptFocusNow() {
-        guard let token = pendingFocusToken, window != nil, isEnabled else { return }
+        guard let token = pendingFocusToken, window != nil, isEditable else { return }
         guard lastFocusedToken != token else { return }
         lastFocusedToken = token
         pendingFocusToken = nil
         if !isFirstResponder {
-            onWillFocus?()
-            becomeFirstResponder()
+            _ = becomeFirstResponder()
         }
+    }
+
+    @discardableResult
+    override func becomeFirstResponder() -> Bool {
+        // Notify WebKit / SelectionAnchorModel BEFORE taking first responder so iOS WKWebView
+        // resigning first responder never tears down the active inline Reply box.
+        onWillFocus?()
+        return super.becomeFirstResponder()
+    }
+
+    func consumeShiftNewlineFlag() -> Bool {
+        let flag = allowNextShiftNewline
+        allowNextShiftNewline = false
+        return flag
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -1064,41 +1291,53 @@ private final class InlineReplyUITextField: UITextField {
     override var keyCommands: [UIKeyCommand]? {
         let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscapeKey))
         esc.wantsPriorityOverSystemBehavior = true
-        return [esc]
+        let shiftReturn = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(handleShiftReturn))
+        shiftReturn.wantsPriorityOverSystemBehavior = true
+        return [esc, shiftReturn]
     }
 
     @objc private func handleEscapeKey() {
         onCancel?()
     }
 
+    @objc private func handleShiftReturn() {
+        guard allowUserEdits else { return }
+        allowNextShiftNewline = true
+        insertText("\n")
+    }
+
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         finishVoiceFadeIfNeeded()
         super.setMarkedText(markedText, selectedRange: selectedRange)
         onMarkedTextChanged?(markedTextRange != nil)
+        reportHeightIfNeeded()
     }
 
     override func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
         finishVoiceFadeIfNeeded()
         super.setAttributedMarkedText(markedText, selectedRange: selectedRange)
         onMarkedTextChanged?(markedTextRange != nil)
+        reportHeightIfNeeded()
     }
 
     override func unmarkText() {
         super.unmarkText()
-        flushVoiceFadeRestoreIfNeeded()
         onMarkedTextChanged?(markedTextRange != nil)
+        reportHeightIfNeeded()
     }
 
     override func insertText(_ text: String) {
         finishVoiceFadeIfNeeded()
         super.insertText(text)
         onMarkedTextChanged?(markedTextRange != nil)
+        reportHeightIfNeeded()
     }
 
     override func deleteBackward() {
         finishVoiceFadeIfNeeded()
         super.deleteBackward()
         onMarkedTextChanged?(markedTextRange != nil)
+        reportHeightIfNeeded()
     }
 
     override func resignFirstResponder() -> Bool {

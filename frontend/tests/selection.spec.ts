@@ -393,6 +393,54 @@ test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing ke
   });
   const codeAnchor = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
   expect(codeAnchor).toMatchObject({ visible: true, sourceKind: "file" });
+
+  // On iOS document surfaces (FileViewer / Artifact), WKWebView resignFirstResponder also clears
+  // DOM selection when tapping into the native Reply box; keep persistent highlight and anchor alive
+  // while selectionHighlight(true) is active, then dismiss cleanly on touchstart outside.
+  await page.goto("/index.html?mode=artifact&demo=none&platform=ios", { waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "init", platform: "ios", hardwareKeyboard: false, lang: "en", nativeAnnotator: true });
+    window.SwarmFileView!.set({
+      path: "/home/ada/Notes.swift",
+      name: "Notes.swift",
+      text: "let summary = \"First line in iOS document viewer for inline annotation\"\n",
+    });
+  });
+  await expect(page.locator("#fv-L1 .fv-code")).toBeVisible();
+  await page.evaluate(async () => {
+    const el = document.querySelector("#fv-L1 .fv-code")!;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  });
+  expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1)))
+    .toMatchObject({ visible: true, sourceKind: "file" });
+
+  await page.evaluate(async () => {
+    window.SwarmChat.receive({ type: "command", name: "selectionHighlight", payload: true });
+    window.__swarmSent = [];
+    window.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  });
+  expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor" && !m.visible))).toEqual([]);
+  expect(await page.evaluate(() => ({
+    hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+    hasClass: document.documentElement.classList.contains("native-reply-highlight"),
+  }))).toEqual({ hasCssHighlight: true, hasClass: true });
+
+  await page.evaluate(async () => {
+    const targetEl = document.querySelector("#fv-L1 .fv-code")!;
+    targetEl.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  });
+  expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1)))
+    .toEqual({ action: "selectionAnchor", visible: false });
 });
 
 test("Mac triple-click paragraph survives WKWebView resignFirstResponder selection clear, tracks scroll, and clears on click @gate", async ({ page }) => {

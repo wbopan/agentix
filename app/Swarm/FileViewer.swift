@@ -345,6 +345,9 @@ struct FileViewerView: View {
 
     private func bindHost() {
         host.apiProvider = { [model] in model.api }
+        host.onAnnotateText = { [nav] annotation in
+            nav.deliverPreviewAnnotation(annotation)
+        }
         host.onAction = { action in
             switch action {
             case .previewImage(let urls, let index):

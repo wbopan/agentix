@@ -1918,17 +1918,50 @@ if (bad) process.exit(1);
   const txIdx = replyBarSlice.indexOf(".transaction { if !animateBasePlaceholder { $0.animation = nil } }");
   const animIdx = replyBarSlice.indexOf(".animation(\n                        animateBasePlaceholder");
   if (!replySrc.includes("MacVoiceTextFadeController(")
-      || !replySrc.includes("IOSVoiceFieldFadeController(")
+      || !replySrc.includes("IOSVoiceTextFadeController(")
       || !replySrc.includes("VoiceListeningPlaceholder.shouldShow(")
-      || !replySrc.includes("field.endVoiceMode()")
+      || !replySrc.includes("tv.endVoiceMode()")
       || txIdx < 0 || animIdx < 0 || txIdx > animIdx) {
-    problems.push("InlineReplyCapsule.swift: must wire MacVoiceTextFadeController, IOSVoiceFieldFadeController with endVoiceMode(), VoiceListeningPlaceholder, and place .transaction inside .animation on the Reply placeholder so IME composition hides it immediately");
+    problems.push("InlineReplyCapsule.swift: must wire MacVoiceTextFadeController, IOSVoiceTextFadeController with endVoiceMode(), VoiceListeningPlaceholder, and place .transaction inside .animation on the Reply placeholder so IME composition hides it immediately");
   }
   if (problems.length) {
     console.error("voice text fade guard FAILED:\n  " + problems.join("\n  "));
     process.exit(1);
   }
   console.log("voice text fade lint: PASSED");
+}
+
+// iOS/iPadOS inline Reply box overflow and focus-transfer guard:
+// InlineReplyTextField on iOS must wrap a bounded scrollable UITextView with explicit sizeThatFits
+// and low horizontal compression resistance so long comments never push buttons off-screen, must
+// notify onWillFocus before becomeFirstResponder, and gestures.ts must keep native Reply alive
+// across iOS WKWebView focus transfer when selectionHighlight(true) is active.
+{
+  const replySrc = fs.readFileSync(swiftPath("InlineReplyCapsule.swift"), "utf8");
+  const iosReplySlice = replySrc.split("#else\nprivate struct InlineReplyTextField: UIViewRepresentable")[1] || "";
+  const annotSrc = fs.readFileSync(swiftPath("PreviewAnnotator.swift"), "utf8");
+  const gesturesSrc = fs.readFileSync(path.join(dir, "../../frontend/src/chat/gestures.ts"), "utf8");
+  const problems = [];
+
+  if (!iosReplySlice.includes("func sizeThatFits(")
+      || !iosReplySlice.includes("setContentCompressionResistancePriority(.defaultLow, for: .horizontal)")
+      || !iosReplySlice.includes("override func becomeFirstResponder() -> Bool")
+      || !iosReplySlice.includes("onWillFocus?()")) {
+    problems.push("InlineReplyCapsule.swift (iOS): InlineReplyTextField must bound width via sizeThatFits + defaultLow horizontal compression resistance and call onWillFocus?() inside becomeFirstResponder()");
+  }
+  if (!annotSrc.includes("IOSInlineKeyboardOverlapProbe")
+      || !annotSrc.includes("func markFocusTransfer()")) {
+    problems.push("PreviewAnnotator.swift: InlineReplyAnchor/FloatingRegionNoteBar must observe iOS keyboard overlap and guard focus transfer in SelectionAnchorModel");
+  }
+  if (!gesturesSrc.includes('deps.getPlatform() === "ios"')
+      || !gesturesSrc.includes("keepNativeReply")) {
+    problems.push("frontend/src/chat/gestures.ts: keepNativeReply must include iOS so WKWebView resignFirstResponder never dismisses the native Reply box");
+  }
+  if (problems.length) {
+    console.error("iOS inline Reply overflow & focus guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("iOS inline Reply overflow & focus lint: PASSED");
 }
 
 // macOS Command Center must own focus via a native AppKit NSTextView (`MacPaletteTextField` /

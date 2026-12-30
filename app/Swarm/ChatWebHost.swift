@@ -355,6 +355,10 @@ final class ChatWebHost {
     /// Every agent's name and mark for the page's chips (`Mentions.labels`).
     var mentionProvider: (() async -> Data)?
     var onAction: ((WebAction) -> Void)?
+    /// Optional delivery handler for text annotations on composerless hosts (`FileViewer`,
+    /// `ArtifactPaneView`) that reports whether the annotation was actually accepted by the target
+    /// composer so the inline Reply box never dismisses on a failed delivery.
+    var onAnnotateText: ((DraftAnnotation) -> Bool)?
     /// Set only after the transcript is laid out, never for the delayed spinner.
     var presentedSession: String?
     var onTranscriptReady: (() -> Void)?
@@ -606,6 +610,10 @@ final class ChatWebHost {
                     Haptics.success()
                 }
                 return added
+            } else if let onAnnotateText = self.onAnnotateText {
+                let added = onAnnotateText(ann)
+                if added { self.onInteraction?() }
+                return added
             } else {
                 self.onInteraction?()
                 self.onAction?(.annotateText(ann))
@@ -725,6 +733,7 @@ final class ChatWebHost {
 #endif
         activeOwnerID = nil
         onAction = nil
+        onAnnotateText = nil
         apiProvider = nil
         mentionProvider = nil
         onReloadReady = nil
@@ -754,6 +763,7 @@ final class ChatWebHost {
         guard activeOwnerID == id else { return }
         activeOwnerID = nil
         onAction = nil
+        onAnnotateText = nil
         apiProvider = nil
         mentionProvider = nil
         onReloadReady = nil

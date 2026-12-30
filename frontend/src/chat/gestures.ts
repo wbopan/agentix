@@ -103,8 +103,12 @@ export function createGestureController(deps: GestureDeps) {
     if (e && e.pointerType) lastPointerType = e.pointerType;
     document.documentElement.classList.toggle("pointer-mouse", e.pointerType === "mouse");
   }, { capture: true, passive: true });
-  document.addEventListener("touchstart", () => {
+  document.addEventListener("touchstart", (e) => {
     lastPointerType = "touch";
+    const t = e.target as HTMLElement | null;
+    if (t && !t.closest?.("#selection-reply") && (nativeAnchor.mightBeOpen || nativeAnchor.highlightActive)) {
+      pillSuppressed = true; setHasSelection(false); hideSelectionPill();
+    }
   }, { capture: true, passive: true });
 
   document.addEventListener("copy", (e) => {
@@ -428,10 +432,9 @@ export function createGestureController(deps: GestureDeps) {
       !suppressForNativeIOSChat &&
       !(msgContextMenu && !msgContextMenu.hidden);
     const info = getMessageSelection(willShowPill);
-    // On macOS, resigning WKWebView first responder to the native Reply field clears DOM selection.
-    // While native Reply owns the highlight, keep tracking and highlighting savedSelectionRange.
+    // Resigning WKWebView first responder to the native Reply box clears DOM selection on macOS/iOS.
     const keepNativeReply = Boolean(
-      deps.isNativeAnnotator?.() && deps.getPlatform() === "mac" && nativeAnchor.highlightActive,
+      deps.isNativeAnnotator?.() && (deps.getPlatform() === "mac" || deps.getPlatform() === "ios") && nativeAnchor.highlightActive,
     );
     if (!info && savedSelectionRange && savedSelectionRange.commonAncestorContainer.isConnected && lastValidSelectionText && willShowPill && (!deps.isNativeAnnotator?.() || keepNativeReply)) {
       const selector = isDocumentSurface() ? ANNOTATABLE_BODY : MESSAGE_BODY;
