@@ -74,3 +74,5 @@ def check(home):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         check(Path(folder))
+    with tempfile.TemporaryDirectory(suffix=" \u6d4b\u8bd5") as folder:
+        check(Path(folder))

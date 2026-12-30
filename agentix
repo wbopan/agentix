@@ -291,8 +291,11 @@ def process_identity(pid):
     if not pid:
         return None
     try:
+        # Keep lstart predictable without replacing non-ASCII paths with question marks.
+        env = {**os.environ, "LC_TIME": "C", "LC_CTYPE": "UTF-8" if sys.platform == "darwin" else "C.UTF-8"}
+        env.pop("LC_ALL", None)
         result = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "stat=", "-o", "lstart=", "-o", "command="],
-                                capture_output=True, text=True, timeout=5, env={**os.environ, "LC_ALL": "C"})
+                                capture_output=True, encoding="utf-8", errors="surrogateescape", timeout=5, env=env)
         fields = result.stdout.split(None, 6)
         if not fields:
             os.kill(pid, 0)
