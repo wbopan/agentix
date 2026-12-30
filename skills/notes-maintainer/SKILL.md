@@ -58,15 +58,20 @@ You run independently on your own timer and do not wait on a coordinator to feed
    existing note is stale or bloated—advance your cursors in the state file and close with `no_reply_needed`. Do not
    open empty PRs or notify anyone.
 4. **Update and prune.** When there is real signal:
-   - Reset your worktree branch cleanly onto the latest default branch (`git fetch origin <default> && git checkout -B
-     <branch> origin/<default>`) so you never commit on top of an already-merged PR branch.
+   - Check `git status`, unpushed commits, and any open notes PR first. Reset your worktree branch onto the latest
+     default branch (`git fetch origin <default> && git checkout -B <branch> origin/<default>`) only when the previous
+     PR is already merged and there is no unpushed local work; if an earlier notes PR is still open or local work is
+     unpushed, continue or rebase on that branch instead of discarding it.
    - Add concise entries to the matching subsystem topic file, fix or remove disproved notes, and trim dense prose or
      stale details. Keep `README.md` accurate so readers know which file to open for each subsystem.
    - Respect all repository conventions in `AGENTS.md` (language, folder layout, privacy/public-repo hygiene, file-size
      budgets, and isolation rules).
-5. **Verify and land.** Run the repository's relevant checks, open a focused PR (and merge once checks pass if the
-   repo's `AGENTS.md` or your brief permits it), advance your cursors, post a one-line FYI without `to` in your channel,
-   and close with `no_reply_needed`. Escalate to the project coordinator or {{name}} only on blockers.
+5. **Verify and land.** Run the repository's relevant checks. Only push, open a PR, or merge when directly authorized
+   by {{name}} or covered by {{his}} explicit standing authorization for that repository; otherwise keep the changes on
+   your local branch and report the branch, diff summary, and check results to the project coordinator or {{name}}.
+   Advance cursors only after changes are safely landed (or record pending branch/PR state so unmerged work is not
+   dropped), post a one-line FYI without `to` in your channel when notes changed, and close with `no_reply_needed`.
+   Escalate to the project coordinator or {{name}} only on blockers.
 
 ## Writing high-signal notes
 

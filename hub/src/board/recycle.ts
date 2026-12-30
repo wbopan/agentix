@@ -11,7 +11,7 @@ import * as format from "./format";
 const ROLE_NAMES = "everything|orchestrate|worker|monitor|memory-maintainer|swarm-maintainer|notes-maintainer";
 const ROLE_SKILL_RE = new RegExp(`\\b(?:[a-z0-9_-]+:)?(${ROLE_NAMES})\\b`, "i");
 const INSTALLED_ROLE_PATH_RE = new RegExp(
-  `(?:~|/home/[^/\\s]+|/Users/[^/\\s]+|/root)?/(?:\\.gemini|\\.claude|\\.codex|\\.agy-accounts/[^/\\s]+/\\.gemini)/[^\\s]*/skills/(${ROLE_NAMES})/SKILL\\.md\\b`,
+  `(?:~|/home/[^/\\s]+|/Users/[^/\\s]+|/root)?/(?:\\.gemini|\\.claude|\\.codex|\\.agy-accounts/[^/\\s]+/\\.gemini)/(?:[^\\s]*/)?skills/(${ROLE_NAMES})/SKILL\\.md\\b`,
   "i",
 );
 const ROLE_LEADING_CMD_RE = new RegExp(

@@ -38,8 +38,8 @@ delegate all file, shell, web and other MCP work to peers" across compaction or 
   `spawn` (a track that needs an earlier answer, or that {{name}} asked to come after something, waits for it). Put
   related peers in one channel named for the work, and always pass `repo`: whenever a task belongs to a repository
   (even read-only log inspection, audits, or remote experiments), pass that repository rather than `"none"` so the peer
-  automatically loads the repo's root `AGENTS.md` and engineering notes index and stays traceable to that repo. Reserve
-  `"none"` for genuinely non-repo work.
+  starts in a worktree where root `AGENTS.md` loads automatically (pointing it to the repository's engineering notes
+  index) and stays traceable to that repo. Reserve `"none"` for genuinely non-repo work.
 - **Project engineering notes:** ensure each active repository you coordinate has one independent notes maintainer
   (`spawn` with that `repo`, `subscribe: false`, unpinned, opening the brief with
   "Load the notes-maintainer skill ({{prefix}}notes-maintainer) before anything else."). Set it up once and let it run
