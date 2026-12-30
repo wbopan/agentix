@@ -1915,3 +1915,59 @@ if (bad) process.exit(1);
   }
   console.log("voice text fade lint: PASSED");
 }
+
+// macOS Command Center must own focus via a native AppKit NSTextView (`MacPaletteTextField` /
+// `MacPaletteTextView`) rather than relying on SwiftUI `@FocusState`, which silently fails to
+// pull first responder away from AppKit `WKWebView`, `MacComposerTextView`, or sidebar
+// `NSOutlineView` inside `.glassEffect` `.overlay` transitions. Sub-steps must bump `focusToken`,
+// `MacPaletteTextField.Coordinator` must isolate `undoManager(for:)`, and background chat loads
+// must not steal focus while `nav.keys.palette != nil`.
+{
+  const ccSrc = fs.readFileSync(swiftPath("CommandCenter.swift"), "utf8");
+  const chatSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  const macWinSrc = fs.readFileSync(swiftPath("Platform/Mac/MacWindow.swift"), "utf8");
+  const problems = [];
+
+  const macPaletteTV = ccSrc.split("private final class MacPaletteTextView:")[1]?.split("private extension MacKeyMonitor")[0] || "";
+  const attemptFocusBody = macPaletteTV.split("private func attemptFocus()")[1]?.split("private func scheduleRetry(")[0] || "";
+  const viewWillMoveBody = macPaletteTV.split("override func viewWillMove(toWindow")[1]?.split("override func viewDidMoveToWindow()")[0] || "";
+  if (!attemptFocusBody.includes("SwarmRouting.paletteFocusAction(")
+      || !attemptFocusBody.includes("isActive: isPaletteActive")
+      || !attemptFocusBody.includes("win.makeFirstResponder(self)")
+      || !viewWillMoveBody.includes("win.makeFirstResponder(nil)")
+      || !macPaletteTV.includes("NSMenu.didEndTrackingNotification")
+      || !macPaletteTV.includes("imeUpdateDepth")
+      || !macPaletteTV.includes("override func resignFirstResponder()")
+      || !macPaletteTV.includes("override func pasteAsPlainText(")) {
+    problems.push("CommandCenter.swift: MacPaletteTextView must gate focus by isPaletteActive via SwarmRouting.paletteFocusAction + win.makeFirstResponder(self), observe NSMenu.didEndTrackingNotification, guard IME updates with shared imeUpdateDepth + resignFirstResponder, sanitize pasteAsPlainText, and release firstResponder cleanly in viewWillMove(toWindow:)");
+  }
+  const macPaletteField = ccSrc.split("private struct MacPaletteTextField:")[1]?.split("private final class MacPaletteScrollView:")[0] || "";
+  if (!macPaletteField.includes("func undoManager(for view: NSTextView)")) {
+    problems.push("CommandCenter.swift: MacPaletteTextField.Coordinator must isolate undoManager(for:) from NSWindow.undoManager");
+  }
+  const pushBody = ccSrc.split("private func push(_ next: CommandStep)")[1]?.split("private func back(closing: Bool)")[0] || "";
+  if (!pushBody.includes("focusToken &+= 1")) {
+    problems.push("CommandCenter.swift: push(_:) must bump focusToken so sub-steps (Archived Agents, Change Model, Rename) keep keyboard focus");
+  }
+  const startPaletteBody = ccSrc.split("func startPalette(")[1] || "";
+  if (!startPaletteBody.includes("SwarmRouting.paletteControlMove(")
+      || !startPaletteBody.includes("SwarmRouting.paletteEscapeMatches(")
+      || !startPaletteBody.includes("isActive()")
+      || !startPaletteBody.includes("!MacKeyMonitor.isMenuTracking")) {
+    problems.push("CommandCenter.swift: MacKeyMonitor.startPalette must gate on isActive() && !MacKeyMonitor.isMenuTracking and route ⌃N/⌃P via paletteControlMove and Esc via paletteEscapeMatches");
+  }
+  const taskBody = chatSrc.split(".task(id: sessionID)")[1]?.split("await model.load(sessionID)")[0] || "";
+  if (!taskBody.includes("nav.keys.palette == nil")) {
+    problems.push("ChatView.swift: .task(id: sessionID) auto-focus must check nav.keys.palette == nil so background chat loads never steal focus from Command Center");
+  }
+  const dismissPaletteBody = macWinSrc.split("case .dismissPalette:")[1]?.split("case .closeSubpage:")[0] || "";
+  if (!dismissPaletteBody.includes("chatNav?.keys.palette = nil")
+      || !dismissPaletteBody.includes("chatNav?.keys.paletteStep = nil")) {
+    problems.push("MacWindow.swift: .dismissPalette must clear both palette and paletteStep");
+  }
+  if (problems.length) {
+    console.error("macOS Command Center focus guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("macOS Command Center focus lint: PASSED");
+}

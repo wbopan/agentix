@@ -1,5 +1,15 @@
 import Foundation
 
+/// Decision for acquiring AppKit first responder on the macOS Command Center search field.
+public enum PaletteFocusAction: Equatable, Sendable {
+    /// Call `window.makeFirstResponder(field)` immediately.
+    case focus
+    /// Wait until active `NSMenu` tracking finishes before claiming first responder.
+    case deferUntilMenuEnds
+    /// No focus call needed right now (detached, occluded by an attached sheet, or already focused).
+    case skip
+}
+
 /// Priority order for macOS `⌘W` (`File > Close`) across modal sheets/popovers, Command Center,
 /// right-pane subpages, and closable windows.
 public enum MacCloseAction: Equatable, Sendable {
@@ -330,6 +340,28 @@ public enum SwarmRouting {
             if keyCode == 35 { return -1 }
         }
         return nil
+    }
+
+    /// Returns whether a macOS keyDown event is an unmodified Escape press that should step back
+    /// or dismiss the Command Center (without leaking to underlying chat or composer views).
+    public static func paletteEscapeMatches(modifierFlags: UInt64, keyCode: UInt16) -> Bool {
+        // Shift (1<<17) | Control (1<<18) | Option (1<<19) | Command (1<<20) = 0x1E0000.
+        keyCode == 53 && (modifierFlags & 0x1E0000) == 0
+    }
+
+    /// Decides whether the macOS Command Center search field should claim `NSWindow.firstResponder`
+    /// right now, defer until `NSMenu` tracking finishes (e.g. opened from File > Command Center),
+    /// or skip (dismissing/replaced palette, no window, attached sheet, or already first responder).
+    public static func paletteFocusAction(
+        isActive: Bool,
+        hasWindow: Bool,
+        hasAttachedSheet: Bool,
+        isMenuTracking: Bool,
+        isAlreadyFirstResponder: Bool
+    ) -> PaletteFocusAction {
+        guard isActive, hasWindow, !hasAttachedSheet else { return .skip }
+        if isMenuTracking { return .deferUntilMenuEnds }
+        return isAlreadyFirstResponder ? .skip : .focus
     }
 
     /// Decides what macOS `⌘W` (`File > Close`) closes first: an attached modal sheet or popover,
