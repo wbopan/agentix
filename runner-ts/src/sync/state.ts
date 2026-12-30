@@ -17,12 +17,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, extname, join, relative, sep } from "node:path";
+import { setImmediate as yieldTurn } from "node:timers/promises";
 import { readJson, realpathLoose, writeAtomic, writeJsonAtomic } from "../env/fsx";
 import { hubAddress, machineName, runnerKey } from "../env/identity";
 import { log as baseLog } from "../env/log";
 import { overlay } from "../overlay";
 import { ARTIFACTS, expandHome, STATE } from "../env/paths";
 import { fileEntry, isPlainFile, keepPendingArchive, readMeta, safeRel, tarGzip, type TarEntry, untarGzip } from "./moving";
+import { VersionIndex } from "./versions";
 
 export const IN_PLACE_MAX_AGE = 60.0;
 export const ARTIFACT_MAX_BYTES = 50 * 1024 * 1024;
@@ -53,16 +55,6 @@ export interface StateStoreBridge {
   restoreOrg(org: Record<string, unknown>): void;
 }
 
-interface VersionEntry {
-  version?: number;
-  pending?: boolean;
-  fingerprint?: string | null;
-  sha256?: string;
-  size?: number;
-  mtime_ns?: number | string;
-  mtime?: number;
-}
-
 type StateJob = { kind: "org" } | { kind: "artifacts"; scope: string | null } | { kind: "conv"; sid: string };
 
 const log = (...parts: unknown[]) => baseLog("state:", ...parts);
@@ -78,6 +70,16 @@ function validScope(name: string): boolean {
 function artifactContentType(p: string): string {
   const ext = extname(p).toLowerCase();
   return ARTIFACT_MIME[ext] ?? "application/octet-stream";
+}
+
+function artifactExclusions(raw?: string): string[] {
+  if (raw === undefined) return [];
+  const paths: unknown = JSON.parse(raw);
+  if (!Array.isArray(paths) || paths.some(p => typeof p !== "string" || !validScope(p.split("/")[0]) ||
+    p.split("/").some((part: string) => !part || part === "." || part === ".." || /[\\\0*?]/.test(part)))) {
+    throw new Error("AGENTIX_R2_EXCLUDE must be a JSON array of artifact-relative paths");
+  }
+  return paths;
 }
 
 export function safeArtifactTarget(root: string, rel: string): string | null {
@@ -138,7 +140,8 @@ export class R2State {
   readonly beforeExit: Array<() => Promise<void> | void> = [];
 
   private store: StateStoreBridge | null = null;
-  private versions: Record<string, VersionEntry> = {};
+  private readonly versions: VersionIndex;
+  private readonly exclusions: string[];
   private queue: StateJob[] = [];
   // Draining the queue alone does not establish that its writes succeeded.
   private failedWrites = new Set<string>();
@@ -166,6 +169,8 @@ export class R2State {
     this.enabled = opts.enabled ?? process.env.AGENTIX_STATE === "r2";
     const stateDir = opts.stateDir ?? STATE;
     this.versionsPath = join(stateDir, "r2-versions.json");
+    this.versions = new VersionIndex(this.versionsPath);
+    this.exclusions = this.enabled ? artifactExclusions(process.env.AGENTIX_R2_EXCLUDE) : [];
     this.inPlaceMarkerPath = join(stateDir, "in-place-restart.json");
     this.artifactsRoot = opts.artifactsDir ?? ARTIFACTS;
     this.getBase = opts.baseUrl ?? hubAddress;
@@ -189,6 +194,7 @@ export class R2State {
   }
 
   private async artifactsRequest(method: string, rel = "", body?: Uint8Array | null, headers?: Record<string, string>): Promise<Response> {
+    if (this.excluded(rel)) throw new Error("Excluded artifact request");
     const url = `${this.getBase()}/state/artifacts/${encodePath(rel)}`;
     const res = await fetch(url, {
       method,
@@ -199,12 +205,17 @@ export class R2State {
     return res;
   }
 
-  private saveVersions(): void {
-    writeJsonAtomic(this.versionsPath, this.versions);
+  private excluded(rel: string): boolean {
+    return this.exclusions.some(path => rel === path || rel.startsWith(path + "/"));
+  }
+
+  private excludedTarget(target: string): boolean {
+    if (!this.exclusions.length) return false;
+    return this.excluded(relative(realpathLoose(this.artifactsRoot), target).split(sep).join("/"));
   }
 
   private async put(key: string, blob: Uint8Array, meta: Record<string, unknown>, fingerprint?: string | null): Promise<boolean> {
-    const known = this.versions[key] ?? {};
+    const known = this.versions.get(key) ?? {};
     if (fingerprint && known.fingerprint === fingerprint) return false;
     let version = Number(known.version || 0) + 1;
     let ok = false;
@@ -224,8 +235,8 @@ export class R2State {
       version = Number(errJson.version || version) + 1;
     }
     if (!ok) throw new Error(`${key}: R2 kept refusing version ${version}`);
-    this.versions[key] = { version, fingerprint: fingerprint ?? null };
-    this.saveVersions();
+    await this.versions.record(key, { version, fingerprint: fingerprint ?? null });
+    await this.versions.checkpoint();
     return true;
   }
 
@@ -237,7 +248,7 @@ export class R2State {
     const allow = only ? new Set(only) : null;
     const fp = folderFingerprint(folder, allow);
     const key = `files${folder}`;
-    if (this.versions[key]?.fingerprint === fp) return false;
+    if (this.versions.get(key)?.fingerprint === fp) return false;
     if (!this.restored) {
       log("not keeping", folder, "before the restore from R2 is done");
       return false;
@@ -281,12 +292,12 @@ export class R2State {
     if (!existsSync(root)) return;
     let scopes: string[];
     if (scope !== undefined && scope !== null) {
-      if (!validScope(scope)) return;
+      if (!validScope(scope) || this.excluded(scope)) return;
       scopes = existsSync(join(root, scope)) ? [scope] : [];
     } else {
       try {
         scopes = readdirSync(root).sort().filter((d) => {
-          if (!validScope(d)) return false;
+          if (!validScope(d) || this.excluded(d)) return false;
           try {
             const ls = lstatSync(join(root, d));
             return !ls.isSymbolicLink() && ls.isDirectory();
@@ -295,12 +306,15 @@ export class R2State {
       } catch { return; }
     }
     const realRoot = realpathSync(root);
+    const excluded = (rel: string) => this.excluded(rel);
     const walk = function* (dir: string): Generator<{ rel: string; full: string; st: Stats }> {
       let names: string[];
       try { names = readdirSync(dir).sort(); } catch { return; }
       for (const name of names) {
         if (name.startsWith(".") || name.endsWith(".tmp") || name.endsWith(".r2tmp")) continue;
         const full = join(dir, name);
+        const rel = relative(root, full).split(sep).join("/");
+        if (excluded(rel)) continue;
         try {
           const ls = lstatSync(full);
           if (ls.isSymbolicLink()) continue;
@@ -311,7 +325,6 @@ export class R2State {
             if (!real.startsWith(realRoot + sep)) continue;
             const st = statSync(real);
             if (!st.isFile()) continue;
-            const rel = relative(root, full).split(sep).join("/");
             yield { rel, full: real, st };
           }
         } catch { /* ignore */ }
@@ -338,7 +351,9 @@ export class R2State {
       const seen = new Set<string>();
       const oversized = new Set<string>();
 
+      let scanned = 0;
       for (const { rel, full, st } of this.iterArtifactFiles(scope)) {
+        if (++scanned % 128 === 0) await yieldTurn();
         const vkey = `artifacts/${rel}`;
         const mtimeNs = Number(statSync(full, { bigint: true }).mtimeNs);
         if (st.size > ARTIFACT_MAX_BYTES) {
@@ -347,7 +362,7 @@ export class R2State {
           continue;
         }
         seen.add(vkey);
-        const known = this.versions[vkey] ?? {};
+        const known = this.versions.get(vkey) ?? {};
         if (known.sha256 && known.size === st.size && Number(known.mtime_ns) === mtimeNs) continue;
         let data: Buffer;
         let stNow: ReturnType<typeof statSync>;
@@ -363,8 +378,7 @@ export class R2State {
         }
         const sha256 = createHash("sha256").update(data).digest("hex");
         if (known.sha256 === sha256) {
-          this.versions[vkey] = { sha256, size: stNow.size, mtime_ns: mtimeNsNow, mtime: stNow.mtimeMs / 1000 };
-          this.saveVersions();
+          await this.versions.record(vkey, { sha256, size: stNow.size, mtime_ns: mtimeNsNow, mtime: stNow.mtimeMs / 1000 });
           continue;
         }
         const res = await this.artifactsRequest("PUT", rel, data, {
@@ -374,31 +388,35 @@ export class R2State {
         });
         if (!res.ok) throw new Error(`HTTP ${res.status} putting artifact ${rel}`);
         await res.arrayBuffer();
-        this.versions[vkey] = { sha256, size: stNow.size, mtime_ns: mtimeNsNow, mtime: stNow.mtimeMs / 1000 };
-        this.saveVersions();
+        await this.versions.record(vkey, { sha256, size: stNow.size, mtime_ns: mtimeNsNow, mtime: stNow.mtimeMs / 1000 });
         uploaded++;
       }
 
       if (!this.workerStarted || this.artifactRestoreStatus === "ready") {
         const prefix = scope !== null ? `artifacts/${scope}/` : "artifacts/";
-        const stale = Object.keys(this.versions).filter((k) => k.startsWith(prefix) && !seen.has(k) && !oversized.has(k));
-        for (const vkey of stale) {
+        for (const vkey of this.versions.keys()) {
+          if (++scanned % 1024 === 0) await yieldTurn();
+          if (!vkey.startsWith(prefix) || seen.has(vkey) || oversized.has(vkey)) continue;
           const rel = vkey.slice("artifacts/".length);
-          const target = existsSync(this.artifactsRoot) ? safeArtifactTarget(this.artifactsRoot, rel) : null;
-          if (target && existsSync(target)) continue;
+          if (this.excluded(rel)) continue;
+          const target = safeArtifactTarget(this.artifactsRoot, rel);
+          if (!target || this.excludedTarget(target) || existsSync(target)) continue;
           const res = await this.artifactsRequest("DELETE", rel);
           if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status} deleting artifact ${rel}`);
           await res.arrayBuffer();
-          delete this.versions[vkey];
-          this.saveVersions();
+          await this.versions.record(vkey, null);
           deleted++;
         }
       }
 
-      if (uploaded || deleted) log("artifacts synced", scope || "all", `uploaded=${uploaded} deleted=${deleted}`);
       return { uploaded, deleted };
     };
-    const next = this.artifactsSyncChain.then(run, run);
+    const next = this.artifactsSyncChain.then(run, run).finally(() => this.versions.checkpoint())
+      .then(result => {
+        const { uploaded, deleted } = result;
+        if (uploaded || deleted) log("artifacts synced", scope || "all", `uploaded=${uploaded} deleted=${deleted}`);
+        return result;
+      });
     this.artifactsSyncChain = next.catch(() => undefined);
     return next;
   }
@@ -416,11 +434,15 @@ export class R2State {
         };
         if (!Array.isArray(items)) throw new Error("Invalid artifact listing");
         mkdirSync(this.artifactsRoot, { recursive: true });
+        let scanned = 0;
         for (const item of items) {
+          if (++scanned % 256 === 0) await yieldTurn();
           const key = String(item.key || "");
+          if (this.excluded(key)) continue;
           const remoteSha = String(item.sha256 || "").toLowerCase();
           const remoteMtime = Number(item.mtime || item.uploaded || 0);
           const target = safeArtifactTarget(this.artifactsRoot, key);
+          if (target && this.excludedTarget(target)) continue;
           if (!target) {
             failed = true;
             log("invalid artifact restore target", key);
@@ -431,14 +453,13 @@ export class R2State {
             if (existsSync(target) && statSync(target).isFile()) {
               const st = statSync(target);
               const mtimeNs = Number(statSync(target, { bigint: true }).mtimeNs);
-              const known = this.versions[vkey] ?? {};
+              const known = this.versions.get(vkey) ?? {};
               const localSha =
                 known.sha256 && known.size === st.size && Number(known.mtime_ns) === mtimeNs
                   ? known.sha256
                   : createHash("sha256").update(readFileSync(target)).digest("hex");
               if (remoteSha && localSha === remoteSha) {
-                this.versions[vkey] = { sha256: localSha, size: st.size, mtime_ns: mtimeNs, mtime: st.mtimeMs / 1000 };
-                this.saveVersions();
+                await this.versions.record(vkey, { sha256: localSha, size: st.size, mtime_ns: mtimeNs, mtime: st.mtimeMs / 1000 });
                 continue;
               }
               if (remoteMtime > 0 && st.mtimeMs / 1000 > remoteMtime + 1.0) continue;
@@ -455,8 +476,7 @@ export class R2State {
             const stAfter = statSync(target);
             const mtimeNsAfter = Number(statSync(target, { bigint: true }).mtimeNs);
             const sha = remoteSha || createHash("sha256").update(blob).digest("hex");
-            this.versions[vkey] = { sha256: sha, size: stAfter.size, mtime_ns: mtimeNsAfter, mtime: stAfter.mtimeMs / 1000 };
-            this.saveVersions();
+            await this.versions.record(vkey, { sha256: sha, size: stAfter.size, mtime_ns: mtimeNsAfter, mtime: stAfter.mtimeMs / 1000 });
             taken++;
           } catch (e) {
             failed = true;
@@ -464,7 +484,11 @@ export class R2State {
           }
         }
         if (taken) log("restored", taken, "artifact files of", items.length, "from R2");
+        // All records are now journaled. A restart may already have queued
+        // its own checkpoint ahead of ours. Both must finish their checkpoint
+        // before acknowledging success, and sync still waits on this chain.
         this.artifactRestoreStatus = failed ? "failed" : "ready";
+        await this.versions.checkpoint();
         return taken;
       } catch (e) {
         this.artifactRestoreStatus = "failed";
@@ -532,10 +556,10 @@ export class R2State {
     if (!this.store) return;
     const s = this.store.get(sid);
     if (!s) {
-      const entry = this.versions["conv/" + sid];
+      const entry = this.versions.get("conv/" + sid);
       if (entry?.pending) {
-        delete entry.pending;
-        this.saveVersions();
+        await this.versions.record("conv/" + sid, { ...entry, pending: undefined });
+        await this.versions.checkpoint();
       }
       return;
     }
@@ -571,8 +595,15 @@ export class R2State {
     this.enqueue({ kind: "org" });
   }
 
-  abortWaits(): void {
+  async abortWaits(): Promise<void> {
     this.stopping = true;
+    try {
+      await this.versions.checkpoint();
+    } catch (error) {
+      // Still pass pending conversation IDs to the next process.
+      this.restoreStatus = "failed";
+      log("restart checkpoint failed", String(error));
+    }
   }
 
   async runBeforeExit(): Promise<void> {
@@ -593,6 +624,7 @@ export class R2State {
       writeJsonAtomic(this.inPlaceMarkerPath, {
         machine_restored: this.restored,
         artifacts_restored: artifactsRestored,
+        exclusions: this.exclusions,
         ts: Date.now() / 1000,
         pid: process.pid,
         pending_saves: [...new Set([...this.pendingSids, ...this.deferredSaves])].sort(),
@@ -608,15 +640,14 @@ export class R2State {
       return [verified, []];
     }
     // Persist interrupted saves before removing their only durable source.
-    for (const [key, entry] of Object.entries(this.versions)) {
-      if (key.startsWith("conv/") && entry.pending) this.deferredSaves.add(key.slice(5));
+    for (const key of this.versions.keys()) {
+      if (key.startsWith("conv/") && this.versions.get(key)?.pending) this.deferredSaves.add(key.slice(5));
     }
     const skip = verified && !this.deferredSaves.size;
     for (const sid of pending) {
       this.deferredSaves.add(sid);
-      (this.versions["conv/" + sid] ??= {}).pending = true;
     }
-    if (pending.length) this.saveVersions();
+    this.versions.markPending(pending);
     try { unlinkSync(this.inPlaceMarkerPath); } catch { /* ignore */ }
     return [skip, pending];
   }
@@ -629,7 +660,9 @@ export class R2State {
     const pending = Array.isArray(raw.pending_saves)
       ? raw.pending_saves.filter((s): s is string => typeof s === "string" && s.length > 0)
       : [];
-    const verified = raw.machine_restored === true && raw.artifacts_restored === true && existsSync(this.versionsPath);
+    const verified = raw.machine_restored === true && raw.artifacts_restored === true && existsSync(this.versionsPath) &&
+      (raw.exclusions === undefined ||
+       (Array.isArray(raw.exclusions) && raw.exclusions.every(path => typeof path === "string" && this.excluded(path))));
     return [verified, pending];
   }
 
@@ -644,7 +677,7 @@ export class R2State {
     try {
       const blob = this.store.orgBlob();
       const fp = createHash("sha256").update(blob).digest("hex");
-      if (fp !== this.versions[ORG_KEY]?.fingerprint) this.saveOrg(blob);
+      if (fp !== this.versions.get(ORG_KEY)?.fingerprint) this.saveOrg(blob);
     } catch { /* ignore */ }
     if (this.workerStarted) this.syncArtifacts(null);
   }
@@ -673,7 +706,7 @@ export class R2State {
 
   private async takeOrg(items: Array<{ key: string; version?: number }>): Promise<boolean> {
     const item = items.find((it) => it.key === ORG_KEY);
-    const have = Number(this.versions[ORG_KEY]?.version || 0);
+    const have = Number(this.versions.get(ORG_KEY)?.version || 0);
     if (item && Number(item.version || 0) > have) {
       if (this.orgBlobPending) throw new Error("Local organization changed before restore");
       const res = await this.request("GET", ORG_KEY);
@@ -682,8 +715,7 @@ export class R2State {
       if (this.orgBlobPending) throw new Error("Local organization changed during restore");
       this.store!.restoreOrg(JSON.parse(blob.toString("utf8")));
       this.orgBlobPending = null;
-      this.versions[ORG_KEY] = { version: Number(item.version), fingerprint: createHash("sha256").update(blob).digest("hex") };
-      this.saveVersions();
+      await this.versions.record(ORG_KEY, { version: Number(item.version), fingerprint: createHash("sha256").update(blob).digest("hex") });
       return true;
     }
     this.orgBlobPending = this.store!.orgBlob();
@@ -724,7 +756,7 @@ export class R2State {
       const version = Number(item.version || 0);
       const conversation = key.startsWith("conv/") && overlay.syncConversations !== false;
       if (!conversation && !key.startsWith("files/")) continue;
-      const have = Number(this.versions[key]?.version || 0);
+      const have = Number(this.versions.get(key)?.version || 0);
       if (version <= have) continue;
       try {
         const res = await this.request("GET", key);
@@ -745,8 +777,7 @@ export class R2State {
             this.deferredSaves.delete(sid);
           }
         }
-        this.versions[key] = keepLocal ? { version, pending: true } : { version, fingerprint: fp };
-        this.saveVersions();
+        await this.versions.record(key, keepLocal ? { version, pending: true } : { version, fingerprint: fp });
         if (!keepLocal) taken++;
       } catch (e) {
         failed = true;
@@ -758,6 +789,12 @@ export class R2State {
     } catch (e) {
       failed = true;
       log("restore failed", ORG_KEY, String(e));
+    }
+    try {
+      await this.versions.checkpoint();
+    } catch (e) {
+      failed = true;
+      log("restore checkpoint failed", String(e));
     }
     this.restoreStatus = failed ? "failed" : "ready";
     if (this.restored) {
@@ -773,7 +810,7 @@ export class R2State {
     this.store = store;
     this.stopping = false;
     if (!this.enabled) return;
-    this.versions = readJson<Record<string, VersionEntry>>(this.versionsPath, {});
+    this.versions.load(rel => this.excluded(rel));
     this.workerStarted = true;
   }
 }
