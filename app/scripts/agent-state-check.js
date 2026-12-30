@@ -1021,6 +1021,18 @@ if (bad) process.exit(1);
   if (!boundedHelper.includes("limitedBy: body.endIndex") || !boundedHelper.includes("plainPreview(StepText.inbox(rawHead)")) {
     problems.push("TraceItemReader.swift: boundedInboxPreview must slice rawHead with limitedBy: body.endIndex before StepText.inbox");
   }
+  const multilineRow = readerSrc.split("private func multilinePropertyRow(")[1]?.split("private func dottedKeyLabel(")[0] || "";
+  if (
+    !multilineRow.includes("TraceContentPresentation.style(") ||
+    !multilineRow.includes("TraceContentPresentation.clampBudget(") ||
+    !multilineRow.includes("TraceContentPresentation.clamp(")
+  ) {
+    problems.push("TraceItemReader.swift: multilinePropertyRow must delegate prose/uncollapsed styling and half-screen clamping to TraceContentPresentation");
+  }
+  const readerBody = readerSrc.split("var body: some View")[1]?.split("private func desktopHeader(")[0] || "";
+  if (!readerBody.includes(".onGeometryChange(for: CGSize.self)")) {
+    problems.push("TraceItemReader.swift: body ScrollView must measure viewport size via .onGeometryChange(for: CGSize.self) for half-screen clamping");
+  }
   if (problems.length) {
     console.error("agent detail stack-safety check FAILED:\n  " + problems.join("\n  "));
     process.exit(1);

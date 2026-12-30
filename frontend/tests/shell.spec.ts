@@ -800,3 +800,47 @@ test("Agent Detail timeline drops out-of-window lifecycle markers and clamps nea
       .map((t) => ({ label: t.textContent, x: Number(t.getAttribute("x")) }));
   })).toEqual([{ label: "C", x: 6 }]);
 });
+
+test("Agent Detail renders thinking uncollapsed and gives raw tool output half-screen height", async ({ page }) => {
+  const id = await newConversation("Detail expand check");
+  const now = Math.floor(Date.now() / 1000);
+  const s = hub.sessions.get(id)!;
+  const longThought = "Thinking paragraph.\n".repeat(520) + "TAIL-THOUGHT-MARKER";
+  const longOutput = "raw stdout line\n".repeat(120) + "TAIL-RAW-MARKER";
+  s.items.push(
+    { id: `${id}-th1`, ord: 5, kind: "thought", text: longThought, ts: now - 10 },
+    {
+      id: `${id}-tool1`,
+      ord: 6,
+      kind: "tool",
+      text: "",
+      ts: now - 5,
+      tool: { name: "run_command", status: "done", command: "npm test", output: longOutput, exit: 0 },
+    },
+  );
+
+  // Narrow mode: thinking shows in full with no max-height; raw tool gets ~half-screen (50vh).
+  await page.setViewportSize({ width: 640, height: 840 });
+  await signIn(page, `#/chat/${id}`);
+  await page.locator("#bar-mark").click();
+  const dialog = page.getByRole("dialog", { name: "Agent Detail" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("tab", { name: "Steps" }).click();
+
+  await dialog.locator(".ad-step", { hasText: "Thinking paragraph." }).click();
+  const thoughtPre = dialog.locator(".ad-step-pre.ad-step-prose");
+  await expect(thoughtPre).toContainText("TAIL-THOUGHT-MARKER");
+  expect(await thoughtPre.evaluate((el) => getComputedStyle(el).maxHeight)).toBe("none");
+
+  await dialog.locator(".ad-step", { hasText: "npm test" }).click();
+  const rawPre = dialog.locator(".ad-step-pre:not(.ad-step-prose)");
+  await expect(rawPre).toContainText("TAIL-RAW-MARKER");
+  const rawMaxH = await rawPre.evaluate((el) => parseFloat(getComputedStyle(el).maxHeight));
+  expect(rawMaxH).toBeGreaterThanOrEqual(400);
+
+  // Wide mode: split detail pane never gets capped by the narrow .ad-step-pre rule.
+  await page.setViewportSize({ width: 1280, height: 860 });
+  const panePre = dialog.locator(".ad-pane-pre");
+  await expect(panePre).toBeVisible();
+  expect(await panePre.evaluate((el) => getComputedStyle(el).maxHeight)).toBe("none");
+});

@@ -433,9 +433,10 @@ public enum TraceWireProperties {
                     ["arguments", "channel"], ["arguments", "to"], ["arguments", "at"],
                     ["arguments", "title"], ["arguments", "text"],
                 ]
-            case "send_message", "user_message":
+            case "send_message", "user_message", "update_message":
                 return [
                     ["arguments", "text"], ["arguments", "bubbles"],
+                    ["arguments", "Recipient"], ["arguments", "Message"],
                     ["arguments", "last_message"], ["arguments", "referenced_agent_ids"],
                     ["arguments", "attached_outputs"],
                 ]

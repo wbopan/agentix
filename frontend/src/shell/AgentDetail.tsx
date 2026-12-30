@@ -4,7 +4,7 @@ import { Overview } from "./Overview";
 import { createPortal } from "react-dom";
 import { plain } from "../shared/hub-data";
 import { loadOlder } from "./chat";
-import { bodyText, CAT_COLOR, CATS, classify, clockOf, closeAgentDetail, detail, expandStep, relCountdown, shortMoney, shortTok } from "./detail";
+import { bodyText, CAT_COLOR, CATS, classify, clockOf, closeAgentDetail, detail, expandStep, isProseStep, relCountdown, shortMoney, shortTok } from "./detail";
 import { changed, S, type Chat, type ShellItem, type ShellSession, type ShellSessionInfo } from "./store";
 import { TimelineBand } from "./Timeline";
 
@@ -173,13 +173,15 @@ function Trace({ chat, st, wide }: { chat: Chat | null; st: Partial<ShellSession
                     const selected = d.expandedId === it.id;
                     const line = plain(bodyText(it)).slice(0, 160) || (it.tool && it.tool.name) || it.kind;
                     const meta = isRunning ? "running" : it.tool && it.tool.secs ? `${Number(it.tool.secs).toFixed(1)}s` : clockOf(it.ts);
+                    const fullStep = d.fullItems.get(it.id) || it;
+                    const prose = isProseStep(fullStep);
                     return (
                       <div key={it.id} className={`ad-step${cat === "error" ? " err" : ""}${selected ? " selected" : ""}${isRunning ? " running" : ""}`} onClick={() => expandStep(it.id, wide)}>
                         <div className="ad-step-line">
                           <span className="ad-step-l"><i className="ad-dot" style={{ background: CAT_COLOR[cat] || "#8E8E93" }} /><span className="ad-step-title">{line}</span></span>
                           <span className="ad-step-meta">{meta}</span>
                         </div>
-                        {!wide && selected ? <pre className="ad-step-pre">{bodyText(d.fullItems.get(it.id) || it).slice(0, 8000)}</pre> : null}
+                        {!wide && selected ? <pre className={`ad-step-pre${prose ? " ad-step-prose" : ""}`}>{prose ? bodyText(fullStep) : bodyText(fullStep).slice(0, 24000)}</pre> : null}
                       </div>
                     );
                   })}
@@ -202,13 +204,15 @@ function Trace({ chat, st, wide }: { chat: Chat | null; st: Partial<ShellSession
                 const who = !isUserLike && it.sender ? `@${it.sender}` : !isUserLike && it.source === "timer" ? "Scheduled" : "";
                 const text = plain(bodyText(it)).slice(0, 160);
                 const line = [who, text].filter(Boolean).join(" ") || it.kind;
+                const fullStep = d.fullItems.get(it.id) || it;
+                const prose = isProseStep(fullStep);
                 return (
                   <div key={it.id} className={`ad-step${failed ? " err" : ""}${selected ? " selected" : ""}`} onClick={() => expandStep(it.id, wide)}>
                     <div className="ad-step-line">
                       <span className="ad-step-l"><i className="ad-dot" style={{ background: failed ? CAT_COLOR.error : isUserLike ? CAT_COLOR.user : CAT_COLOR.wake }} /><span className="ad-step-title">{line}</span></span>
                       <span className="ad-step-meta">{failed ? "not sent" : `queued ${clockOf(it.ts)}`}</span>
                     </div>
-                    {!wide && selected ? <pre className="ad-step-pre">{bodyText(d.fullItems.get(it.id) || it).slice(0, 8000)}</pre> : null}
+                    {!wide && selected ? <pre className={`ad-step-pre${prose ? " ad-step-prose" : ""}`}>{prose ? bodyText(fullStep) : bodyText(fullStep).slice(0, 24000)}</pre> : null}
                   </div>
                 );
               })}
@@ -233,7 +237,7 @@ function Trace({ chat, st, wide }: { chat: Chat | null; st: Partial<ShellSession
           <span className="ad-reader-pill" style={{ color: col }}><i className="ad-dot" style={{ background: col }} />{full.tool && full.tool.name ? full.tool.name : full.kind}</span>
           <span className="ad-reader-meta">{`${clockOf(full.ts)} ${text.length} chars`}</span>
         </div>
-        <pre className="ad-step-pre ad-pane-pre">{text}</pre>
+        <pre className={`ad-step-pre ad-pane-pre${isProseStep(full) ? " ad-step-prose" : ""}`}>{text}</pre>
       </>
     );
   }
