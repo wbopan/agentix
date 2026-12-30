@@ -106,7 +106,7 @@ final class MacKeyMonitor {
             || paneComposer?.isEmptyFocusedTextView(responder) == true {
             return .emptyComposer
         }
-        if isInteractiveTextOrControl(responder) {
+        if isSpaceHoldInteractiveControl(responder) {
             return .blocked
         }
         if let view = responder as? NSView {
@@ -122,7 +122,7 @@ final class MacKeyMonitor {
                     return .blocked
                 }
                 if current is WKWebView { return .blocked }
-                if isInteractiveTextOrControl(current) { return .blocked }
+                if isSpaceHoldInteractiveControl(current) { return .blocked }
                 cursor = current.superview
             }
             if paneIsDesktop {
@@ -134,6 +134,33 @@ final class MacKeyMonitor {
             }
         }
         return .passive
+    }
+
+    private static func isSpaceHoldInteractiveControl(_ responder: NSResponder) -> Bool {
+        if responder is NSText { return true }
+        if let tf = responder as? NSTextField, tf.isEditable { return true }
+        // Selectionless sidebar NSOutlineView (SwiftUIOutlineListView) holds sticky focus after
+        // clicking the sidebar; only treat tables/outlines/collections as interactive when
+        // editing a cell or holding an active row/item selection.
+        if let table = responder as? NSTableView {
+            return table.editedRow >= 0 || table.numberOfSelectedRows > 0
+        }
+        if let collection = responder as? NSCollectionView {
+            return !collection.selectionIndexPaths.isEmpty
+        }
+        if responder is NSSearchField
+            || responder is NSComboBox
+            || responder is NSDatePicker
+            || responder is NSButton
+            || responder is NSPopUpButton
+            || responder is NSSegmentedControl
+            || responder is NSSwitch
+            || responder is NSSlider
+            || responder is NSStepper
+            || responder is NSColorWell {
+            return true
+        }
+        return false
     }
 
     private static func isInteractiveTextOrControl(_ responder: NSResponder) -> Bool {
@@ -173,9 +200,17 @@ final class MacSpaceHoldMonitor {
     }
 
     weak var window: NSWindow?
+    private static let menuTracker = SpaceMenuTrackingObserver()
+    /// True while any AppKit `NSMenu` (menu bar, context menu, SwiftUI `Menu`, or pop-up) is open.
+    static var isMenuTracking: Bool {
+        menuTracker.installIfNeeded()
+        return menuTracker.isTracking
+    }
+
     private nonisolated(unsafe) var eventToken: Any?
     private nonisolated(unsafe) var resignKeyObserver: NSObjectProtocol?
     private nonisolated(unsafe) var resignAppObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var menuBeginObserver: NSObjectProtocol?
     private var machine = SpaceHoldVoiceMachine()
     private var holdWorkItem: DispatchWorkItem?
     private weak var pendingEventWindow: NSWindow?
@@ -193,6 +228,7 @@ final class MacSpaceHoldMonitor {
         if let eventToken { NSEvent.removeMonitor(eventToken) }
         if let resignKeyObserver { NotificationCenter.default.removeObserver(resignKeyObserver) }
         if let resignAppObserver { NotificationCenter.default.removeObserver(resignAppObserver) }
+        if let menuBeginObserver { NotificationCenter.default.removeObserver(menuBeginObserver) }
     }
 
     var isRunning: Bool { eventToken != nil }
@@ -205,6 +241,7 @@ final class MacSpaceHoldMonitor {
         onCancelVoice: @escaping @MainActor (VoiceShortcutTarget, Bool) -> Void
     ) {
         stop()
+        Self.menuTracker.installIfNeeded()
         self.resolveContext = resolveContext
         self.onStartVoice = onStartVoice
         self.onStopVoice = onStopVoice
@@ -241,6 +278,15 @@ final class MacSpaceHoldMonitor {
                 self?.interrupt(allowSpaceReplay: false, stopRecording: true)
             }
         }
+        menuBeginObserver = NotificationCenter.default.addObserver(
+            forName: NSMenu.didBeginTrackingNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.interrupt(allowSpaceReplay: false, stopRecording: true)
+            }
+        }
     }
 
     func stop() {
@@ -257,6 +303,8 @@ final class MacSpaceHoldMonitor {
         resignKeyObserver = nil
         if let resignAppObserver { NotificationCenter.default.removeObserver(resignAppObserver) }
         resignAppObserver = nil
+        if let menuBeginObserver { NotificationCenter.default.removeObserver(menuBeginObserver) }
+        menuBeginObserver = nil
     }
 
     func notifyExternalVoiceEnded() {
@@ -405,7 +453,10 @@ final class MacSpaceHoldMonitor {
                 guard case .pending = self.machine.phase,
                       let window = self.window,
                       let pendingWin = self.pendingEventWindow,
-                      RunLoop.current.currentMode == .default,
+                      SwarmRouting.allowsVoiceShortcutRunLoop(
+                          mode: RunLoop.current.currentMode,
+                          isMenuTracking: Self.isMenuTracking
+                      ),
                       let ctx = self.resolveContext?(pendingWin),
                       !ctx.voiceAlreadyActive,
                       ctx.responder != .blocked,
@@ -496,6 +547,41 @@ final class MacSpaceHoldMonitor {
                 completionHandler: nil
             )
         }
+    }
+}
+
+@MainActor
+private final class SpaceMenuTrackingObserver: NSObject {
+    private var installed = false
+    private var activeMenus = Set<ObjectIdentifier>()
+
+    var isTracking: Bool { !activeMenus.isEmpty }
+
+    func installIfNeeded() {
+        guard !installed else { return }
+        installed = true
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(menuDidBeginTracking(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+        center.addObserver(self, selector: #selector(menuDidEndTracking(_:)), name: NSMenu.didEndTrackingNotification, object: nil)
+        center.addObserver(self, selector: #selector(appDidResignActive(_:)), name: NSApplication.didResignActiveNotification, object: nil)
+    }
+
+    @objc private func menuDidBeginTracking(_ note: Notification) {
+        if let menu = note.object as? NSMenu {
+            activeMenus.insert(ObjectIdentifier(menu))
+        }
+    }
+
+    @objc private func menuDidEndTracking(_ note: Notification) {
+        if let menu = note.object as? NSMenu {
+            activeMenus.remove(ObjectIdentifier(menu))
+        } else {
+            activeMenus.removeAll()
+        }
+    }
+
+    @objc private func appDidResignActive(_ note: Notification) {
+        activeMenus.removeAll()
     }
 }
 

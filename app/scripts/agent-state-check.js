@@ -1612,20 +1612,23 @@ if (bad) process.exit(1);
     problems.push("InlineReplyCapsule.swift / PreviewAnnotator.swift: InlineReplyAnchor and FloatingRegionNoteBar must register surface-tagged InlineReplyVoiceHandle and unregister strictly by handle.id");
   }
   if (!shortcutsSrc.includes("SwarmRouting.voiceShortcutTarget(")
+      || !shortcutsSrc.includes("SwarmRouting.allowsVoiceShortcutRunLoop(")
       || !shortcutsSrc.includes("hasModalInlineReply:")
       || !shortcutsSrc.includes("toggleVoiceShortcut(model:")
       || !shortcutsSrc.includes("MacSpaceHoldMonitor()")
       || !shortcutsSrc.includes("interruptForOverlay()")
       || !appSrc.includes("func activeInlineReplyHandle(forModal:")) {
-    problems.push("Shortcuts.swift / SwarmApp.swift: ⌘D and hold-Spacebar must route through surface-aware SwarmRouting.voiceShortcutTarget and Nav.activeInlineReplyHandle(forModal:)");
+    problems.push("Shortcuts.swift / SwarmApp.swift: ⌘D and hold-Spacebar must route through surface-aware SwarmRouting.voiceShortcutTarget, allowsVoiceShortcutRunLoop, and Nav.activeInlineReplyHandle(forModal:)");
   }
   if (!keyMonSrc.includes("final class MacSpaceHoldMonitor")
       || !keyMonSrc.includes("SpaceHoldVoiceMachine")
       || !keyMonSrc.includes("func classifySpaceHoldResponder(")
       || !keyMonSrc.includes("func interruptForOverlay()")
+      || !keyMonSrc.includes("NSMenu.didBeginTrackingNotification")
+      || !keyMonSrc.includes("SwarmRouting.allowsVoiceShortcutRunLoop(")
       || !keyMonSrc.includes("eventWindow === window || eventWindow.sheetParent === window")
       || !keyMonSrc.includes("swarmWeb.domOwnsKey")) {
-    problems.push("MacKeyMonitor.swift: MacSpaceHoldMonitor must use SpaceHoldVoiceMachine, classifySpaceHoldResponder, window/sheet scoping, interruptForOverlay, and SwarmWebView.domOwnsKey");
+    problems.push("MacKeyMonitor.swift: MacSpaceHoldMonitor must use SpaceHoldVoiceMachine, classifySpaceHoldResponder, NSMenu tracking + allowsVoiceShortcutRunLoop, window/sheet scoping, interruptForOverlay, and SwarmWebView.domOwnsKey");
   }
   if (!annotatorTsSrc.includes('action: "pageKeyFocus"')
       || !annotatorTsSrc.includes('tagName === "IFRAME"')

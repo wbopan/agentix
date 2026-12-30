@@ -728,7 +728,10 @@ extension Nav {
             hasPopover: hasPopover,
             hasPalette: keys.palette != nil,
             hasOverlay: hasOverlayOpen(model: model),
-            inDefaultRunLoopMode: RunLoop.current.currentMode == .default,
+            inDefaultRunLoopMode: SwarmRouting.allowsVoiceShortcutRunLoop(
+                mode: RunLoop.current.currentMode,
+                isMenuTracking: MacSpaceHoldMonitor.isMenuTracking
+            ),
             isPaneActive: isPaneActive,
             paneVisible: isRightPaneVisible,
             paneCoversMain: !split || paneCoversMain,

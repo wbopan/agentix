@@ -401,6 +401,19 @@ public enum SwarmRouting {
         return mainCanSend ? .main : nil
     }
 
+    /// Returns whether the current macOS run-loop state permits voice shortcuts (`⌘D` / hold-Spacebar).
+    /// AppKit dispatches `NSEvent.addLocalMonitorForEvents` inside `NSApplication.sendEvent(_:)` with
+    /// `RunLoop.current.currentMode == nil`; non-default tracking/modal modes and active `NSMenu`
+    /// tracking are blocked.
+    public static func allowsVoiceShortcutRunLoop(
+        mode: RunLoop.Mode?,
+        isMenuTracking: Bool
+    ) -> Bool {
+        guard !isMenuTracking else { return false }
+        guard let mode else { return true }
+        return mode == .default
+    }
+
     /// Routes keyboard dictation shortcuts (`⌘D` and hold-Spacebar). A visible inline `Reply`
     /// capsule in the active foreground surface takes priority over the bottom composers, while
     /// background capsules occluded by a modal sheet, popover, or full-width right pane are ignored.

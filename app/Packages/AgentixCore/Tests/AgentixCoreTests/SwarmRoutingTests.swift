@@ -350,6 +350,15 @@ struct SwarmRoutingTests {
         #expect(eval(hasModalOrSheet: true) == nil, "modal sheet without inline Reply blocks composer voice")
         #expect(eval(hasPage: true) == nil, "Wiki/Runtime/Channels page blocks composer voice")
         #expect(eval(mainCanVoice: false) == nil, "read-only or hidden main composer cannot start voice")
+
+        // Run-loop / NSMenu guard must allow nil (NSApplication.sendEvent local monitor) and .default,
+        // while blocking open NSMenu tracking and non-default modal/tracking run-loop modes.
+        #expect(SwarmRouting.allowsVoiceShortcutRunLoop(mode: nil, isMenuTracking: false))
+        #expect(SwarmRouting.allowsVoiceShortcutRunLoop(mode: .default, isMenuTracking: false))
+        #expect(!SwarmRouting.allowsVoiceShortcutRunLoop(mode: nil, isMenuTracking: true))
+        #expect(!SwarmRouting.allowsVoiceShortcutRunLoop(mode: .default, isMenuTracking: true))
+        #expect(!SwarmRouting.allowsVoiceShortcutRunLoop(mode: RunLoop.Mode(rawValue: "NSEventTrackingRunLoopMode"), isMenuTracking: false))
+        #expect(!SwarmRouting.allowsVoiceShortcutRunLoop(mode: RunLoop.Mode(rawValue: "NSModalPanelRunLoopMode"), isMenuTracking: false))
     }
 
     @Test("Hold-Spacebar voice state machine: threshold, short-tap replay, IME/blocked guards, and interrupts")
