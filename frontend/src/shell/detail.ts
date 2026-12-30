@@ -81,6 +81,42 @@ export function classify(it: ShellItem | null | undefined): string {
   return "wake";
 }
 
+const PROSE_KINDS = new Set(["thought", "agent", "commentary", "user", "inbox", "wake"]);
+const PROSE_TOOLS = new Set([
+  "think", "thinking", "thought", "reasoning", "reflect",
+  "sequentialthinking", "sequential_thinking",
+  "send_message", "user_message", "update_message",
+  "post", "post_message", "no_reply_needed", "report_issue",
+  "ask_question", "feedback", "spawn", "swarm", "invoke_subagent", "agent",
+]);
+
+function stripMcpPrefix(name: string): string {
+  return name.replace(/^mcp__.+?__/, "").replace(/^mcp_[^_]+_[^_]+_/, "");
+}
+
+function rawToolName(it: ShellItem): string {
+  const name = String(it.tool?.name || "");
+  if (name === "call_mcp_tool" && typeof it.tool?.args === "string") {
+    try {
+      const parsed = JSON.parse(it.tool.args) as Record<string, unknown>;
+      if (typeof parsed?.ToolName === "string" && parsed.ToolName) {
+        return parsed.ToolName;
+      }
+    } catch (_) { /* fall back to outer name */ }
+  }
+  return name;
+}
+
+/** Whether a step is thinking or prose-paragraph-primary and should render in full without folding. */
+export function isProseStep(it: ShellItem | null | undefined): boolean {
+  if (!it) return false;
+  if (PROSE_KINDS.has(it.kind)) return true;
+  if (it.kind !== "tool") return false;
+  const name = stripMcpPrefix(rawToolName(it)).toLowerCase();
+  if (PROSE_TOOLS.has(name)) return true;
+  return name.startsWith("think_") || name.endsWith("_thinking") || name.endsWith("_thought");
+}
+
 export function bodyText(it: ShellItem | null | undefined): string {
   if (!it) return "";
   if (it.kind === "user") return it.text || "";

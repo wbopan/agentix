@@ -41,6 +41,7 @@ struct TraceItemReader: View {
     @State private var showMoreFields = false
     @State private var expandedIDs: Set<String> = []
     @State private var copied = false
+    @State private var viewportSize: CGSize = .zero
     @State private var cachedItem: Item?
     @State private var cachedPartition: (primary: [TraceFlatProperty], rest: [TraceFlatProperty]) = ([], [])
 
@@ -108,7 +109,7 @@ struct TraceItemReader: View {
                 } else {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(partitioned.primary.enumerated()), id: \.element.id) { idx, prop in
-                            propertyRow(prop, mutedKey: false)
+                            propertyRow(prop, item: current, mutedKey: false)
                             if idx < partitioned.primary.count - 1 {
                                 Rectangle().fill(Color.cardHairline).frame(height: 0.5)
                             }
@@ -140,7 +141,7 @@ struct TraceItemReader: View {
                             if showMoreFields {
                                 VStack(alignment: .leading, spacing: 0) {
                                     ForEach(Array(partitioned.rest.enumerated()), id: \.element.id) { idx, prop in
-                                        propertyRow(prop, mutedKey: true)
+                                        propertyRow(prop, item: current, mutedKey: true)
                                         if idx < partitioned.rest.count - 1 {
                                             Rectangle().fill(Color.cardHairline.opacity(0.7)).frame(height: 0.5)
                                         }
@@ -155,6 +156,13 @@ struct TraceItemReader: View {
                     }
                     .padding(.horizontal, embedded ? 18 : 16)
                     .padding(.vertical, 6)
+                }
+            }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+                let w = newSize.width.rounded()
+                let h = newSize.height.rounded()
+                if abs(viewportSize.width - w) >= 8 || abs(viewportSize.height - h) >= 8 {
+                    viewportSize = CGSize(width: w, height: h)
                 }
             }
         }
@@ -291,12 +299,14 @@ struct TraceItemReader: View {
     }
 
     @ViewBuilder
-    private func propertyRow(_ prop: TraceFlatProperty, mutedKey: Bool) -> some View {
+    private func propertyRow(_ prop: TraceFlatProperty, item: Item, mutedKey: Bool) -> some View {
         switch prop.value {
-        case .string(let text) where text.contains("\n") || text.count > 72:
-            multilinePropertyRow(prop: prop, text: text, mutedKey: mutedKey)
+        case .string(let text) where TraceContentPresentation.isMultiline(text):
+            multilinePropertyRow(prop: prop, item: item, text: text, mutedKey: mutedKey)
+        case .stringArray(let list) where prop.leafKey.lowercased() == "bubbles" && !list.isEmpty:
+            multilinePropertyRow(prop: prop, item: item, text: list.joined(separator: "\n\n"), mutedKey: mutedKey)
         case .structuredArray(let formatted):
-            multilinePropertyRow(prop: prop, text: formatted, mutedKey: mutedKey, forceMono: true)
+            multilinePropertyRow(prop: prop, item: item, text: formatted, mutedKey: mutedKey, forceMono: true)
         default:
             scalarPropertyRow(prop: prop, mutedKey: mutedKey)
         }
@@ -331,26 +341,40 @@ struct TraceItemReader: View {
         }
     }
 
-    private func multilinePropertyRow(prop: TraceFlatProperty, text: String, mutedKey: Bool, forceMono: Bool = false) -> some View {
-        let lines = text.components(separatedBy: "\n")
-        let needsClamp = lines.count > 10 || text.count > 640
+    private func multilinePropertyRow(
+        prop: TraceFlatProperty,
+        item: Item,
+        text: String,
+        mutedKey: Bool,
+        forceMono: Bool = false
+    ) -> some View {
+        let style = TraceContentPresentation.style(for: item, property: prop, forceMono: forceMono)
+        let isProse = style.isProse
         let isExpanded = expandedIDs.contains(prop.id)
-        let isProse = !forceMono && ["text", "thinking", "content", "cited_from_user", "brief", "title", "note"].contains(prop.leafKey)
-        let shownText: String = {
-            if !needsClamp || isExpanded { return text }
-            let headLines = lines.prefix(10).joined(separator: "\n")
-            if headLines.count > 640 {
-                return String(headLines.prefix(640)) + "…"
+        let clamped: TraceContentPresentation.ClampResult = {
+            if style.neverCollapse {
+                return TraceContentPresentation.ClampResult(text: text, isClamped: false, lineCount: 0)
             }
-            return headLines + (lines.count > 10 ? "\n…" : "")
+            let budget = TraceContentPresentation.clampBudget(
+                viewportWidth: Double(viewportSize.width),
+                viewportHeight: Double(viewportSize.height),
+                embedded: embedded,
+                isProse: isProse
+            )
+            return TraceContentPresentation.clamp(text: text, budget: budget)
         }()
+        let needsClamp = clamped.isClamped
+        let shownText = (!needsClamp || isExpanded) ? text : clamped.text
+        let countLabel = needsClamp
+            ? TraceContentPresentation.countLabel(for: text, lineCount: clamped.lineCount)
+            : ""
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 dottedKeyLabel(prop, muted: mutedKey)
                 Spacer(minLength: 4)
                 if needsClamp {
-                    Text("\(lines.count) lines")
+                    Text(countLabel)
                         .font(.ui(size: 10.5))
                         .monospacedDigit()
                         .foregroundStyle(Color(.tertiaryLabel))
@@ -371,15 +395,37 @@ struct TraceItemReader: View {
                 }
             }
 
-            Text(shownText)
-                .font(isProse ? .ui(size: 12.8) : .system(size: 11.7, design: .monospaced))
-                .foregroundStyle(Color.primary)
-                .lineSpacing(isProse ? 2.5 : 2)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(Color.bubble.opacity(0.65), in: .rect(cornerRadius: Corner.row))
+            VStack(alignment: .leading, spacing: 0) {
+                Text(shownText)
+                    .font(isProse ? .ui(size: 12.8) : .system(size: 11.7, design: .monospaced))
+                    .foregroundStyle(Color.primary)
+                    .lineSpacing(isProse ? 2.5 : 2)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+
+                if needsClamp && !isExpanded {
+                    Rectangle().fill(Color.cardHairline).frame(height: 0.5)
+                    Button {
+                        withAnimation(Motion.quick) {
+                            _ = expandedIDs.insert(prop.id)
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text("Show all (\(countLabel))")
+                                .font(.ui(size: 11, weight: .medium))
+                                .foregroundStyle(Color.ink2)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .background(Color.bubble.opacity(0.65), in: .rect(cornerRadius: Corner.row))
         }
         .padding(.vertical, 10)
         .contextMenu {
