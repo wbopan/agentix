@@ -2,7 +2,7 @@
 import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { tables, type Manifest, type Page } from "./export";
+import { legacyTables, tables, type Manifest, type Page } from "./export";
 import { ensureAlarm, restoreAlarm, sqlOver } from "./node-db";
 import { SCHEMA, migrate } from "./board/schema";
 import { Artifacts } from "./artifacts";
@@ -45,12 +45,16 @@ async function copy(db: DatabaseSync, origin: URL, key: string) {
   try {
     schema(db);
     for (const [table, expected] of Object.entries(counts)) {
-      if (!tables.includes(table)) throw new Error("Unsupported source table");
+      const legacy = legacyTables.get(table);
+      if (legacy) db.exec(legacy);
+      else if (!tables.includes(table)) throw new Error("Unsupported source table");
       const local = db.prepare(`PRAGMA table_info("${table}")`).all().map(r => r.name);
       let after: string | null = null;
       let copied = 0;
       do {
         const page: Page = await read<Page>({ table, revision, limit: "1000", ...(after === null ? {} : { after }) });
+        if (legacy && (page.columns.length !== local.length + 1 || !page.columns.includes("__rid")
+          || local.some(name => !page.columns.includes(String(name))))) throw new Error(`Incompatible columns in ${table}`);
         const columns = page.columns.map(name => {
           if (name === "__rid") return "rowid";
           if (!local.includes(name)) throw new Error(`Incompatible columns in ${table}`);

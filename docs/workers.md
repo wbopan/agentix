@@ -94,7 +94,9 @@ and `APNS_TOPIC` (app bundle ID). The server needs outbound TLS with HTTP/2 to A
 2. Set `HUB_KEY` in the importer environment. From `hub/`, run
    `node dist/import-hub.cjs https://hub.example.com /var/lib/agentix`. Use the trusted Worker
    origin directly. Only a hub bearer key can read `GET /api/admin/export`. The manifest lists
-   initialized tables, row counts and sequences. Per-table requests take `table`, `limit` (up to
+   initialized tables, row counts and sequences. The importer preserves retired `meta`, `plans`
+   and `progress` tables when present. The current hub does not read them.
+   Per-table requests take `table`, `limit` (up to
    1000) and the previous page's `next` as `after` (row ID or encoded primary key tuple).
 3. Check the per-table counts and final commit message. The importer checks the source revision
    and publishes a new `hub.db` only after the transaction succeeds. A write, object eviction,

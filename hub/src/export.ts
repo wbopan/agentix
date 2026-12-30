@@ -10,6 +10,15 @@ export const tables = [
   "mirror_uploads", "mirror_stage", "ci_watches", "ci_receipts",
 ];
 
+// Older boards can retain the offline machine metadata and two planning tables.
+// Preserve their contents without creating them on boards that never used them.
+export const legacyTables = new Map([
+  ["meta", "CREATE TABLE meta (machine TEXT PRIMARY KEY, body TEXT NOT NULL)"],
+  ["plans", "CREATE TABLE plans (lead TEXT PRIMARY KEY, body TEXT NOT NULL)"],
+  ["progress", "CREATE TABLE progress (agent TEXT PRIMARY KEY, body TEXT NOT NULL)"],
+]);
+const supported = (name: string) => tables.includes(name) || legacyTables.has(name);
+
 export interface Manifest {
   revision: string;
   counts: Record<string, number>;
@@ -36,7 +45,7 @@ export function exportPage(request: Request, key: string | undefined, sql: SqlSt
     const counts: Record<string, number> = {};
     for (const { name } of sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")) {
       if (name.startsWith("_cf_") || name.startsWith("sqlite_")) continue;
-      if (!tables.includes(name)) return reply({ error: "unrecognized table", name }, 409);
+      if (!supported(name)) return reply({ error: "unrecognized table", name }, 409);
       counts[name] = Number(sql.exec(`SELECT count(*) AS n FROM "${name}"`).one().n);
     }
     const sequences = sql.exec<{ name: string; seq: number }>("SELECT name,seq FROM sqlite_sequence ORDER BY name").toArray();
@@ -44,7 +53,7 @@ export function exportPage(request: Request, key: string | undefined, sql: SqlSt
   }
   if (params.has("revision") && params.get("revision") !== revision) return reply({ error: "source changed" }, 409);
   const limit = Number(params.get("limit") ?? 1000);
-  if (!tables.includes(table) || !Number.isInteger(limit) || limit < 1 || limit > 1000) return reply({ error: "invalid page" }, 400);
+  if (!supported(table) || !Number.isInteger(limit) || limit < 1 || limit > 1000) return reply({ error: "invalid page" }, 400);
   const ddl = sql.exec("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", table).toArray()[0];
   if (!ddl) return reply({ error: "table not initialized" }, 404);
   const rowid = !/WITHOUT\s+ROWID/i.test(String(ddl.sql));
