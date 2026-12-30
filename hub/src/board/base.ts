@@ -75,6 +75,7 @@ export interface ResolvedContext {
 }
 
 export interface ReservedUserChat {
+  closedAt?: number | null;
   idle?: { sessionId: string; turn: number; lastIdleAt: number };
   seq: number;
   channel: string;
@@ -90,7 +91,14 @@ export interface ToolResult {
 }
 export type ToolReturn = string | { text: string; _meta?: Record<string, unknown> };
 
-
+// Parallel calls can reach the hub out of order. Measure from the first successful close,
+// even if a sibling call archives the agent (clearing Reply Gate) or closes it again.
+// External MCP clients have no runner to report the next turn.
+export function closedTurnError(me: Row, receivedAt: number): ToolResult | undefined {
+  if (me.machine !== "external" && me.closed_at != null && receivedAt - me.closed_at >= 3000) {
+    return { isError: true, text: "This turn is closed. Stop now. Wait for new input before calling any more tools." };
+  }
+}
 
 export class Refusal extends Error {}
 export const refuse = (message: string): never => { throw new Refusal(message); };

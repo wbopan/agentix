@@ -3,7 +3,7 @@
 import { api as wire, parseOr } from "@agentix/protocol";
 import { takeArchiveReply } from "../board/lifecycle";
 import type { Hub } from "./hub";
-import { ManualRecycleError, Refusal, refuse, type Row, type UserRecyclePlan } from "../board";
+import { ManualRecycleError, closedTurnError, Refusal, refuse, type Row, type UserRecyclePlan } from "../board";
 import { channelOf, say } from "../text";
 import { mergeAgents } from "../usage";
 import { bodyOf, FEED, json, objectOf, offline, showsPerson } from "./base";
@@ -389,9 +389,11 @@ export async function api(h: Hub, request: Request, parts: string[], url: URL): 
       return json({ ok: true });
     case "POST agents/*/kill":
       return json(h.board.kill(agent()));
-    case "POST agents/*/call":
-      return json(h.board.call(agent(), body.tool, body.tool === "agents"
-        ? { ...body.args, statuses: await overview.agentStatuses(h, agent()) } : body.args ?? {}));
+    case "POST agents/*/call": {
+      const me = agent();
+      return json(closedTurnError(me, h.board.now()) ?? h.board.call(me, body.tool, body.tool === "agents"
+        ? { ...body.args, statuses: await overview.agentStatuses(h, me) } : body.args ?? {}));
+    }
     case "GET agents/*/steps":
       return json(h.board.conversation(agent().name, Number(url.searchParams.get("from") ?? 0)));
     case "GET posts":

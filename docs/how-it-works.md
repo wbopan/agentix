@@ -122,7 +122,9 @@ without adding a temporary step to the transcript or obscuring the latest action
 reconstruct literal plans and simple status mappings over literal titles without executing scripts.
 
 Setting `last_message=true` ends the turn. An agent can use `update_message` to edit its own reply or `no_reply_needed` to
-finish without another message. See [Evaluation](evaluation.md) for what the recorded steps reveal.
+finish without another message. For runner-managed conversations, the hub allows three seconds from the first
+close for parallel calls to arrive. It then rejects all board tools until new input or a wake arrives. This does
+not cancel local commands or tools from other services. See [Evaluation](evaluation.md) for what the recorded steps reveal.
 
 ### Cards and inline visuals
 

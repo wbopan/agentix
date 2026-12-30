@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS agents (
   holding_due INTEGER NOT NULL DEFAULT 0,
   holding_max INTEGER NOT NULL DEFAULT 0,
   closed_turn INTEGER NOT NULL DEFAULT 0,
+  closed_at INTEGER,
   messaging_active INTEGER NOT NULL DEFAULT 1,
   context_used INTEGER NOT NULL DEFAULT 0,
   last_idle_at INTEGER NOT NULL DEFAULT 0,
@@ -141,6 +142,7 @@ export function migrate(sql: Sql, now = Date.now()): void {
   addCol("agents", "holding_due", "INTEGER NOT NULL DEFAULT 0");
   addCol("agents", "holding_max", "INTEGER NOT NULL DEFAULT 0");
   addCol("agents", "closed_turn", "INTEGER NOT NULL DEFAULT 0");
+  addCol("agents", "closed_at", "INTEGER");
   addCol("agents", "messaging_active", "INTEGER NOT NULL DEFAULT 0");
   addCol("agents", "context_used", "INTEGER NOT NULL DEFAULT 0");
   addCol("agents", "last_idle_at", "INTEGER NOT NULL DEFAULT 0");

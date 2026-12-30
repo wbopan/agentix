@@ -18,7 +18,6 @@ import { type Store } from "../store/index";
 import { servicesConnected, servicesDisconnected, startServices } from "../sync/services";
 import { nudge as nudgeShared } from "../sync/shared";
 import { r2State } from "../sync/state";
-import * as messaging from "../transcript/messaging";
 import { type Item } from "../transcript/shape";
 import { sessionInfo } from "../usage/info";
 import {
@@ -29,6 +28,10 @@ import {
   RecycleBusyError,
   resolveTurnCwd,
   runBootstrapRefresh,
+  isFinishedClose,
+  isLocalWake,
+  localWakeFrame,
+  ownTurnState,
   stepFrame,
   stepVersion,
   stepText,
@@ -686,9 +689,15 @@ export class Link {
       page = s.page(40, null)[0];
       const items: Item[] = Array.isArray(page.items) ? page.items : [];
       let emittedThisPass = false;
-      for (const item of items) {
+      for (const [index, item] of items.entries()) {
         const text = stepText(item);
         const version = stepVersion(item, text);
+        // Send the boundary once, without forwarding private callback contents.
+        if (!seen.has(item.id) && !item.live && isLocalWake(s, item) &&
+            !items.slice(index + 1).some(isFinishedClose)) {
+          emit(localWakeFrame(sid, item));
+          emittedThisPass = true;
+        }
         if (item.kind !== "tool" && !seen.has(item.id) && said && said[0] === item.kind && said[1] === text) {
           seen.set(item.id, version);
         }
@@ -774,32 +783,18 @@ export class Link {
         return;
       }
       const items: Item[] = Array.isArray(page.items) ? page.items : [];
-      let said = -1;
-      let replied = -1;
-      let lastOpener = -1;
-      for (let i = 0; i < items.length; i += 1) {
-        const it = items[i];
-        if (it.kind === "user") said = i;
-        if (it.kind === "user" || it.kind === "inbox" || it.kind === "wake") lastOpener = i;
-        if (
-          !it.live &&
-          (it.kind === "agent" ||
-            it.kind === "error" ||
-            messaging.isUserMessageItem(it) ||
-            messaging.isNoReplyItem(it))
-        ) {
-          replied = i;
-        }
-      }
-      const terminalAfterUser =
-        said >= 0 && items.slice(said + 1).some((it) => !it.live && messaging.isTerminalMessagingItem(it));
-      const hasActiveUserTurn = said >= 0 && lastOpener === said && !terminalAfterUser;
+      const { hasActiveUserTurn, start, pendingWake } = ownTurnState(s, items);
       const effectiveAdopted = adopted || (fromWatch && !hasActiveUserTurn);
       emit({ type: "own_turn", ...(effectiveAdopted ? { adopted: true } : {}) });
       sentOwnTurn = true;
-      const start = said > replied ? said : items.length;
       const seen = new Map<string, string>();
       for (const it of items.slice(0, start)) seen.set(it.id, stepVersion(it));
+      // Report a pending callback before follow waits. An error or interim text
+      // after the callback does not close it.
+      if (pendingWake) {
+        emit(localWakeFrame(sid, pendingWake));
+        seen.set(pendingWake.id, stepVersion(pendingWake));
+      }
       [stop, error] = await this.follow(sid, seen, emit);
       if (turn?.cancelled) {
         stop = "cancelled";

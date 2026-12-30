@@ -71,6 +71,32 @@ const STEP_LIMIT = 200_000;
 export const stepVersion = (item: Item, text = stepText(item)) =>
   item.kind === "tool" ? `${item.tool?.status}\0${text}` : text;
 
+// Board prompts also render as inbox items. Only a local task, timer or
+// subagent report can reopen the current prompt without a board delivery.
+export function isLocalWake(s: Session, item: Item): boolean {
+  if (item.kind === "wake" || (item.kind === "inbox" && item.subagent)) return true;
+  if (item.kind !== "inbox" && item.kind !== "note") return false;
+  const step = s.steps.get(Number(item.id.slice(1)));
+  return step?.kind === 101 && (item.kind === "inbox" || !!step.items[0]?._task_wake);
+}
+
+export const isFinishedClose = (item: Item) => !item.live && messaging.isTerminalMessagingItem(item);
+export const localWakeFrame = (sid: string, item: Item) =>
+  ({ type: "step", role: "wake", key: `h-${sid}:${item.id}`, text: "Local wake" });
+
+export function ownTurnState(s: Session, items: Item[]) {
+  const said = items.findLastIndex(it => it.kind === "user");
+  const replied = items.findLastIndex(it => !it.live && (it.kind === "agent" || it.kind === "error"
+    || messaging.isUserMessageItem(it) || messaging.isNoReplyItem(it)));
+  const lastOpener = items.findLastIndex(it => it.kind === "user" || it.kind === "inbox" || isLocalWake(s, it));
+  const opener = items[lastOpener];
+  const open = lastOpener >= 0 && !items.slice(lastOpener + 1).some(isFinishedClose);
+  const hasActiveUserTurn = open && lastOpener === said;
+  const start = said > replied ? said : items.length;
+  const pendingWake = open && !opener.live && isLocalWake(s, opener) ? opener : undefined;
+  return { hasActiveUserTurn, start, pendingWake };
+}
+
 export function stepFrame(s: Session, item: Item, text: string): StepMessage {
   const tool = item.kind === "tool" ? (item.tool?.name ?? null) : null;
   const role = item.kind === "user" ? "user" : tool ? "tool" : "assistant";

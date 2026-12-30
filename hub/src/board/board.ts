@@ -311,7 +311,7 @@ export class Board {
     this.sql.exec("INSERT OR IGNORE INTO mentions (name, seq) VALUES (?, ?)", a.name, seq);
     this.touch(String(a.name), channel);
     const idle = a.working ? undefined : { sessionId, turn: a.turn, lastIdleAt: a.last_idle_at };
-    return { seq, channel, n, ref: `${channel}#${n}`, agentName: String(a.name), idle };
+    return { seq, channel, n, ref: `${channel}#${n}`, agentName: String(a.name), idle, closedAt: a.closed_at };
   }
 
   /** Wakes matching subscribers after a reserved user message was accepted by the runner. */
@@ -673,7 +673,7 @@ export class Board {
       }
     }
     this.sql.exec(
-      "UPDATE agents SET working = 1, turn = turn + 1, delivered = ?, stopped_at = 0, closed_turn = 0, turn_targets = ?, turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ?, turn_message_id = ? WHERE name = ?",
+      "UPDATE agents SET working = 1, turn = turn + 1, delivered = ?, stopped_at = 0, closed_turn = 0, closed_at = NULL, turn_targets = ?, turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ?, turn_message_id = ? WHERE name = ?",
       delivered, turnTargets === null ? a.turn_targets : JSON.stringify(turnTargets), turnSource, resumed ? a.turn_message_id : triggerId, name,
     );
     const resend = Number(a.retries) > 0 && this.one("SELECT text FROM steps WHERE agent = ? AND role = 'user' ORDER BY step DESC LIMIT 1", name)?.text === text;
@@ -851,7 +851,7 @@ export class Board {
 
   reopen(a: Row): void {
     if (!a.archived_at) return;
-    this.sql.exec("UPDATE agents SET archived_at = 0, stopped_at = 0 WHERE name = ?", a.name);
+    this.sql.exec("UPDATE agents SET archived_at = 0, closed_at = NULL, stopped_at = 0 WHERE name = ?", a.name);
     this.archiveReplies.delete(a.session_id);
     this.link.onPinsChanged?.();
   }

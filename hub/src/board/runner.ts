@@ -40,7 +40,7 @@ export function maybeNudgeUnclosedTurn(b: Board, a: Row, stop: string): boolean 
   });
   if (!sent) return false;
   b.sql.exec(
-    "UPDATE agents SET working = 1, turn = turn + 1, stopped_at = 0, taken = NULL, closed_turn = 0, turn_nudge_count = ?, turn_last_send_err = '' WHERE name = ?",
+    "UPDATE agents SET working = 1, turn = turn + 1, stopped_at = 0, taken = NULL, closed_turn = 0, closed_at = NULL, turn_nudge_count = ?, turn_last_send_err = '' WHERE name = ?",
     nudges + 1, a.name,
   );
   b.step(String(a.name), "system", null, bounce, null);
@@ -172,14 +172,22 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
 /** An accepted immediate send can reach MCP before own_turn or the first transcript step.
  *  An older acknowledgement must never reopen a finished turn or replace a different one. */
 export function acceptDirectInput(b: Board, reserved: ReservedUserChat, item?: Row): void {
-  if (item?.kind !== "user" || item.queued || item.behind || (item.message_id && item.message_id !== reserved.ref)) return;
+  if (item?.kind !== "user" || item.queued || (item.message_id && item.message_id !== reserved.ref)) return;
   const idle = reserved.idle;
-  if (!idle) return;
+  if (!idle) {
+    // Immediate steers can be marked behind the current output. A late receipt must
+    // not unlock a subsequent close, or change the runner's ownership of this turn.
+    if (reserved.closedAt != null && (!item.behind || item.turn_start === false)) {
+      b.sql.exec("UPDATE agents SET closed_at = NULL, turn_source = 'person', turn_message_id = ? WHERE name = ? AND working != 0 AND closed_at = ?", reserved.ref, reserved.agentName, reserved.closedAt);
+    }
+    return;
+  }
+  if (item.behind) return;
   const a = b.agent(reserved.agentName);
   if (!a || a.session_id !== idle.sessionId || a.turn !== idle.turn || a.last_idle_at !== idle.lastIdleAt) return;
   if (!a.working) {
     startOwnTurn(b, a, reserved.ref);
-  } else if (a.working === 2 && !a.turn_message_id && a.turn_outcome === "pending") {
+  } else if (a.working === 2 && !a.turn_message_id && (a.turn_outcome === "pending" || a.closed_at != null)) {
     // own_turn arrived while the HTTP acknowledgement was in flight.
     b.sql.exec("UPDATE agents SET turn_message_id = ? WHERE name = ?", reserved.ref, a.name);
   }
@@ -189,7 +197,7 @@ export function acceptDirectInput(b: Board, reserved: ReservedUserChat, item?: R
 function startOwnTurn(b: Board, a: Row, messageId = ""): void {
   const keepStop = Number(a.stopped_at) > 0 && b.now() - Number(a.stopped_at) < STOP_GRACE;
   b.sql.exec(
-    "UPDATE agents SET working = 2, turn_message_id = ?, stopped_at = ?, closed_turn = 0, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person' WHERE name = ?",
+    "UPDATE agents SET working = 2, turn_message_id = ?, stopped_at = ?, closed_turn = 0, closed_at = NULL, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person' WHERE name = ?",
     messageId, keepStop ? a.stopped_at : 0, a.name,
   );
 }
@@ -320,7 +328,9 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       }
       return;
     }
-    if (!a.working) {
+    // After closure, a trailing step may be a replay. Wait for step-key
+    // deduplication and a real input before opening another own turn.
+    if (!a.working && !(m.type === "step" && a.closed_at != null)) {
       if (m.adopted) {
         const keepStop = Number(a.stopped_at) > 0 && b.now() - Number(a.stopped_at) < STOP_GRACE;
         // Adopted turn (post-restart tail or trailing watch() pickup after an already-finished turn):
@@ -373,9 +383,23 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       io.output && `Output:\n${io.output}`,
     ].filter(Boolean).join("\n");
     const inserted = b.step(a.name, m.role, m.tool ?? null, text, scopeStepKey(m.key, m.session_id ?? a.session_id), preview || null, m.turn_start !== false);
-    if (inserted && m.role === "user") {
+    if (inserted && m.role === "wake" && a.closed_at != null) {
+      if (!m.agent && !a.working) startOwnTurn(b, a);
+      // A local callback can arrive while the engine still holds the same prompt.
+      b.sql.exec("UPDATE agents SET closed_at = NULL, closed_turn = 0, turn_outcome = 'idle', turn_source = 'board', turn_message_id = '' WHERE name = ?", a.name);
+    } else if (inserted && m.role === "user") {
       const cleanUser = stripHiddenBlocks(text);
-      if (b.isSystemInput(cleanUser) || cleanUser.startsWith("/")) return;
+      if (b.isSystemInput(cleanUser)) return;
+      // Direct turns can close before their opening transcript step arrives.
+      const opener = a.working === 2 && a.turn_source === "person" && !a.turn_message_id && m.turn_start !== false;
+      if (cleanUser.startsWith("/")) {
+        // Slash commands have no chat post. Never carry an old citation into a steer.
+        if (a.working && a.closed_at != null && !opener && !/^\/compact(?:\s|$)/i.test(cleanUser)) {
+          b.sql.exec("UPDATE agents SET closed_at = NULL, turn_message_id = '', turn_source = 'board' WHERE name = ?", a.name);
+        }
+        return;
+      }
+      if (!m.agent && !a.working && a.closed_at != null) startOwnTurn(b, a);
       const explicitId = typeof m.message_id === "string" ? m.message_id.trim() : "";
       const existingId = explicitId || extractSentAtMessageId(text);
       const chatChannel = b.chatChannel(a);
@@ -388,10 +412,16 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       // Do not overwrite an already-closed in-flight turn's outcome (prevents false Reply Gate bounce on a concurrent turn_end).
       const alreadyClosedInFlight = Number(a.working) > 0 && (a.turn_outcome === "answered" || a.turn_outcome === "no_reply");
       if (alreadyClosedInFlight) {
-        if (holdingDue > 0) b.sql.exec("UPDATE agents SET holding_due = ? WHERE name = ?", nextHolding, a.name);
+        // A new steer can use tools without bouncing the preceding reply on a concurrent
+        // turn_end. A late transcript echo of the original direct input cannot reopen it.
+        if (opener) {
+          b.sql.exec("UPDATE agents SET turn_message_id = ?, holding_due = ? WHERE name = ?", triggerId, nextHolding, a.name);
+        } else if (triggerId !== a.turn_message_id) {
+          b.sql.exec("UPDATE agents SET closed_at = NULL, turn_source = 'person', turn_message_id = ?, holding_due = ? WHERE name = ?", triggerId, nextHolding, a.name);
+        } else if (holdingDue > 0) b.sql.exec("UPDATE agents SET holding_due = ? WHERE name = ?", nextHolding, a.name);
       } else {
         b.sql.exec(
-          "UPDATE agents SET closed_turn = 0, turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person', turn_message_id = ?, holding_due = ? WHERE name = ?",
+          "UPDATE agents SET closed_turn = 0, closed_at = NULL, turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person', turn_message_id = ?, holding_due = ? WHERE name = ?",
           triggerId, nextHolding, a.name,
         );
       }

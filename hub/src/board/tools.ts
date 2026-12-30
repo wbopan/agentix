@@ -235,8 +235,8 @@ export function createTools(b: Board) {
     const closedTurn = lastMessage ? (Number(me.turn) || 0) : (Number(me.closed_turn) || 0);
     const wasLegacy = Number(me.messaging_active) !== 1;
     b.sql.exec(
-      "UPDATE agents SET turn_outcome = ?, turn_last_send_err = '', holding_due = 0, holding_max = 0, closed_turn = ?, messaging_active = 1 WHERE name = ?",
-      nextOutcome, closedTurn, me.name,
+      "UPDATE agents SET turn_outcome = ?, turn_last_send_err = '', holding_due = 0, holding_max = 0, closed_turn = ?, closed_at = coalesce(closed_at, ?), messaging_active = 1 WHERE name = ?",
+      nextOutcome, closedTurn, lastMessage ? b.now() : null, me.name,
     );
     const closing = notify && me.archived_at && archiveReply(b, me);
     if (closing && !closing.closed && !closing.delivered) closing.id = headId;
@@ -292,8 +292,8 @@ export function createTools(b: Board) {
       }
       const wasLegacy = Number(me.messaging_active) !== 1;
       b.sql.exec(
-        "UPDATE agents SET turn_outcome = ?, turn_last_send_err = '', holding_due = ?, holding_max = ?, closed_turn = ?, messaging_active = 1 WHERE name = ?",
-        nextOutcome, holdingDue, holdingMax, Number(me.turn) || 0, me.name,
+        "UPDATE agents SET turn_outcome = ?, turn_last_send_err = '', holding_due = ?, holding_max = ?, closed_turn = ?, closed_at = coalesce(closed_at, ?), messaging_active = 1 WHERE name = ?",
+        nextOutcome, holdingDue, holdingMax, Number(me.turn) || 0, b.now(), me.name,
       );
       if (wasLegacy) b.names(String(me.machine));
       progress(b, me, "no_reply");

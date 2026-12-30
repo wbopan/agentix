@@ -93,7 +93,7 @@ export function writePin(b: Board, name: string, target: unknown, order?: number
       : (a.pin === resolved && Number(a.pin_order) > 0 ? Number(a.pin_order) : nextPinOrder(b, resolved));
     const pinFolded = resolved === "toplevel" ? Number(a.pin_folded) : 0;
     b.sql.exec(
-      "UPDATE agents SET stopped_at = CASE WHEN archived_at > 0 THEN 0 ELSE stopped_at END, archived_at = 0, pin = ?, pin_order = ?, pin_folded = ? WHERE name = ?",
+      "UPDATE agents SET stopped_at = CASE WHEN archived_at > 0 THEN 0 ELSE stopped_at END, closed_at = CASE WHEN archived_at > 0 THEN NULL ELSE closed_at END, archived_at = 0, pin = ?, pin_order = ?, pin_folded = ? WHERE name = ?",
       resolved, pinOrder, pinFolded, a.name,
     );
   }

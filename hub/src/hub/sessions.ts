@@ -953,7 +953,7 @@ async function sendSessionMessage(
         if (reservedChat) {
           if (response.ok) {
             h.board.commitUserChat(reservedChat);
-            if (reservedChat.idle) onAccepted(reservedChat);
+            if (reservedChat.idle || reservedChat.closedAt != null) onAccepted(reservedChat);
           } else h.board.rollbackUserChat(reservedChat);
           reservedChat = null;
         }
