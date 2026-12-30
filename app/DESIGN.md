@@ -849,7 +849,10 @@ How to build it (use these, do not write another):
   - **Overview (`PaneOverviewView`)**: Coordinators show a frameless white paper stream with a
     native segmented control (`Threads | Files | Scheduled`, `Scheduled` omitted when empty):
     hosted in the macOS right-pane window toolbar (standalone `ToolbarItem` without
-    `.sharedBackgroundVisibility(.hidden)` so AppKit wraps it in native Liquid Glass, dropping
+    `.sharedBackgroundVisibility(.hidden)` and sized intrinsically via `.fixedSize()` without
+    `.frame(width:)` so AppKit's `NSToolbarPlatterView` wraps the segmented control 1:1 with
+    concentric inner/outer capsule radii, inset 16 pt right of the split divider via two fixed
+    toolbar spacers and live-measured right toolbar overhead across macOS 27.x builds, dropping
     counts and falling back to content-area `.pickerStyle(.tabs)` on very narrow panes), and kept
     at the top of the Overview content stream on iOS/iPadOS. `Threads` partitions
     owned tracks into 4 deterministic sections (`Needs Attention` from hard protocol signals only:

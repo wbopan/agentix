@@ -359,15 +359,18 @@ if (bad) process.exit(1);
     : "";
   if (
     !paneSrc.includes("OverviewToolbarLayout.resolve(") ||
+    !paneSrc.includes("OverviewToolbarLayout.measuredRightOverhead(") ||
     !macToolbarPickerSlice.includes("Picker(") ||
     !macToolbarPickerSlice.includes(".pickerStyle(.tabs)") ||
+    !macToolbarPickerSlice.includes(".fixedSize()") ||
+    /\.frame\s*\(\s*width\s*:/.test(macToolbarPickerSlice) ||
     !macToolbarPickerSlice.includes("overviewFilterSyncNonce &+= 1") ||
     !macToolbarPickerSlice.includes(".id(overviewFilterSyncNonce)") ||
     macToolbarPickerSlice.includes(".glassControl(") ||
     /titlebarInteractive\s*&&\s*shown\s*==\s*\.members/.test(paneSrc) ||
     /ToolbarItem\s*\(\s*placement:\s*\.primaryAction\s*\)\s*\{\s*overviewToolbarPicker\([^}]*\}\s*\.sharedBackgroundVisibility\s*\(\s*\.hidden\s*\)/.test(paneSrc)
   ) {
-    drawerProblems.push("SwarmPane.swift: macOS Overview filter Picker must live in a standalone ToolbarItem without .sharedBackgroundVisibility(.hidden), compute overviewToolbarState only on Overview without gating content layout on titlebarInteractive, and keep overviewFilterSyncNonce resync");
+    drawerProblems.push("SwarmPane.swift: macOS Overview filter Picker must live in a standalone ToolbarItem without .sharedBackgroundVisibility(.hidden), use intrinsic .fixedSize() (never .frame(width:), which breaks concentric glass capsules), measure live rightOverhead, compute overviewToolbarState only on Overview without gating content layout on titlebarInteractive, and keep overviewFilterSyncNonce resync");
   }
   if (/\bpoppingPage\b/.test(appSrcForTabs) || /\bdropsPage\b/.test(appSrcForTabs)) {
     drawerProblems.push("SwarmApp.swift: iPhone right-drawer swipe must slide directly back to main chat while preserving the active subpage (never pop subpage-to-Overview or reset pane on swipe-close)");

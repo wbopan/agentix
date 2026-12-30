@@ -813,6 +813,12 @@ struct SwarmPane: View {
 #if os(macOS)
     @State private var overviewFilterSyncNonce = 0
     @State private var overviewNow: Double = Date().timeIntervalSince1970
+    @State private var measuredPickerWidths: [String: CGFloat] = [:]
+    @State private var measuredRightOverhead: CGFloat? = nil
+    @State private var lastPickerFrame: CGRect = .zero
+    @State private var lastPickerWindowWidth: CGFloat = 0
+    @State private var lastTrailingWidth: CGFloat = 0
+    @State private var lastTrailingWindowWidth: CGFloat = 0
 #endif
 
     private var isDesktop: Bool {
@@ -883,10 +889,14 @@ struct SwarmPane: View {
                         }
                         .sharedBackgroundVisibility(.hidden)
                     } else {
+                        // Two 8 pt fixed spacers give 16 pt clearance right of the vertical split
+                        // divider (aligned with Overview's 16 pt horizontal padding) while keeping
+                        // `ChatHeaderMoreButton` stationary on the left side of the divider.
+                        ToolbarSpacer(.fixed, placement: .primaryAction)
                         ToolbarSpacer(.fixed, placement: .primaryAction)
                     }
                     // Standalone ToolbarItem without `.sharedBackgroundVisibility(.hidden)` so
-                    // AppKit wraps the segmented Picker in native `NSToolbarPlatterView` / `NSGlassEffectView`.
+                    // AppKit wraps the intrinsic-size Picker in native `NSToolbarPlatterView` / `NSGlassEffectView`.
                     ToolbarItem(placement: .primaryAction) {
                         overviewToolbarPicker(state: toolbarFilter)
                     }
@@ -897,6 +907,17 @@ struct SwarmPane: View {
                         }
                         .padding(.trailing, PaneSafariBar.horizontalPad)
                         .frame(width: toolbarFilter.plan.trailingWidth)
+                        .background(
+                            ToolbarWindowFrameObserver(
+                                reportKey: "trailing|\(Int((toolbarFilter.plan.trailingWidth * 2).rounded()))"
+                            ) { frame, windowWidth in
+                                recordTrailingToolbarFrame(
+                                    frame,
+                                    windowWidth: windowWidth,
+                                    expectedTrailingWidth: toolbarFilter.plan.trailingWidth
+                                )
+                            }
+                        )
                     }
                     .sharedBackgroundVisibility(.hidden)
                 } else {
@@ -1003,12 +1024,27 @@ struct SwarmPane: View {
         let recentCount = OverviewGrouping.partitionDeliverables(merged, now: overviewNow).recent.count
         let filesCount = recentCount + ov.workspace.files.count + ov.references.count
         let scheduledCount = ov.scheduled.count
+        let withCountsKey = OverviewToolbarLayout.labelsKey(
+            filters: filters,
+            filesCount: filesCount,
+            scheduledCount: scheduledCount,
+            showCounts: true
+        )
+        let titleOnlyKey = OverviewToolbarLayout.labelsKey(
+            filters: filters,
+            filesCount: filesCount,
+            scheduledCount: scheduledCount,
+            showCounts: false
+        )
         let plan = OverviewToolbarLayout.resolve(
-            toolbarWidth: toolbarWidth,
+            paneWidth: isFullWidthOverlay ? toolbarWidth : barWidth,
             isFullWidthOverlay: isFullWidthOverlay,
             filters: filters,
             filesCount: filesCount,
-            scheduledCount: scheduledCount
+            scheduledCount: scheduledCount,
+            measuredWithCountsWidth: measuredPickerWidths[withCountsKey],
+            measuredTitleOnlyWidth: measuredPickerWidths[titleOnlyKey],
+            rightOverhead: measuredRightOverhead ?? OverviewToolbarLayout.defaultRightOverhead
         )
         let selected = filters.contains(overviewFilter) ? overviewFilter : .all
         return OverviewToolbarState(
@@ -1020,7 +1056,67 @@ struct SwarmPane: View {
         )
     }
 
+    private func recordPickerToolbarFrame(
+        _ frame: CGRect,
+        windowWidth: CGFloat,
+        labelsKey: String,
+        expectedTrailingWidth: CGFloat
+    ) {
+        let quantizedWidth = (frame.width * 2).rounded() / 2
+        if quantizedWidth > 0 {
+            let current = measuredPickerWidths[labelsKey]
+            if current == nil || abs((current ?? 0) - quantizedWidth) >= 0.5 {
+                var tx = Transaction()
+                tx.animation = nil
+                withTransaction(tx) {
+                    measuredPickerWidths[labelsKey] = quantizedWidth
+                }
+            }
+        }
+        lastPickerFrame = frame
+        lastPickerWindowWidth = windowWidth
+        recomputeRightOverhead(expectedTrailingWidth: expectedTrailingWidth)
+    }
+
+    private func recordTrailingToolbarFrame(
+        _ frame: CGRect,
+        windowWidth: CGFloat,
+        expectedTrailingWidth: CGFloat
+    ) {
+        lastTrailingWidth = frame.width
+        lastTrailingWindowWidth = windowWidth
+        recomputeRightOverhead(expectedTrailingWidth: expectedTrailingWidth)
+    }
+
+    private func recomputeRightOverhead(expectedTrailingWidth: CGFloat) {
+        guard lastPickerWindowWidth > 0,
+              abs(lastPickerWindowWidth - lastTrailingWindowWidth) < 0.5,
+              lastPickerFrame.width > 0,
+              lastTrailingWidth > 0,
+              abs(lastTrailingWidth - expectedTrailingWidth) < 1.0,
+              let overhead = OverviewToolbarLayout.measuredRightOverhead(
+                  windowWidth: lastPickerWindowWidth,
+                  pickerMaxX: lastPickerFrame.maxX,
+                  trailingWidth: lastTrailingWidth
+              ) else {
+            return
+        }
+        if measuredRightOverhead == nil || abs((measuredRightOverhead ?? 0) - overhead) >= 0.5 {
+            var tx = Transaction()
+            tx.animation = nil
+            withTransaction(tx) {
+                measuredRightOverhead = overhead
+            }
+        }
+    }
+
     private func overviewToolbarPicker(state: OverviewToolbarState) -> some View {
+        let labelsKey = OverviewToolbarLayout.labelsKey(
+            filters: state.filters,
+            filesCount: state.filesCount,
+            scheduledCount: state.scheduledCount,
+            showCounts: state.plan.showCounts
+        )
         let selection = Binding<OverviewFilter>(
             get: { state.selected },
             set: { next in
@@ -1051,8 +1147,20 @@ struct SwarmPane: View {
         }
         .pickerStyle(.tabs)
         .labelsHidden()
+        .fixedSize()
         .id(overviewFilterSyncNonce)
-        .frame(width: state.plan.pickerWidth)
+        .background(
+            ToolbarWindowFrameObserver(
+                reportKey: "\(labelsKey)|\(Int((state.plan.trailingWidth * 2).rounded()))"
+            ) { frame, windowWidth in
+                recordPickerToolbarFrame(
+                    frame,
+                    windowWidth: windowWidth,
+                    labelsKey: labelsKey,
+                    expectedTrailingWidth: state.plan.trailingWidth
+                )
+            }
+        )
     }
 
     private var toolbarWidth: CGFloat {
