@@ -62,6 +62,12 @@ it("searches current and archived history and reads the workspace without sync",
     expect(await get("search?q=update%20%25_")).toMatchObject({ hits: [{ id: "chat", snippet: "fresh %_ update" }] });
   }, { timeout: 8000 });
   expect(db.prepare("SELECT count(*) AS n FROM items").get()?.n).toBe(1);
+  db.exec("UPDATE sessions SET machine = 'retired' WHERE id = 'chat'");
+  expect(await get("sessions/chat")).toMatchObject({ session: { id: "chat", items: expect.arrayContaining([
+    expect.objectContaining({ text: "needle newer" }),
+  ]) } });
+  db.exec("UPDATE sessions SET machine = 'm1', summary = 'invalid' WHERE id = 'chat'");
+  expect(await get("sessions")).toHaveProperty("sessions");
 
   // Imported data is authoritative only while the local transcript is missing.
   const now = Math.floor(Date.now() / 1000);
@@ -88,7 +94,24 @@ it("searches current and archived history and reads the workspace without sync",
   db.prepare("INSERT INTO artifact_approvals VALUES ('chat','draft.md',?,0,'')").run(now);
   expect(await get("sessions/chat/overview")).toMatchObject({ deliverables: [expect.objectContaining({ needs_review: false })] });
   expect(await get("sessions/missing")).toMatchObject({ session: { can_send: false, items: [{ text: "legacy" }] } });
+  const write = await fetch("http://127.0.0.1:" + n + "/v1/sessions/missing/messages", {
+    method: "POST", headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "must not start a new turn" }),
+  });
+  expect(write.status).toBe(503);
   expect(await get("sessions/blank")).toMatchObject({ session: { items: [] } });
+  const hidden = await fetch("http://127.0.0.1:" + n + "/v1/sessions/blank/items/a", { headers: { Authorization: "Bearer tok" } });
+  expect(hidden.status).toBe(404);
+  const bucket = new DatabaseSync(join(data, "state/objects.db"));
+  onTestFinished(() => bucket.close());
+  const put = bucket.prepare("INSERT INTO objects VALUES (?,?,'{}',?)");
+  put.run("artifacts/old/history.md", Date.now(), Buffer.from("review"));
+  put.run("artifacts/old/history.md.metadata.json", Date.now(), Buffer.from('{"userFacing":true,"requestFeedback":true}'));
+  mkdirSync(join(f.home, "artifacts/old"), { recursive: true });
+  writeFileSync(join(f.home, "artifacts/old/unrelated.md"), "other");
+  expect(await get("sessions/old/overview")).toMatchObject({
+    deliverables: [expect.objectContaining({ name: "history.md", needs_review: true })],
+  });
   for (let i = 2; i < 215; i++) {
     db.prepare("INSERT INTO items VALUES ('other',?,?,?)").run(String(i), i, JSON.stringify({ kind: "user", text: "legacy" }));
   }

@@ -364,7 +364,7 @@ export class Mirror {
     const rows = this.all("SELECT id, summary, machine FROM sessions ORDER BY sort DESC")
       .filter((r) => !except.includes(r.machine));
     for (const r of rows) {
-      out.set(String(r.id), JSON.parse(r.summary));
+      try { out.set(String(r.id), JSON.parse(r.summary)); } catch { /* Ignore a malformed imported summary. */ }
     }
     return out;
   }

@@ -125,6 +125,7 @@ async function collectForAgent(
     sessionId: string | null;
     channel: string | null;
     machine: string | null;
+    imported?: Row[];
     includeR2: boolean;
     includeMirror: boolean;
     hasPendingCard?: boolean;
@@ -290,7 +291,7 @@ async function collectForAgent(
 
   // 2) Local or imported files. Checking approvals must never modify them.
   if (opts.includeR2 && opts.sessionId && (h.local || h.env.STATE)) {
-    const arts = await overviewArtifacts(h, opts.sessionId);
+    const arts = await overviewArtifacts(h, opts.sessionId, opts.imported);
     for (const a of arts) {
       if (!a.userFacing) continue;
       const needsReview = Boolean(a.requestFeedback && !a.approved);
@@ -315,7 +316,7 @@ async function collectForAgent(
   } else if (opts.includeMirror && opts.sessionId) {
     // 3) Read-only extraction from transcript items: walk newest-first so the latest
     //    version of each artifact wins, and never use tool timestamps to invalidate file approvals.
-    const items = sessionItems(h, opts.sessionId);
+    const items = opts.imported ?? await sessionItems(h, opts.sessionId);
     for (let idx = items.length - 1; idx >= 0; idx -= 1) {
       const it = items[idx];
       if (it?.kind !== "tool") continue;
@@ -712,8 +713,9 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
   const ownedRows: Row[] = collectOwnedRows(h.board, me, myName);
 
   // Collect self deliverables, references, and workspace files.
+  const imported = !statuses && h.local && !h.local.hasTranscript(mySession) ? await sessionItems(h, mySession) : undefined;
   const selfCollected = statuses ? emptyCollection() : await collectForAgent(h, {
-    agentName: myName,
+    agentName: myName, imported,
     archived: !!me?.archived_at,
     agentLabel: myLabel,
     sessionId: mySession,
@@ -973,7 +975,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     }
   }
 
-  const selfItems = statuses ? [] : h.local?.items(mySession, true) ?? h.mirror.sessionItems(mySession);
+  const selfItems = statuses ? [] : imported ?? h.local?.items(mySession, true) ?? h.mirror.sessionItems(mySession);
   const workspaceFiles = extractWorkspaceFiles(selfItems, myMachine, mySession, 8);
 
   return {

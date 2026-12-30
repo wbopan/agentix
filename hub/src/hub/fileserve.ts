@@ -6,6 +6,7 @@ import { artifactDirPrefixes, artifactKeys, hardenFileHeaders, mimeOf } from "..
 import { artifactKeysFor, json, objectOf, withMachine } from "./base";
 import * as relay from "./relay";
 import * as sessions from "./sessions";
+import { sessionItems, sessionOwner } from "./history";
 
 /** A file an agent linked (`/v1/file?path=`, `/v1/fs/<path>`, `/v1/archive?path=`) is on the machine the agent
  *  runs on. The app names it (`?machine=`, from the conversation's `X-Agentix-Machine` or a `machine:/path` link)
@@ -229,7 +230,7 @@ export async function sessionArtifacts(h: Hub, request: Request, id: string, par
 
   if (request.method !== "GET") return sessions.one(h, request, id, url, copied);
 
-  const owner = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
+  const owner = sessionOwner(h, id);
   const ownerOffline = Boolean(owner && !h.live(owner));
   const keys = artifactKeysFor(h, id);
 
@@ -241,7 +242,7 @@ export async function sessionArtifacts(h: Hub, request: Request, id: string, par
         const data = await objectOf(response);
         if (data && Array.isArray(data.artifacts)) {
           if (!data.artifacts.length && h.env.STATE) {
-            const r2Arts = await h.artifacts.listArtifacts(id, keys, h.mirror.sessionItems(id));
+            const r2Arts = await h.artifacts.listArtifacts(id, keys, await sessionItems(h, id));
             if (r2Arts.length) {
               return json({ boot: h.events.boot(), seq: h.events.head(), session: id, artifacts: r2Arts });
             }
@@ -261,7 +262,7 @@ export async function sessionArtifacts(h: Hub, request: Request, id: string, par
       await response.body?.cancel();
     }
     if (!h.env.STATE) return copied();
-    return h.artifacts.listResponse(id, keys, h.events.boot(), h.events.head(), h.mirror.sessionItems(id));
+    return h.artifacts.listResponse(id, keys, h.events.boot(), h.events.head(), await sessionItems(h, id));
   }
 
   // GET /v1/sessions/<id>/artifacts/<rel...>

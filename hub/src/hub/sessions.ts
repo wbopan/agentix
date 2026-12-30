@@ -1,9 +1,9 @@
 // Conversations: the list, a page of one (stitched across recycles), its peers, recycling, and requests about one.
 
 import { api as wire, parseJsonOr } from "@agentix/protocol";
-import type { Hub, Target } from "./hub";
+import type { Hub } from "./hub";
 import { refuse, ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
-import { sessionSummary } from "./history";
+import { sessionOwner, sessionSummary, sessionTargets } from "./history";
 import { isVisiblePageItem } from "../mirror";
 import { homeRole, reservationID } from "../board/home";
 import { acceptDirectInput } from "../board/runner";
@@ -62,7 +62,7 @@ export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[],
     }
   }
   for (const [id, sum] of h.mirror.allSummaries(h.local ? [] : answered)) {
-    if (!summaryById.has(id) || (h.local && !h.local.hasTranscript(id))) summaryById.set(id, sum);
+    if (h.local ? !h.local.hasTranscript(id) : !summaryById.has(id)) summaryById.set(id, sum);
   }
 
   const home = h.appState.homeAgent();
@@ -78,7 +78,7 @@ export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[],
   for (const a of pinned) {
     const sid = a.session_id ? String(a.session_id) : "";
     if (!sid) continue;
-    const base = summaryById.get(sid) ?? {};
+    const base = summaryById.get(sid) ?? h.local?.summary(sid) ?? {};
     let look: Row = {};
     try { look = JSON.parse(String(a.look || "{}")); } catch { /* empty */ }
     const pin = String(a.pin || "none");
@@ -628,6 +628,8 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const isSession = parts[0] === "v1" && parts[1] === "sessions" && parts[2] === id;
 
+  const imported = isSession && h.local && !h.local.hasTranscript(id) && h.mirror.owner(id);
+  if (imported && request.method !== "GET" && !["read", "organize"].includes(parts[3])) return offline();
   const homeName = id.startsWith("home-") && h.appState.homeAgent();
   const home = homeName && id === reservationID(homeName) ? h.board.agent(homeName) : undefined;
   if (home?.session_id === id && request.method === "POST" && parts[3] === "read") return json({ ok: true });
@@ -656,9 +658,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
     return response;
   }
 
-  const hint = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
-  const order = [...new Set([hint, ...h.mirror.machines(), ...h.runners().map((ws) => h.machine(ws))])];
-  const sockets = order.map((name) => h.live(name ?? undefined)).filter((ws): ws is Target => !!ws);
+  const { hint, sockets } = sessionTargets(h, id);
 
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "model") {
     const body = parseJsonOr(wire.SessionEngine, new TextDecoder().decode(sent), refuse);
@@ -733,13 +733,12 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         return json({ ok: true, session_id: id, read_at: res.read_at });
       }
     }
-    const owner = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
+    const owner = sessionOwner(h, id);
     if (owner && owner !== "external" && !h.live(owner)) return copied();
     return fallbackResponse ?? copied();
   };
 
   // Skip unrelated machines and local placeholders when only an imported copy is available.
-  const imported = isSession && h.local && !h.local.hasTranscript(id) && h.mirror.owner(id);
   if (imported || (isSession && hint && hint !== "external" && !h.live(hint))) return mirrorFallback();
   if (!sockets.length) return mirrorFallback();
   const fileHeaders = isSession && request.method === "GET" && parts[3] === "brain" ? request.headers : undefined;
@@ -769,6 +768,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
     // The last 404 stays readable if mirrorFallback returns it ("Body has already been used", 2026-12-02).
     if (i < sockets.length - 1) await response.body?.cancel();
   }
+  if (response && h.local?.hasTranscript(id)) return response;
   const fallback = mirrorFallback(response);
   if (fallback !== response) await response?.body?.cancel();
   return fallback;
@@ -926,9 +926,7 @@ async function sendSessionMessage(
     }
   }
 
-  const hint = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
-  const order = [...new Set([hint, ...h.mirror.machines(), ...h.runners().map((ws) => h.machine(ws))])];
-  const sockets = order.map((name) => h.live(name ?? undefined)).filter((ws): ws is Target => !!ws);
+  const { hint, sockets } = sessionTargets(h, id);
   if (hint && hint !== "external" && !h.live(hint)) return copied();
   if (!sockets.length) return copied();
 
@@ -965,7 +963,7 @@ async function sendSessionMessage(
   } finally {
     if (reservedChat) h.board.rollbackUserChat(reservedChat);
   }
-  const owner = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
+  const owner = sessionOwner(h, id);
   if (owner && owner !== "external" && !h.live(owner)) {
     await response?.body?.cancel();
     return copied();
