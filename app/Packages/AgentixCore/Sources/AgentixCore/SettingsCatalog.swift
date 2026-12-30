@@ -642,6 +642,81 @@ public struct SettingsPolicies: Codable, Equatable, Sendable {
     public mutating func resetAll() {
         self = .empty
     }
+
+    /// Validates whether a Claude model ID is accepted by `PoliciesConfig.claudeDefaultModel`
+    /// (rejects `default*`, `@max`/`@ultra`/`@persistent`, and `haiku@*` / `claude-opus-5@*`).
+    public static func isValidClaudeDefaultModel(_ id: String) -> Bool {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 160 else { return false }
+        let lower = trimmed.lowercased()
+        if lower == "default" || lower.hasPrefix("default@") { return false }
+        if lower.hasSuffix("@max") || lower.hasSuffix("@ultra") || lower.hasSuffix("@persistent") { return false }
+        if lower.contains("haiku@") || lower.hasPrefix("claude-opus-5@") { return false }
+        return true
+    }
+
+    /// Normalizes a policy snapshot before `PUT /v1/configs/policies`:
+    /// - Keeps `holdingQuietMinutes <= holdingMaxMinutes` against effective defaults.
+    /// - Trims and deduplicates `asrHotwords` (capped at 100 entries, <= 64 chars each).
+    public func normalizedForWire(defaults: SettingsPolicies? = nil) -> SettingsPolicies {
+        var copy = self
+        if let words = copy.asrHotwords {
+            var seen = Set<String>()
+            var cleaned: [String] = []
+            for raw in words {
+                let w = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !w.isEmpty, w.count <= 64,
+                      w.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
+                      seen.insert(w).inserted else { continue }
+                cleaned.append(w)
+                if cleaned.count >= 100 { break }
+            }
+            copy.asrHotwords = cleaned.isEmpty ? nil : cleaned
+        }
+        let quiet = copy.effectiveHoldingQuietMinutes(defaults: defaults)
+        let maxWait = copy.effectiveHoldingMaxMinutes(defaults: defaults)
+        if quiet > maxWait {
+            if copy.holdingQuietMinutes != nil && copy.holdingMaxMinutes == nil {
+                copy.holdingMaxMinutes = quiet
+            } else {
+                copy.holdingQuietMinutes = maxWait
+            }
+        }
+        return copy
+    }
+}
+
+/// Wire envelope returned by `GET /v1/configs/policies` and `PUT /v1/configs/policies`.
+public struct SettingsPoliciesEnvelope: Codable, Equatable, Sendable {
+    public var version: Int
+    public var body: SettingsPolicies
+    public var defaults: SettingsPolicies?
+
+    public init(version: Int = 0, body: SettingsPolicies = .empty, defaults: SettingsPolicies? = nil) {
+        self.version = version
+        self.body = body
+        self.defaults = defaults
+    }
+
+    private enum CodingKeys: String, CodingKey { case version, body, defaults }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(Int.self, forKey: .version)
+        body = try c.decode(SettingsPolicies.self, forKey: .body)
+        defaults = try? c.decodeIfPresent(SettingsPolicies.self, forKey: .defaults)
+    }
+}
+
+/// Request payload for `PUT /v1/configs/policies`.
+public struct SettingsPoliciesUpdatePayload: Codable, Equatable, Sendable {
+    public var version: Int
+    public var body: SettingsPolicies
+
+    public init(version: Int, body: SettingsPolicies) {
+        self.version = version
+        self.body = body
+    }
 }
 
 // MARK: - 52-Item Built-in & Configurable Mechanisms Catalog
@@ -976,7 +1051,7 @@ public enum SettingsCatalog {
         SettingsMechanism(
             number: 30, id: "plugin-canary-telemetry", title: "Plugin Canary Health & Call Telemetry",
             summary: "Runs read-only plugin health probes every 30m (6h for heavy tools) and retains 90-day call stats.",
-            domain: .enginesQuota, pane: .environment, kind: .builtInGuard, scope: .runnerHost,
+            domain: .enginesQuota, pane: .network, kind: .configurable, scope: .runnerHost,
             defaultSummary: "30m / 90d",
             keywords: ["plugin", "canary", "health", "telemetry", "mcp", "插件", "巡检"]
         ),
@@ -1114,8 +1189,8 @@ public enum SettingsCatalog {
         ),
         SettingsMechanism(
             number: 49, id: "overview-signal-expiry", title: "Overview Sections & 24h Signal Expiry",
-            summary: "Partitions tracks into Needs Attention, Working, Done, and Earlier with 24h expiry on attention signals.",
-            domain: .notificationsDiagnostics, pane: .display, kind: .builtInGuard, scope: .boardWide,
+            summary: "Partitions tracks into Needs Attention, Working, Done, and Earlier with configurable expiry on attention signals.",
+            domain: .notificationsDiagnostics, pane: .display, kind: .configurable, scope: .boardWide,
             defaultSummary: "24h / 60 tracks",
             keywords: ["overview", "needs attention", "expiry", "24h", "总览", "过期"]
         ),

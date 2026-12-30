@@ -508,9 +508,13 @@ public struct OverviewTrackSections: Equatable, Sendable {
 
 /// Pure grouping, deduplication, and fallback rules for Proposal A Overview.
 public enum OverviewGrouping {
-    /// Non-live status signals (unanswered cards, pending approvals, unread replies) expire after 24h
-    /// so stale items from days ago never pin above fresh work.
+    /// Default non-live status signal expiry (24h); overridden live by Hub `policies.overviewExpiryHours`.
     public static let staleSignalWindow: TimeInterval = 24 * 3600
+
+    /// Converts Hub `policies.overviewExpiryHours` (clamped to valid schema range 1..720h) to seconds.
+    public static func staleSignalWindow(expiryHours: Int) -> TimeInterval {
+        TimeInterval(max(1, min(720, expiryHours))) * 3600
+    }
     /// Deliverables older than 7 days settle into collapsible `Older Artifacts` inside the Files tab.
     public static let recentDeliverableWindow: TimeInterval = 7 * 86_400
     /// Only the view truncates Idle. Age and overflow never imply archive.
@@ -518,7 +522,8 @@ public enum OverviewGrouping {
 
     public static func partitionTrackSections(
         _ tracks: [OverviewTrack],
-        now: Double
+        now: Double,
+        staleSignalWindow: TimeInterval = OverviewGrouping.staleSignalWindow
     ) -> OverviewTrackSections {
         var attention: [OverviewTrack] = []
         var working: [OverviewTrack] = []
@@ -599,9 +604,10 @@ public enum OverviewGrouping {
     /// Convenience summary split preserving compatibility for callers needing active vs earlier counts.
     public static func partitionTracks(
         _ tracks: [OverviewTrack],
-        now: Double
+        now: Double,
+        staleSignalWindow: TimeInterval = OverviewGrouping.staleSignalWindow
     ) -> (active: [OverviewTrack], earlier: [OverviewTrack]) {
-        let sections = partitionTrackSections(tracks, now: now)
+        let sections = partitionTrackSections(tracks, now: now, staleSignalWindow: staleSignalWindow)
         return (
             active: sections.needsAttention + sections.working + sections.idle,
             earlier: sections.archived

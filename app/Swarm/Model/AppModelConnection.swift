@@ -172,9 +172,23 @@ extension AppModel {
     }
 
     private func refreshMeta() async {
-        if let m = try? await api.meta() {
+        async let metaFetch = try? api.meta()
+        async let policiesFetch: Result<SettingsPoliciesEnvelope, Error> = {
+            do { return .success(try await api.policies()) }
+            catch { return .failure(error) }
+        }()
+        if let m = await metaFetch {
             meta = m
             API.mainMachine = m.machine
+        }
+        switch await policiesFetch {
+        case .success(let env):
+            overviewExpiryHours = env.body.effectiveOverviewSignalExpiryHours(defaults: env.defaults)
+        case .failure(APIError.status(404, _)):
+            overviewExpiryHours = SettingsDefaults.overviewSignalExpiryHours
+        case .failure:
+            // Preserve the last confirmed expiry window across transient disconnects or timeouts.
+            break
         }
     }
 
@@ -795,10 +809,10 @@ extension AppModel {
                 }
             }
         }
-        // Defensively expire stale >24h non-live signals before live-SSE working overlay so a
-        // track woken over SSE against an older Hub is never overwritten back to `.idle`.
+        // Defensively expire stale non-live signals beyond `overviewStaleSignalWindow` before live-SSE working overlay
+        // so a track woken over SSE against an older Hub is never overwritten back to `.idle`.
         if next.status == .ready || (next.status == .needsInput && next.statusReason != .question) {
-            if next.stableTs > 0 && (now - next.stableTs) > OverviewGrouping.staleSignalWindow {
+            if next.stableTs > 0 && (now - next.stableTs) > overviewStaleSignalWindow {
                 next.status = .idle
                 next.statusReason = nil
                 next.unread = false

@@ -1279,6 +1279,10 @@ public typealias ClaudeEngine = EngineAccount
 public struct Meta: Codable, Sendable {
     public var models: [ModelInfo]
     public var model: String?
+    /// Curated Claude Code model catalog (with `@effort` suffixes) served by the runner.
+    public var claudeModels: [ModelInfo]?
+    /// Curated Codex model catalog (with `@effort` suffixes) served by the runner.
+    public var codexModels: [ModelInfo]?
     /// Unified list of every configured engine-account across all engine families.
     public var engines: [EngineAccount]?
     /// Every Claude Code account the runner serves (one per login slot).
@@ -1335,6 +1339,26 @@ public struct Meta: Codable, Sendable {
             if !list.isEmpty { return list }
         }
         return codexEngines ?? []
+    }
+
+    /// Deduplicated Claude Code model list (prefers `/v1/meta.claudeModels`, falls back to engine accounts).
+    public var resolvedClaudeModelCatalog: [ModelInfo] {
+        let raw: [ModelInfo]
+        if let claudeModels, !claudeModels.isEmpty {
+            raw = claudeModels
+        } else {
+            let official = resolvedClaudeEngines.filter { !$0.isGateway }.flatMap(\.models)
+            raw = official.isEmpty ? resolvedClaudeEngines.flatMap(\.models) : official
+        }
+        var seen = Set<String>()
+        return raw.filter { seen.insert($0.id).inserted }
+    }
+
+    /// Deduplicated Codex model list (prefers `/v1/meta.codexModels`, falls back to engine accounts).
+    public var resolvedCodexModelCatalog: [ModelInfo] {
+        let raw = (codexModels?.isEmpty == false) ? (codexModels ?? []) : resolvedCodexEngines.flatMap(\.models)
+        var seen = Set<String>()
+        return raw.filter { seen.insert($0.id).inserted }
     }
 
     public init(
@@ -1850,15 +1874,147 @@ public struct AgySetting: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+public struct RuntimeSandboxInfo: Codable, Equatable, Sendable {
+    public var configured: String
+    public var effective: String
+    public var available: [String]
+
+    public init(configured: String, effective: String, available: [String]) {
+        self.configured = configured
+        self.effective = effective
+        self.available = available
+    }
+
+    /// Ordered selectable choices (`auto` + available concrete backends, plus configured if custom).
+    public var selectableChoices: [String] {
+        var out: [String] = ["auto"]
+        for item in available where !item.isEmpty && !out.contains(item) {
+            out.append(item)
+        }
+        if !configured.isEmpty && !out.contains(configured) {
+            out.append(configured)
+        }
+        return out
+    }
+}
+
+public struct RuntimeEgressGuardInfo: Codable, Equatable, Sendable {
+    public var available: Bool
+    public var locked: Bool?
+
+    public init(available: Bool, locked: Bool? = nil) {
+        self.available = available
+        self.locked = locked
+    }
+}
+
+public struct RuntimeServiceStatus: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { name }
+    public var name: String
+    public var running: Bool
+
+    public init(name: String, running: Bool) {
+        self.name = name
+        self.running = running
+    }
+}
+
+public struct RuntimeDriveStatus: Codable, Equatable, Sendable {
+    public var mounted: Bool
+
+    public init(mounted: Bool) {
+        self.mounted = mounted
+    }
+}
+
+public struct RuntimeClaudeGatewayInfo: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { slot }
+    public var slot: String
+    public var model: String?
+    public var context: Int?
+
+    public init(slot: String, model: String? = nil, context: Int? = nil) {
+        self.slot = slot
+        self.model = model
+        self.context = context
+    }
+}
+
+public struct RuntimeSettingsInfo: Codable, Equatable, Sendable {
+    public var claudeVersion: String?
+    public var codexVersion: String?
+    public var gatewayPlugins: [String]?
+    public var claudeGateways: [RuntimeClaudeGatewayInfo]?
+    public var sandbox: RuntimeSandboxInfo?
+    public var egressGuard: RuntimeEgressGuardInfo?
+    public var services: [RuntimeServiceStatus]?
+    public var drive: RuntimeDriveStatus?
+
+    private enum CodingKeys: String, CodingKey {
+        case claudeVersion, codexVersion, gatewayPlugins, claudeGateways, sandbox
+        case egressGuard
+        case egressGuardSnake = "egress_guard"
+        case services, drive
+    }
+
+    public init(
+        claudeVersion: String? = nil,
+        codexVersion: String? = nil,
+        gatewayPlugins: [String]? = nil,
+        claudeGateways: [RuntimeClaudeGatewayInfo]? = nil,
+        sandbox: RuntimeSandboxInfo? = nil,
+        egressGuard: RuntimeEgressGuardInfo? = nil,
+        services: [RuntimeServiceStatus]? = nil,
+        drive: RuntimeDriveStatus? = nil
+    ) {
+        self.claudeVersion = claudeVersion
+        self.codexVersion = codexVersion
+        self.gatewayPlugins = gatewayPlugins
+        self.claudeGateways = claudeGateways
+        self.sandbox = sandbox
+        self.egressGuard = egressGuard
+        self.services = services
+        self.drive = drive
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        claudeVersion = try c.decodeIfPresent(String.self, forKey: .claudeVersion)
+        codexVersion = try c.decodeIfPresent(String.self, forKey: .codexVersion)
+        gatewayPlugins = try c.decodeIfPresent([String].self, forKey: .gatewayPlugins)
+        claudeGateways = try c.decodeIfPresent([RuntimeClaudeGatewayInfo].self, forKey: .claudeGateways)
+        sandbox = try c.decodeIfPresent(RuntimeSandboxInfo.self, forKey: .sandbox)
+        // Works with both default JSONDecoder ("egress_guard") and API.makeDecoder (.convertFromSnakeCase -> "egressGuard").
+        egressGuard = try c.decodeIfPresent(RuntimeEgressGuardInfo.self, forKey: .egressGuard)
+            ?? c.decodeIfPresent(RuntimeEgressGuardInfo.self, forKey: .egressGuardSnake)
+        services = try c.decodeIfPresent([RuntimeServiceStatus].self, forKey: .services)
+        drive = try c.decodeIfPresent(RuntimeDriveStatus.self, forKey: .drive)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(claudeVersion, forKey: .claudeVersion)
+        try c.encodeIfPresent(codexVersion, forKey: .codexVersion)
+        try c.encodeIfPresent(gatewayPlugins, forKey: .gatewayPlugins)
+        try c.encodeIfPresent(claudeGateways, forKey: .claudeGateways)
+        try c.encodeIfPresent(sandbox, forKey: .sandbox)
+        try c.encodeIfPresent(egressGuard, forKey: .egressGuardSnake)
+        try c.encodeIfPresent(services, forKey: .services)
+        try c.encodeIfPresent(drive, forKey: .drive)
+    }
+}
+
 public struct AgyConfig: Codable, Sendable {
     public var version: String
     public var trusted: [String]
     public var settings: [AgySetting]
+    public var runtime: RuntimeSettingsInfo?
 
-    public init(version: String, trusted: [String], settings: [AgySetting]) {
+    public init(version: String, trusted: [String], settings: [AgySetting], runtime: RuntimeSettingsInfo? = nil) {
         self.version = version
         self.trusted = trusted
         self.settings = settings
+        self.runtime = runtime
     }
 }
 

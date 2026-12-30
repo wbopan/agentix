@@ -82,7 +82,11 @@ struct PaneOverviewView: View {
     }
 
     private var trackSections: OverviewTrackSections {
-        OverviewGrouping.partitionTrackSections(overview.tracks, now: now)
+        OverviewGrouping.partitionTrackSections(
+            overview.tracks,
+            now: now,
+            staleSignalWindow: model.overviewStaleSignalWindow
+        )
     }
 
     private var openWebTabs: [WebTab] { nav.webTabs(in: scopeID) }

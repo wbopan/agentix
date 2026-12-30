@@ -245,7 +245,9 @@ struct SettingsControlRow<Control: View>: View {
                     }
                 }
                 Spacer(minLength: 8)
-                control.labelsHidden()
+                control
+                    .labelsHidden()
+                    .layoutPriority(1)
             }
         }
     }
@@ -289,7 +291,8 @@ struct SettingsToggleRow: View {
     }
 }
 
-/// Honest read-only display row for server-side policies awaiting backend `configs("policies")` wiring.
+/// Honest read-only display row for server-side policies awaiting backend `configs("policies")` wiring
+/// or older Hubs without `/v1/configs/policies`.
 struct SettingsPolicyDisplayRow: View {
     let title: String
     var subtitle: String? = nil
@@ -360,6 +363,226 @@ struct SettingsPolicyDisplayRow: View {
                 }
             }
         }
+    }
+}
+
+/// Interactive boolean policy row backed by `PUT /v1/configs/policies`; falls back to read-only on older Hubs.
+struct SettingsPolicyToggleRow: View {
+    let title: String
+    var subtitle: String? = nil
+    let value: Bool
+    let isModified: Bool
+    let editable: Bool
+    var disabled: Bool = false
+    let onChange: (Bool) -> Void
+    let onReset: () -> Void
+
+    var body: some View {
+        if editable {
+            SettingsControlRow(
+                title,
+                subtitle: subtitle,
+                isModified: isModified,
+                onReset: onReset
+            ) {
+                Toggle(title, isOn: Binding(get: { value }, set: onChange))
+                    .toggleStyle(.switch)
+                    .controlSize(isMac ? .small : .regular)
+                    .disabled(disabled)
+            }
+        } else {
+            SettingsPolicyDisplayRow(
+                title: title,
+                subtitle: subtitle,
+                value: value ? "Enabled" : "Off",
+                statusLabel: "Server default",
+                isModified: isModified
+            )
+        }
+    }
+}
+
+/// Interactive choice policy row backed by `PUT /v1/configs/policies`; falls back to read-only on older Hubs.
+struct SettingsPolicyChoiceRow<Value: Hashable>: View {
+    let title: String
+    var subtitle: String? = nil
+    let value: Value
+    let displayValue: String
+    let options: [(Value, String)]
+    let isModified: Bool
+    let editable: Bool
+    var disabled: Bool = false
+    var pickerWidth: CGFloat = 170
+    let onChange: (Value) -> Void
+    let onReset: () -> Void
+
+    var body: some View {
+        if editable {
+            SettingsControlRow(
+                title,
+                subtitle: subtitle,
+                isModified: isModified,
+                onReset: onReset
+            ) {
+                Picker(title, selection: Binding(get: { value }, set: onChange)) {
+                    ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                        Text(option.1).tag(option.0)
+                    }
+                }
+                .disabled(disabled)
+                .frame(maxWidth: isMac ? pickerWidth : nil)
+                .fixedSize(horizontal: !isMac, vertical: false)
+            }
+        } else {
+            SettingsPolicyDisplayRow(
+                title: title,
+                subtitle: subtitle,
+                value: displayValue,
+                statusLabel: "Server default",
+                isModified: isModified
+            )
+        }
+    }
+}
+
+/// Integer preset picker row that preserves any custom out-of-preset value set via MCP or API.
+struct SettingsPolicyIntRow: View {
+    let title: String
+    var subtitle: String? = nil
+    let value: Int
+    let presets: [Int]
+    let format: (Int) -> String
+    let isModified: Bool
+    let editable: Bool
+    var disabled: Bool = false
+    var pickerWidth: CGFloat = 150
+    let onChange: (Int) -> Void
+    let onReset: () -> Void
+
+    private var resolvedOptions: [(Int, String)] {
+        let sorted = presets.contains(value) ? presets : (presets + [value]).sorted()
+        return sorted.map { ($0, format($0)) }
+    }
+
+    var body: some View {
+        SettingsPolicyChoiceRow(
+            title: title,
+            subtitle: subtitle,
+            value: value,
+            displayValue: format(value),
+            options: resolvedOptions,
+            isModified: isModified,
+            editable: editable,
+            disabled: disabled,
+            pickerWidth: pickerWidth,
+            onChange: onChange,
+            onReset: onReset
+        )
+    }
+}
+
+/// Interactive custom ASR hotwords editor (max 100 entries, <= 64 chars each); read-only on older Hubs.
+struct SettingsAsrHotwordsRow: View {
+    let words: [String]
+    let editable: Bool
+    let onAdd: ([String]) -> Void
+    let onRemove: (String) -> Void
+    let onReset: () -> Void
+
+    @State private var draft = ""
+
+    private var isModified: Bool { !words.isEmpty }
+
+    var body: some View {
+        if !editable {
+            SettingsPolicyDisplayRow(
+                title: "Custom ASR Hotwords",
+                subtitle: "Merged with dynamic conversation vocabulary mining (up to 100 words)",
+                value: words.isEmpty ? "Auto (100 max)" : "\(words.count) custom",
+                statusLabel: "Server default",
+                isModified: isModified
+            )
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("Custom ASR Hotwords")
+                                .font(isMac ? .subheadline : .body)
+                                .foregroundStyle(.primary)
+                            if isModified { SettingsModifiedDot() }
+                        }
+                        Text("Prioritized ahead of dynamic conversation terms (up to 100 words)")
+                            .font(.caption)
+                            .foregroundStyle(Color.ink2)
+                    }
+                    Spacer(minLength: 8)
+                    if isModified {
+                        Button("Reset", action: onReset)
+                            .buttonStyle(.plain)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+
+                if !words.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(words, id: \.self) { word in
+                                HStack(spacing: 4) {
+                                    Text(word)
+                                        .font(.caption)
+                                        .foregroundStyle(.primary)
+                                    Button {
+                                        onRemove(word)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(Color(.tertiaryLabel))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Remove \(word)")
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                            }
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("Add hotword (e.g. Agentix)", text: $draft)
+                        .noAutocapitalization()
+                        .autocorrectionDisabled()
+                        .font(isMac ? .caption : .subheadline)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, isMac ? 5 : 7)
+                        .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Corner.row))
+                        .onSubmit(addWord)
+                    Button("Add", action: addWord)
+                        .buttonStyle(.bordered)
+                        .controlSize(isMac ? .small : .regular)
+                        .disabled(trimmedDraft.isEmpty || words.count >= 100)
+                }
+            }
+            .padding(.horizontal, isMac ? 14 : 0)
+            .padding(.vertical, isMac ? 10 : 4)
+        }
+    }
+
+    private var trimmedDraft: String {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func addWord() {
+        let items = draft
+            .split(whereSeparator: { $0 == "," || $0 == "\n" || $0 == "，" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.count <= 64 }
+        guard !items.isEmpty else { return }
+        draft = ""
+        onAdd(items)
     }
 }
 

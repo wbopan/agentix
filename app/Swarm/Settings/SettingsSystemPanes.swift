@@ -23,42 +23,90 @@ struct EnvironmentSandboxPane: View {
 
         // 1. Host Sandbox & Worktree Cleanup
         SettingsCardSection(title: "Host Sandbox & Disk Cleanup", scope: "Runner host") {
-            SettingsPolicyDisplayRow(
-                title: "Process Sandbox Mode",
-                subtitle: "Docker-free isolation protecting sibling worktrees and .git metadata",
-                value: SettingsDefaults.sandboxMode,
-                statusLabel: "Server default",
-                isModified: false
-            )
+            if let sb = data.config.value?.runtime?.sandbox {
+                let choices = sb.selectableChoices
+                let isCustom = sb.configured != "auto"
+                SettingsControlRow(
+                    "Process Sandbox Mode",
+                    subtitle: "Active: \(sb.effective). Changes apply on next runner restart.",
+                    isModified: isCustom,
+                    onReset: { data.saveSandbox(model, choice: "auto") }
+                ) {
+                    Picker("Process Sandbox Mode", selection: Binding(
+                        get: { sb.configured },
+                        set: { data.saveSandbox(model, choice: $0) }
+                    )) {
+                        ForEach(choices, id: \.self) { Text($0).tag($0) }
+                    }
+                    .frame(maxWidth: isMac ? 150 : nil)
+                }
+            } else {
+                SettingsPolicyDisplayRow(
+                    title: "Process Sandbox Mode",
+                    subtitle: "Docker-free isolation protecting sibling worktrees and .git metadata",
+                    value: SettingsDefaults.sandboxMode,
+                    statusLabel: "Server default",
+                    isModified: false
+                )
+            }
             SettingsRowDivider()
             let wtDays = p.effectiveCleanWorktreeDays(defaults: d)
-            let wtMod = wtDays != (d?.worktreeDays ?? SettingsDefaults.cleanWorktreeDays)
-            SettingsPolicyDisplayRow(
+            let wtMod = p.worktreeDays != nil
+            SettingsPolicyIntRow(
                 title: "Clean Worktree Retention",
-                subtitle: "Unified expiry window for clean pushed worktrees",
-                value: "\(wtDays)d",
-                statusLabel: data.policyStatusLabel(isModified: wtMod),
-                isModified: wtMod
+                subtitle: "Unified expiry window for clean pushed worktrees (unset keeps 7d / 14d split)",
+                value: wtDays,
+                presets: [3, 7, 14, 30, 60],
+                format: { "\($0)d" },
+                isModified: wtMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.worktreeDays = val } },
+                onReset: { data.savePolicy(model) { $0.worktreeDays = nil } }
             )
             SettingsRowDivider()
             let depsH = p.effectiveBuildCacheIdleHours(defaults: d)
-            let depsMod = depsH != (d?.dependencyHours ?? SettingsDefaults.buildCacheIdleHours)
-            SettingsPolicyDisplayRow(
+            let depsMod = p.dependencyHours != nil
+                && depsH != (d?.dependencyHours ?? SettingsDefaults.buildCacheIdleHours)
+            SettingsPolicyIntRow(
                 title: "Idle Build Cache Cleanup",
                 subtitle: "Removes node_modules and .venv caches after a worktree sits idle",
-                value: "\(depsH)h",
-                statusLabel: data.policyStatusLabel(isModified: depsMod),
-                isModified: depsMod
+                value: depsH,
+                presets: [6, 12, 24, 48, 72],
+                format: { "\($0)h" },
+                isModified: depsMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.dependencyHours = val } },
+                onReset: { data.savePolicy(model) { $0.dependencyHours = nil } }
             )
             SettingsRowDivider()
             let diskPct = p.effectiveDiskHighWaterPercent(defaults: d)
-            let diskMod = diskPct != (d?.diskHighPercent ?? SettingsDefaults.diskHighWaterPercent)
-            SettingsPolicyDisplayRow(
+            let diskMod = p.diskHighPercent != nil
+                && diskPct != (d?.diskHighPercent ?? SettingsDefaults.diskHighWaterPercent)
+            SettingsPolicyIntRow(
                 title: "High-Water Disk Cleanup",
                 subtitle: "Reclaims oldest clean worktrees older than 1 day above threshold",
-                value: "\(diskPct)%",
-                statusLabel: data.policyStatusLabel(isModified: diskMod),
-                isModified: diskMod
+                value: diskPct,
+                presets: [65, 70, 75, 80, 85, 90],
+                format: { "\($0)%" },
+                isModified: diskMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.diskHighPercent = val } },
+                onReset: { data.savePolicy(model) { $0.diskHighPercent = nil } }
+            )
+            SettingsRowDivider()
+            let uploadDays = p.effectiveUploadDays(defaults: d)
+            let uploadMod = p.uploadDays != nil
+                && uploadDays != (d?.uploadDays ?? SettingsDefaults.uploadDays)
+            SettingsPolicyIntRow(
+                title: "Temporary Upload Retention",
+                subtitle: "Expires uploaded chat media and voice attachments from host staging",
+                value: uploadDays,
+                presets: [1, 3, 7, 14, 30],
+                format: { "\($0)d" },
+                isModified: uploadMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.uploadDays = val } },
+                onReset: { data.savePolicy(model) { $0.uploadDays = nil } }
             )
         }
 
@@ -549,6 +597,7 @@ struct NetworkServicesPane: View {
 
         // 2. Network Egress & Circuit Breaker
         let outs = store.envConfig?.egressOutbounds ?? []
+        let runtimeInfo = data.config.value?.runtime
         SettingsCardSection(title: "Network Egress & Failover", scope: "Two-tier circuit breaker") {
             if outs.isEmpty {
                 SettingsPolicyDisplayRow(
@@ -579,25 +628,75 @@ struct NetworkServicesPane: View {
                     .padding(.vertical, isMac ? 8 : 2)
                 }
             }
-            SettingsRowDivider()
-            SettingsPolicyDisplayRow(
-                title: "Egress Probe & Failover Lock",
-                subtitle: "Tier 1 switches ports on failure; Tier 2 locks standby after outage",
-                value: "15s / 75s",
-                statusLabel: "Built-in"
-            )
+            if let guardInfo = runtimeInfo?.egressGuard, guardInfo.available {
+                SettingsRowDivider()
+                let locked = guardInfo.locked == true
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Egress Failover Guard")
+                            .font(isMac ? .subheadline : .body)
+                            .foregroundStyle(.primary)
+                        Text(locked ? "Locked on standby outbound after outage" : "Primary outbound healthy (15s probe / 75s lock)")
+                            .font(.caption)
+                            .foregroundStyle(locked ? .orange : Color.ink2)
+                    }
+                    Spacer(minLength: 8)
+                    Text(locked ? "Locked" : "Unlocked")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(locked ? .orange : .green)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            (locked ? Color.orange : Color.green).opacity(0.14),
+                            in: .rect(cornerRadius: Corner.mark)
+                        )
+                    Button(data.resettingEgressGuard ? "Resetting..." : "Reset Guard") {
+                        data.resetEgressGuard(model)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(isMac ? .small : .regular)
+                    .disabled(data.resettingEgressGuard)
+                }
+                .padding(.horizontal, isMac ? 14 : 0)
+                .padding(.vertical, isMac ? 9 : 4)
+            } else {
+                SettingsRowDivider()
+                SettingsPolicyDisplayRow(
+                    title: "Egress Probe & Failover Lock",
+                    subtitle: "Tier 1 switches ports on failure; Tier 2 locks standby after outage",
+                    value: "15s / 75s",
+                    statusLabel: "Built-in"
+                )
+            }
         }
 
         // 3. Background Services & Cloud Drive
         let services = store.envConfig?.services ?? []
+        let runtimeServices = runtimeInfo?.services ?? []
+        let runningByName = Dictionary(runtimeServices.map { ($0.name, $0.running) }, uniquingKeysWith: { _, last in last })
         let drive = store.envConfig?.driveInfo
+        let driveMounted = runtimeInfo?.drive?.mounted
+        let p = data.policies
+        let d = data.policiesDefaults
+        let pluginCheckMin = p.effectivePluginCheckMinutes(defaults: d)
+        let pluginCheckMod = p.pluginCheckMinutes != nil
+            && pluginCheckMin != (d?.pluginCheckMinutes ?? SettingsDefaults.pluginCheckMinutes)
+
         SettingsCardSection(title: "Background Services & Cloud Drive", scope: "Runner host") {
             if let drive {
+                let mountValue = driveMounted.map { $0 ? "Mounted" : "Not mounted" } ?? (drive.enabled ? "Enabled" : "Off")
                 SettingsPolicyDisplayRow(
                     title: "Cloud Drive Mount (\(drive.remote))",
                     subtitle: "FUSE mount at \(drive.mount) with 5 GB / 24h VFS cache",
-                    value: drive.enabled ? "Enabled" : "Off",
-                    statusLabel: "configs/environment"
+                    value: mountValue,
+                    statusLabel: drive.enabled ? "Enabled" : "Disabled"
+                )
+            } else if let driveMounted {
+                SettingsPolicyDisplayRow(
+                    title: "Cloud Drive FUSE Mount",
+                    subtitle: "Live mount status reported by runner host",
+                    value: driveMounted ? "Mounted" : "Not mounted",
+                    statusLabel: "Runner"
                 )
             } else {
                 SettingsPolicyDisplayRow(
@@ -610,10 +709,21 @@ struct NetworkServicesPane: View {
             if !services.isEmpty {
                 ForEach(services) { svc in
                     SettingsRowDivider()
+                    let live = runningByName[svc.name]
+                    let statusText = live.map { $0 ? "Running" : "Stopped" } ?? (svc.enabled ? "Enabled" : "Off")
                     SettingsPolicyDisplayRow(
                         title: svc.name,
                         subtitle: svc.command,
-                        value: svc.enabled ? "Enabled" : "Off",
+                        value: statusText,
+                        statusLabel: svc.enabled ? "Daemon" : "Disabled"
+                    )
+                }
+            } else if !runtimeServices.isEmpty {
+                ForEach(runtimeServices) { svc in
+                    SettingsRowDivider()
+                    SettingsPolicyDisplayRow(
+                        title: svc.name,
+                        value: svc.running ? "Running" : "Stopped",
                         statusLabel: "Daemon"
                     )
                 }
@@ -626,11 +736,22 @@ struct NetworkServicesPane: View {
                     statusLabel: "configs/environment"
                 )
             }
+            SettingsRowDivider()
+            SettingsPolicyIntRow(
+                title: "Plugin Canary Probe Interval",
+                subtitle: "Interval for read-only MCP plugin health probes (90d telemetry history)",
+                value: pluginCheckMin,
+                presets: [10, 15, 30, 60, 120],
+                format: { "\($0)m" },
+                isModified: pluginCheckMod,
+                editable: data.policiesBackendAvailable,
+                onChange: { val in data.savePolicy(model) { $0.pluginCheckMinutes = val } },
+                onReset: { data.savePolicy(model) { $0.pluginCheckMinutes = nil } }
+            )
         }
 
-        let pluginCheckMin = data.policies.effectivePluginCheckMinutes(defaults: data.policiesDefaults)
         SettingsGuardsDisclosure(items: [
-            SettingsGuardItem(id: "net-canary", name: "Plugin canary health probe interval", value: "\(pluginCheckMin)m"),
+            SettingsGuardItem(id: "net-canary", name: "Plugin canary health probe interval", value: "\(pluginCheckMin)m / 90d"),
             SettingsGuardItem(id: "net-r2", name: "R2 state backup & artifacts cap", value: "50 MB cap"),
             SettingsGuardItem(id: "net-mirror", name: "Offline transcript mirror", value: "Active"),
             SettingsGuardItem(id: "net-sse", name: "SSE (boot, seq) incremental resume", value: "45s / 70s"),
@@ -654,6 +775,7 @@ struct AllMechanismsPane: View {
 
     @State private var filter: MechanismMapFilter = .all
     @State private var confirmResetLocal = false
+    @State private var confirmResetPolicies = false
 
     private var customCount: Int {
         SettingsCatalog.mechanisms.filter { $0.kind == .configurable }.count
@@ -735,6 +857,27 @@ struct AllMechanismsPane: View {
                     statusLabel: "50-ver history"
                 )
             }
+            if data.policiesBackendAvailable && data.policies.modifiedOverrideCount > 0 {
+                SettingsRowDivider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Reset All Hub Policy Overrides")
+                            .font(isMac ? .subheadline : .body)
+                            .foregroundStyle(.primary)
+                        Text("\(data.policies.modifiedOverrideCount) override\(data.policies.modifiedOverrideCount == 1 ? "" : "s") active at Policy v\(data.policiesVersion)")
+                            .font(.caption)
+                            .foregroundStyle(Color.ink2)
+                    }
+                    Spacer(minLength: 10)
+                    Button("Reset Policies", role: .destructive) {
+                        confirmResetPolicies = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(isMac ? .small : .regular)
+                }
+                .padding(.horizontal, isMac ? 14 : 0)
+                .padding(.vertical, isMac ? 9 : 4)
+            }
             SettingsRowDivider()
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -754,6 +897,14 @@ struct AllMechanismsPane: View {
             }
             .padding(.horizontal, isMac ? 14 : 0)
             .padding(.vertical, isMac ? 9 : 4)
+        }
+        .alert("Reset all Hub policies?", isPresented: $confirmResetPolicies) {
+            Button("Reset Policies", role: .destructive) {
+                data.resetAllPolicies(model)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Clears all policy overrides on the Hub (keeps 50-version history for rollback).")
         }
         .alert("Reset local defaults?", isPresented: $confirmResetLocal) {
             Button("Reset", role: .destructive) {
