@@ -22,9 +22,18 @@ def check(home):
         port = str(hub.getsockname()[1])
         env = {"HOME": str(home), "PATH": str(tools), "RUNNER_PORT": str(runner.getsockname()[1])}
 
-    def launch(*args):
-        subprocess.run(["./agentix", *args], cwd=Path(__file__).resolve().parents[1], env=env,
-                       check=True, timeout=100, stdout=subprocess.DEVNULL)
+    def launch(*args, **extra_env):
+        return subprocess.run(["./agentix", *args], cwd=Path(__file__).resolve().parents[1], env={**env, **extra_env},
+                              check=True, timeout=100, capture_output=True, text=True).stdout
+
+    def check_owner():
+        pid = int((home / ".agentix/hub.pid").read_text())
+        assert pid == int((home / ".local/share/agentix/runner.lock").read_text())
+        assert not (home / ".agentix/runner.pid").exists()
+        status = launch("status")
+        assert "Hub" in status and "(running)" in status and "Runner " not in status
+        assert (home / ".agentix/hub/token").read_text().strip() not in status
+        return pid
 
     def get(path):
         token = (home / ".agentix/hub/token").read_text().strip()
@@ -42,10 +51,28 @@ def check(home):
         detail = get("/" + row["id"])["session"]
         assert detail["can_send"] and detail["items"] == []
         print("Fresh install opens an empty Everything thread")
+        first = check_owner()
+        for options in ({"AGENTIX_STATE": "r2"}, {"RUNNER_NO_AGY": "1"}):
+            try:
+                launch("up", "--port", port, **options)
+            except subprocess.CalledProcessError as error:
+                assert "writable local state" in error.stderr
+            else:
+                raise AssertionError("Incompatible runtime accepted")
+            assert check_owner() == first and get("")["boot"] == sessions["boot"]
+        launch("up", "--port", port)
+        assert check_owner() != first
+        assert get("")["boot"] == sessions["boot"]
+        assert get("/" + row["id"])["session"]["can_send"]
+        print("Hub owns the engine lock and preserves the board across restarts")
     finally:
         launch("down")
+    assert not (home / ".agentix/hub.pid").exists()
+    assert "(stopped)" in launch("status")
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
+        check(Path(folder))
+    with tempfile.TemporaryDirectory(suffix=" \u6d4b\u8bd5") as folder:
         check(Path(folder))

@@ -7,7 +7,7 @@ This page takes you from a fresh clone to your first agents working together on 
 - Linux or macOS
 - Python 3.9 or newer
 - Node.js 22.13 or newer, with npm
-- Perl (for the runner's single-instance lock)
+- Perl (for the engine state lock)
 - At least one engine, installed and signed in:
   - [Claude Code](https://github.com/anthropics/claude-code): `claude`, then sign in
   - [Codex](https://github.com/openai/codex): `codex login`
@@ -20,18 +20,18 @@ git clone https://github.com/wbopan/agentix && cd agentix
 ./agentix up
 ```
 
-`up` builds the hub, installs an ACP adapter for each engine it finds, starts the hub and the runner, and prints
+`up` builds the hub, installs an ACP adapter for each engine it finds, starts one Hub process, and prints
 where to connect:
 
 ```
 Hub     http://127.0.0.1:41100 (running)
-Runner  my-laptop (running)
+Machine my-laptop
 Engines Claude Code
 Web     http://127.0.0.1:41100/?token=<token>
 MCP     http://127.0.0.1:41100/mcp/<token>
 ```
 
-Open the `Web` address in a browser. `./agentix status` prints the same summary again, and `./agentix down` stops
+Open the `Web` address in a browser. `./agentix status` hides the token unless you add `--show-token`, and `./agentix down` stops
 everything. If you install or sign in to another engine later, run `up` again and it will be picked up.
 
 You can tell agents who they work for. Otherwise they call you "the user":
@@ -58,7 +58,7 @@ without stepping on each other.
 ## 4. Start your first agents
 
 The app opens **Everything**, the permanent conversation at the top of the sidebar. The hub
-reserves it when a runner connects, preferring the default machine if available.
+reserves it on the local machine at startup.
 Opening it uses no model turn. The first message
 starts a session in `~/workspace` with the first advertised engine and its default model.
 
