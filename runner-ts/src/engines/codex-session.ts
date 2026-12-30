@@ -13,7 +13,7 @@ import { codexAccount, codexHomeOf } from "./codex";
 import { codexSubagentsStamp, findCodexRollout, findCodexSubagents, findCodexSubagentsStatus, isoSeconds, readRolloutBytes } from "./codex-rollout";
 import { claudeTool, codexCellYielded, JsonlSession, readJsonlLineAtWithCrc, readJsonlLineFromBufferWithCrc, type JsonlLineHit } from "./jsonl-session";
 
-const CODEX_HIDDEN_USER = /^\s*(?:<INSTRUCTIONS>|<environment_context>|<permissions instructions>|<collaboration_mode>|<turn_aborted>|# AGENTS\.md instructions\b)/;
+const CODEX_HIDDEN_USER = /^\s*(?:\[agentix\] <agentix-nudge>|<INSTRUCTIONS>|<environment_context>|<permissions instructions>|<collaboration_mode>|<turn_aborted>|# AGENTS\.md instructions\b)/;
 const SUB_TERMINAL = new Set(["completed", "failed", "errored", "interrupted", "cancelled", "canceled", "shutdown", "not_found"]);
 const SUB_IDLE = 15 * 60;
 

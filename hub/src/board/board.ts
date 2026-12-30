@@ -90,7 +90,7 @@ export class Board {
     return !t || t.startsWith("New posts for you") || t.startsWith("[agentix]") || t.startsWith("[System check]");
   }
   /** A version number the machine's runner announced in its hello (`caps`), 0 when absent. */
-  private machineCap(machine: string, key: string): number {
+  machineCap(machine: string, key: string): number {
     const raw = this.one("SELECT caps FROM machines WHERE name = ?", machine)?.caps;
     if (!raw) return 0;
     try { return Number(JSON.parse(String(raw))[key]) || 0; } catch { return 0; }
@@ -642,6 +642,7 @@ export class Board {
       ...(a.repo ? { repo: a.repo } : {}),
       session_id: startNewSession ? null : a.session_id,
       text: homeInstruction ? `${wrapHandoff(homeInstruction)}\n\n${sendText}` : sendText,
+      ...(turnSource === "person" && !intro && !text.trimStart().startsWith("/") && (direct.length || triggerId) ? { person_turn: true } : {}),
       ...(directMessageId ? { message_id: directMessageId } : {}),
       ...(triggerRecycle && a.session_id ? { recycle_from: a.session_id, fallback_text: fallbackText } : {}),
       ...(startNewSession && a.display_name ? { title: a.display_name } : {}),
