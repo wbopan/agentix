@@ -422,6 +422,10 @@ class RuntimeTest(unittest.TestCase):
         lock = self.home / ".local/share/agentix/runner.lock"
         self.assertEqual(int(lock.read_text()), hub.pid)
         self.cli("python3", "runtime/bootstrap.py", "hub", ok=False)
+        legacy = subprocess.run(["python3", "runtime/bootstrap.py", "runner"], env=self.env, cwd=ROOT,
+                                capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(legacy.returncode, 0)
+        self.assertIn("another launcher owns this installation", legacy.stderr)
         self.assertIn("you", json.loads(self.cli("agentix-board", "--session", "test", "-o", "json", "agents"))["text"])
         repo, origin = self.home / "projects/sample", self.home / "sample.git"
         self.cli("git", "init", "--bare", origin)

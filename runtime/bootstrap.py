@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Foreground entry points for user services. The service manager owns restart policy."""
 import argparse
+from contextlib import ExitStack
 from http.client import HTTPConnection
 import json
 import os
@@ -152,11 +153,13 @@ def main():
             "(re-run runtime/install.sh to update service files)",
             file=sys.stderr,
         )
-    component = "hub" if args.component == "local" else args.component
-    with LAUNCH["service_lock"](component) as lock:
-        if LAUNCH["pid_of"](component) or (args.component == "local" and LAUNCH["pid_of"]("runner")):
-            parser.error("launcher already running, stop it with ./agentix down")
-        os.set_inheritable(lock, True)
+    components = ("hub", "runner") if args.component == "local" else (args.component,)
+    with ExitStack() as stack:
+        for component in components:
+            lock = stack.enter_context(LAUNCH["service_lock"](component))
+            if LAUNCH["pid_of"](component):
+                parser.error("launcher already running, stop it with ./agentix down")
+            os.set_inheritable(lock, True)
         cmd = command(args.component, args.runner)
         os.chdir(ROOT)
         os.execvp(cmd[0], cmd)
