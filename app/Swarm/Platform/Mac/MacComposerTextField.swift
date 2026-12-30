@@ -23,6 +23,9 @@ struct MacComposerTextField: NSViewRepresentable {
 
         let contentSize = scroll.contentSize
         let tv = MacComposerTextView(frame: NSRect(origin: .zero, size: contentSize))
+        // Eagerly bind TextKit 1 before any IME composition: lazy TextKit 2 -> TextKit 1 fallback
+        // on the first `layoutManager` access (e.g. inside `recomputeHeight()`) wipes `markedRange`.
+        _ = tv.layoutManager
         tv.state = state
         tv.delegate = context.coordinator
         tv.isRichText = false

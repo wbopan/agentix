@@ -1600,6 +1600,7 @@ if (bad) process.exit(1);
     problems.push("MacComposerViews.swift: placeholder opacity must toggle immediately without fade overlap over typed or marked text");
   }
   for (const sig of [
+    "_ = tv.layoutManager",
     "func syncMarkedTextState()",
     "override func setMarkedText(",
     "override func unmarkText()",
