@@ -21,16 +21,13 @@ import * as tools from "./tools";
 import * as views from "./views";
 
 export class Board {
-  /** The MCP tools' handlers (tools.ts), by name. */
   policies: EffectivePolicies = { ...policyDefaults };
-
-  shouldRecycle(idleMs: number, used: number): boolean {
-    return this.policies.recycleEnabled && idleMs >= this.policies.recycleIdleMinutes * 60_000 && used >= this.policies.recycleTokens;
-  }
-
+  /** The MCP tools' handlers (tools.ts), by name. */
   readonly tools = tools.createTools(this);
   /** In-flight user-message recycles (in-memory on the DO; guards against concurrent pump() or double-send). */
   userRecycling = new Set<string>();
+
+  readonly archiveReplies = new Map<string, { archivedAt: number; id?: string; closed?: boolean; delivered?: boolean }>();
 
   constructor(
     readonly sql: Sql,
@@ -393,7 +390,7 @@ export class Board {
    *  eligibility (true iff pinned & unfolded), to one machine or all. */
   names(machine?: string): void {
     const wakes = this.upcomingWakes();
-    const allAgents = this.all("SELECT name, machine, session_id, display_name, brief_title, pin, pin_folded, working, messaging_active FROM agents WHERE session_id IS NOT NULL");
+    const allAgents = this.all("SELECT name, machine, session_id, display_name, brief_title, pin, pin_folded, working, messaging_active, archived_at FROM agents WHERE session_id IS NOT NULL");
     // Also fetch any host without a session_id so child notify checks work accurately.
     const topFold = new Map<string, boolean>();
     for (const r of this.all("SELECT name, pin, pin_folded FROM agents WHERE pin = 'toplevel'")) {
@@ -413,6 +410,7 @@ export class Board {
       wake: wakes.get(a.name)?.at,
       wake_title: wakes.get(a.name)?.title || undefined,
       notify: isNotifiable(a),
+      archive_reply: lifecycle.archiveReply(this, a)?.id,
       pinned: (a.pin && a.pin !== "none") || undefined,
       working: Number(a.working) > 0 || undefined,
       explicit_messaging: Number(a.messaging_active) === 1 || undefined,
@@ -530,7 +528,7 @@ export class Board {
         && this.machineSupportsRecycle(String(a.machine), directIsSystem ? 1 : 2)
         && !Number(a.local_busy)
         && String(a.turn_outcome || "") !== "held"
-        && this.shouldRecycle(idleMs, Number(a.context_used))
+        && recycle.shouldRecycle(this, idleMs, Number(a.context_used))
       ) {
         triggerRecycle = true;
         wrapRecycleHandoff = !directIsSystem;
@@ -614,7 +612,7 @@ export class Board {
         && this.machineSupportsRecycle(String(a.machine))
         && !Number(a.local_busy)
         && String(a.turn_outcome || "") !== "held"
-        && this.shouldRecycle(idleMs, Number(a.context_used))
+        && recycle.shouldRecycle(this, idleMs, Number(a.context_used))
       ) {
         triggerRecycle = true;
         recycleSummary = `Recycled idle conversation ${a.session_id} (${Math.round(Number(a.context_used) / 1000)}k tokens, idle ${Math.round(idleMs / 60_000)}m) to keep context lean.`;
@@ -853,6 +851,7 @@ export class Board {
   reopen(a: Row): void {
     if (!a.archived_at) return;
     this.sql.exec("UPDATE agents SET archived_at = 0, stopped_at = 0 WHERE name = ?", a.name);
+    this.archiveReplies.delete(a.session_id);
     this.link.onPinsChanged?.();
   }
 

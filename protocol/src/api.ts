@@ -107,6 +107,7 @@ export const SyncPush = z.looseObject({
   payload: z.record(z.string(), z.unknown()).nullish(),
   /** The conversation an alert is about (null when the runner has none), which decides whether it may notify. */
   session: z.string().nullish(),
+  message_id: z.string().optional(),
   badge: z.number().nullable().optional(),
 });
 export type SyncPush = z.infer<typeof SyncPush>;

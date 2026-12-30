@@ -232,10 +232,11 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
   });
 
   it("enforces explicit messaging Reply Gate (send_message / no_reply_needed) and suppresses silent/NO_REPLY alerts", () => {
-    const msgPayload = buildUserMessagePayload({ text: "Done!\n\nNext bubble", last_message: true, notify: true }, "Sent msg_1");
+    const msgPayload = buildUserMessagePayload({ text: "Done!\n\nNext bubble", last_message: true, notify: true }, "Sent msg_1, msg_2 (2 bubbles).");
     const msgItem = { id: "m1", kind: "tool", tool: { name: "user_message", status: "done", msg: msgPayload } };
     expect(isUserMessageItem(msgItem)).toBe(true);
     expect(msgPayload.bubbles).toEqual(["Done!", "Next bubble"]);
+    expect(msgPayload.ids).toEqual(["msg_1", "msg_2"]);
 
     const silentPayload = buildNoReplyPayload({ reason: "nothing_to_add" });
     const silentItem = { id: "nr1", kind: "tool", tool: { name: "no_reply_needed", status: "done", no_reply: silentPayload } };
@@ -250,7 +251,7 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
     const now = Date.now() / 1000;
 
     // 1. Silent notify: false send_message -> process() produces zero dispatches
-    const quietPayload = buildUserMessagePayload({ text: "quiet log", notify: false, last_message: true }, "Sent msg_2");
+    const quietPayload = buildUserMessagePayload({ text: "quiet log", notify: false, last_message: true }, "Sent msg_3");
     s.steps.set(1, { kind: 14, status: 3, size: 1, items: [{ id: "u1", kind: "user", text: "hi", step: 1, ts: now - 10 }] });
     s.steps.set(2, { kind: 132, status: 3, size: 1, items: [{ id: "m2", kind: "tool", tool: { name: "user_message", status: "done", msg: quietPayload }, step: 2, ts: now - 5 }] });
     s.stepsVer++;

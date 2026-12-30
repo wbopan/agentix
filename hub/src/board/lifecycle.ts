@@ -13,16 +13,48 @@ export function kill(b: Board, a: Row) {
   return stopWork(b, a, false, false);
 }
 
+// A self-archive can precede or follow send_message. Only the closing turn may
+// finish delivery, once, without making an archived session badge-eligible.
+// This short-lived exception deliberately fails closed across hub restarts.
+export function archiveReply(b: Board, a: Row) {
+  const reply = b.archiveReplies.get(a.session_id);
+  if (!reply) return;
+  if (reply.archivedAt === a.archived_at && b.now() - reply.archivedAt < 300_000) return reply;
+  b.archiveReplies.delete(a.session_id);
+}
+
+export function takeArchiveReply(b: Board, machine: string, sid: string, id?: string): boolean {
+  if (!id || !b.archiveReplies.has(sid)) return false;
+  const a = b.bySession(sid);
+  if (!a || a.machine !== machine) return false;
+  const reply = archiveReply(b, a);
+  if (!reply || reply.delivered || reply.id !== id) return false;
+  reply.delivered = true;
+  return true;
+}
+
 function stopWork(b: Board, a: Row, archiving: boolean, self: boolean) {
   const current = b.existing(a.name);
+  const eligible = archiving && self && current.working && current.session_id && b.notifiable(current);
+  // Each send_message adds one pending chat post and one head, even
+  // when it splits into multiple bubbles. Limit to this turn before
+  // filtering out quiet follow-ups so an older turn cannot qualify.
+  const last = eligible ? b.one(`SELECT head_id FROM (
+    SELECT head_id, notify, seq FROM user_messages WHERE agent = ? AND seq_in_batch = 0
+    ORDER BY seq DESC LIMIT (SELECT count(*) FROM posts WHERE sender = ? AND chat_batch = -1)
+  ) WHERE notify = 1 ORDER BY seq DESC LIMIT 1`, current.name, current.name) : undefined;
+  const archivedAt = archiving ? b.now() : 0;
   const write = () => {
     const wake = releaseChat(b, current.name);
     const result = clearWork(b, current, archiving);
     if (!archiving) return { result, wake, publish: () => b.names() };
-    b.sql.exec("UPDATE agents SET archived_at = ? WHERE name = ?", b.now(), current.name);
+    b.sql.exec("UPDATE agents SET archived_at = ? WHERE name = ?", archivedAt, current.name);
     return { result, wake, publish: writePin(b, current.name, "none") };
   };
   const { result, wake, publish } = b.link.transaction ? b.link.transaction(write) : write();
+  if (eligible) {
+    b.archiveReplies.set(current.session_id, { archivedAt, id: last?.head_id });
+  }
   // Cancellation, subscriber wakes and pin broadcasts cannot be rolled back.
   if (current.working && !self) {
     b.link.send(current.machine, { type: "cancel", agent: current.name, session_id: current.session_id });

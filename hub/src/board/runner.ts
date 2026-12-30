@@ -282,7 +282,11 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
     }
     return;
   }
-  if (a.archived_at && (!m.agent || m.type === "turn_end")) return;
+  if (a.archived_at && (!m.agent || m.type === "turn_end")) {
+    const reply = b.archiveReplies.get(a.session_id);
+    if (reply && (m.type === "own_end" || (m.type === "turn_end" && m.turn === a.turn))) reply.closed = true;
+    return;
+  }
   if (!m.agent) {
     if (m.type === "own_end") {
       if (!a.working) return b.finishChat(a.name);

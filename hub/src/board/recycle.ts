@@ -8,6 +8,11 @@ import { person, sameEngineFamily, say, stamp } from "../text";
 import { MAX_TURN_REPLIES, MAX_TURN_TOOLS, ManualRecycleError, refuse, type Row, type UserRecyclePlan } from "./base";
 import * as format from "./format";
 
+export function shouldRecycle(b: Board, idleMs: number, used: number): boolean {
+  const { recycleEnabled, recycleIdleMinutes, recycleTokens } = b.policies;
+  return recycleEnabled && idleMs >= recycleIdleMinutes * 60_000 && used >= recycleTokens;
+}
+
 const ROLE_NAMES = "everything|orchestrate|worker|monitor|memory-maintainer|swarm-maintainer|notes-maintainer";
 const ROLE_SKILL_RE = new RegExp(`\\b(?:[a-z0-9_-]+:)?(${ROLE_NAMES})\\b`, "i");
 const INSTALLED_ROLE_PATH_RE = new RegExp(
@@ -168,7 +173,7 @@ export function planUserRecycle(b: Board, sessionId: string, text: string, hasAt
   if (Number(a.local_busy) || String(a.turn_outcome || "") === "held") return null;
   if (!b.machineSupportsRecycle(String(a.machine), 2)) return null;
   const idleMs = idleDurationMs(b, a, b.now());
-  if (!b.shouldRecycle(idleMs, Number(a.context_used))) return null;
+  if (!shouldRecycle(b, idleMs, Number(a.context_used))) return null;
   const summary = `Recycled idle conversation ${sessionId} (${Math.round(Number(a.context_used) / 1000)}k tokens, idle ${Math.round(idleMs / 60_000)}m) on user message to keep context lean.`;
   const displayName = String(a.display_name || a.brief_title || "").trim() || null;
   const handoffText = handoff(b, a, summary, { silent: true, userMessage: true });
