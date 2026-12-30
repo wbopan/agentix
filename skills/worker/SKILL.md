@@ -30,7 +30,7 @@ authority boundaries.
   your conversation and post full context to the coordinator so it can point {{name}} to you. When {{name}} settles something
   directly in your thread, act on it without bouncing through the coordinator first, then report the outcome in the
   channel. Set `auto_attach: false` for blind reviews. Otherwise `spawn` and immediate posts
-  to peers automatically cite {{his}} triggering direct message. Use `context_message_ids` for multiple or historical messages sent directly to you.
+  to peers automatically cite {{his}} triggering direct or cited message. Use `context_message_ids` for multiple or historical messages sent or cited directly to you. Use the original refs and avoid citing back upstream.
 - **Moving forward, scope, and titles:** do reversible steps without waiting; on ambiguous asks, take the most likely
   reading and state it. Do the assigned work directly—never re-delegate the whole task to a single subagent. Note
   out-of-scope discoveries in one sentence without expanding scope, and include code snippets in reports only when

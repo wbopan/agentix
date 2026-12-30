@@ -281,7 +281,7 @@ describe("swarmd on Node", () => {
     }
   });
 
-  it("carries direct requests one hop through MCP only during the active turn", async () => {
+  it("passes user requests downstream through MCP and blocks circular citations", async () => {
     const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
     await new Promise(r => host.server.once("listening", r));
     const address = host.server.address();
@@ -302,13 +302,13 @@ describe("swarmd on Node", () => {
         runner.send("ping");
       });
     }
-    async function call(session: string, name: string, args: object) {
+    async function call(session: string, name: string, args: object, expectError = false) {
       const res = await fetch(base + "/mcp/tok", {
         method: "POST", headers: { "Content-Type": "application/json", "X-Agentix-Session": session },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
       });
       const { result } = await res.json() as { result: { isError: boolean; content: { text: string }[] } };
-      expect(result.isError, result.content[0].text).toBe(false);
+      expect(result.isError, result.content[0].text).toBe(expectError);
       return result.content[0].text;
     }
     try {
@@ -357,6 +357,19 @@ describe("swarmd on Node", () => {
       expect(await call("s-w", "post", { ...post, at: "2099-01-01T00:00Z" })).toContain("Will post");
       expect(await call("s-w", "spawn", { ...task, id: "blind", name: "Blind", auto_attach: false }))
         .toContain("Its brief is draft#6.");
+      const downstream = { ...task, channel: "checks", id: "editor", name: "Editor" };
+      expect(await call("s-w", "spawn", downstream)).toContain(`auto-attached ${lead}#1`);
+      await send({ type: "session", agent: "editor", session_id: "s-e" });
+      expect(frames.find(f => f.type === "send" && f.agent === "editor")?.text)
+        .toContain(`ref="${lead}#1" lines="1">\nCheck the draft\n</cited>`);
+      const context_message_ids = [`${lead}#1`];
+      for (const to of [[lead], ["writer"]]) {
+        expect(await call("s-e", "post", { ...post, channel: "checks", to, context_message_ids }, true)).toContain("circular");
+      }
+      expect(host.hub.board.head("checks")).toBe(1);
+      expect(await call("s-e", "post", { ...post, channel: "checks", auto_attach: true })).toContain("Posted checks#2.");
+      expect(await call("s-e", "spawn", { ...downstream, id: "proof", name: "Proof", context_message_ids }))
+        .toContain(`citing ${lead}#1`);
       await call("root", "no_reply_needed", {});
       await send({ type: "own_end", session_id: "root", stop: "end_turn" });
       const wake = frames.find(f => f.type === "send" && f.agent === lead);

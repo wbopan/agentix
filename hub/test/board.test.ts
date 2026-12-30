@@ -1,3 +1,4 @@
+import { SCHEMA } from "../src/board/schema";
 import { boardSnapshot } from "../src/board/recycle";
 import { startAgent } from "./fixtures";
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
@@ -2125,14 +2126,14 @@ describe("auto-resume on restart", () => {
     }
   });
 
-  it("delivers cited requests without granting recipients or subscribers a new handoff", () => {
+  it("propagates only the last user ref to direct recipients and never to subscribers", () => {
     const t = setup();
     startAgent(t.board, { name: "lead", text: "first", model: "claude-code" });
     t.board.say("lead", "second");
     t.end("lead");
     const task = { name: "Peer", channel: "jobs", brief_title: "Task", brief: "start", repo: "none" };
     for (const id of ["peer", "observer"]) {
-      t.call("lead", "spawn", { ...task, id, auto_attach: false });
+      expect(t.call("lead", "spawn", { ...task, id, auto_attach: false })).toMatchObject({ isError: false });
       t.end(id);
     }
     t.call("observer", "subscribe", { channel: "jobs", from: "lead" });
@@ -2140,12 +2141,19 @@ describe("auto-resume on restart", () => {
     t.call("lead", "post", { ...post, to: ["peer"], context_message_ids: ["lead#2", "lead#1", "jobs#1"] });
     expect(t.board.agent("observer")).toMatchObject({ working: 1, turn_source: "sub", turn_message_id: "" });
     expect(t.call("observer", "post", { ...post, to: ["lead"] }).text).toContain("Posted jobs#4.");
-    expect(t.board.agent("peer")).toMatchObject({ working: 1, turn_source: "person", turn_message_id: "" });
+    expect(t.board.agent("peer")).toMatchObject({ working: 1, turn_source: "person", turn_message_id: "lead#1" });
+    expect(t.call("observer", "post", { ...post, to: ["peer"], context_message_ids: ["lead#1"] }).isError).toBe(true);
+    expect(t.call("observer", "spawn", { ...task, id: "child", context_message_ids: ["lead#1"] }).isError).toBe(true);
+    expect(t.board.agent("child")).toBeFalsy();
     expect(t.call("peer", "post", { ...post, to: ["lead"] }).text).toContain("Posted jobs#5.");
     expect(t.board.feed("jobs", 0).at(-1)).toMatchObject({ cite_ref: "", cite: "" });
+    expect(t.call("peer", "spawn", { ...task, id: "child" }).text).toContain("auto-attached lead#1");
+    expect(t.board.feed("jobs", 0).at(-1)).toMatchObject({ cite_ref: "lead#1", cite: "first" });
+    expect(t.call("child", "post", { ...post, to: ["observer"], context_message_ids: ["lead#2"] }).isError).toBe(true);
+    expect(t.call("peer", "post", { ...post, to: ["child"], context_message_ids: ["lead#2"] }).text).toContain("citing lead#2");
   });
 
-  it("checks the original addressee even when agents share a channel or resume an old cited turn", () => {
+  it("checks original addressees and every upstream hop across channels after a reopen", () => {
     const t = setup();
     startAgent(t.board, { name: "lead", text: "first", model: "claude-code" });
     const task = { name: "Peer", channel: "lead", brief_title: "Task", brief: "start", repo: "none" };
@@ -2154,20 +2162,103 @@ describe("auto-resume on restart", () => {
     for (const id of ["#1", "lead#1"]) {
       const rejected = t.call("peer", "post", { ...post, context_message_ids: [id] });
       expect(rejected.isError).toBe(true);
-      expect(rejected.text).toContain("sent directly to you");
+      expect(rejected.text).toContain("circular");
     }
-    expect(t.call("peer", "spawn", { ...task, id: "third", context_message_ids: ["lead#1"] }).isError).toBe(true);
-    expect(t.board.agent("third")).toBeFalsy();
     expect(t.board.head("lead")).toBe(2);
-    t.sql.exec("UPDATE agents SET turn_message_id = 'lead#1' WHERE name = 'peer'");
     expect(t.call("peer", "post", post).text).toContain("Posted lead#3.");
-    expect(t.call("peer", "spawn", { ...task, id: "third" }).text).toContain("Its brief is lead#4.");
-    expect(t.board.agent("third")!.turn_source).toBe("board");
+    expect(t.call("peer", "spawn", { ...task, channel: "work", id: "third", context_message_ids: ["#1"] }).text)
+      .toContain("citing lead#1");
+    t.board.receive("mac", { type: "session", agent: "peer", session_id: "s-peer" });
+    const reopened = new Board(t.sql, t.board.link, t.board.now);
+    const third = reopened.agent("third")!;
+    expect(third).toMatchObject({ turn_source: "person", turn_message_id: "lead#1" });
+    for (const to of [["lead"], ["@PEER"], ["s-peer"], ["third"], ["lead", "peer"]]) {
+      expect(reopened.call(third, "post", { ...post, to, context_message_ids: ["lead#1"] }).isError).toBe(true);
+      expect(reopened.call(third, "post", { ...post, to, auto_attach: true }).text).toMatch(/^Posted lead#\d+\./);
+      expect(reopened.feed("lead", 0).at(-1)).toMatchObject({ cite_ref: "", cite: "" });
+    }
     t.end("peer");
+    expect(t.board.agent("peer")).toMatchObject({ turn_source: "board", turn_message_id: "" });
     t.board.say("peer", "new request");
-    expect(t.call("peer", "post", { ...post, context_message_ids: ["#5", "#1"] }).isError).toBe(true);
-    expect(t.call("peer", "post", post).text).toContain("auto-attached lead#5");
-    expect(t.call("lead", "post", { ...post, to: ["peer"], context_message_ids: ["lead#5"] }).isError).toBe(true);
+    t.end("peer");
+    const ref = t.board.agent("peer")!.turn_message_id;
+    expect(ref).toBe("lead#9");
+    expect(t.call("peer", "post", { ...post, context_message_ids: [ref, "#1"] }).isError).toBe(true);
+    expect(t.call("lead", "post", { ...post, to: ["third"], context_message_ids: [ref] }).isError).toBe(true);
+    expect(t.call("peer", "post", post).text).toContain("auto-attached " + ref);
+    expect(t.call("lead", "post", { ...post, to: ["peer"], context_message_ids: [ref] }).isError).toBe(true);
+  });
+
+  it("blocks all original recipients but allows independent branches to converge until a cycle would form", () => {
+    const t = setup();
+    startAgent(t.board, { name: "lead", text: "start", model: "claude-code" });
+    const task = { name: "Peer", channel: "lead", brief_title: "Task", brief: "start", repo: "none" };
+    for (const id of ["other", "left", "right", "leaf"]) {
+      expect(t.call("lead", "spawn", { ...task, id, auto_attach: false })).toMatchObject({ isError: false });
+      t.end(id);
+    }
+    const ref = t.board.recordChat("ada", "lead", "shared", ["lead", "other"]);
+    const post = { channel: "lead", title: "Task", text: "go" };
+    const cite = (from: string, ...to: string[]) => t.call(from, "post", { ...post, to, context_message_ids: [ref] });
+    expect(cite("other", "lead").isError).toBe(true);
+    expect(cite("lead", "left", "right").text).toContain("citing " + ref);
+    expect(cite("left", "other").isError).toBe(true);
+    expect(cite("left", "left", "leaf").isError).toBe(true);
+    expect(cite("left", "lead", "leaf").isError).toBe(true);
+    expect(t.call("left", "post", { ...post, to: ["other", "leaf"] }).text).toContain("Posted lead#8.");
+    expect(cite("leaf", "right").isError).toBe(true);
+    expect(t.call("left", "post", { ...post, to: ["right"] }).text).toContain("auto-attached " + ref);
+    expect(cite("right", "left").isError).toBe(true);
+    expect(cite("right", "leaf").isError).toBe(false);
+    expect(cite("leaf", "left").isError).toBe(true);
+  });
+
+  it("upgrades pre-citation posts and skips ordinary history on every citation backfill", () => {
+    let db!: DatabaseSync;
+    const t = setup(d => {
+      db = d;
+      db.exec(SCHEMA.replace("cite_items TEXT NOT NULL DEFAULT '',", ""));
+      db.exec("INSERT INTO posts(channel,sender,text,cite,ts) VALUES ('work','peer','go','legacy',0)");
+    });
+    const plans: string[] = [];
+    const sql = { exec(query: string, ...args: string[]) {
+      if (query.startsWith("INSERT OR IGNORE INTO post_citations")) {
+        plans.push(JSON.stringify(db.prepare("EXPLAIN QUERY PLAN " + query).all(...args)));
+      }
+      return t.sql.exec(query, ...args);
+    } };
+    const reopen = () => new Board(sql, t.board.link, t.board.now);
+    expect(reopen().all("SELECT * FROM post_citations")).toEqual([]);
+    // An older hub can still write a structured citation while the new hub is rolled back.
+    const items = JSON.stringify([{ from: "ada", ref: "lead#1", text: "start" }]);
+    t.sql.exec("INSERT INTO posts(channel,sender,text,cite,cite_items,ts) VALUES ('work','peer','go','start',?,1)", items);
+    t.sql.exec("INSERT INTO posts(channel,sender,text,ts) VALUES ('work','peer','report',2)");
+    for (let i = 0; i < 2; i++) {
+      expect(reopen().all("SELECT * FROM post_citations")).toEqual([{ ref: "lead#1", seq: 2 }]);
+    }
+    expect(plans).toHaveLength(3);
+    for (const plan of plans) expect(plan).toContain("SEARCH p USING INDEX posts_cited");
+  });
+
+  it("backfills addressed citations but ignores disconnected history and stale automatic triggers", () => {
+    const t = followWorker();
+    const task = { ...t.task, auto_attach: false };
+    for (const id of ["outsider", "stray"]) {
+      expect(t.call("lead", "spawn", { ...task, id }).isError).toBe(false);
+    }
+    // Simulate a pre-isolation hub which allowed a non-recipient to cite a known ref.
+    const items = JSON.stringify([{ from: "ada", ref: "lead#1", text: "start" }]);
+    t.sql.exec("INSERT INTO posts (channel,n,sender,text,cite,cite_ref,cite_items,ts) VALUES ('design',4,'outsider','go','start','lead#1',?,0)", items);
+    t.sql.exec("INSERT INTO mentions (name,seq) SELECT 'stray',seq FROM posts WHERE channel='design' AND n=4");
+    t.sql.exec("DROP TABLE post_citations");
+    const b = new Board(t.sql, t.board.link, t.board.now);
+    expect(b.all("SELECT seq FROM post_citations WHERE ref='lead#1'")).toHaveLength(2);
+    const stray = b.agent("stray")!;
+    const post = { channel: "design", to: ["worker"], title: "Note", text: "done" };
+    expect(b.call(stray, "post", { ...post, context_message_ids: ["lead#1"] }).isError).toBe(true);
+    t.sql.exec("UPDATE agents SET turn_message_id='lead#1', turn_source='person' WHERE name='stray'");
+    expect(b.call(b.agent("stray")!, "post", post).text).toContain("Posted design#5.");
+    expect(b.call(b.agent("worker")!, "spawn", { ...t.task, id: "child" }).text).toContain("auto-attached lead#1");
   });
 
   it("rejects user IDs from another channel including the destination fallback", () => {

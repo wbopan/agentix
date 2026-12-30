@@ -3,7 +3,7 @@ import { bearerOf, matchesKey } from "./web";
 export const PAUSED = "agentix:export-only";
 
 export const tables = [
-  "agents", "user_messages", "app_state", "posts", "mentions", "subscriptions", "steps", "inbox", "seen",
+  "agents", "user_messages", "app_state", "posts", "post_citations", "mentions", "subscriptions", "steps", "inbox", "seen",
   "later", "retired", "machines", "issues", "client_sends", "push_devices", "push_unread", "push_jwt", "artifact_approvals",
   "shared", "configs", "config_status", "config_history", "telemetry", "mcp_sessions", "hub_cursors", "hub_meta",
   "hub_events", "sessions", "items", "mirror_versions", "mirror_versioned_writers", "mirror_legacy_reset",
