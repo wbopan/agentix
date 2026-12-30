@@ -4,7 +4,7 @@ import { conversationMessages, expandedStep } from "./conversation";
 import { watchCI } from "./ci";
 import { CHAT_GRACE } from "./chat";
 import type { Board } from "./board";
-import { AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
+import { PostWidget, RequestDecision, AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "../badges";
 import { splitMessageBubbles } from "../messages";
 import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
@@ -152,7 +152,7 @@ export function call(b: Board, me: Row, tool: string, args: Row): ToolResult {
       : { text: res.text, isError: false, ...(res._meta ? { _meta: res._meta } : {}) };
   } catch (error) {
     if (error instanceof Refusal) {
-      if (tool === "send_message") {
+      if (["send_message", "post_widget", "request_decision"].includes(tool)) {
         b.sql.exec("UPDATE agents SET turn_last_send_err = ?, messaging_active = 1 WHERE name = ?", error.message.slice(0, 300), me.name);
       }
       return { text: error.message, isError: true };
@@ -174,86 +174,96 @@ export function nextUserMessageSeq(b: Board): number {
 }
 
 export function createTools(b: Board) {
+  function send(me: Row, args: Row, widget?: PostWidget["widget"], checkDensity = true): ToolReturn {
+    const text = String(args.text ?? "").trim();
+    if (!text) refuse("text is required");
+    const card = cardOf(args.card);
+    const cardDesign = designOf(args.card_design);
+    checkCard(card, cardDesign, text, args.card_as_is, checkDensity);
+    const attached = parseOr(AttachedOutputsInput, args.attached_outputs, refuse);
+    const suggested = normalizeSuggestedReplies(args.suggested_replies);
+    const lastMessage = args.last_message === true;
+    const notify = args.notify === false ? 0 : 1;
+
+    const rawRefs = list(args.referenced_agent_ids);
+    const refIds: string[] = [];
+    const seenRefs = new Set<string>();
+    for (const r of rawRefs) {
+      const resolved = b.find(r);
+      const canonical = resolved ? String(resolved.name) : r.replace(/^@/, "").trim();
+      if (canonical && !seenRefs.has(canonical)) {
+        seenRefs.add(canonical);
+        refIds.push(canonical);
+        if (refIds.length >= 3) break;
+      }
+    }
+
+    const bubbles = splitMessageBubbles(text, Boolean(card || widget));
+    const baseSeq = nextUserMessageSeq(b);
+    const headId = `msg_${baseSeq}`;
+    const channel = b.chatChannel(me);
+    const ts = b.now();
+    const ids: string[] = [];
+
+    for (let i = 0; i < bubbles.length; i += 1) {
+      const seq = baseSeq + i;
+      const id = `msg_${seq}`;
+      ids.push(id);
+      const isFirst = i === 0;
+      const isLast = i === bubbles.length - 1;
+      b.sql.exec(
+        `INSERT INTO user_messages (id, seq, agent, channel, head_id, seq_in_batch, text, referenced_agent_ids, suggested_replies, attached_outputs, card, card_design, widget, last_message, notify, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, seq, me.name, channel, headId, i, bubbles[i],
+        JSON.stringify(isFirst ? refIds : []),
+        JSON.stringify(isLast ? suggested : []),
+        JSON.stringify(isLast ? attached : []),
+        isLast && card ? JSON.stringify(card) : "",
+        isLast && cardDesign ? JSON.stringify(cardDesign) : "",
+        widget ? JSON.stringify(widget) : "",
+        isLast && lastMessage ? 1 : 0,
+        notify,
+        ts + i * 60,
+        ts + i * 60,
+      );
+    }
+
+    b.recordChat(String(me.name), channel, text, [person.id]);
+    const nextOutcome = lastMessage ? "answered" : (me.turn_outcome === "answered" ? "answered" : "interim_sent");
+    const closedTurn = lastMessage ? (Number(me.turn) || 0) : (Number(me.closed_turn) || 0);
+    const wasLegacy = Number(me.messaging_active) !== 1;
+    b.sql.exec(
+      "UPDATE agents SET turn_outcome = ?, turn_last_send_err = '', holding_due = 0, holding_max = 0, closed_turn = ?, messaging_active = 1 WHERE name = ?",
+      nextOutcome, closedTurn, me.name,
+    );
+    if (wasLegacy) b.names(String(me.machine));
+
+    // External clients have no runner lifecycle. A local tool call can also race ahead of own_turn.
+    if (me.machine === "external" || (!me.working && lastMessage)) b.finishChat(me.name);
+    else if (!me.working) b.link.alarm?.(ts + CHAT_GRACE);
+    const idList = ids.join(", ");
+    const countNote = ids.length > 1 ? ` (${ids.length} bubbles)` : "";
+    if (lastMessage) {
+      return {
+        text: `Sent ${idList}${countNote}. This ends your turn—stop now without calling more tools.`,
+        _meta: END_TURN_META,
+      };
+    }
+    return `Sent interim ${idList}${countNote}. Continue your work and close your turn with send_message(last_message=true) or no_reply_needed.`;
+  }
+
   return {
+    request_decision: (me: Row, args: Row) => send(me, parseOr(RequestDecision, args, refuse), undefined, false),
+    post_widget: (me: Row, args: Row) => {
+      const { widget, ...message } = parseOr(PostWidget, args, refuse);
+      return send(me, message, widget);
+    },
     send_message: (me: Row, args: Row): ToolReturn => {
-      const allowed = new Set(["text", "last_message", "referenced_agent_ids", "suggested_replies", "attached_outputs", "card", "card_design", "notify"]);
+      const allowed = new Set(["text", "last_message", "referenced_agent_ids", "suggested_replies", "attached_outputs", "card", "card_design", "card_as_is", "notify"]);
       for (const key of Object.keys(args)) {
         if (!allowed.has(key)) refuse(`send_message does not accept ${key}`);
       }
-      const text = String(args.text ?? "").trim();
-      if (!text) refuse("text is required");
-      const card = cardOf(args.card);
-      const cardDesign = designOf(args.card_design);
-      checkCard(card, cardDesign, text);
-      const attached = parseOr(AttachedOutputsInput, args.attached_outputs, refuse);
-      const suggested = normalizeSuggestedReplies(args.suggested_replies);
-      const lastMessage = args.last_message === true;
-      const notify = args.notify === false ? 0 : 1;
-
-      const rawRefs = list(args.referenced_agent_ids);
-      const refIds: string[] = [];
-      const seenRefs = new Set<string>();
-      for (const r of rawRefs) {
-        const resolved = b.find(r);
-        const canonical = resolved ? String(resolved.name) : r.replace(/^@/, "").trim();
-        if (canonical && !seenRefs.has(canonical)) {
-          seenRefs.add(canonical);
-          refIds.push(canonical);
-          if (refIds.length >= 3) break;
-        }
-      }
-
-      const bubbles = splitMessageBubbles(text, Boolean(card));
-      const baseSeq = nextUserMessageSeq(b);
-      const headId = `msg_${baseSeq}`;
-      const channel = b.chatChannel(me);
-      const ts = b.now();
-      const ids: string[] = [];
-
-      for (let i = 0; i < bubbles.length; i += 1) {
-        const seq = baseSeq + i;
-        const id = `msg_${seq}`;
-        ids.push(id);
-        const isFirst = i === 0;
-        const isLast = i === bubbles.length - 1;
-        b.sql.exec(
-          `INSERT INTO user_messages (id, seq, agent, channel, head_id, seq_in_batch, text, referenced_agent_ids, suggested_replies, attached_outputs, card, card_design, last_message, notify, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          id, seq, me.name, channel, headId, i, bubbles[i],
-          JSON.stringify(isFirst ? refIds : []),
-          JSON.stringify(isLast ? suggested : []),
-          JSON.stringify(isLast ? attached : []),
-          isLast && card ? JSON.stringify(card) : "",
-          isLast && cardDesign ? JSON.stringify(cardDesign) : "",
-          isLast && lastMessage ? 1 : 0,
-          notify,
-          ts + i * 60,
-          ts + i * 60,
-        );
-      }
-
-      b.recordChat(String(me.name), channel, text, [person.id]);
-      const nextOutcome = lastMessage ? "answered" : (me.turn_outcome === "answered" ? "answered" : "interim_sent");
-      const closedTurn = lastMessage ? (Number(me.turn) || 0) : (Number(me.closed_turn) || 0);
-      const wasLegacy = Number(me.messaging_active) !== 1;
-      b.sql.exec(
-        "UPDATE agents SET turn_outcome = ?, turn_last_send_err = '', holding_due = 0, holding_max = 0, closed_turn = ?, messaging_active = 1 WHERE name = ?",
-        nextOutcome, closedTurn, me.name,
-      );
-      if (wasLegacy) b.names(String(me.machine));
-
-      // External clients have no runner lifecycle. A local tool call can also race ahead of own_turn.
-      if (me.machine === "external" || (!me.working && lastMessage)) b.finishChat(me.name);
-      else if (!me.working) b.link.alarm?.(ts + CHAT_GRACE);
-      const idList = ids.join(", ");
-      const countNote = ids.length > 1 ? ` (${ids.length} bubbles)` : "";
-      if (lastMessage) {
-        return {
-          text: `Sent ${idList}${countNote}. This ends your turn—stop now without calling more tools.`,
-          _meta: END_TURN_META,
-        };
-      }
-      return `Sent interim ${idList}${countNote}. Continue your work and close your turn with send_message(last_message=true) or no_reply_needed.`;
+      return send(me, args);
     },
 
     no_reply_needed: (me: Row, args: Row): ToolReturn => {
@@ -293,7 +303,7 @@ export function createTools(b: Board) {
 
     update_message: (me: Row, args: Row): string => {
       for (const key of Object.keys(args)) {
-        if (!["message_id", "text", "card", "card_design"].includes(key)) refuse(`update_message does not accept ${key}`);
+        if (!["message_id", "text", "card", "card_design", "card_as_is"].includes(key)) refuse(`update_message does not accept ${key}`);
       }
       const messageId = String(args.message_id ?? "").trim();
       if (!messageId) refuse("message_id is required");
@@ -306,7 +316,8 @@ export function createTools(b: Board) {
       if (!nextText) refuse("text cannot be empty");
       const nextCard: Card | undefined = args.card !== undefined ? cardOf(args.card) : (existing.card ? JSON.parse(String(existing.card)) : undefined);
       const nextDesign: CardDesign | undefined = args.card_design !== undefined ? designOf(args.card_design) : (existing.card_design ? JSON.parse(String(existing.card_design)) : undefined);
-      checkCard(nextCard, nextDesign, nextText);
+      if (existing.widget && (nextCard || nextDesign || utf8Bytes(nextText) > 1024)) refuse("Widgets only support preview edits up to 1024 bytes");
+      checkCard(nextCard, nextDesign, nextText, args.card_as_is, args.card !== undefined);
       b.sql.exec(
         "UPDATE user_messages SET text = ?, card = ?, card_design = ?, updated_at = ? WHERE id = ?",
         nextText,
@@ -912,9 +923,26 @@ function designOf(raw: unknown): CardDesign | undefined {
 }
 
 /** A card and its design fit their byte budget, and the text beside a card stays short. */
-function checkCard(card: Card | undefined, design: CardDesign | undefined, text: string): void {
+function checkCard(card: Card | undefined, design: CardDesign | undefined, text: string, asIs: unknown, checkDensity = true): void {
+  if (asIs !== undefined && typeof asIs !== "boolean") refuse("card_as_is must be boolean");
+  if (!card && (design || asIs)) refuse("card_design and card_as_is require a card");
   if (!cardFitsBudget(card, design)) refuse(`card and card_design combined must be at most ${MAX_CARD_BYTES} bytes`);
   if (card && utf8Bytes(text) > MAX_CARD_TEXT_BYTES) refuse(`text must be at most ${MAX_CARD_TEXT_BYTES} UTF-8 bytes when card is set`);
+  if (!card) return;
+  const blocks = card.blocks.filter(b => b.type !== "divider");
+  const buttons = blocks.flatMap(b => b.type === "actions" ? b.elements : []);
+  if (buttons.length && design?.options) {
+    const options = design.options;
+    if (buttons.length !== options.length || buttons.some((b, i) => b.id !== options[i].id || b.label !== options[i].label)) {
+      refuse("card actions must match design options in order, id and label");
+    }
+  }
+  if (!checkDensity || asIs) return;
+  const reasons = [];
+  if (blocks.length > 5) reasons.push("more than five content blocks");
+  if (blocks.filter(b => ["fields", "columns", "table", "progress", "route"].includes(b.type)).length > 1) reasons.push("multiple data blocks");
+  if (blocks.some(b => b.type === "section" && String(b.text).length > 240)) reasons.push("section over 240 characters");
+  if (reasons.length) refuse("Dense card (" + reasons.join(", ") + "). Simplify it or retry with card_as_is=true after review.");
 }
 
 /** The glyph (`shape`) and color given to `update`, as the app stores them; an empty string goes back to automatic. */

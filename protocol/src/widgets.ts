@@ -1,0 +1,112 @@
+import { z } from "zod";
+
+// A deliberately small markup grammar, independent of HTML parsing and error recovery.
+// Only inert, quoted data attributes are allowed. Render values as text, never as markup.
+export const UI_CARD_TAG_ATTRS: Readonly<Record<string, ReadonlySet<string>>> = {
+  "ui-card": new Set(["accent", "fallback"]),
+  "ui-section": new Set(["title"]),
+  "ui-list": new Set(["divider"]),
+  "ui-grid": new Set(["cols"]),
+  "ui-columns": new Set([]),
+  "ui-panel": new Set([]),
+  "ui-divider": new Set([]),
+  "ui-tear": new Set([]),
+  "ui-header": new Set(["title", "sub", "initials", "icon", "badge", "tone"]),
+  "ui-date": new Set(["top", "n", "title", "sub"]),
+  "ui-topline": new Set(["value", "over", "label", "delta", "tone", "tint"]),
+  "ui-text": new Set(["role", "tone"]),
+  "ui-badge": new Set(["tone"]),
+  "ui-context": new Set(["text"]),
+  "ui-nudge": new Set(["title", "sub", "icon"]),
+  "ui-fact": new Set(["label", "value", "tone"]),
+  "ui-kv": new Set(["label", "value", "tone"]),
+  "ui-total": new Set(["label", "value", "tone"]),
+  "ui-item": new Set(["title", "sub", "value", "icon", "initials", "n", "tone", "action"]),
+  "ui-legend": new Set(["label", "value", "share", "tone"]),
+  "ui-track": new Set(["title", "n", "by", "length", "now"]),
+  "ui-faces": new Set(["names"]),
+  "ui-face": new Set(["name", "tone"]),
+  "ui-chart": new Set(["kind", "size", "max", "mark", "marklabel", "caption", "summary"]),
+  "ui-point": new Set(["value", "label", "show", "now"]),
+  "ui-meter": new Set(["kind", "size", "value", "max", "mark", "center", "tone", "label", "caption"]),
+  "ui-seg": new Set(["value", "tone", "label", "off"]),
+  "ui-bar": new Set(["label", "value", "amount", "max", "mark", "tone"]),
+  "ui-score": new Set(["value", "max", "caption", "tone"]),
+  "ui-goal": new Set(["value", "amount", "max", "mark", "sub", "tone"]),
+  "ui-timeline": new Set([]),
+  "ui-event": new Set(["title", "sub", "time", "at", "state", "n"]),
+  "ui-days": new Set([]),
+  "ui-day": new Set(["label", "icon", "dot", "value", "sub", "now"]),
+  "ui-daybar": new Set(["label", "from", "mid", "to"]),
+  "ui-route": new Set(["from", "to", "fromsub", "tosub", "note", "icon", "names"]),
+  "ui-versus": new Set(["home", "away", "score", "note", "homesub", "awaysub", "hometone", "awaytone"]),
+  "ui-group": new Set(["label", "name", "action"]),
+  "ui-checklist": new Set(["title", "name", "action"]),
+  "ui-option": new Set(["value", "selected", "disabled"]),
+  "ui-actions": new Set([]),
+  "ui-button": new Set(["kind", "size", "action"]),
+};
+
+function validCardMarkup(code: string): boolean {
+  if (code.length > 32768 || code.includes("\0")) return false;
+  const tag = /<(\/?)(ui-[a-z-]+)/y;
+  const attr = /\s+([a-z-]+)\s*=\s*(?:"([^"<>]*)"|'([^'<>]*)')/y;
+  const end = /\s*(\/?)>/y;
+  const stack: string[] = [];
+  let pos = 0;
+  let count = 0;
+  while (pos < code.length) {
+    tag.lastIndex = pos;
+    const match = tag.exec(code);
+    if (!match) return false;
+    const [, closing, name] = match;
+    if (closing) {
+      if (stack.pop() !== name) return false;
+    } else {
+      if (!UI_CARD_TAG_ATTRS[name] || (name === "ui-card") !== (stack.length === 0) || stack.length >= 16 || ++count > 250) return false;
+      stack.push(name);
+    }
+    pos = tag.lastIndex;
+    const seen = new Set<string>();
+    while (!closing) {
+      attr.lastIndex = pos;
+      const field = attr.exec(code);
+      if (!field) break;
+      if (!UI_CARD_TAG_ATTRS[name].has(field[1]) || seen.has(field[1])) return false;
+      if (field[1] === "action") {
+        const value = (field[2] ?? field[3]).trim();
+        if (!/^(copy|prompt|press):\s*\S/.test(value) || /:\s*(javascript|data|vbscript):/i.test(value)) return false;
+      }
+      seen.add(field[1]);
+      pos = attr.lastIndex;
+    }
+    end.lastIndex = pos;
+    const suffix = end.exec(code);
+    if (!suffix || (closing && suffix[1])) return false;
+    if (suffix[1]) stack.pop();
+    if (!stack.length) return end.lastIndex === code.length;
+    pos = code.indexOf("<", end.lastIndex);
+    if (pos < 0) return false;
+  }
+  return false;
+}
+
+export const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
+export function byteText(limit: number) {
+  return z.string().trim().min(1).refine(v => utf8Bytes(v) <= limit, "Text exceeds " + limit + " UTF-8 bytes")
+    .describe("Nonempty text, up to " + limit + " UTF-8 bytes.");
+}
+
+export const Widget = z.strictObject({
+  type: z.enum(["ui-card", "visualize"]),
+  widget_code: byteText(64 * 1024),
+}).refine(w => w.type !== "ui-card" || validCardMarkup(w.widget_code),
+  "Expected one balanced <ui-card> with supported ui-* elements and quoted data attributes.");
+export type Widget = z.infer<typeof Widget>;
+
+export const PostWidget = z.strictObject({
+  text: byteText(1024),
+  widget: Widget,
+  notify: z.boolean().optional(),
+});
+export type PostWidget = z.infer<typeof PostWidget>;

@@ -768,14 +768,14 @@ export function extractCodexPlan(a: Args): Args | null {
   return found;
 }
 
-const CODEX_MSG_PRIORITY: Record<string, number> = { send_message: 3, no_reply_needed: 2, update_message: 1 };
-export type CodexMessaging = [tool: "send_message" | "no_reply_needed" | "update_message", args: Args];
+const CODEX_MSG_PRIORITY = { send_message: 3, request_decision: 3, post_widget: 3, no_reply_needed: 2, update_message: 1 };
+export type CodexMessaging = [tool: keyof typeof CODEX_MSG_PRIORITY, args: Args];
 
 /** The Agentix explicit messaging call (`send_message`, `no_reply_needed`, `update_message`) in a Codex JS `exec`
  *  snippet (including Promise.all batches), the most user-facing one when there are several; null when none. */
 export function extractCodexMessaging(a: Args): CodexMessaging | null {
   const raw = execSource(a);
-  if (!raw || (!raw.includes("send_message") && !raw.includes("no_reply_needed") && !raw.includes("update_message"))) return null;
+  if (!raw || !Object.keys(CODEX_MSG_PRIORITY).some(name => raw.includes(name))) return null;
   let best: CodexMessaging | null = null;
   let bestPrio = 0;
   for (const [tname, argPos] of scanCodexExecJs(raw)[0]) {
@@ -786,7 +786,7 @@ export function extractCodexMessaging(a: Args): CodexMessaging | null {
     // A dynamic field can force scalar fallback. Message text still needs the
     // literal budget because it supplies the chat bubbles, not a tool preview.
     const obj = isDict(lit) ? lit : parseJsObjectTop(raw, argPos, JS_LITERAL_VALUE_CAP);
-    const prio = CODEX_MSG_PRIORITY[mtool];
+    const prio = CODEX_MSG_PRIORITY[mtool as CodexMessaging[0]];
     if (prio >= bestPrio) {
       best = [mtool as CodexMessaging[0], obj];
       bestPrio = prio;

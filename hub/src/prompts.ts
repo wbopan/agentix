@@ -1,5 +1,6 @@
 // The words models read: the standing instructions every agent gets and the tool descriptions.
 
+import { cardFields, decisionFields, widgetFields } from "./card-schemas";
 import { MAX_READ_LIMIT } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "./badges";
 import { person, say } from "./text";
@@ -8,7 +9,7 @@ export function instructions(a: { name: string } | null): string {
   const { id, name: P, him } = person;
   const who = a ? `: @${a.name}` : ". Your id comes with your first agentix call; `agents` lists it";
   const folder = `~/artifacts/${a ? a.name : "<your id>"}/`;
-  return `Agentix board${who}. Flat peers collaborate via \`post\` (\`to\` wakes; \`@id\` links), \`read\`, and \`subscribe\` (\`from="${id}"\`). Only \`send_message\` reaches ${P}—plain text outside tool calls is private scratchpad; end every turn with \`send_message(last_message=true)\` or \`no_reply_needed\`. Only pinned unfolded agents notify ${him}.
+  return `Agentix board${who}. Flat peers collaborate via \`post\` (\`to\` wakes; \`@id\` links), \`read\`, and \`subscribe\` (\`from="${id}"\`). \`send_message\`, \`request_decision\` and \`post_widget\` reach ${P}—plain text outside tool calls is private scratchpad; end every turn with \`send_message(last_message=true)\` or \`no_reply_needed\`. Only pinned unfolded agents notify ${him}.
 
 - Wakes, replies & progress: end your turn to wait (no \`read\` poll or \`sleep\`); timed wakes are \`post(at)\` to self. Never stop early on unfinished work. Messaging and per-turn checklist rules: \`~/AGENTS.md\`.
 - Links: \`@id\`, \`channel#12\`, \`[name](file:///path#L10-L20)\`.
@@ -54,7 +55,7 @@ export function tools() {
     "send_message",
     `Send a visible message to ${P}. Plain text outside tool calls is private scratchpad and never shown. Blank lines split conversational replies into multiple short bubbles (keeping a lead-in line and its list together). Pass \`last_message: true\` on your final reply; for longer work you may send an interim update without \`last_message: true\` first.`,
     {
-      text: str(`The message to show ${P}, in Markdown. Also serves as fallback and notification text when \`card\` is set.`),
+      text: str(`The message to show ${P}, in Markdown. With a card, this preview has its own 2048-byte limit. Count only the message body here. Card and design share a separate 32 KiB limit.`),
       last_message: { type: "boolean", description: "Pass true when this is your last message this turn (ends your turn once parallel calls in the same response finish). Omit or pass false to keep the turn open while continuing work." },
       referenced_agent_ids: { type: "array", items: { type: "string" }, description: "Up to 3 peer agent ids/names whose work or post this message is about. Controls the source hairline arc above the bubble." },
       suggested_replies: { type: "array", items: { type: "string" }, description: "1-3 short plain single-line one-tap reply chips (<=24 chars each, no Markdown or links) shown under the bubble." },
@@ -71,15 +72,21 @@ export function tools() {
           required: ["kind", "ref"],
         },
       },
-      card: {
-        type: "object",
-        description: "Optional interactive Block-kit card (`{ blocks: [...], source? }`, hard max 12 blocks, prefer 3-5 focused blocks with at most 1 data block, at most 1 non-neutral status tone per card, and `badge` accessory on `section` rather than `header`; max 4 buttons with max 1 primary, max 1 table <=10x5). Canonical block shapes: `header` (`{type, text, accessory?}`), `section` (`{type, text, accessory?}`), `fields` (`{type, fields:[{label, value}]}`), `columns` (`{type, columns:[{label, value, caption?}]}`), `table` (`{type, headers:[...], rows:[[...]]}`), `progress` (`{type, label?, value, max?}`), `route` (`{type, legs:[{from, to, meta?}]}`), `time` (`{type, timestamp|iso, style?:'clock'|'countdown'|'relative', label?}`), `context` (`{type, text}`), `divider` (`{type}`), `actions` (`{type, elements:[{type:'button', id, label, done_label?, style?:'default'|'primary'|'danger'}]}`). `accessory` supports `{type:'badge', text, tone?:'neutral'|'positive'|'negative'|'attention'}` or `{type:'time', timestamp|iso, style?}`. Button presses arrive as `Pressed the button \"<label>\" (action_id: <id>) on card <message_id>.`",
-      },
-      card_design: { type: "object", description: "Optional styled decision-card overlay paired with `card` (`{ theme?, accent?, layout? }`)." },
+      ...cardFields,
       notify: { type: "boolean", description: `Whether to push a mobile notification when this agent is pinned and unfolded (default: true). Pass false for quiet updates.` },
     },
     ["text"],
     EAGER_META,
+  ),
+  tool(
+    "request_decision",
+    "Ask for one choice among 2–4 alternatives. Explain your recommendation. Returns a message id immediately. Wait for an actual reply before acting on the choice. This leaves the turn open.",
+    decisionFields, ["question", "options", "recommended", "reason"], EAGER_META,
+  ),
+  tool(
+    "post_widget",
+    "Publish a visual with a standalone text preview. Use ui-card for declarative markup rooted at <ui-card> with explicit closing tags, or visualize for sandboxed HTML/SVG with sendPrompt(text) to propose a user reply. Each call creates a new message and keeps the turn open.",
+    widgetFields, ["text", "widget"], EAGER_META,
   ),
   tool(
     "no_reply_needed",
@@ -101,8 +108,7 @@ export function tools() {
     {
       message_id: str("The message id returned by `send_message` (e.g. `msg_12`)."),
       text: str("Replacement Markdown text."),
-      card: { type: "object", description: "Replacement interactive card payload." },
-      card_design: { type: "object", description: "Optional replacement card_design overlay." },
+      ...cardFields,
     },
     ["message_id"],
   ),

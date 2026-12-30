@@ -877,3 +877,70 @@ it("invalidates legacy digests after a versioned edit with the same item count",
     await host.close();
   }
 });
+
+it("publishes non-terminal cards and widgets over MCP and restores them after restart", async () => {
+  const options = { port: 0, host: "127.0.0.1", data: tmp(), token: "tok" };
+  const host = start(options);
+  await new Promise(resolve => host.server.once("listening", resolve));
+  const port = (host.server.address() as { port: number }).port;
+  const headers = new Headers({ "Content-Type": "application/json" });
+  const rpc = async (method: string, params: object) => {
+    const response = await fetch("http://127.0.0.1:" + port + "/mcp/tok", {
+      method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    expect(response.status).toBe(200);
+    if (method === "initialize") headers.set("Mcp-Session-Id", response.headers.get("Mcp-Session-Id")!);
+    return (await response.json() as { result: {
+      tools: { name: string; _meta?: object; inputSchema: { properties: Record<string, object> } }[];
+      content: { text: string }[]; isError: boolean; _meta?: object;
+    } }).result;
+  };
+  const call = (name: string, args: object) => rpc("tools/call", { name, arguments: args });
+  const widget = { type: "ui-card", widget_code: '<ui-card><ui-meter value="1"></ui-meter></ui-card>' };
+  const visual = { type: "visualize", widget_code: '<button onclick="sendPrompt(\'More\')">More</button>' };
+  const decision = { question: "Which?", options: [{ label: "A" }, { label: "B" }], recommended: 1, reason: "Lower cost" };
+  let agent = "";
+  try {
+    await rpc("initialize", { clientInfo: { name: "demo" } });
+    const { tools } = await rpc("tools/list", {});
+    for (const name of ["request_decision", "post_widget"]) {
+      expect(tools.find(t => t.name === name)?._meta).toMatchObject({ "antigravity/alwaysLoad": true });
+    }
+    const fields = tools.find(t => t.name === "send_message")!.inputSchema.properties;
+    expect(fields.card).toHaveProperty("properties.blocks.items.oneOf");
+    expect(fields.card_design).toHaveProperty("properties.options");
+    expect((await call("request_decision", { ...decision, recommended: 2 })).isError).toBe(true);
+    expect((await call("post_widget", { text: "x", widget: { ...widget, widget_code: "<ui-card><script></script></ui-card>" } })).isError).toBe(true);
+    expect((await call("post_widget", { text: "x", widget, last_message: true })).isError).toBe(true);
+    const dense = { text: "Report", card: { blocks: [{ type: "section", text: "x".repeat(241) }] } };
+    const warning = await call("send_message", dense);
+    expect(warning.isError).toBe(true);
+    expect(warning.content[0].text).toContain("card_as_is");
+    expect((await call("send_message", { ...dense, text: "x".repeat(2049), card_as_is: true })).isError).toBe(true);
+    for (const [i, [tool, args]] of ([
+      ["request_decision", decision], ["post_widget", { text: "A\n\nB", widget }],
+      ["post_widget", { text: "Details", widget: visual }], ["send_message", { ...dense, card_as_is: true }],
+    ] as const).entries()) {
+      const res = await call(tool, args);
+      expect(res.isError, res.content[0].text).toBe(false);
+      expect(res._meta).toBeUndefined();
+      expect(res.content[0].text).toContain("Sent interim msg_" + (i + 1));
+    }
+    agent = String(host.hub.board.one("SELECT agent FROM user_messages WHERE id = 'msg_1'")!.agent);
+    expect(host.hub.board.agent(agent)!.turn_outcome).toBe("interim_sent");
+  } finally {
+    await host.close();
+  }
+  const reopened = start(options);
+  try {
+    await new Promise(resolve => reopened.server.once("listening", resolve));
+    expect(reopened.hub.board.userMessages(agent)).toMatchObject([
+      { id: "msg_1", card_design: { layout: "decision", pick_button_id: "opt_2" } },
+      { id: "msg_2", text: "A\n\nB", widget },
+      { id: "msg_3", widget: visual },
+      { id: "msg_4", text: "Report" },
+    ]);
+  } finally {
+    await reopened.close();
+  }
+});

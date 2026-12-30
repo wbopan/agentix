@@ -1,0 +1,39 @@
+import { expect, it } from "vitest";
+import { CardDesign, PostWidget, RequestDecision, UI_CARD_TAG_ATTRS } from "../src";
+
+const options = [{ label: "Draft" }, { label: "Publish", id: "publish", consequence: "Visible immediately" }];
+const decision = { question: "Next step?", options, recommended: 0, reason: "Review first." };
+
+it("checks indices and generated ids, even when the caller supplies some ids", () => {
+  expect(RequestDecision.parse(decision).card_design).toEqual({
+    layout: "decision", pick_button_id: "opt_1",
+    options: [{ id: "opt_1", label: "Draft" }, { id: "publish", label: "Publish", line: "Visible immediately" }],
+  });
+  for (const patch of [{ recommended: 2 }, { options: [options[0]] }, { options: [options[0], { id: "opt_1", label: "Other" }] },
+    { reason: " " }, { question: "日".repeat(101) }, { last_message: true }]) {
+    expect(RequestDecision.safeParse({ ...decision, ...patch }).success).toBe(false);
+  }
+});
+
+it("normalizes design options and checks their references and presentation", () => {
+  const design = { layout: "decision", answers: "buttons", options: [{ label: "A", button_id: "a" }, { label: "B" }] };
+  expect(CardDesign.parse(design).options).toEqual([{ label: "A", id: "a" }, { label: "B", id: "opt_2" }]);
+  for (const patch of [{ options: [{ label: "A" }] }, { pick_button_id: "missing" }, { answers: "invalid" },
+    { date: "2026-02-31" }, { options: [{ id: "dismiss", label: "X" }, { label: "B" }] }]) {
+    expect(CardDesign.safeParse({ ...design, ...patch }).success).toBe(false);
+  }
+});
+
+const valid = (widget_code: string, type = "ui-card") => PostWidget.safeParse({ text: "Details", widget: { type, widget_code } }).success;
+it("accepts supported elements with inert attributes and bounds both widget formats", () => {
+  for (const t of Object.keys(UI_CARD_TAG_ATTRS).slice(1)) expect(valid(`<ui-card><${t}>1</${t}></ui-card>`)).toBe(true);
+  expect(valid('<ui-card><ui-topline value="32"/><ui-button action="prompt:More">More</ui-button></ui-card>')).toBe(true);
+  expect(valid("<svg></svg>", "visualize")).toBe(true);
+  expect(valid("日".repeat(22000), "visualize")).toBe(false);
+  expect(valid(" ", "visualize")).toBe(false);
+});
+
+it.each(["<script>alert(1)</script>", "<ui-item onclick='x'></ui-item>", "<ui-item style='color:red'></ui-item>",
+  "<ui-card></ui-card>", "<ui-item></ui-day>", "<ui-item title='x' title='y'></ui-item>", "<ui-button action='javascript:x'/>", "<ui-item",
+  "<ui-item href='javascript:x'></ui-item>", "<!-- -->", "</ui-card><ui-card>", "<ui-item label='><img>'></ui-item>"])(
+  "rejects malformed or active markup %s", body => expect(valid("<ui-card>" + body + "</ui-card>")).toBe(false));

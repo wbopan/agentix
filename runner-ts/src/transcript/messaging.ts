@@ -2,6 +2,8 @@
 // Normalizes send_message, update_message, and no_reply_needed MCP tool calls into the structured tool.msg wire shape
 // rendered by the Agentix app, formats per-message <sent-at> wrappers, and extracts previews.
 
+import { CardDesign, type Widget } from "@agentix/protocol";
+
 export const MAX_BUBBLES = 4;
 const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
 const LIST_LINE_RE = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/;
@@ -21,6 +23,7 @@ export interface AttachedOutput {
 
 export interface UserMessagePayload {
   ids: string[];
+  widget?: Widget;
   head_id: string;
   bubbles: string[];
   referenced_agent_ids: string[];
@@ -216,7 +219,7 @@ export function buildUserMessagePayload(
     notify: a.notify !== false,
   };
   if (card !== null) payload.card = card;
-  if (cardDesign !== null) payload.card_design = cardDesign;
+  if (cardDesign !== null) payload.card_design = CardDesign.safeParse(cardDesign).data ?? cardDesign;
   return payload;
 }
 
@@ -225,7 +228,7 @@ export function buildUpdateMessagePayload(args: unknown): UpdateMessagePayload {
   const payload: UpdateMessagePayload = { message_id: String(a.message_id ?? "").trim() };
   if (typeof a.text === "string") payload.text = a.text;
   if (isDict(a.card) && Array.isArray(a.card.blocks)) payload.card = a.card;
-  if (isDict(a.card_design)) payload.card_design = a.card_design;
+  if (isDict(a.card_design)) payload.card_design = CardDesign.safeParse(a.card_design).data ?? a.card_design;
   return payload;
 }
 

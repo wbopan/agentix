@@ -30,7 +30,7 @@ function rollout() {
     },
   }, "event_msg");
   store.sessions.set(session.id, session);
-  return { store, session, exec, sent, result, append };
+  return { store, session, exec, sent, result, append, filePath };
 }
 
 it("replays a mapped checklist and a wrapped send in one exec without evaluating the script", () => {
@@ -286,4 +286,32 @@ it("keeps sensitive reads local while retaining ordinary file previews", () => {
   }
   expect(toolIO({ Path: "src/env.ts" }, undefined, "ok").output).toBe("ok");
   expect(toolIO({}, "cat .env", "local fixture").output).toBeUndefined();
+});
+
+it("replays decisions and multiple widgets from the same cell after reopening the rollout", () => {
+  const { session, store, exec, append, result, filePath } = rollout();
+  const call = (tool: string, args: object, n: number) => append({
+    type: "item_completed", item: {
+      type: "McpToolCall", server: "agentix", tool, id: "exec-" + n, status: "completed",
+      arguments: args, result: { content: [{ type: "text", text: "Sent interim msg_" + n + "." }] },
+    },
+  }, "event_msg");
+  exec("await tools.mcp__agentix__post_widget(load('args'))");
+  const widget = { type: "ui-card", widget_code: "<ui-card>One</ui-card>" };
+  const visual = { type: "visualize", widget_code: "<svg>" + " ".repeat(12000) + "</svg>" };
+  call("post_widget", { text: "A\n\nB", widget }, 1);
+  call("post_widget", { text: "Chart", widget: visual }, 2);
+  call("request_decision", { question: "Choose?", options: [{ label: "A" }, { label: "B" }], recommended: 1, reason: "Cost" }, 3);
+  result("Sent interim msg_3.");
+  const fresh = new CodexSession("demo", store.sessionBridge(), session.cwd);
+  Object.assign(fresh, { filePath });
+  fresh.readDb();
+  for (const s of [session, fresh]) {
+    const messages = s.chatItems().filter(i => i.tool?.name === "user_message");
+    expect(messages.map(i => i.tool.msg)).toMatchObject([
+      { ids: ["msg_1"], widget, bubbles: ["A\n\nB"], last_message: false },
+      { ids: ["msg_2"], widget: visual },
+      { ids: ["msg_3"], card_design: { layout: "decision", pick_button_id: "opt_2" } },
+    ]);
+  }
 });
