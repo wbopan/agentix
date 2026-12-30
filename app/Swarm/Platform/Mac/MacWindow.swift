@@ -259,6 +259,7 @@ enum MacWindows {
             if let modal { _ = dismissModal(modal) }
         case .dismissPalette:
             chatNav?.keys.palette = nil
+            chatNav?.keys.paletteStep = nil
         case .closeSubpage:
             if let chatNav {
                 let ctx = CommandContext(nav: chatNav, model: model, openWindow: openSettings, target: chatNav.focusedSessionID)

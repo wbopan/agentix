@@ -485,4 +485,43 @@ struct SwarmRoutingTests {
         #expect(!SwarmRouting.allowsUnfocusedEnterRunLoop(mode: RunLoop.Mode(rawValue: "NSModalPanelRunLoopMode"), isMenuTracking: false),
                 "modal panel run-loop mode blocks unfocused Return")
     }
+
+    @Test("macOS Command Center focus acquisition and Escape routing rules")
+    func commandCenterFocusAndEscapeRules() {
+        #expect(SwarmRouting.paletteFocusAction(
+            isActive: true, hasWindow: true, hasAttachedSheet: false, isMenuTracking: false, isAlreadyFirstResponder: false
+        ) == .focus, "unfocused field in an active unblocked window claims first responder immediately")
+        #expect(SwarmRouting.paletteFocusAction(
+            isActive: false, hasWindow: true, hasAttachedSheet: false, isMenuTracking: false, isAlreadyFirstResponder: false
+        ) == .skip, "dismissing or superseded palette never re-claims focus during transition")
+        #expect(SwarmRouting.paletteFocusAction(
+            isActive: true, hasWindow: true, hasAttachedSheet: false, isMenuTracking: true, isAlreadyFirstResponder: false
+        ) == .deferUntilMenuEnds, "menu-bar invocation defers until NSMenu tracking ends")
+        #expect(SwarmRouting.paletteFocusAction(
+            isActive: true, hasWindow: true, hasAttachedSheet: false, isMenuTracking: false, isAlreadyFirstResponder: true
+        ) == .skip, "already focused field skips redundant makeFirstResponder")
+        #expect(SwarmRouting.paletteFocusAction(
+            isActive: true, hasWindow: false, hasAttachedSheet: false, isMenuTracking: false, isAlreadyFirstResponder: false
+        ) == .skip, "detached view waits for viewDidMoveToWindow")
+        #expect(SwarmRouting.paletteFocusAction(
+            isActive: true, hasWindow: true, hasAttachedSheet: true, isMenuTracking: false, isAlreadyFirstResponder: false
+        ) == .skip, "attached sheet blocks background palette from stealing focus")
+
+        let shift: UInt64 = 0x020000
+        let ctrl: UInt64 = 0x040000
+        let opt: UInt64 = 0x080000
+        let cmd: UInt64 = 0x100000
+        #expect(SwarmRouting.paletteEscapeMatches(modifierFlags: 0, keyCode: 53),
+                "bare Escape matches")
+        #expect(!SwarmRouting.paletteEscapeMatches(modifierFlags: cmd, keyCode: 53),
+                "Cmd+Escape does not match")
+        #expect(!SwarmRouting.paletteEscapeMatches(modifierFlags: opt, keyCode: 53),
+                "Option+Escape does not match")
+        #expect(!SwarmRouting.paletteEscapeMatches(modifierFlags: ctrl, keyCode: 53),
+                "Control+Escape does not match")
+        #expect(!SwarmRouting.paletteEscapeMatches(modifierFlags: shift, keyCode: 53),
+                "Shift+Escape does not match")
+        #expect(!SwarmRouting.paletteEscapeMatches(modifierFlags: 0, keyCode: 36),
+                "Return does not match Escape")
+    }
 }

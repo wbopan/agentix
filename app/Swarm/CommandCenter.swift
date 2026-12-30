@@ -1,5 +1,8 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// ⌘P / ⇧⌘P / ⌘O: one field for every agent and every command (VS Code's command palette). Without a prefix it
 /// mixes agents and commands; ">" keeps to commands, "@" to agents. Commands act on the agent shown
@@ -17,9 +20,16 @@ struct CommandCenter: View {
     @State private var query: String
     /// Moves when the field gets a mode prefix (">", "@") that the caret must stay after.
     @State private var prefixSignal: Int
+    /// Bumped whenever the search field must take (or re-take) keyboard focus.
+    @State private var focusToken = 1
+    /// Bumped when an `.input` step pre-fills editable text (e.g. Rename) that starts selected.
+    @State private var selectAllToken: Int
+    /// Bumped when programmatic text (mode prefix or popped query) should place the caret at end.
+    @State private var caretToEndToken: Int
     @State private var picked = 0
 #if os(macOS)
     @State private var paletteKeys = MacKeyMonitor()
+    @State private var escapeSignal = 0
 #endif
     @State private var moveStep = 0
     @State private var moveSignal = 0
@@ -44,10 +54,14 @@ struct CommandCenter: View {
         if case .input(_, _, let initial, _)? = step {
             _query = State(initialValue: initial)
             _prefixSignal = State(initialValue: 0)
+            _selectAllToken = State(initialValue: initial.isEmpty ? 0 : 1)
+            _caretToEndToken = State(initialValue: 0)
         } else {
             let initial = step == nil ? request.prefix : ""
             _query = State(initialValue: initial)
             _prefixSignal = State(initialValue: initial.isEmpty ? 0 : 1)
+            _selectAllToken = State(initialValue: 0)
+            _caretToEndToken = State(initialValue: initial.isEmpty ? 0 : 1)
         }
     }
 
@@ -255,24 +269,43 @@ struct CommandCenter: View {
                     )
                 }
             }
-            if let q = nav.keys.paletteQuery { query += q; nav.keys.paletteQuery = nil }
+            if let q = nav.keys.paletteQuery {
+                query += q
+                nav.keys.paletteQuery = nil
+                caretToEndToken &+= 1
+            }
             if case .pick(_, let choices)? = stack.last { picked = choices.firstIndex(where: \.checked) ?? 0 }
+#if !os(macOS)
             focused = true
+#endif
 #if DEBUG
             typeForPerf()
 #endif
 #if os(macOS)
-            paletteKeys.startPalette { delta in
-                moveStep = delta
-                moveSignal &+= 1
-            }
+            let requestID = request.id
+            paletteKeys.startPalette(
+                isActive: { [weak nav] in nav?.keys.palette?.id == requestID },
+                onMove: { delta in
+                    moveStep = delta
+                    moveSignal &+= 1
+                },
+                onEscape: {
+                    escapeSignal &+= 1
+                }
+            )
 #endif
         }
 #if os(macOS)
         .macWindow { paletteKeys.window = $0 }
         .onDisappear { paletteKeys.stop() }
+        .onChange(of: nav.keys.palette?.id) { _, activeID in
+            if activeID != request.id { paletteKeys.stop() }
+        }
         .onChange(of: moveSignal) { _, _ in
             if moveStep != 0 { move(moveStep, rows) }
+        }
+        .onChange(of: escapeSignal) { _, _ in
+            back(closing: true)
         }
 #endif
         .onChange(of: target) { _, _ in buildIndex() }
@@ -286,8 +319,12 @@ struct CommandCenter: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 lead
+                let requestID = request.id
                 PaletteField(placeholder: placeholder, query: $query, focused: $focused,
-                             prefixSignal: prefixSignal, atTop: stack.isEmpty,
+                             prefixSignal: prefixSignal, focusToken: focusToken,
+                             selectAllToken: selectAllToken, caretToEndToken: caretToEndToken,
+                             isActive: { [weak nav] in nav?.keys.palette?.id == requestID },
+                             atTop: stack.isEmpty,
                              submit: { submit(rows) }, move: { move($0, rows) },
                              tab: { retarget(rows) }, back: back(closing:))
             }
@@ -310,8 +347,11 @@ struct CommandCenter: View {
         .shadow(color: .black.opacity(0.18), radius: 24, y: 10)
         .animation(reduceMotion ? nil : Motion.standard, value: rows.count)
         .background {
-            // Esc closes it wherever the focus is.
+#if !os(macOS)
+            // Esc closes it wherever the focus is (macOS handles Esc in MacKeyMonitor.startPalette
+            // so IME marked text cancels first and Esc never leaks to underlying views).
             Button("Close") { back(closing: true) }.keyboardShortcut(.cancelAction).hidden()
+#endif
 #if os(iOS)
             // ⌃N and ⌃P move through every Command Center list on iPadOS/iOS external keyboards.
             if !rows.isEmpty {
@@ -469,10 +509,16 @@ struct CommandCenter: View {
         switch next {
         case .input(_, _, let initial, _):
             query = initial
+            if initial.isEmpty { caretToEndToken &+= 1 } else { selectAllToken &+= 1 }
         case .pick(_, let choices):
             query = ""
             picked = choices.firstIndex(where: \.checked) ?? 0
+            caretToEndToken &+= 1
         }
+        focusToken &+= 1
+#if !os(macOS)
+        focused = true
+#endif
     }
 
     /// Esc and ⌫ in an empty field: back out of a step; at the top Esc closes and ⌫ points the
@@ -482,10 +528,19 @@ struct CommandCenter: View {
             stack.removeLast()
             query = queries.popLast() ?? request.prefix
             picked = 0
+            focusToken &+= 1
+            caretToEndToken &+= 1
+#if !os(macOS)
+            focused = true
+#endif
         } else if closing {
             close()
         } else if target != nav.focusedSessionID {
             target = nav.focusedSessionID
+            focusToken &+= 1
+#if !os(macOS)
+            focused = true
+#endif
         }
     }
 
@@ -495,10 +550,19 @@ struct CommandCenter: View {
         target = rows[picked].id
         query = ">"
         prefixSignal += 1
+        focusToken &+= 1
+        caretToEndToken &+= 1
+#if !os(macOS)
+        focused = true
+#endif
         return true
     }
 
     private func close() {
+#if os(macOS)
+        paletteKeys.stop()
+#endif
+        guard nav.keys.palette?.id == request.id else { return }
         nav.keys.palette = nil
         nav.keys.paletteStep = nil
     }
@@ -529,13 +593,20 @@ struct CommandCenter: View {
 #endif
 }
 
-/// The command center's field. The caret's place (`selection`) lives here, so the caret moving on
-/// every key and in IME composition redraws the field and not the list.
+/// The command center's field. The caret's place (`selection`) lives here on iOS/iPadOS so the
+/// caret moving on every key and in IME composition redraws the field and not the list. On macOS
+/// this wraps a dedicated AppKit `NSTextView` (`MacPaletteTextField`) so `⌘P` / menu invocation /
+/// sub-step transitions always claim `NSWindow.firstResponder` deterministically across `WKWebView`,
+/// `MacComposerTextView`, sidebar `NSOutlineView`, and Liquid Glass `.overlay` transitions.
 private struct PaletteField: View {
     let placeholder: String
     @Binding var query: String
     var focused: FocusState<Bool>.Binding
     let prefixSignal: Int
+    let focusToken: Int
+    let selectAllToken: Int
+    let caretToEndToken: Int
+    let isActive: () -> Bool
     /// No step is open: the field holds the agents and commands query.
     let atTop: Bool
     let submit: () -> Void
@@ -543,10 +614,13 @@ private struct PaletteField: View {
     let tab: () -> Bool
     let back: (_ closing: Bool) -> Void
 
+#if os(iOS)
     @State private var selection: TextSelection?
     @State private var keepPrefixCaret = false
+#endif
 
     var body: some View {
+#if os(iOS)
         TextField(placeholder, text: $query, selection: $selection)
             .font(.ui(size: 18))
             .textFieldStyle(.plain)
@@ -577,8 +651,23 @@ private struct PaletteField: View {
             .onChange(of: query) { _, next in
                 if keepPrefixCaret, next != ">" && next != "@" { keepPrefixCaret = false }
             }
+#else
+        MacPaletteField(
+            placeholder: placeholder,
+            query: $query,
+            focusToken: focusToken,
+            selectAllToken: selectAllToken,
+            caretToEndToken: caretToEndToken,
+            isActive: isActive,
+            submit: submit,
+            move: move,
+            tab: tab,
+            back: back
+        )
+#endif
     }
 
+#if os(iOS)
     private func keepPrefix() {
         keepPrefixCaret = true
         collapseCaretToEndSoon()
@@ -595,25 +684,681 @@ private struct PaletteField: View {
             keepPrefixCaret = false
         }
     }
+#endif
 }
 
 #if os(macOS)
-/// Catches ⌃N and ⌃P before the text field while CommandCenter is open: the field's standard key
-/// bindings (`moveDown:` / `moveUp:`) otherwise consume them before SwiftUI `.onKeyPress` or
-/// `.keyboardShortcut` ever sees them. Allows key repeat so holding ⌃N / ⌃P steps smoothly
-/// through results and sub-step pickers.
+private struct MacPaletteField: View {
+    let placeholder: String
+    @Binding var query: String
+    let focusToken: Int
+    let selectAllToken: Int
+    let caretToEndToken: Int
+    let isActive: () -> Bool
+    let submit: () -> Void
+    let move: (Int) -> Void
+    let tab: () -> Bool
+    let back: (_ closing: Bool) -> Void
+
+    @State private var hasMarkedText = false
+
+    private static let fieldHeight: CGFloat = 26
+
+    var body: some View {
+        let showPlaceholder = ComposerPlaceholderVisibility.shouldShow(
+            text: query,
+            hasMarkedText: hasMarkedText,
+            voiceActive: false
+        )
+        ZStack(alignment: .leading) {
+            Text(placeholder)
+                .font(.ui(size: 18))
+                .foregroundStyle(Color(.tertiaryLabel))
+                .lineLimit(1)
+                .opacity(showPlaceholder ? 1 : 0)
+                .transaction { $0.animation = nil }
+                .allowsHitTesting(false)
+            MacPaletteTextField(
+                placeholder: placeholder,
+                query: $query,
+                focusToken: focusToken,
+                selectAllToken: selectAllToken,
+                caretToEndToken: caretToEndToken,
+                isActive: isActive,
+                fieldHeight: Self.fieldHeight,
+                onSubmit: submit,
+                onMove: move,
+                onTab: tab,
+                onBack: back,
+                onMarkedTextChanged: { marked in
+                    if hasMarkedText != marked { hasMarkedText = marked }
+                }
+            )
+            .frame(height: Self.fieldHeight)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct MacPaletteTextField: NSViewRepresentable {
+    let placeholder: String
+    @Binding var query: String
+    let focusToken: Int
+    let selectAllToken: Int
+    let caretToEndToken: Int
+    let isActive: () -> Bool
+    let fieldHeight: CGFloat
+    let onSubmit: () -> Void
+    let onMove: (Int) -> Void
+    let onTab: () -> Bool
+    let onBack: (_ closing: Bool) -> Void
+    let onMarkedTextChanged: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeNSView(context: Context) -> MacPaletteScrollView {
+        let scroll = MacPaletteScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: fieldHeight))
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = false
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+
+        let tv = MacPaletteTextView(frame: NSRect(x: 0, y: 0, width: 320, height: fieldHeight))
+        tv.delegate = context.coordinator
+        tv.isRichText = false
+        tv.importsGraphics = false
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticSpellingCorrectionEnabled = false
+        tv.isContinuousSpellCheckingEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.writingToolsBehavior = .none
+        tv.allowsUndo = true
+        tv.drawsBackground = false
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.isHorizontallyResizable = true
+        tv.isVerticallyResizable = false
+        tv.minSize = NSSize(width: 320, height: fieldHeight)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: fieldHeight)
+        tv.textContainer?.widthTracksTextView = false
+        tv.textContainer?.heightTracksTextView = false
+        tv.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: fieldHeight)
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.textContainer?.maximumNumberOfLines = 1
+        _ = tv.layoutManager
+        tv.setAccessibilityIdentifier("command-center-input")
+        tv.applySingleLineStyle(fontSize: ui(18), fieldHeight: fieldHeight)
+
+        scroll.documentView = tv
+        sync(tv, with: context.coordinator, initial: true)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: MacPaletteScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let tv = scroll.documentView as? MacPaletteTextView else { return }
+        sync(tv, with: context.coordinator, initial: false)
+    }
+
+    private func sync(_ tv: MacPaletteTextView, with coordinator: Coordinator, initial: Bool) {
+        if tv.accessibilityLabel() != placeholder {
+            tv.setAccessibilityLabel(placeholder)
+            tv.setAccessibilityPlaceholderValue(placeholder)
+        }
+        tv.isActiveProvider = { [weak coordinator] in coordinator?.parent.isActive() ?? false }
+        tv.onSubmit = { [weak coordinator] in coordinator?.parent.onSubmit() }
+        tv.onMove = { [weak coordinator] delta in coordinator?.parent.onMove(delta) }
+        tv.onTab = { [weak coordinator] in coordinator?.parent.onTab() ?? false }
+        tv.onBack = { [weak coordinator] closing in coordinator?.parent.onBack(closing) }
+        tv.onMarkedTextChanged = { [weak coordinator] marked in coordinator?.parent.onMarkedTextChanged(marked) }
+        tv.onTextSynced = { [weak coordinator] next in
+            guard let coordinator, coordinator.parent.query != next else { return }
+            coordinator.parent.query = next
+        }
+
+        guard isActive() else {
+            tv.deactivate()
+            return
+        }
+
+        let wantSelectAll = tv.consumeSelectAllToken(selectAllToken)
+        let wantCaretToEnd = tv.consumeCaretToEndToken(caretToEndToken)
+        let explicitStepUpdate = initial || wantSelectAll || wantCaretToEnd
+        if explicitStepUpdate {
+            if tv.string != query || tv.hasMarkedText() || initial {
+                tv.setProgrammaticText(query, selectAll: wantSelectAll)
+            } else {
+                tv.applyTargetRange(selectAll: wantSelectAll)
+            }
+        } else if !tv.hasMarkedText(), tv.string != query {
+            tv.setProgrammaticText(query, selectAll: false)
+        }
+        tv.requestFocus(token: focusToken)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: MacPaletteTextField
+        private let textUndoManager = UndoManager()
+
+        init(parent: MacPaletteTextField) { self.parent = parent }
+
+        func undoManager(for view: NSTextView) -> UndoManager? {
+            textUndoManager
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? MacPaletteTextView else { return }
+            if tv.isApplyingProgrammaticText {
+                tv.syncMarkedTextState()
+                return
+            }
+            if parent.query != tv.string {
+                parent.query = tv.string
+            }
+            tv.syncMarkedTextState()
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            if let tv = notification.object as? MacPaletteTextView {
+                tv.syncMarkedTextState()
+            } else {
+                parent.onMarkedTextChanged(false)
+            }
+        }
+    }
+}
+
+@MainActor
+private final class MacPaletteScrollView: NSScrollView {
+    override func layout() {
+        super.layout()
+        guard let tv = documentView as? NSTextView else { return }
+        let width = max(contentSize.width, 1)
+        let height = max(contentSize.height, 1)
+        if abs(tv.minSize.width - width) > 0.5 || abs(tv.minSize.height - height) > 0.5 {
+            tv.minSize = NSSize(width: width, height: height)
+        }
+        if tv.frame.width < width || abs(tv.frame.height - height) > 0.5 {
+            tv.setFrameSize(NSSize(width: max(tv.frame.width, width), height: height))
+        }
+    }
+}
+
+@MainActor
+private final class MacPaletteTextView: NSTextView {
+    @objc var allowsWritingToolsAffordance: Bool { false }
+
+    var isActiveProvider: (() -> Bool)?
+    var onSubmit: (() -> Void)?
+    var onMove: ((Int) -> Void)?
+    var onTab: (() -> Bool)?
+    var onBack: ((Bool) -> Void)?
+    var onMarkedTextChanged: ((Bool) -> Void)?
+    var onTextSynced: ((String) -> Void)?
+
+    private(set) var isApplyingProgrammaticText = false
+    private var lastRequestedFocusToken = 0
+    private var pendingFocusToken: Int?
+    private var focusRetriesRemaining = 0
+    private var focusWorkItem: DispatchWorkItem?
+    private var verifyWorkItem: DispatchWorkItem?
+    private var lastSelectAllToken = 0
+    private var lastCaretToEndToken = 0
+    private var pendingSelectAll = false
+    private var hadMarkedText = false
+    private var imeUpdateDepth = 0
+    private var isUnmounting = false
+    private nonisolated(unsafe) var menuEndObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var windowKeyObserver: NSObjectProtocol?
+
+    private var isPaletteActive: Bool { isActiveProvider?() ?? false }
+
+    deinit {
+        if let menuEndObserver { NotificationCenter.default.removeObserver(menuEndObserver) }
+        if let windowKeyObserver { NotificationCenter.default.removeObserver(windowKeyObserver) }
+    }
+
+    func applySingleLineStyle(fontSize: CGFloat, fieldHeight: CGFloat) {
+        let font = NSFont.systemFont(ofSize: fontSize)
+        self.font = font
+        self.textColor = .labelColor
+        self.insertionPointColor = .labelColor
+        let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        let insetY = max(0, ((fieldHeight - lineHeight) / 2).rounded(.down))
+        textContainerInset = NSSize(width: 0, height: insetY)
+        typingAttributes = [.font: font, .foregroundColor: NSColor.labelColor]
+    }
+
+    func consumeSelectAllToken(_ token: Int) -> Bool {
+        guard token != lastSelectAllToken else { return false }
+        lastSelectAllToken = token
+        pendingSelectAll = true
+        return true
+    }
+
+    func consumeCaretToEndToken(_ token: Int) -> Bool {
+        guard token != lastCaretToEndToken else { return false }
+        lastCaretToEndToken = token
+        pendingSelectAll = false
+        return true
+    }
+
+    func setProgrammaticText(_ value: String, selectAll: Bool) {
+        let wasMarked = hadMarkedText || hasMarkedText()
+        isApplyingProgrammaticText = true
+        imeUpdateDepth += 1
+        if hasMarkedText() {
+            inputContext?.discardMarkedText()
+            if hasMarkedText() {
+                unmarkText()
+            }
+        }
+        string = value
+        undoManager?.removeAllActions()
+        hadMarkedText = false
+        imeUpdateDepth -= 1
+        isApplyingProgrammaticText = false
+        if wasMarked {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.onMarkedTextChanged?(self.hasMarkedText())
+            }
+        }
+        applyTargetRange(selectAll: selectAll)
+    }
+
+    func applyTargetRange(selectAll: Bool) {
+        pendingSelectAll = selectAll
+        let len = (string as NSString).length
+        let target = selectAll ? NSRange(location: 0, length: len) : NSRange(location: len, length: 0)
+        setSelectedRange(target)
+        scrollRangeToVisible(target)
+    }
+
+    func requestFocus(token: Int) {
+        guard isPaletteActive else {
+            deactivate()
+            return
+        }
+        guard token != lastRequestedFocusToken else { return }
+        lastRequestedFocusToken = token
+        pendingFocusToken = token
+        focusRetriesRemaining = 5
+        attemptFocus()
+    }
+
+    func deactivate() {
+        cancelScheduledFocus()
+        pendingFocusToken = nil
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            isUnmounting = true
+            deactivate()
+            removeObservers()
+            if let win = window, win.firstResponder === self {
+                // Release cleanly to the window so AppKit never jumps focus into an unrelated field
+                // (such as sidebar Search) as Command Center unmounts.
+                win.makeFirstResponder(nil)
+            }
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { isUnmounting = false }
+        installObservers()
+        if pendingFocusToken != nil {
+            attemptFocus()
+        }
+    }
+
+    private func installObservers() {
+        removeObservers()
+        guard let window else { return }
+        _ = MacKeyMonitor.isMenuTracking
+        let center = NotificationCenter.default
+        menuEndObserver = center.addObserver(
+            forName: NSMenu.didEndTrackingNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.pendingFocusToken != nil else { return }
+                guard self.isPaletteActive else {
+                    self.deactivate()
+                    return
+                }
+                self.scheduleRetry(delay: 0)
+            }
+        }
+        windowKeyObserver = center.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.pendingFocusToken != nil else { return }
+                guard self.isPaletteActive else {
+                    self.deactivate()
+                    return
+                }
+                self.attemptFocus()
+            }
+        }
+    }
+
+    private func removeObservers() {
+        let center = NotificationCenter.default
+        if let menuEndObserver {
+            center.removeObserver(menuEndObserver)
+            self.menuEndObserver = nil
+        }
+        if let windowKeyObserver {
+            center.removeObserver(windowKeyObserver)
+            self.windowKeyObserver = nil
+        }
+    }
+
+    private func cancelScheduledFocus() {
+        focusWorkItem?.cancel()
+        focusWorkItem = nil
+        verifyWorkItem?.cancel()
+        verifyWorkItem = nil
+    }
+
+    private func attemptFocus() {
+        guard let token = pendingFocusToken else { return }
+        guard isPaletteActive else {
+            deactivate()
+            return
+        }
+        let win = window
+        let action = SwarmRouting.paletteFocusAction(
+            isActive: isPaletteActive,
+            hasWindow: win != nil,
+            hasAttachedSheet: win?.attachedSheet != nil,
+            isMenuTracking: MacKeyMonitor.isMenuTracking,
+            isAlreadyFirstResponder: win?.firstResponder === self
+        )
+        switch action {
+        case .skip:
+            if let win, win.firstResponder === self {
+                applyTargetRange(selectAll: pendingSelectAll)
+                schedulePostFocusVerify(token: token)
+            } else if win?.attachedSheet != nil {
+                pendingFocusToken = nil
+            }
+        case .deferUntilMenuEnds:
+            // `menuEndObserver` (`NSMenu.didEndTrackingNotification`) triggers retry on menu exit.
+            break
+        case .focus:
+            guard let win else { return }
+            let ok = win.makeFirstResponder(self)
+            if ok && win.firstResponder === self {
+                applyTargetRange(selectAll: pendingSelectAll)
+                schedulePostFocusVerify(token: token)
+            } else if focusRetriesRemaining > 0 {
+                focusRetriesRemaining -= 1
+                scheduleRetry(delay: 0.03)
+            } else {
+                pendingFocusToken = nil
+            }
+        }
+    }
+
+    private func scheduleRetry(delay: TimeInterval) {
+        focusWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.focusWorkItem = nil
+                self.attemptFocus()
+            }
+        }
+        focusWorkItem = item
+        if delay <= 0 {
+            DispatchQueue.main.async(execute: item)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+    }
+
+    /// Re-verifies first responder on the next run-loop turn and once after the overlay transition
+    /// begins so late SwiftUI layout / NSMenu teardown / WKWebView resignation cannot drop focus.
+    private func schedulePostFocusVerify(token: Int) {
+        verifyWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.pendingFocusToken == token, let win = self.window else { return }
+                self.verifyWorkItem = nil
+                guard self.isPaletteActive else {
+                    self.deactivate()
+                    return
+                }
+                if win.firstResponder === self {
+                    let followUp = DispatchWorkItem { [weak self] in
+                        MainActor.assumeIsolated {
+                            guard let self, self.pendingFocusToken == token, let win = self.window else { return }
+                            self.verifyWorkItem = nil
+                            guard self.isPaletteActive else {
+                                self.deactivate()
+                                return
+                            }
+                            let action = SwarmRouting.paletteFocusAction(
+                                isActive: true,
+                                hasWindow: true,
+                                hasAttachedSheet: win.attachedSheet != nil,
+                                isMenuTracking: MacKeyMonitor.isMenuTracking,
+                                isAlreadyFirstResponder: win.firstResponder === self
+                            )
+                            switch action {
+                            case .focus:
+                                _ = win.makeFirstResponder(self)
+                                self.applyTargetRange(selectAll: self.pendingSelectAll)
+                                self.pendingFocusToken = nil
+                            case .deferUntilMenuEnds:
+                                // Leave `pendingFocusToken` armed for `menuEndObserver`.
+                                break
+                            case .skip:
+                                self.pendingFocusToken = nil
+                            }
+                        }
+                    }
+                    self.verifyWorkItem = followUp
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: followUp)
+                } else {
+                    self.attemptFocus()
+                }
+            }
+        }
+        verifyWorkItem = item
+        DispatchQueue.main.async(execute: item)
+    }
+
+    func syncMarkedTextState() {
+        guard imeUpdateDepth == 0, !isApplyingProgrammaticText, !isUnmounting else { return }
+        let marked = hasMarkedText()
+        let leftComposition = hadMarkedText && !marked
+        hadMarkedText = marked
+        onMarkedTextChanged?(marked)
+        if leftComposition {
+            onTextSynced?(string)
+        }
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        imeUpdateDepth += 1
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { syncMarkedTextState() }
+    }
+
+    override func unmarkText() {
+        imeUpdateDepth += 1
+        super.unmarkText()
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { syncMarkedTextState() }
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        imeUpdateDepth += 1
+        super.insertText(string, replacementRange: replacementRange)
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { syncMarkedTextState() }
+    }
+
+    override func doCommand(by commandSelector: Selector) {
+        imeUpdateDepth += 1
+        super.doCommand(by: commandSelector)
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { syncMarkedTextState() }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        imeUpdateDepth += 1
+        let ok = super.resignFirstResponder()
+        imeUpdateDepth -= 1
+        if imeUpdateDepth == 0 { syncMarkedTextState() }
+        return ok
+    }
+
+    override func paste(_ sender: Any?) {
+        guard let raw = NSPasteboard.general.string(forType: .string) else { return }
+        let singleLine = raw
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\u{2028}", with: " ")
+            .replacingOccurrences(of: "\u{2029}", with: " ")
+            .replacingOccurrences(of: "\t", with: " ")
+        insertText(singleLine, replacementRange: selectedRange())
+    }
+
+    override func pasteAsPlainText(_ sender: Any?) {
+        paste(sender)
+    }
+
+    private var hasUnmodifiedCurrentEvent: Bool {
+        let mods = NSApp.currentEvent?.modifierFlags.intersection([.shift, .option, .control, .command]) ?? []
+        return mods.isEmpty
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        guard !hasMarkedText() else {
+            super.insertNewline(sender)
+            return
+        }
+        guard hasUnmodifiedCurrentEvent else { return }
+        onSubmit?()
+    }
+
+    override func insertNewlineIgnoringFieldEditor(_ sender: Any?) {
+        guard hasMarkedText() else { return }
+        super.insertNewlineIgnoringFieldEditor(sender)
+    }
+
+    override func insertLineBreak(_ sender: Any?) {
+        guard hasMarkedText() else { return }
+        super.insertLineBreak(sender)
+    }
+
+    override func moveDown(_ sender: Any?) {
+        guard !hasMarkedText() else {
+            super.moveDown(sender)
+            return
+        }
+        guard hasUnmodifiedCurrentEvent else { return }
+        onMove?(1)
+    }
+
+    override func moveUp(_ sender: Any?) {
+        guard !hasMarkedText() else {
+            super.moveUp(sender)
+            return
+        }
+        guard hasUnmodifiedCurrentEvent else { return }
+        onMove?(-1)
+    }
+
+    override func insertTab(_ sender: Any?) {
+        guard !hasMarkedText() else {
+            super.insertTab(sender)
+            return
+        }
+        _ = onTab?()
+    }
+
+    override func insertTabIgnoringFieldEditor(_ sender: Any?) {
+        guard hasMarkedText() else { return }
+        super.insertTabIgnoringFieldEditor(sender)
+    }
+
+    override func insertBacktab(_ sender: Any?) {
+        guard !hasMarkedText() else {
+            super.insertBacktab(sender)
+            return
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        guard !hasMarkedText() else {
+            super.cancelOperation(sender)
+            return
+        }
+        onBack?(true)
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        guard !hasMarkedText() else {
+            super.deleteBackward(sender)
+            return
+        }
+        if string.isEmpty, hasUnmodifiedCurrentEvent {
+            onBack?(false)
+            return
+        }
+        super.deleteBackward(sender)
+    }
+}
+
+/// Catches ⌃N, ⌃P, and unmodified Escape while CommandCenter is open: ⌃N/⌃P would otherwise be
+/// consumed by the text view's standard bindings (`moveDown:` / `moveUp:`), and handling Escape
+/// here (after `MacKeyMonitor.start` skips active IME `hasMarkedText()`, and only while this
+/// palette instance is active and no `NSMenu` is tracking) guarantees Esc always steps back or
+/// dismisses without leaking to underlying views, breaking IME cancellation, or hijacking a newly
+/// switched palette during cross-fade transitions.
 @MainActor
 private extension MacKeyMonitor {
-    func startPalette(_ action: @escaping (Int) -> Void) {
+    func startPalette(
+        isActive: @escaping @MainActor () -> Bool,
+        onMove: @escaping (Int) -> Void,
+        onEscape: @escaping () -> Void
+    ) {
+        _ = MacKeyMonitor.isMenuTracking
         start { event in
-            guard let delta = SwarmRouting.paletteControlMove(
-                      modifierFlags: UInt64(event.modifierFlags.rawValue),
-                      charactersIgnoringModifiers: event.charactersIgnoringModifiers,
-                      keyCode: event.keyCode
-                  )
-            else { return false }
-            action(delta)
-            return true
+            guard isActive(), !MacKeyMonitor.isMenuTracking else { return false }
+            if let delta = SwarmRouting.paletteControlMove(
+                modifierFlags: UInt64(event.modifierFlags.rawValue),
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                keyCode: event.keyCode
+            ) {
+                onMove(delta)
+                return true
+            }
+            if SwarmRouting.paletteEscapeMatches(
+                modifierFlags: UInt64(event.modifierFlags.rawValue),
+                keyCode: event.keyCode
+            ) {
+                onEscape()
+                return true
+            }
+            return false
         }
     }
 }
