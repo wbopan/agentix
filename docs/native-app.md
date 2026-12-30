@@ -26,11 +26,13 @@ Ctrl+B also moves up while the menu is open. The message stays in the current co
 Select text in chat, files, webpages, or PDFs to float a native Liquid Glass `Reply` capsule
 directly above the selection. On Mac, double-click a word to reply to it. The capsule follows the
 word as you scroll while it stays in view. You can start typing or dictate with the
-microphone button right away while `⌘C` still copies the selected text; press Return or click the
-up-arrow submit button to add the quote and note as a capsule above the message field without losing
-your place. Triple-click a paragraph or drag across messages to include replies, card text, and
-tables while preserving code indentation; sender labels, timestamps, quote pills, and action buttons
-are excluded.
+microphone button, `⌘D`, or by holding Spacebar (release to finish) right away while `⌘C` still
+copies the selected text; press Return or click the up-arrow submit button to add the quote and
+note as a capsule above the message field without losing your place. Holding Spacebar also starts
+voice dictation when no input is focused or when the main composer is empty, and routes directly to
+the `Reply` capsule whenever one is visible. Triple-click a paragraph or drag across messages to
+include replies, card text, and tables while preserving code indentation; sender labels,
+timestamps, quote pills, and action buttons are excluded.
 
 On images, drag directly (at 1× zoom on Mac, or Option-drag while zoomed) to draw a spotlight box and
 attach a note in the same `Reply` capsule; on HTML pages and PDFs, hold Option and drag (or tap the

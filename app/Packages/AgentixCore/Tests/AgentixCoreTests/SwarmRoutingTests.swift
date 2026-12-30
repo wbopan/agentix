@@ -267,6 +267,209 @@ struct SwarmRoutingTests {
         #expect(eval(responder: .remoteDesktop) == nil, "Remote Desktop view owns Return")
     }
 
+    @Test("Voice shortcut target routing: foreground inline Reply wins; occluded background Reply never hijacks")
+    func voiceShortcutTargetPolicy() {
+        func eval(
+            hasModalInlineReply: Bool = false,
+            hasMainInlineReply: Bool = false,
+            hasPaneInlineReply: Bool = false,
+            hasActiveChat: Bool = true,
+            hasPage: Bool = false,
+            isWindowKey: Bool = true,
+            hasModalOrSheet: Bool = false,
+            hasPopover: Bool = false,
+            hasPalette: Bool = false,
+            hasOverlay: Bool = false,
+            inDefaultRunLoopMode: Bool = true,
+            isPaneActive: Bool = false,
+            paneVisible: Bool = false,
+            paneCoversMain: Bool = false,
+            hasPaneMember: Bool = false,
+            mainCanVoice: Bool = true,
+            paneCanVoice: Bool = true
+        ) -> VoiceShortcutTarget? {
+            SwarmRouting.voiceShortcutTarget(
+                hasModalInlineReply: hasModalInlineReply,
+                hasMainInlineReply: hasMainInlineReply,
+                hasPaneInlineReply: hasPaneInlineReply,
+                hasActiveChat: hasActiveChat,
+                hasPage: hasPage,
+                isWindowKey: isWindowKey,
+                hasModalOrSheet: hasModalOrSheet,
+                hasPopover: hasPopover,
+                hasPalette: hasPalette,
+                hasOverlay: hasOverlay,
+                inDefaultRunLoopMode: inDefaultRunLoopMode,
+                isPaneActive: isPaneActive,
+                paneVisible: paneVisible,
+                paneCoversMain: paneCoversMain,
+                hasPaneMember: hasPaneMember,
+                mainCanVoice: mainCanVoice,
+                paneCanVoice: paneCanVoice
+            )
+        }
+
+        // Foreground inline Reply capsule priority.
+        #expect(eval(hasMainInlineReply: true) == .inlineReply,
+                "visible main inline Reply capsule takes priority over main composer")
+        #expect(eval(hasPaneInlineReply: true, isPaneActive: true, paneVisible: true, hasPaneMember: true) == .inlineReply,
+                "visible right-pane inline Reply capsule takes priority over active right-pane composer")
+        #expect(eval(hasModalInlineReply: true, hasModalOrSheet: true, mainCanVoice: false, paneCanVoice: false) == .inlineReply,
+                "inline Reply capsule inside MediaPreviewSheet receives voice shortcuts")
+
+        // Occluded background Reply capsules must NEVER hijack modals, popovers, hidden panes, or full-width overlays.
+        #expect(eval(hasMainInlineReply: true, hasModalOrSheet: true) == nil,
+                "background main Reply capsule must not hijack AgentCardSheet / ReasoningView / MediaPreviewSheet without modal Reply")
+        #expect(eval(hasPaneInlineReply: true, hasModalOrSheet: true, paneVisible: true) == nil,
+                "background right-pane Reply capsule must not hijack an open modal sheet")
+        #expect(eval(hasMainInlineReply: true, hasPopover: true) == nil,
+                "open popover (e.g. ModelPicker) blocks background main Reply capsule")
+        #expect(eval(hasModalInlineReply: true, hasModalOrSheet: true, hasPopover: true) == nil,
+                "open popover over sheet blocks modal Reply capsule")
+        #expect(eval(hasMainInlineReply: true, paneVisible: true, paneCoversMain: true, hasPaneMember: true) == .paneComposer,
+                "full-width right member pane hides main chat so occluded main Reply never hijacks pane composer")
+        #expect(eval(hasMainInlineReply: true, paneVisible: true, paneCoversMain: true, hasPaneMember: false) == nil,
+                "full-width non-member overlay pane blocks occluded main Reply and main composer")
+        #expect(eval(hasPaneInlineReply: true, paneVisible: false, mainCanVoice: true) == .mainComposer,
+                "hidden right-pane Reply capsule falls back to visible main composer")
+        #expect(eval(hasMainInlineReply: true, hasPage: true) == nil,
+                "full-window page (Wiki/Runtime/Channels) blocks hidden main Reply capsule")
+
+        // Palette, overlays, non-key window, or menu tracking still block inline Reply voice.
+        #expect(eval(hasMainInlineReply: true, isWindowKey: false) == nil)
+        #expect(eval(hasMainInlineReply: true, hasPalette: true) == nil)
+        #expect(eval(hasMainInlineReply: true, hasOverlay: true) == nil)
+        #expect(eval(hasMainInlineReply: true, inDefaultRunLoopMode: false) == nil)
+
+        // When no Reply capsule is visible, routes back to main or active right-pane composer.
+        #expect(eval() == .mainComposer)
+        #expect(eval(isPaneActive: true, paneVisible: true, hasPaneMember: true) == .paneComposer)
+        #expect(eval(paneVisible: true, paneCoversMain: true, hasPaneMember: true) == .paneComposer)
+        #expect(eval(paneVisible: true, paneCoversMain: true, hasPaneMember: false) == nil,
+                "full-width non-member overlay pane never starts voice on covered main composer")
+        #expect(eval(hasModalOrSheet: true) == nil, "modal sheet without inline Reply blocks composer voice")
+        #expect(eval(hasPage: true) == nil, "Wiki/Runtime/Channels page blocks composer voice")
+        #expect(eval(mainCanVoice: false) == nil, "read-only or hidden main composer cannot start voice")
+
+        // Run-loop / NSMenu guard must allow nil (NSApplication.sendEvent local monitor) and .default,
+        // while blocking open NSMenu tracking and non-default modal/tracking run-loop modes.
+        #expect(SwarmRouting.allowsVoiceShortcutRunLoop(mode: nil, isMenuTracking: false))
+        #expect(SwarmRouting.allowsVoiceShortcutRunLoop(mode: .default, isMenuTracking: false))
+        #expect(!SwarmRouting.allowsVoiceShortcutRunLoop(mode: nil, isMenuTracking: true))
+        #expect(!SwarmRouting.allowsVoiceShortcutRunLoop(mode: .default, isMenuTracking: true))
+        #expect(!SwarmRouting.allowsVoiceShortcutRunLoop(mode: RunLoop.Mode(rawValue: "NSEventTrackingRunLoopMode"), isMenuTracking: false))
+        #expect(!SwarmRouting.allowsVoiceShortcutRunLoop(mode: RunLoop.Mode(rawValue: "NSModalPanelRunLoopMode"), isMenuTracking: false))
+    }
+
+    @Test("Hold-Spacebar voice state machine: threshold, short-tap replay, IME/blocked guards, and interrupts")
+    func spaceHoldVoiceMachineTransitions() {
+        var machine = SpaceHoldVoiceMachine()
+
+        // Blocked responder (non-empty field, IME composition, control, external web tab) is never consumed.
+        #expect(machine.handleSpaceKeyDown(
+            isRepeat: false, hasEditingModifiers: false, voiceAlreadyActive: false,
+            responder: .blocked, target: .mainComposer
+        ) == .ignore)
+        #expect(machine.phase == .idle)
+
+        // Repeat Space keyDown when idle (e.g. after IME candidate commit) never arms hold-to-dictate.
+        #expect(machine.handleSpaceKeyDown(
+            isRepeat: true, hasEditingModifiers: false, voiceAlreadyActive: false,
+            responder: .emptyInlineReply, target: .inlineReply
+        ) == .ignore)
+        #expect(machine.phase == .idle)
+
+        // Modified Space (⌘Space, ⌃Space, ⇧Space, ⌥Space) is ignored.
+        #expect(machine.handleSpaceKeyDown(
+            isRepeat: false, hasEditingModifiers: true, voiceAlreadyActive: false,
+            responder: .passive, target: .mainComposer
+        ) == .ignore)
+
+        // Already recording (e.g. via ⌘D): Space does not start or stop it.
+        #expect(machine.handleSpaceKeyDown(
+            isRepeat: false, hasEditingModifiers: false, voiceAlreadyActive: true,
+            responder: .passive, target: .mainComposer
+        ) == .ignore)
+        #expect(machine.handleSpaceKeyUp() == .ignore)
+
+        // Short tap inside empty Reply capsule replays a single space and never starts voice.
+        #expect(machine.handleSpaceKeyDown(
+            isRepeat: false, hasEditingModifiers: false, voiceAlreadyActive: false,
+            responder: .emptyInlineReply, target: .inlineReply
+        ) == .consumeAndArm(target: .inlineReply, delay: SpaceHoldVoiceMachine.holdDuration))
+        #expect(machine.handleSpaceKeyDown(
+            isRepeat: true, hasEditingModifiers: false, voiceAlreadyActive: false,
+            responder: .emptyInlineReply, target: .inlineReply
+        ) == .consumeRepeat, "fast key repeat during pending window is swallowed")
+        #expect(machine.handleSpaceKeyUp() == .cancelTimerAndReplay(.insertSpace))
+        #expect(machine.phase == .idle)
+
+        // Hold past threshold inside empty Reply capsule starts voice and stops on release.
+        #expect(machine.handleSpaceKeyDown(
+            isRepeat: false, hasEditingModifiers: false, voiceAlreadyActive: false,
+            responder: .emptyInlineReply, target: .inlineReply
+        ) == .consumeAndArm(target: .inlineReply, delay: SpaceHoldVoiceMachine.holdDuration))
+        #expect(machine.handleHoldTimerFired() == .inlineReply)
+        #expect(machine.phase == .recording(target: .inlineReply))
+        #expect(machine.handleSpaceKeyDown(
+            isRepeat: true, hasEditingModifiers: false, voiceAlreadyActive: true,
+            responder: .emptyInlineReply, target: .inlineReply
+        ) == .consumeRepeat, "key repeat while recording is swallowed")
+        #expect(machine.handleSpaceKeyUp() == .stopVoice(.inlineReply))
+        #expect(machine.phase == .idle)
+
+        // Fast typing rollover (another key pressed while Space pending in empty composer) replays space.
+        #expect(machine.handleSpaceKeyDown(
+            isRepeat: false, hasEditingModifiers: false, voiceAlreadyActive: false,
+            responder: .emptyComposer, target: .mainComposer
+        ) == .consumeAndArm(target: .mainComposer, delay: SpaceHoldVoiceMachine.holdDuration))
+        #expect(machine.handleInterrupt(allowSpaceReplay: true, stopRecordingOnInterrupt: false) == .cancelTimerAndReplay(.insertSpace))
+        #expect(machine.phase == .idle)
+
+        // Passive SwarmWebView short tap replays scroll when no Reply capsule is open, but does not scroll when Reply is open.
+        #expect(machine.handleSpaceKeyDown(
+            isRepeat: false, hasEditingModifiers: false, voiceAlreadyActive: false,
+            responder: .passiveSwarmWebView, target: .mainComposer
+        ) == .consumeAndArm(target: .mainComposer, delay: SpaceHoldVoiceMachine.holdDuration))
+        #expect(machine.handleSpaceKeyUp() == .cancelTimerAndReplay(.scrollWebView))
+
+        #expect(machine.handleSpaceKeyDown(
+            isRepeat: false, hasEditingModifiers: false, voiceAlreadyActive: false,
+            responder: .passiveSwarmWebView, target: .inlineReply
+        ) == .consumeAndArm(target: .inlineReply, delay: SpaceHoldVoiceMachine.holdDuration))
+        #expect(machine.handleSpaceKeyUp() == .cancelTimerAndReplay(.none))
+
+        // Escape / window resign while recording cleanly cancels or stops and disarms subsequent keyUp.
+        _ = machine.handleSpaceKeyDown(
+            isRepeat: false, hasEditingModifiers: false, voiceAlreadyActive: false,
+            responder: .passive, target: .mainComposer
+        )
+        #expect(machine.handleHoldTimerFired() == .mainComposer)
+        #expect(machine.handleInterrupt(allowSpaceReplay: false, stopRecordingOnInterrupt: true) == .stopVoice(.mainComposer))
+        #expect(machine.phase == .idle)
+        #expect(machine.handleSpaceKeyUp() == .ignore, "keyUp after interrupt does not double-stop")
+
+        // External voice end (e.g. clicking stop button while Space still held) resets phase to idle.
+        _ = machine.handleSpaceKeyDown(
+            isRepeat: false, hasEditingModifiers: false, voiceAlreadyActive: false,
+            responder: .passive, target: .paneComposer
+        )
+        #expect(machine.handleHoldTimerFired() == .paneComposer)
+        machine.handleExternalVoiceEnded()
+        #expect(machine.phase == .idle)
+        #expect(machine.handleSpaceKeyUp() == .ignore)
+
+        // Cancelling a pending hold when context changes before threshold leaves machine idle with no replay.
+        _ = machine.handleSpaceKeyDown(
+            isRepeat: false, hasEditingModifiers: false, voiceAlreadyActive: false,
+            responder: .emptyInlineReply, target: .inlineReply
+        )
+        machine.cancelPending()
+        #expect(machine.phase == .idle)
+        #expect(machine.handleHoldTimerFired() == nil)
+        #expect(machine.handleSpaceKeyUp() == .ignore)
+    }
+
     @Test("macOS unfocused Return run-loop mode guard allows nil (NSApplication.sendEvent) and .default while blocking menus and modal/tracking loops")
     func unfocusedEnterRunLoopModeGuard() {
         #expect(SwarmRouting.allowsUnfocusedEnterRunLoop(mode: nil, isMenuTracking: false),

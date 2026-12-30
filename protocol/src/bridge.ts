@@ -70,6 +70,7 @@ export const SwarmAction = z.discriminatedUnion("action", [
     pointerType: z.string().optional(),
   }),
   act("selectionAnchorKey", { key: z.string() }),
+  act("pageKeyFocus", { owned: z.boolean() }),
   act("composerState", {
     canContinue: z.boolean(),
     stopping: z.boolean(),
