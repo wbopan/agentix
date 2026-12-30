@@ -24,9 +24,13 @@ export function matchesChat(s: Row, p: Row): boolean {
 }
 
 /** Collect completed turns across subscriptions, counting a whole turn as one unit for pagination. */
-export function nextChat(b: Board, name: string, subs: Row[]): Row[] {
+export function nextChat(b: Board, name: string, subs: Row[], pending: Set<number>): Row[] {
   const eligible = subs.filter(s => s.sender !== person.id && s.sender !== name);
   const batches = new Set<number>();
+  if (pending.size) {
+    for (const row of b.all("SELECT DISTINCT chat_batch FROM posts WHERE seq IN (SELECT value FROM json_each(?))",
+      JSON.stringify([...pending]))) batches.add(row.chat_batch);
+  }
   for (const s of eligible) {
     const where = ["chat_batch > 0", "chat_batch > ?", "seq > ?", "sender != ?"];
     const args: unknown[] = [s.chat_since, s.chat_after, name];
@@ -38,7 +42,7 @@ export function nextChat(b: Board, name: string, subs: Row[]): Row[] {
   if (!batches.size) return [];
   const ids = [...batches].sort((a, b) => a - b).slice(0, PAGE);
   return b.all("SELECT * FROM posts WHERE chat_batch > 0 AND chat_batch IN (SELECT value FROM json_each(?))", JSON.stringify(ids))
-    .filter(p => eligible.some(s => matchesChat(s, p)));
+    .filter(p => pending.has(p.seq) || eligible.some(s => matchesChat(s, p)));
 }
 
 /** Make replies eligible before posting an error so a direct error report and its partial work travel together. */

@@ -72,10 +72,24 @@ export function parseResumes(raw: unknown, now: number): number[] {
 export function restoreTaken(b: Board, agent: string, raw: unknown): void {
   const t = JSON.parse(String(raw));
   b.sql.exec("UPDATE agents SET delivered = ? WHERE name = ?", t.delivered, agent);
+  if (t.chatIds?.length) {
+    const pending = new Set<number>(JSON.parse(b.agent(agent)!.pending_chat));
+    for (const id of t.chatIds) pending.add(id);
+    b.sql.exec("UPDATE agents SET pending_chat = ? WHERE name = ?", JSON.stringify([...pending]), agent);
+  }
   if (Array.isArray(t.subs)) {
     for (const s of t.subs) {
+      // A lifecycle change can retire a follow while this delivery is in flight.
+      // Rewind cursors in place so a retry cannot recreate it or undo an explicit subscription.
+      if (!s.once && !s.loopRemoved) {
+        b.sql.exec(`UPDATE subscriptions SET since = ?, chat_since = ?, wakes = ?
+          WHERE agent = ? AND channel = ? AND sender = ? AND created = ?`,
+          s.since, s.chat_since ?? 0, s.wakes ?? "[]", agent, s.channel, s.sender ?? "", s.created);
+        continue;
+      }
+      if (s.sender && b.agent(s.sender)?.archived_at) continue;
       b.sql.exec(
-        "INSERT OR REPLACE INTO subscriptions (agent, channel, sender, since, chat_after, chat_since, chat_only, once, created, wakes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO subscriptions (agent, channel, sender, since, chat_after, chat_since, chat_only, once, created, wakes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         agent, s.channel, s.sender ?? "", s.since ?? 0, s.chat_after ?? 0, s.chat_since ?? 0, s.chat_only ?? 0, s.once ? 1 : 0, s.created ?? b.now(), s.wakes ?? "[]",
       );
     }
@@ -194,7 +208,7 @@ export function hello(b: Board, machine: string, m: Hello): void {
   // wildcards), inbox entries, mentions and pending handoffs or resumes.
   const pending = new Set(b.all("SELECT DISTINCT sender FROM posts WHERE chat_batch = -1").map(p => p.sender));
   const machineAgents = b.all(`SELECT a.*,
-    (a.working != 0 OR a.name IN (SELECT agent FROM inbox)
+    (a.working != 0 OR a.pending_chat != '[]' OR a.name IN (SELECT agent FROM inbox)
       OR EXISTS (SELECT 1 FROM subscriptions WHERE agent = a.name)
       OR EXISTS (SELECT 1 FROM mentions m WHERE m.name = a.name AND m.seq > a.delivered)
       OR (SELECT key LIKE 'move:%' OR key LIKE 'resume:%' FROM steps WHERE agent = a.name ORDER BY step DESC LIMIT 1)

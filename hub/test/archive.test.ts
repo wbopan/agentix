@@ -5,10 +5,13 @@ import { join } from "node:path";
 import { buildSync } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { expect, it, vi } from "vitest";
-import { SCHEMA } from "../src/board/schema";
+import { migrate, SCHEMA } from "../src/board/schema";
+import { sqlOver } from "../src/node-db";
+import { person } from "../src/text";
 import { start } from "../src/node";
 
-const legacy = SCHEMA.replace("archived_at INTEGER NOT NULL DEFAULT 0,", "") + `
+const beforeCleanup = SCHEMA.replace("spawn_user INTEGER NOT NULL DEFAULT 0,", "").replace("pending_chat TEXT NOT NULL DEFAULT '[]',", "");
+const legacy = beforeCleanup.replace("archived_at INTEGER NOT NULL DEFAULT 0,", "") + `
   INSERT INTO agents(name,token,channel,machine,cwd,engine,model,session_id,delivered,created)
     SELECT value,value,value,'m','~','codex','default','sid-'||value,0,123 FROM json_each(
       '["lead","old","busy","timer","recipient","watch","queued","recent","pinned","listener"]');
@@ -24,6 +27,40 @@ const legacy = SCHEMA.replace("archived_at INTEGER NOT NULL DEFAULT 0,", "") + `
   INSERT INTO ci_watches VALUES ('watch','org/repo','pr','sha','check','','',0,${Date.now()+86400000});
   INSERT INTO inbox(agent,text,ts) VALUES ('queued','input',123);
 `;
+
+it("migrates legacy spawn follows and keeps shared, explicit and namesake channels", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(beforeCleanup);
+    const sql = sqlOver(db);
+    for (const [name, channel, archived] of [
+      ["lead", "", 0], ["closed", "jobs", 1], ["first", "team", 1], ["other", "team", 0],
+      ["unpaired", "solo", 1], ["manual", "watch", 1], ["active", "live", 0], ["child", "lead", 1],
+    ] as const) {
+      sql.exec(`INSERT INTO agents(name,token,channel,machine,cwd,engine,model,delivered,created,spawned_by,archived_at)
+        VALUES (?,?,?,'m','~','codex','default',0,10,?,?)`, name, name, channel, name === "other" ? "someone" : "lead", archived);
+      if (!channel || name === "other") continue;
+      sql.exec(`INSERT INTO subscriptions(agent,channel,sender,since,created,chat_only) VALUES
+        ('lead',?,?,0,12,1),('lead',?,?,0,?,0)`, channel, name, channel, person.id, name === "manual" ? 5 : 11);
+    }
+    sql.exec("INSERT INTO subscriptions(agent,channel,sender,since,created) VALUES ('lead','*','closed',0,5)");
+    // A loop breaker could already have removed the matching chat-only row.
+    sql.exec("DELETE FROM subscriptions WHERE sender='unpaired'");
+    sql.exec("INSERT INTO posts(channel,n,sender,text,ts) VALUES ('solo',1,'lead','brief',13)");
+    sql.exec("INSERT INTO mentions(name,seq) VALUES ('unpaired',1)");
+    migrate(sql);
+    const rows = () => sql.exec("SELECT channel, sender FROM subscriptions ORDER BY channel, sender").toArray();
+    expect(rows()).toEqual([
+      { channel: "lead", sender: person.id },
+      { channel: "live", sender: "active" }, { channel: "live", sender: person.id },
+      { channel: "team", sender: person.id }, { channel: "watch", sender: person.id },
+    ]);
+    sql.exec("INSERT INTO subscriptions(agent,channel,sender,since,created) VALUES ('lead','*','closed',0,20)");
+    const before = rows();
+    migrate(sql);
+    expect(rows()).toEqual(before);
+  } finally { db.close(); }
+});
 
 it("initializes only dormant agents once in Durable Object SQLite", async () => {
   const script = buildSync({
@@ -101,6 +138,16 @@ it("shares archive state across Node HTTP, MCP, Overview and direct messages", a
     expect(host.hub.board.agent("pinned")?.pin).toBe("none");
     host.hub.board.sql.exec("INSERT INTO machines(name,home,engines,seen) VALUES ('m','~',?,0)",
       JSON.stringify({ codex: { models: ["default"] }, "claude-code": { models: ["opus"] } }));
+    const task = { name: "Task", channel: "jobs", brief_title: "Test", brief: "go", repo: "none", model: "codex/default" };
+    await call("spawn", { ...task, id: "first" });
+    await call("spawn", { ...task, id: "second" });
+    await call("update", { agent: "first", archived: true });
+    expect((await call("subscribe")).split("\n").sort()).toEqual(["- jobs (from second)", "- jobs (from user)", "Active subscriptions:"]);
+    await call("update", { agent: "second", archived: true });
+    expect(await call("subscribe")).toBe("No active subscriptions.");
+    await call("update", { agent: "first", archived: false });
+    await call("update", { agent: "second", archived: false });
+    expect(await call("subscribe")).toBe("No active subscriptions.");
     const change = { engine: "claude-code", model: "opus" };
     await request("/v1/sessions/sid-pinned/engine", change, 400);
     await request("/api/agents/pinned/move", { cwd: "~/other" }, 400);

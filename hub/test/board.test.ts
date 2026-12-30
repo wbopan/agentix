@@ -1467,6 +1467,91 @@ describe("auto-resume on restart", () => {
     return { ...t, task, wakes };
   }
 
+  it.each(["archived", "kill"])("clears both automatic follows and sender-specific listeners on %s", action => {
+    const t = followWorker();
+    t.call("lead", "subscribe", { channel: "*", from: "worker" });
+    expect(t.board.subsOf("lead")).toHaveLength(3);
+    expect(t.call("lead", "update", { agent: "worker", [action]: true }).isError).toBe(false);
+    expect(t.board.subsOf("lead")).toEqual([]);
+  });
+
+  it("keeps the user follow through the last active member even across parents", () => {
+    const t = followWorker();
+    startAgent(t.board, { name: "peer", text: "go", model: "claude-code/opus" });
+    t.call("peer", "read", { channel: "design" });
+    expect(t.call("peer", "spawn", { ...t.task, id: "other", subscribe: false }).isError).toBe(false);
+    t.board.archive(t.board.agent("worker")!);
+    expect(t.board.subsOf("lead").map(s => s.sender)).toEqual(["ada"]);
+    t.board.archive(t.board.agent("other")!);
+    expect(t.board.subsOf("lead")).toEqual([]);
+  });
+
+  it("retries an in-flight reply without resurrecting follows after archive and reopen", () => {
+    const t = followWorker();
+    t.call("worker", "send_message", { text: "in flight", last_message: true });
+    t.end("worker");
+    expect(t.wakes()).toEqual([expect.stringContaining("in flight")]);
+    t.board.archive(t.board.agent("worker")!);
+    t.board.reopen(t.board.agent("worker")!);
+    t.board.receive("mac", { type: "turn_end", agent: "lead", turn: t.board.agent("lead")!.turn, stop: "error", undelivered: true });
+    expect(t.board.subsOf("lead")).toEqual([]);
+    t.tick(5000);
+    t.board.due();
+    expect(t.wakes()).toEqual([t.wakes()[0], t.wakes()[0]]);
+  });
+
+  it("keeps an explicit user subscription even when it replaces a spawn default", () => {
+    const t = followWorker();
+    expect(t.call("lead", "subscribe", { channel: "design", from: "ada" }).isError).toBe(false);
+    t.board.archive(t.board.agent("worker")!);
+    expect(t.board.subsOf("lead").map(s => s.sender)).toEqual(["ada"]);
+  });
+
+  it("leaves a pre-existing manual follow intact when a later child closes", () => {
+    const t = followWorker();
+    t.call("lead", "subscribe", { channel: "design", remove: true });
+    t.call("lead", "subscribe", { channel: "design", from: "ada" });
+    const before = t.board.subsOf("lead");
+    expect(before).toHaveLength(1);
+    expect(t.call("lead", "spawn", { ...t.task, id: "second" }).isError).toBe(false);
+    t.board.archive(t.board.agent("worker")!);
+    t.board.archive(t.board.agent("second")!);
+    expect(t.board.subsOf("lead")).toEqual(before);
+  });
+
+  it("keeps automatic replies past eight rapid turns", () => {
+    const t = followWorker();
+    const start = t.now();
+    for (let i = 0; i < 9; i++) {
+      if (i) t.board.receive("mac", { type: "own_turn", session_id: "S-W" });
+      t.call("worker", "send_message", { text: "answer " + i, last_message: true });
+      if (i) t.board.receive("mac", { type: "own_end", session_id: "S-W", stop: "end_turn" });
+      else t.end("worker");
+      t.end("lead");
+    }
+    expect(t.now() - start).toBeLessThan(300_000);
+    expect(t.wakes().join("")).not.toContain("Unsubscribed");
+    expect(t.wakes()).toHaveLength(9);
+    expect(t.wakes()[8]).toContain("answer 8");
+  });
+
+  it("delivers the last reply after self-archive even if the follower is offline", () => {
+    const t = followWorker();
+    t.call("worker", "send_message", { text: "final answer", last_message: true });
+    t.online.delete("mac");
+    t.board.archive(t.board.agent("worker")!, true);
+    t.online.add("mac");
+    t.board.receive("mac", { type: "hello", engines: t.engines, busy: [] });
+    expect(t.wakes()).toEqual([expect.stringContaining("final answer")]);
+    expect(t.wakes()[0]).toContain("[Subscribed channel activity]");
+    t.board.receive("mac", { type: "turn_end", agent: "lead", turn: t.board.agent("lead")!.turn, stop: "error", undelivered: true });
+    t.tick(5000);
+    t.board.due();
+    expect(t.wakes()).toEqual([t.wakes()[0], t.wakes()[0]]);
+    t.end("lead");
+    expect(t.board.subsOf("lead")).toEqual([]);
+  });
+
   it("delivers the complete answer after a reply-gate no_reply_needed", () => {
     const t = followWorker();
     t.call("worker", "send_message", { text: "complete answer" });

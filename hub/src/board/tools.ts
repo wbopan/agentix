@@ -494,7 +494,7 @@ export function createTools(b: Board) {
       b.sql.exec(
         `INSERT INTO subscriptions (agent, channel, sender, since, chat_after, chat_since, once, created, wakes)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]') ON CONFLICT (agent, channel, sender) DO UPDATE SET
-         chat_only = 0, since = excluded.since, chat_after = excluded.chat_after, chat_since = excluded.chat_since, once = excluded.once, wakes = '[]'`,
+         chat_only = 0, spawn_user = 0, since = excluded.since, chat_after = excluded.chat_after, chat_since = excluded.chat_since, once = excluded.once, wakes = '[]'`,
         me.name, channel, sender, since, keep ? existing.chat_after : since,
         keep ? existing.chat_since : sinceArg === undefined ? b.latestChatBatch() : 0, once ? 1 : 0, b.now(),
       );
@@ -567,8 +567,8 @@ export function createTools(b: Board) {
         const since = b.headSeq(channel);
         for (const sender of [person.id, a.name]) {
           b.sql.exec(
-            "INSERT OR IGNORE INTO subscriptions (agent, channel, sender, since, chat_after, chat_since, chat_only, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            me.name, channel, sender, since, since, b.latestChatBatch(), sender === person.id ? 0 : 1, b.now(),
+            "INSERT OR IGNORE INTO subscriptions (agent, channel, sender, since, chat_after, chat_since, chat_only, spawn_user, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            me.name, channel, sender, since, since, b.latestChatBatch(), Number(sender !== person.id), Number(sender === person.id), b.now(),
           );
         }
       }
