@@ -78,7 +78,7 @@ function findPendingCardAgents(h: Hub, agentNames: string[], nowMs: number): Set
   if (!agentNames.length) return out;
   const minCreatedAt = nowMs - STALE_SIGNAL_MS;
   for (const r of h.board.all(
-    `SELECT um.agent, um.card
+    `SELECT um.agent, um.card, um.card_design
      FROM user_messages um
      JOIN agents a ON a.name = um.agent
      WHERE um.card != ''
@@ -96,7 +96,7 @@ function findPendingCardAgents(h: Hub, agentNames: string[], nowMs: number): Set
     JSON.stringify(agentNames),
     person.id,
   )) {
-    if (cardHasActionButtons(r.card)) {
+    if (cardHasActionButtons(r.card, r.card_design)) {
       out.add(String(r.agent));
     }
   }

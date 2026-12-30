@@ -1613,3 +1613,17 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(afterNewTurn.tracks.find((t) => t.name === "w-steer")?.working_detail).toBe("Brief");
   });
 });
+
+it("marks a decision pending until the user replies to that track", async () => {
+  const { hub } = makeHub();
+  seedAgent(hub, { name: "owner", displayName: "Owner", sessionId: "s-owner", pin: "toplevel" });
+  seedAgent(hub, { name: "worker", displayName: "Worker", sessionId: "s-worker", spawnedBy: "owner" });
+  const result = hub.board.call(hub.board.agent("worker")!, "request_decision", {
+    question: "Choose?", options: [{ label: "A" }, { label: "B" }], recommended: 0, reason: "Cost",
+  });
+  expect(result.isError).toBe(false);
+  const status = async () => (await overview.sessionOverview(hub, "s-owner")).tracks.find(t => t.name === "worker")?.status;
+  expect(await status()).toBe("needs_input");
+  hub.board.recordChat(person.id, "worker", 'Pressed the button "A" (action_id: opt_1) on card msg_1.', ["worker"]);
+  expect(await status()).not.toBe("needs_input");
+});

@@ -391,6 +391,7 @@ export function userMessages(b: Board, agent: string, limit = 100): Row[] {
     attached_outputs: JSON.parse(String(r.attached_outputs || "[]")),
     card: r.card ? JSON.parse(String(r.card)) : null,
     card_design: r.card_design ? JSON.parse(String(r.card_design)) : null,
+    ...(r.widget ? { widget: JSON.parse(String(r.widget)) } : {}),
     last_message: Boolean(r.last_message),
     notify: Boolean(r.notify),
     created_at: r.created_at,

@@ -12,13 +12,13 @@ function uint(n: number): number[] {
 function field(k: number, bytes: number[]) {
   return [...uint(8 * k + 2), ...uint(bytes.length), ...bytes];
 }
-function step(tool: string, args: object, fallback = "") {
+function step(tool: string, args: object, fallback = "", output = "done") {
   const ts = Math.floor(Date.now() / 1000) - 10;
   const call = [...field(2, [...Buffer.from(tool)]), ...field(3, [...Buffer.from(JSON.stringify(args))])];
   return Buffer.from([
     ...field(5, [...field(4, call), ...field(6, [8, ...uint(ts)]), ...field(8, [8, ...uint(ts + 2)])]),
     ...field(133, field(2, field(6, [...Buffer.from(fallback)]))),
-    ...field(140, field(2, field(1, [...Buffer.from("done")]))),
+    ...field(140, field(2, field(1, [...Buffer.from(output)]))),
   ]);
 }
 
@@ -72,4 +72,14 @@ it("counts eager AGY calls with lazy calls, including failed and fallback-name s
   expect(stats.detail("acme-agentix")).toMatchObject({
     calls: 2, tools: [{ name: "agents", calls: 1 }, { name: "read_conversation", calls: 1 }],
   });
+});
+
+it("discards stale receipts when a completed step also records an error", () => {
+  const args = { question: "Choose?", options: [{ label: "A" }, { label: "B" }], recommended: 0, reason: "Cost" };
+  const ok = step("mcp__agentix__request_decision", args, "", "Sent interim msg_99.");
+  const bad = Buffer.concat([ok, Buffer.from(field(31, field(2, [...Buffer.from("Failed via transport")])))]);
+  const failed = stepItems(1, 132, 3, bad)[0].tool;
+  expect(failed.status).toBe("failed");
+  expect(failed.msg).toBeUndefined();
+  expect(stepItems(1, 132, 3, ok)[0].tool).toMatchObject({ detail: "Choose?", msg: { head_id: "msg_99" } });
 });

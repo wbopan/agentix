@@ -288,3 +288,21 @@ describe("transcript shaping & midstream 400", () => {
     expect(offered["claude-code"].default).toBe("opus@high");
   });
 });
+
+it("accepts real receipts only and normalizes wrapper calls", () => {
+  const args = { text: "Test", widget: { type: "ui-card", widget_code: "<ui-card>Data</ui-card>" } };
+  const wrap = { ServerName: "agentix", ToolName: "post_widget", Arguments: JSON.stringify(args) };
+  expect(claudeTool("call_mcp_tool", wrap, 3, "Sent interim msg_1.")).toMatchObject({
+    name: "user_message", status: "done", msg: { widget: args.widget, head_id: "msg_1" },
+  });
+  expect(claudeTool("mcp__agentix__post_widget", args, 3, "Rejected").status).toBe("failed");
+  expect(claudeTool("mcp__agentix__post_widget", args, 7, "msg_1").msg).toBeUndefined();
+  expect(claudeTool("mcp__agentix__request_decision", {}, 3, "msg_1").msg).toBeUndefined();
+});
+
+it("matches hub newline normalization for widget previews and shows questions in summaries", () => {
+  const widget = { type: "ui-card", widget_code: "<ui-card>Data</ui-card>" };
+  const tool = claudeTool("mcp__agentix__post_widget", { text: "A\r\n\r\nB\rC", widget }, 3, "Sent interim msg_2.");
+  expect.soft(tool.msg.bubbles).toEqual(["A\n\nB\nC"]);
+  expect(row("user_message", "", "", { question: "Which?" }).detail).toBe("Which?");
+});

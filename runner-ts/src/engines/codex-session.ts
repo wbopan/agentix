@@ -178,7 +178,7 @@ export class CodexSession extends JsonlSession {
   // outer exec output. The latter can be empty, contain unrelated ids, or fail after a send.
   private nestedMessage(event: Item, ts: number, changed: Set<number>): void {
     if (event?.type !== "McpToolCall" || event.server !== "agentix" ||
-        !["send_message", "update_message", "no_reply_needed"].includes(event.tool) ||
+        !["send_message", "request_decision", "post_widget", "update_message", "no_reply_needed"].includes(event.tool) ||
         (event.id && this.openTools.has(event.id))) return;
     // A background cell can finish between its yield and the next wait. Only accept code-mode
     // ids in that gap so an unrelated top-level MCP record cannot be attached to the cell.
@@ -193,7 +193,7 @@ export class CodexSession extends JsonlSession {
     const tool = claudeTool(`mcp__agentix__${event.tool}`, codexParseArgs(event.arguments), ok ? 3 : 7, out);
     if (event.tool === "send_message" && !tool.msg?.ids.length) tool.status = "failed";
     const first = step.items[0];
-    if (!first._nested && first.tool.msg) {
+    if (!first._nested && (first.tool.msg || first.tool.name === "user_message")) {
       first.tool = tool;
       first._nested = event.id || true;
     } else {
