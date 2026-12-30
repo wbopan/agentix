@@ -1332,11 +1332,23 @@ if (bad) process.exit(1);
   const shortcutsSrc = fs.readFileSync(swiftPath("Shortcuts.swift"), "utf8");
   const problems = [];
 
+  const hapticsCode = hapticsSrc
+    .split("\n")
+    .filter((line) => !/^\s*\/\//.test(line))
+    .join("\n");
   if (!hapticsSrc.includes("enum Haptics") || !hapticsSrc.includes("static func trigger(webStyle:")) {
     problems.push("Haptics.swift: must define centralized Haptics enum with trigger(webStyle:)");
   }
+  if (!/UIImpactFeedbackGenerator\(style:\s*\.soft\)/.test(hapticsCode) ||
+      /UIImpactFeedbackGenerator\(style:\s*\.(light|medium|heavy|rigid)\)/.test(hapticsCode) ||
+      /\.impactOccurred\(\s*\)/.test(hapticsCode)) {
+    problems.push("Haptics.swift: iOS impact haptics must use UIImpactFeedbackGenerator(style: .soft) with explicit calibrated intensity (no .light/.medium/.heavy/.rigid or unattenuated impactOccurred())");
+  }
   if (/\bstatic func send\(/.test(hapticsSrc) || /\bHaptics\.send\(/.test(composerSrc)) {
     problems.push("Haptics.swift / Composer.swift: sending messages must stay silent (no Haptics.send())");
+  }
+  if (!hapticsSrc.includes("static func voiceStop()") || !composerSrc.includes("Haptics.voiceStop()")) {
+    problems.push("Haptics.swift / Composer.swift: voice stop-to-edit must route through Haptics.voiceStop()");
   }
   const chatSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
   const iconsSrc = fs.readFileSync(swiftPath("Icons.swift"), "utf8");
