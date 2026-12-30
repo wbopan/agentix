@@ -211,13 +211,7 @@ enum ComposerTextHelpers {
     }
 
     static func appendVoiceRecordings(_ text: String, _ paths: [String]) -> String {
-        guard !paths.isEmpty else { return text }
-        let block = "<voice-recording>\n" +
-            "The message above is a voice transcript and may contain recognition errors. Original recording:\n" +
-            paths.joined(separator: "\n") + "\n" +
-            "If any part of the transcript is unclear or doesn't make sense, read the audio to check. Don't mention the audio or the transcript in your reply.\n" +
-            "</voice-recording>"
-        return text.isEmpty ? block : text + "\n\n" + block
+        VoiceAttachment.appendVoiceRecordings(text, paths)
     }
 
     static func needsVoiceSpace(_ left: String, _ right: String) -> Bool {

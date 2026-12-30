@@ -253,15 +253,15 @@ final class VoiceDrafts {
     /// the config's `recordingDir`), while it uploads in the background so the text need not wait. Nil when off.
     static func attach(api: API?, pcm: Data, config: DirectASRConfig?) -> String? {
         guard UserDefaults.standard.bool(forKey: Prefs.sendAudioAttachment), let api, let dir = config?.recordingDir else { return nil }
-        let name = UUID().uuidString.lowercased()
+        let attachment = VoiceAttachment(directory: dir)
         Task.detached {
             for attempt in 0..<3 {
-                if (try? await api.asrSaveRecording(name: name, pcm: pcm)) != nil { return }
+                if (try? await api.asrSaveRecording(name: attachment.name, pcm: pcm)) != nil { return }
                 try? await Task.sleep(for: .seconds(1 + attempt))
             }
             Telemetry.log("voice_recording_upload_failed", ["seconds": Double(pcm.count) / 32_000])
         }
-        return dir + "/" + name + ".wav"
+        return attachment.path
     }
 
     // MARK: Files
