@@ -78,6 +78,44 @@ HTTP MCP servers and supplies the conversation ID. PreToolUse blocks the built-i
 process-local schedule so coordination and timers go through the board. Remove the `agentix` entry
 to disable these hooks.
 
+## Mid-turn progress reminders
+
+By default, on direct requests and verified user handoffs, the runner asks for a brief progress update after
+three minutes without a reply. Once the agent sends an update or receives a reminder, further
+reminders require three more completed tool calls and follow intervals of 6, 12 and 20 minutes.
+Every successful send resets the silence timer. Each turn gets at most three reminders.
+The agent is asked to use `send_message(last_message=false, notify=false)` and keep working.
+A reminder itself never posts to the conversation or sends a push notification.
+
+The runner reads the optional `progressNudge` key from its local `policies.json` snapshot.
+Missing or unrecognized values use `standard`. Changing the preset withdraws unclaimed reminders
+on the next policy refresh. Intervals below are in minutes. The first column applies only
+before the first acknowledgement or reminder.
+
+| Preset | Initial silence | Subsequent intervals |
+| --- | --- | --- |
+| `off` | Disabled | Disabled |
+| `active` | 2 | 5, 10, 15 |
+| `standard` | 3 | 6, 12, 20 |
+| `relaxed` | 5 | 15, 25 |
+
+Codex uses active-turn ACP steering. For Antigravity and Claude Code, run
+`python3 runtime/plugin.py --install-progress-hooks` in the runner account and restart the
+engine hosts when idle. This registers `PreInvocation` in `~/.gemini/config/hooks.json`
+and `PostToolUse` in `~/.claude/settings.json`. Remove the `agentix-progress` entry and the
+corresponding Claude command group to disable these hooks. Delivery waits for the next hook
+boundary, so a blocking tool can delay it. Questions, compaction and native child agents are
+excluded. A disconnected runner stops reminders for the current turn.
+
+In `telemetry.db`, join `progress_nudge_sent` and `progress_nudge_outcome` events on
+`data.id`. A sent event means a hook claimed the reminder or ACP confirmed injection.
+The outcome records whether the hub accepted a `send_message` call within the next two
+top-level tool steps, including a final reply. Step is estimated from completed calls visible
+to the runner when the hub receipt arrives. Parallel calls and delayed transcript writes can
+affect the step number. Group by `data.engine` and `data.stage` (0 through 3 in interval order).
+Keep missing outcomes separate from recorded misses. A refused or failed steer produces
+`progress_nudge_failed` and never starts another turn.
+
 ## Optional maintenance
 
 - Start the [memory maintainer](memory.md) on this runner with both its agent ID and channel set to

@@ -1,6 +1,7 @@
 // The board's MCP tools, as agents call them.
 
 import { conversationMessages, expandedStep } from "./conversation";
+import { progress } from "./runner";
 import { watchCI } from "./ci";
 import { CHAT_GRACE } from "./chat";
 import type { Board } from "./board";
@@ -242,6 +243,7 @@ export function createTools(b: Board) {
       );
       if (wasLegacy) b.names(String(me.machine));
 
+      progress(b, me, nextOutcome === "answered" ? "answered" : "interim");
       // External clients have no runner lifecycle. A local tool call can also race ahead of own_turn.
       if (me.machine === "external" || (!me.working && lastMessage)) b.finishChat(me.name);
       else if (!me.working) b.link.alarm?.(ts + CHAT_GRACE);
@@ -281,6 +283,7 @@ export function createTools(b: Board) {
         nextOutcome, holdingDue, holdingMax, Number(me.turn) || 0, me.name,
       );
       if (wasLegacy) b.names(String(me.machine));
+      progress(b, me, "no_reply");
       if (!me.working) b.finishChat(me.name);
       const holdingNote = reasonRaw === "holding_updates"
         ? " You will be woken automatically when held updates are due (1 min after user quiet or at most 10 min)."

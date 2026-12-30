@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a portable board plugin or install the optional Antigravity hooks."""
+"""Build a portable board plugin or install the optional engine hooks."""
 import argparse
 import json
 from pathlib import Path
@@ -48,13 +48,46 @@ def install():
     atomic_text(path, json.dumps(hooks, indent=2) + "\n")
 
 
+def install_progress():
+    home = Path.home()
+    agy = home / ".gemini/config/hooks.json"
+    claude = home / ".claude/settings.json"
+    script = home / ".gemini/bin/agentix-progress"
+    for path in (agy, claude, script):
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise SystemExit(f"Expected a regular file at {path}")
+    config, settings = (json.loads(p.read_text()) if p.exists() else {} for p in (agy, claude))
+    if not isinstance(config, dict) or not isinstance(settings, dict):
+        raise SystemExit("Expected JSON objects for engine settings")
+    # Most invocations have no pending token on this machine. Avoid starting Python.
+    command = ('set -- "$HOME/.local/share/agentix/nudge/"*.json; '
+               'if [ ! -f "$1" ]; then while IFS= read -r line; do :; done; echo "{}"; exit 0; fi; '
+               'exec python3 -S "$HOME/.gemini/bin/agentix-progress" ')
+    entry = {"PreInvocation": [{"type": "command", "command": command + "cli"}]}
+    if config.setdefault("agentix-progress", entry) != entry:
+        raise SystemExit("Existing agentix-progress hook differs")
+    hooks = settings.setdefault("hooks", {}).setdefault("PostToolUse", [])
+    group = {"hooks": [{"type": "command", "command": command + "claude"}]}
+    if group not in hooks:
+        hooks.append(group)
+    source = (HERE / "progress_hook.py").read_text()
+    if script.exists() and script.read_text() != source:
+        raise SystemExit("Existing agentix-progress script differs")
+    atomic_text(script, source)
+    atomic_text(agy, json.dumps(config, indent=2) + "\n")
+    atomic_text(claude, json.dumps(settings, indent=2) + "\n")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     choice = p.add_mutually_exclusive_group(required=True)
     choice.add_argument("--build", type=Path, metavar="NEW_DIR")
     choice.add_argument("--install-hooks", action="store_true")
+    choice.add_argument("--install-progress-hooks", action="store_true")
     args = p.parse_args()
     if args.build:
         build(args.build)
+    elif args.install_progress_hooks:
+        install_progress()
     else:
         install()

@@ -61,6 +61,26 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(json.loads((target / ".mcp.json").read_text())["mcpServers"]["agentix"]["url"],
                          "${AGENTIX_MCP_URL}")
 
+    def test_progress_install(self):
+        agy = self.home / ".gemini/config/hooks.json"
+        claude = self.home / ".claude/settings.json"
+        agy.parent.mkdir(parents=True)
+        claude.parent.mkdir(parents=True)
+        agy.write_text('{"other":{}}')
+        claude.write_text('{"hooks":{"PostToolUse":[{"matcher":"Read","hooks":[]}]}}')
+        for _ in range(2):
+            self.cli("python3", "runtime/plugin.py", "--install-progress-hooks")
+        self.assertEqual(json.loads(agy.read_text())["other"], {})
+        groups = json.loads(claude.read_text())["hooks"]["PostToolUse"]
+        self.assertEqual(len(groups), 2)
+        self.assertEqual(groups[0]["matcher"], "Read")
+        command = groups[1]["hooks"][0]["command"]
+        self.assertEqual(json.loads(self.cli("sh", "-c", command, data="{}")), {})
+        saved = claude.read_text()
+        agy.write_text('{"agentix-progress":{}}')
+        self.cli("python3", "runtime/plugin.py", "--install-progress-hooks", ok=False)
+        self.assertEqual(claude.read_text(), saved)
+
     def test_long_lived_instructions(self):
         stop = threading.Event()
 
