@@ -471,6 +471,8 @@ struct FloatingRegionNoteBar: View {
     @State private var focusToken = UUID().uuidString
     @State private var registeredInlineReply = false
     @State private var voiceHandle: InlineReplyVoiceHandle?
+    @State private var measuredHeight: CGFloat = 0
+    @State private var observedKeyboardInset: CGFloat = 0
 
     private var isTouch: Bool {
 #if os(iOS)
@@ -481,34 +483,58 @@ struct FloatingRegionNoteBar: View {
     }
 
     var body: some View {
+        let effectiveBottom = observedKeyboardInset > 1
+            ? max(topLimit + InlineReplyLayout.touchHeight, containerSize.height - observedKeyboardInset - InlineReplyLayout.edgePadding)
+            : containerSize.height - InlineReplyLayout.edgePadding
+        let maxBarHeight = InlineReplyLayout.resolvedMaxHeight(
+            containerHeight: containerSize.height,
+            topLimit: topLimit,
+            bottomLimit: effectiveBottom,
+            isTouch: isTouch
+        )
         let placement = InlineReplyLayout.place(
             containerSize: containerSize,
             selectionRect: anchorRect,
             topLimit: topLimit,
-            isTouch: isTouch
-        )
-        InlineReplyBar(
-            text: $note,
-            selectionText: "",
-            focusToken: focusToken,
-            autoFocus: true,
+            bottomLimit: effectiveBottom,
             isTouch: isTouch,
-            voice: voice,
-            onCopySelection: {},
-            onSubmit: { commit(note) },
-            onCancel: {
-                voice.cancel()
-                onCancel()
-            },
-            onFocusChanged: { focused in
-                isInputFocused = focused
-            }
+            height: measuredHeight > 0 ? measuredHeight : nil
         )
-        .frame(width: placement.size.width, height: placement.size.height)
-        .position(
-            x: placement.origin.x + placement.size.width / 2,
-            y: placement.origin.y + placement.size.height / 2
-        )
+        ZStack {
+            IOSInlineKeyboardOverlapProbe(overlap: $observedKeyboardInset)
+                .frame(width: containerSize.width, height: containerSize.height)
+                .allowsHitTesting(false)
+            InlineReplyBar(
+                text: $note,
+                selectionText: "",
+                focusToken: focusToken,
+                autoFocus: true,
+                isTouch: isTouch,
+                maxHeight: maxBarHeight,
+                voice: voice,
+                onCopySelection: {},
+                onSubmit: { commit(note) },
+                onCancel: {
+                    voice.cancel()
+                    onCancel()
+                },
+                onFocusChanged: { focused in
+                    isInputFocused = focused
+                },
+                onHeightChanged: { nextHeight in
+                    if abs(measuredHeight - nextHeight) > 0.5 {
+                        measuredHeight = nextHeight
+                    }
+                }
+            )
+            .frame(width: placement.size.width, height: placement.size.height)
+            .position(
+                x: placement.origin.x + placement.size.width / 2,
+                y: placement.origin.y + placement.size.height / 2
+            )
+            .animation(Motion.quick, value: observedKeyboardInset)
+        }
+        .frame(width: containerSize.width, height: containerSize.height)
         .transition(.opacity.combined(with: .scale(scale: 0.94)))
         .onAppear {
             if !registeredInlineReply, let nav {
@@ -822,6 +848,8 @@ final class SelectionAnchorModel {
 
     @ObservationIgnored private var pendingSeedBuffer = ""
     @ObservationIgnored private var sentHighlight = false
+    @ObservationIgnored private var isInputFocused = false
+    @ObservationIgnored private var lastFocusTransferUptime: TimeInterval = 0
     @ObservationIgnored var apiProvider: (() -> API?)?
     @ObservationIgnored var sessionIDProvider: (() -> String?)?
     @ObservationIgnored var onWillStartVoice: (() -> Void)?
@@ -835,16 +863,37 @@ final class SelectionAnchorModel {
     @ObservationIgnored var onCommit: ((WebSelectionAnchor, String) -> Bool)?
     @ObservationIgnored var onClearSelection: (() -> Void)?
 
+    func markFocusTransfer() {
+        lastFocusTransferUptime = ProcessInfo.processInfo.systemUptime
+        isInputFocused = true
+        setHighlight(true)
+    }
+
+    func setInputFocused(_ focused: Bool) {
+        isInputFocused = focused
+    }
+
     func applyBridgeMessage(_ body: [String: Any]) {
         let visible = (body["visible"] as? Bool) ?? false
         if !visible {
             let scrolling = (body["scrolling"] as? Bool) ?? false
             let reason = body["reason"] as? String
-            // Auto-focusing the native Reply capsule blurs WKWebView immediately; never let that
-            // blur kill the active capsule (explicit clicks on the transcript emit an unconditional
-            // hide with no reason, and switching apps fires handleWindowResignedKey).
-            if reason == "blur" && current != nil { return }
-            if scrolling && (hasUserInput || isVoiceActive) { return }
+            // Auto-focusing or tapping the native Reply capsule blurs WKWebView immediately;
+            // never let that blur or a passive mid-transfer selection clear kill the active capsule,
+            // while always honoring explicit outside clicks/taps (`reason == "outside"`).
+            let elapsed = lastFocusTransferUptime > 0
+                ? (ProcessInfo.processInfo.systemUptime - lastFocusTransferUptime)
+                : nil
+            if current != nil, InlineReplyLayout.shouldIgnoreDismiss(
+                scrolling: scrolling,
+                reason: reason,
+                hasUserInput: hasUserInput,
+                isVoiceActive: isVoiceActive,
+                isInputFocused: isInputFocused,
+                elapsedSinceFocusTransfer: elapsed
+            ) {
+                return
+            }
             clear()
             return
         }
@@ -942,6 +991,8 @@ final class SelectionAnchorModel {
         current = nil
         hasUserInput = false
         isVoiceActive = false
+        isInputFocused = false
+        lastFocusTransferUptime = 0
         activeVoiceHandle = nil
         pendingSeedBuffer = ""
         onHitRectChanged?(nil)
@@ -995,6 +1046,12 @@ struct WebSelectionAnnotatorOverlay: View {
                     anchor.hasUserInput = hasInput
                     anchor.isVoiceActive = voiceActive
                 },
+                onWillFocus: {
+                    anchor.markFocusTransfer()
+                },
+                onFocusChanged: { focused in
+                    anchor.setInputFocused(focused)
+                },
                 onHighlightChanged: { active in
                     anchor.setHighlight(active)
                 },
@@ -1045,6 +1102,8 @@ struct InlineReplyAnchor: View {
     var onUnregisterVoiceHandle: ((UUID) -> Void)? = nil
     var onVoiceRecordingChanged: ((Bool) -> Void)? = nil
     var onInputActivityChanged: ((_ hasInput: Bool, _ voiceActive: Bool) -> Void)? = nil
+    var onWillFocus: (() -> Void)? = nil
+    var onFocusChanged: ((Bool) -> Void)? = nil
     var onHighlightChanged: ((Bool) -> Void)? = nil
     var onHitRectChanged: ((CGRect) -> Void)? = nil
     let onCopy: () -> Void
@@ -1056,9 +1115,10 @@ struct InlineReplyAnchor: View {
         topLimit: CGFloat = 8,
         autoFocus: Bool = true,
         onInputActivityChanged: ((_ hasInput: Bool, _ voiceActive: Bool) -> Void)? = nil,
+        onFocusChanged: ((Bool) -> Void)? = nil,
         onHighlightChanged: ((Bool) -> Void)? = nil,
         onCopy: @escaping () -> Void,
-        onCommit: @escaping (String) -> Void,
+        onCommit: @escaping (String) -> Bool,
         onDismiss: (() -> Void)? = nil
     ) {
         self.selectionText = selection.text
@@ -1085,13 +1145,12 @@ struct InlineReplyAnchor: View {
         self.onUnregisterVoiceHandle = nil
         self.onVoiceRecordingChanged = nil
         self.onInputActivityChanged = onInputActivityChanged
+        self.onWillFocus = nil
+        self.onFocusChanged = onFocusChanged
         self.onHighlightChanged = onHighlightChanged
         self.onHitRectChanged = nil
         self.onCopy = onCopy
-        self.onCommit = { note in
-            onCommit(note)
-            return true
-        }
+        self.onCommit = onCommit
         self.onDismiss = onDismiss
     }
 
@@ -1116,6 +1175,8 @@ struct InlineReplyAnchor: View {
         onUnregisterVoiceHandle: ((UUID) -> Void)? = nil,
         onVoiceRecordingChanged: ((Bool) -> Void)? = nil,
         onInputActivityChanged: ((_ hasInput: Bool, _ voiceActive: Bool) -> Void)? = nil,
+        onWillFocus: (() -> Void)? = nil,
+        onFocusChanged: ((Bool) -> Void)? = nil,
         onHighlightChanged: ((Bool) -> Void)? = nil,
         onHitRectChanged: ((CGRect) -> Void)? = nil,
         onCopy: @escaping () -> Void,
@@ -1142,6 +1203,8 @@ struct InlineReplyAnchor: View {
         self.onUnregisterVoiceHandle = onUnregisterVoiceHandle
         self.onVoiceRecordingChanged = onVoiceRecordingChanged
         self.onInputActivityChanged = onInputActivityChanged
+        self.onWillFocus = onWillFocus
+        self.onFocusChanged = onFocusChanged
         self.onHighlightChanged = onHighlightChanged
         self.onHitRectChanged = onHitRectChanged
         self.onCopy = onCopy
@@ -1154,6 +1217,8 @@ struct InlineReplyAnchor: View {
     @State private var isInputFocused = false
     @State private var registeredInlineReply = false
     @State private var voiceHandle: InlineReplyVoiceHandle?
+    @State private var measuredHeight: CGFloat = 0
+    @State private var observedKeyboardInset: CGFloat = 0
 
     private var hasNote: Bool {
         !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1199,6 +1264,7 @@ struct InlineReplyAnchor: View {
             isInputFocused = false
             voice.cancel()
             envNav?.syncVoiceRecordingState()
+            onFocusChanged?(false)
             onHighlightChanged?(false)
             onInputActivityChanged?(false, false)
         }
@@ -1206,16 +1272,24 @@ struct InlineReplyAnchor: View {
 
     @ViewBuilder
     private func capsuleContent(in containerSize: CGSize, positionedWithOffset: Bool) -> some View {
-        let kbBottomLimit = keyboardInset > 1
-            ? max(topLimit + 48, containerSize.height - keyboardInset - InlineReplyLayout.edgePadding)
+        let activeKeyboardInset = max(keyboardInset, observedKeyboardInset)
+        let kbBottomLimit = activeKeyboardInset > 1
+            ? max(topLimit + 48, containerSize.height - activeKeyboardInset - InlineReplyLayout.edgePadding)
             : containerSize.height - InlineReplyLayout.edgePadding
         let effectiveBottom = bottomLimit.map { min($0, kbBottomLimit) } ?? kbBottomLimit
+        let maxBarHeight = InlineReplyLayout.resolvedMaxHeight(
+            containerHeight: containerSize.height,
+            topLimit: topLimit,
+            bottomLimit: effectiveBottom,
+            isTouch: isTouch
+        )
         let placement = InlineReplyLayout.place(
             containerSize: containerSize,
             selectionRect: anchorRect,
             topLimit: topLimit,
             bottomLimit: effectiveBottom,
-            isTouch: isTouch
+            isTouch: isTouch,
+            height: measuredHeight > 0 ? measuredHeight : nil
         )
         let hitRect = CGRect(origin: placement.origin, size: placement.size)
         let effectiveFocusToken = selectionKey.isEmpty ? selectionText : selectionKey
@@ -1226,6 +1300,7 @@ struct InlineReplyAnchor: View {
             focusToken: effectiveFocusToken,
             autoFocus: shouldAutoFocus,
             isTouch: isTouch,
+            maxHeight: maxBarHeight,
             voice: voice,
             onCopySelection: { onCopy() },
             onSubmit: { commit(note) },
@@ -1234,12 +1309,19 @@ struct InlineReplyAnchor: View {
                 onDismiss?()
             },
             onWillFocus: {
+                onWillFocus?()
                 onHighlightChanged?(true)
             },
             onFocusChanged: { focused in
                 isInputFocused = focused
+                onFocusChanged?(focused)
                 if !focused && !voice.isActive && !hasNote {
                     onHighlightChanged?(false)
+                }
+            },
+            onHeightChanged: { nextHeight in
+                if abs(measuredHeight - nextHeight) > 0.5 {
+                    measuredHeight = nextHeight
                 }
             }
         )
@@ -1277,16 +1359,28 @@ struct InlineReplyAnchor: View {
         }
 
         if positionedWithOffset {
-            capsule
-                .offset(x: placement.origin.x, y: placement.origin.y)
-                .animation(Motion.quick, value: keyboardInset)
+            ZStack(alignment: .topLeading) {
+                IOSInlineKeyboardOverlapProbe(overlap: $observedKeyboardInset)
+                    .frame(width: containerSize.width, height: containerSize.height)
+                    .allowsHitTesting(false)
+                capsule
+                    .offset(x: placement.origin.x, y: placement.origin.y)
+                    .animation(Motion.quick, value: activeKeyboardInset)
+            }
+            .frame(width: containerSize.width, height: containerSize.height, alignment: .topLeading)
         } else {
-            capsule
-                .position(
-                    x: placement.origin.x + placement.size.width / 2,
-                    y: placement.origin.y + placement.size.height / 2
-                )
-                .animation(Motion.quick, value: keyboardInset)
+            ZStack {
+                IOSInlineKeyboardOverlapProbe(overlap: $observedKeyboardInset)
+                    .frame(width: containerSize.width, height: containerSize.height)
+                    .allowsHitTesting(false)
+                capsule
+                    .position(
+                        x: placement.origin.x + placement.size.width / 2,
+                        y: placement.origin.y + placement.size.height / 2
+                    )
+                    .animation(Motion.quick, value: activeKeyboardInset)
+            }
+            .frame(width: containerSize.width, height: containerSize.height)
         }
     }
 
@@ -1356,12 +1450,14 @@ struct InlineReplyAnchor: View {
     private func clearDraftForNewSelection() {
         voice.cancel()
         note = ""
+        measuredHeight = 0
         onInputActivityChanged?(false, false)
     }
 
     private func resetLocalState() {
         isInputFocused = false
         clearDraftForNewSelection()
+        onFocusChanged?(false)
         onHighlightChanged?(false)
     }
 
@@ -1371,6 +1467,117 @@ struct InlineReplyAnchor: View {
         }
     }
 }
+
+#if os(iOS)
+/// Zero-footprint UIKit probe measuring docked soft-keyboard overlap in the enclosing preview
+/// container's own coordinate space so PDF, Web, Image, and MediaPreviewSheet Reply boxes always
+/// stay clear of the software keyboard without needing a `HostContainerView`.
+private struct IOSInlineKeyboardOverlapProbe: UIViewRepresentable {
+    @Binding var overlap: CGFloat
+
+    func makeCoordinator() -> Coordinator { Coordinator(overlap: $overlap) }
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        context.coordinator.attach(to: view)
+        return view
+    }
+
+    func updateUIView(_ uiView: ProbeView, context: Context) {
+        context.coordinator.overlap = $overlap
+        context.coordinator.attach(to: uiView)
+    }
+
+    static func dismantleUIView(_ uiView: ProbeView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class ProbeView: UIView {
+        var onLayout: (() -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onLayout?()
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            onLayout?()
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        var overlap: Binding<CGFloat>
+        private weak var view: ProbeView?
+        private var lastEndFrame: CGRect = .zero
+        private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
+
+        init(overlap: Binding<CGFloat>) {
+            self.overlap = overlap
+        }
+
+        deinit {
+            for obs in observers { NotificationCenter.default.removeObserver(obs) }
+        }
+
+        func attach(to view: ProbeView) {
+            let changed = self.view !== view
+            self.view = view
+            view.onLayout = { [weak self] in self?.recompute(async: true) }
+            guard changed || observers.isEmpty else { return }
+            for obs in observers { NotificationCenter.default.removeObserver(obs) }
+            let nc = NotificationCenter.default
+            let names: [Notification.Name] = [
+                UIResponder.keyboardWillShowNotification,
+                UIResponder.keyboardWillChangeFrameNotification,
+                UIResponder.keyboardWillHideNotification,
+            ]
+            observers = names.map { name in
+                nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                    let hiding = (name == UIResponder.keyboardWillHideNotification)
+                    let frame = hiding ? .zero : ((note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero)
+                    MainActor.assumeIsolated {
+                        self?.lastEndFrame = frame
+                        self?.recompute(async: false)
+                    }
+                }
+            }
+        }
+
+        func detach() {
+            for obs in observers { NotificationCenter.default.removeObserver(obs) }
+            observers.removeAll()
+            view?.onLayout = nil
+            view = nil
+        }
+
+        private func recompute(async: Bool) {
+            guard let view, view.window != nil, view.bounds.height > 1 else { return }
+            let next = lastEndFrame.isEmpty ? 0 : ChatWebHost.dockedKeyboardOverlap(endFrame: lastEndFrame, in: view)
+            guard abs(overlap.wrappedValue - next) > 0.5 else { return }
+            if async {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let view = self.view, view.window != nil, view.bounds.height > 1 else { return }
+                    let current = self.lastEndFrame.isEmpty
+                        ? 0
+                        : ChatWebHost.dockedKeyboardOverlap(endFrame: self.lastEndFrame, in: view)
+                    if abs(self.overlap.wrappedValue - current) > 0.5 {
+                        self.overlap.wrappedValue = current
+                    }
+                }
+            } else {
+                overlap.wrappedValue = next
+            }
+        }
+    }
+}
+#else
+private struct IOSInlineKeyboardOverlapProbe: View {
+    @Binding var overlap: CGFloat
+    var body: some View { EmptyView() }
+}
+#endif
 
 // MARK: - Direct Composer Delivery
 

@@ -474,9 +474,9 @@ export function createNativeAnchorBridge(
   let scrollTimer = 0;
   let suppressNextKeyup = false;
 
-  function post(payload: Record<string, unknown>, conditionalHide = false) {
+  function post(payload: Record<string, unknown>, conditionalHide = false, force = false) {
     const key = JSON.stringify(payload);
-    if (key === lastSent) return;
+    if (!force && key === lastSent) return;
     lastSent = key;
     if (payload.visible) {
       visible = true;
@@ -495,20 +495,29 @@ export function createNativeAnchorBridge(
 
   function hide(opts?: { scrolling?: boolean; reason?: string }) {
     if (!isEnabled()) return;
-    const conditional = Boolean(opts?.scrolling || opts?.reason);
+    const isOutside = opts?.reason === "outside";
+    const conditional = Boolean(opts?.scrolling || opts?.reason === "blur");
     if (!conditional) highlightActive = false;
-    if (!mightBeOpen && !visible) return;
+    if (!mightBeOpen && !visible && !highlightActive && !isOutside) return;
     const payload: Record<string, unknown> = { visible: false };
     if (opts?.scrolling) payload.scrolling = true;
     if (opts?.reason) payload.reason = opts.reason;
-    post(payload, conditional);
+    post(payload, conditional, isOutside);
   }
 
   return {
     get visible() { return visible; },
     get mightBeOpen() { return mightBeOpen; },
     get highlightActive() { return highlightActive; },
-    setHighlightActive(active: boolean) { highlightActive = active; },
+    setHighlightActive(active: boolean) {
+      highlightActive = active;
+      if (active) {
+        // Recover from a WKWebView focus-transfer race where an empty selectionchange fired before
+        // Swift's `selectionHighlight(true)` arrived, ensuring a later outside tap still reaches Swift.
+        mightBeOpen = true;
+        lastSent = "";
+      }
+    },
     emit(input: NativeAnchorInput) {
       if (!isEnabled()) return;
       const payload = buildNativeSelectionAnchorPayload(input);
@@ -557,6 +566,44 @@ export function createNativeAnchorBridge(
       hide();
     },
   };
+}
+
+/**
+ * Recognizes a quick single-finger tap outside the inline Reply overlay on touch devices without
+ * interfering with touch scrolling, pinch-zoom, or long-press text selection.
+ */
+export function installOutsideTouchDismiss(opts: {
+  isOpen: () => boolean;
+  isInside?: (target: HTMLElement | null) => boolean;
+  onTouchStart?: () => void;
+  onOutsideTap: () => void;
+}): void {
+  let tap: { x: number; y: number; t: number } | null = null;
+  document.addEventListener("touchstart", (e) => {
+    opts.onTouchStart?.();
+    const target = e.target as HTMLElement | null;
+    if (e.touches.length !== 1 || !opts.isOpen() || opts.isInside?.(target)) {
+      tap = null;
+      return;
+    }
+    const touch = e.touches[0];
+    tap = { x: touch.clientX, y: touch.clientY, t: performance.now() };
+  }, { capture: true, passive: true });
+  document.addEventListener("touchmove", (e) => {
+    if (!tap) return;
+    if (e.touches.length !== 1) { tap = null; return; }
+    const touch = e.touches[0];
+    if (Math.hypot(touch.clientX - tap.x, touch.clientY - tap.y) >= 10) tap = null;
+  }, { capture: true, passive: true });
+  document.addEventListener("touchcancel", () => { tap = null; }, { capture: true, passive: true });
+  document.addEventListener("touchend", (e) => {
+    const start = tap;
+    tap = null;
+    if (!start || performance.now() - start.t >= 500) return;
+    const touch = e.changedTouches[0];
+    if (touch && Math.hypot(touch.clientX - start.x, touch.clientY - start.y) >= 10) return;
+    if (opts.isOpen()) opts.onOutsideTap();
+  }, { capture: true, passive: true });
 }
 
 /** Emits deduplicated `pageKeyFocus` events so macOS hold-Spacebar never steals Space from DOM inputs, sandboxed iframes, or keyboard-focused controls. */

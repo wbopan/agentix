@@ -279,4 +279,142 @@ struct PreviewAnnotationTests {
         #expect(below.origin.y == nearTop.maxY + InlineReplyLayout.macGap)
         #expect(below.origin.y > nearTop.maxY)
     }
+
+    @Test("InlineReplyLayout clamps multiline iOS Reply height to iosMaxHeight and available keyboard space")
+    func inlineReplyMultilineHeightAndKeyboardAvoidance() {
+        let iphone = CGSize(width: 393, height: 852)
+        // Long text exceeding iosMaxHeight clamps strictly to iosMaxHeight while keeping width bounded.
+        let grown = InlineReplyLayout.place(
+            containerSize: iphone,
+            selectionRect: CGRect(x: 24, y: 340, width: 260, height: 24),
+            topLimit: 100,
+            bottomLimit: 490,
+            isTouch: true,
+            height: 420
+        )
+        #expect(grown.size.width == InlineReplyLayout.defaultWidth)
+        #expect(grown.size.height == InlineReplyLayout.iosMaxHeight)
+        #expect(grown.origin.x >= InlineReplyLayout.edgePadding)
+        #expect(grown.origin.x + grown.size.width <= iphone.width - InlineReplyLayout.edgePadding)
+        #expect(grown.origin.y >= 100)
+        #expect(grown.origin.y + grown.size.height <= 490)
+
+        // When keyboard leaves less than iosMaxHeight between topLimit and bottomLimit, height shrinks to fit.
+        let tightMax = InlineReplyLayout.resolvedMaxHeight(
+            containerHeight: iphone.height,
+            topLimit: 120,
+            bottomLimit: 204,
+            isTouch: true
+        )
+        #expect(tightMax == 84)
+        let tight = InlineReplyLayout.place(
+            containerSize: iphone,
+            selectionRect: CGRect(x: 24, y: 500, width: 260, height: 24),
+            topLimit: 120,
+            bottomLimit: 204,
+            isTouch: true,
+            height: 300
+        )
+        #expect(tight.size.height == 84)
+        #expect(tight.origin.y == 120)
+        #expect(tight.origin.y + tight.size.height <= 204)
+
+        // Short 1-line input keeps exact touchHeight and capsule-matching cornerRadius.
+        let short = InlineReplyLayout.resolvedHeight(
+            measuredHeight: 24,
+            containerHeight: iphone.height,
+            topLimit: 100,
+            bottomLimit: 490,
+            isTouch: true
+        )
+        #expect(short == InlineReplyLayout.touchHeight)
+        #expect(InlineReplyLayout.cornerRadius(isTouch: true) == InlineReplyLayout.touchHeight / 2)
+        #expect(InlineReplyLayout.cornerRadius(isTouch: false) == InlineReplyLayout.macHeight / 2)
+    }
+
+    @Test("InlineReplyLayout.shouldIgnoreDismiss honors explicit outside taps even inside focus-transfer grace")
+    func inlineReplyDismissGating() {
+        // Explicit outside tap/click must always dismiss, even within the 0.45s focus-transfer grace
+        // window and while focused, typing, or recording.
+        #expect(!InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: false,
+            reason: "outside",
+            hasUserInput: true,
+            isVoiceActive: true,
+            isInputFocused: true,
+            elapsedSinceFocusTransfer: 0.05
+        ))
+
+        // Passive empty-selection clear (reason == nil) inside focus-transfer grace is ignored.
+        #expect(InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: false,
+            reason: nil,
+            hasUserInput: false,
+            isVoiceActive: false,
+            isInputFocused: true,
+            elapsedSinceFocusTransfer: 0.12
+        ))
+
+        // Passive empty-selection clear after the grace window dismisses normally.
+        #expect(!InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: false,
+            reason: nil,
+            hasUserInput: false,
+            isVoiceActive: false,
+            isInputFocused: false,
+            elapsedSinceFocusTransfer: 0.8
+        ))
+        #expect(!InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: false,
+            reason: nil,
+            hasUserInput: false,
+            isVoiceActive: false,
+            isInputFocused: false,
+            elapsedSinceFocusTransfer: nil
+        ))
+
+        // Blur is always ignored while the native Reply overlay is mounted.
+        #expect(InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: false,
+            reason: "blur",
+            hasUserInput: false,
+            isVoiceActive: false,
+            isInputFocused: false,
+            elapsedSinceFocusTransfer: nil
+        ))
+
+        // Scrolling preserves active input/voice/focus, but hides an idle unfocused selection.
+        #expect(InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: true,
+            reason: nil,
+            hasUserInput: true,
+            isVoiceActive: false,
+            isInputFocused: false,
+            elapsedSinceFocusTransfer: nil
+        ))
+        #expect(InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: true,
+            reason: nil,
+            hasUserInput: false,
+            isVoiceActive: true,
+            isInputFocused: false,
+            elapsedSinceFocusTransfer: nil
+        ))
+        #expect(InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: true,
+            reason: nil,
+            hasUserInput: false,
+            isVoiceActive: false,
+            isInputFocused: true,
+            elapsedSinceFocusTransfer: nil
+        ))
+        #expect(!InlineReplyLayout.shouldIgnoreDismiss(
+            scrolling: true,
+            reason: nil,
+            hasUserInput: false,
+            isVoiceActive: false,
+            isInputFocused: false,
+            elapsedSinceFocusTransfer: nil
+        ))
+    }
 }

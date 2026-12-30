@@ -251,7 +251,7 @@ test("Mac double-click keeps the native Reply anchor through scroll and focus tr
   expect((await anchors()).filter(m => !m.visible && m.reason !== "blur")).toEqual([]);
   expect((await anchors()).filter(m => m.visible).at(-1)).toMatchObject({ text: "first", rect: { y: initialY - 2 } });
   await target.click();
-  await expect.poll(async () => (await anchors()).at(-1)).toEqual({ action: "selectionAnchor", visible: false });
+  await expect.poll(async () => (await anchors()).at(-1)).toEqual({ action: "selectionAnchor", visible: false, reason: "outside" });
 });
 
 test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing keys, blur, and clearSelection @gate", async ({ page }) => {
@@ -393,6 +393,122 @@ test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing ke
   });
   const codeAnchor = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
   expect(codeAnchor).toMatchObject({ visible: true, sourceKind: "file" });
+
+  // On iOS document surfaces (FileViewer / Artifact), WKWebView resignFirstResponder also clears
+  // DOM selection when tapping into the native Reply box:
+  // 1) Keep persistent highlight and anchor alive while selectionHighlight(true) is active;
+  // 2) Touch scrolling (drag >= 10px) must NOT dismiss the Reply box;
+  // 3) A quick single-finger tap outside MUST dismiss with explicit reason: "outside";
+  // 4) Even if passive empty selectionchange raced ahead of selectionHighlight(true), a later
+  //    outside tap still emits reason: "outside" (no stale mightBeOpen / lastSent lockup).
+  await page.goto("/index.html?mode=artifact&demo=none&platform=ios", { waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "init", platform: "ios", hardwareKeyboard: false, lang: "en", nativeAnnotator: true });
+    window.SwarmFileView!.set({
+      path: "/home/ada/Notes.swift",
+      name: "Notes.swift",
+      text: "let summary = \"First line in iOS document viewer for inline annotation\"\n",
+    });
+  });
+  await expect(page.locator("#fv-L1 .fv-code")).toBeVisible();
+  await page.evaluate(async () => {
+    const el = document.querySelector("#fv-L1 .fv-code")!;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  });
+  expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1)))
+    .toMatchObject({ visible: true, sourceKind: "file" });
+
+  await page.evaluate(async () => {
+    window.SwarmChat.receive({ type: "command", name: "selectionHighlight", payload: true });
+    window.__swarmSent = [];
+    window.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  });
+  expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor" && !m.visible))).toEqual([]);
+  expect(await page.evaluate(() => ({
+    hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+    hasClass: document.documentElement.classList.contains("native-reply-highlight"),
+  }))).toEqual({ hasCssHighlight: true, hasClass: true });
+
+  // Touch drag (scroll gesture, >= 10px) must NOT send visible: false or clear highlight.
+  await page.evaluate(async () => {
+    window.__swarmSent = [];
+    const targetEl = document.querySelector("#fv-L1 .fv-code")!;
+    const makeTouch = (type: string, x: number, y: number, active: boolean) => {
+      const ev = new Event(type, { bubbles: true }) as unknown as Record<string, unknown>;
+      const point = { clientX: x, clientY: y, target: targetEl };
+      ev.touches = active ? [point] : [];
+      ev.changedTouches = [point];
+      return ev as unknown as Event;
+    };
+    targetEl.dispatchEvent(makeTouch("touchstart", 120, 200, true));
+    targetEl.dispatchEvent(makeTouch("touchmove", 120, 140, true));
+    targetEl.dispatchEvent(makeTouch("touchend", 120, 140, false));
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  });
+  expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor" && !m.visible))).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.classList.contains("native-reply-highlight"))).toBe(true);
+
+  // Quick single-finger tap outside (< 10px) dismisses with explicit reason: "outside".
+  await page.evaluate(async () => {
+    window.__swarmSent = [];
+    const targetEl = document.querySelector("#fv-L1 .fv-code")!;
+    const makeTouch = (type: string, x: number, y: number, active: boolean) => {
+      const ev = new Event(type, { bubbles: true }) as unknown as Record<string, unknown>;
+      const point = { clientX: x, clientY: y, target: targetEl };
+      ev.touches = active ? [point] : [];
+      ev.changedTouches = [point];
+      return ev as unknown as Event;
+    };
+    targetEl.dispatchEvent(makeTouch("touchstart", 120, 200, true));
+    targetEl.dispatchEvent(makeTouch("touchend", 122, 201, false));
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  });
+  expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1)))
+    .toEqual({ action: "selectionAnchor", visible: false, reason: "outside" });
+
+  // Focus-transfer race recovery: passive empty selectionchange arrives BEFORE selectionHighlight(true)
+  // (sending visible: false and resetting mightBeOpen); once selectionHighlight(true) lands, a later
+  // outside tap MUST still send { visible: false, reason: "outside" } instead of getting deduped.
+  await page.evaluate(async () => {
+    window.__swarmSent = [];
+    const el = document.querySelector("#fv-L1 .fv-code")!;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+    // Race: DOM selection clears before selectionHighlight(true) reaches WebKit.
+    sel.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+    // Swift kept the capsule via focus-transfer grace and sends selectionHighlight(true).
+    window.SwarmChat.receive({ type: "command", name: "selectionHighlight", payload: true });
+    window.__swarmSent = [];
+    // Subsequent outside tap must still reach Swift with reason: "outside".
+    const makeTouch = (type: string, x: number, y: number, active: boolean) => {
+      const ev = new Event(type, { bubbles: true }) as unknown as Record<string, unknown>;
+      const point = { clientX: x, clientY: y, target: el };
+      ev.touches = active ? [point] : [];
+      ev.changedTouches = [point];
+      return ev as unknown as Event;
+    };
+    el.dispatchEvent(makeTouch("touchstart", 80, 180, true));
+    el.dispatchEvent(makeTouch("touchend", 80, 180, false));
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  });
+  expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1)))
+    .toEqual({ action: "selectionAnchor", visible: false, reason: "outside" });
 });
 
 test("Mac triple-click paragraph survives WKWebView resignFirstResponder selection clear, tracks scroll, and clears on click @gate", async ({ page }) => {
@@ -499,7 +615,7 @@ test("Mac triple-click paragraph survives WKWebView resignFirstResponder selecti
   // Single-clicking the transcript clears both the persistent highlight and the native Reply capsule.
   const boxAfter = (await target.boundingBox())!;
   await page.mouse.click(boxAfter.x + 28, boxAfter.y + 10);
-  await expect.poll(async () => (await anchors()).at(-1)).toEqual({ action: "selectionAnchor", visible: false });
+  await expect.poll(async () => (await anchors()).at(-1)).toEqual({ action: "selectionAnchor", visible: false, reason: "outside" });
   expect(await page.evaluate(() => ({
     hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
     hasClass: document.documentElement.classList.contains("native-reply-highlight"),

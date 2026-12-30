@@ -27,6 +27,7 @@ final class WebTab: Identifiable {
     var selectedText: PreviewTextSelection?
     /// True when the user has typed or started voice inside this tab's inline `Reply` capsule.
     var hasActiveInlineReply = false
+    var isInlineReplyFocused = false
     /// Only auto-focus `InlineReplyAnchor` on a fresh selection, never when scrolling an existing
     /// selection back into view while the user is typing in the main chat composer.
     var shouldAutoFocusSelection = false
@@ -204,7 +205,7 @@ final class WebTab: Identifiable {
         self.url = url
         navigationRevision &+= 1
         capturingRegion = false
-        selectedText = nil
+        resetSelectionState()
         let remote = Self.remote(url, node: node) != nil
         if let made, madeRemote == remote {
             made.load(URLRequest(url: loadURL(url)))
@@ -241,7 +242,7 @@ final class WebTab: Identifiable {
             )
             config.userContentController.addUserScript(script)
         }
-        let handler = WebSelectionHandler { [weak self] next, scrollOrigin, offscreen in
+        let handler = WebSelectionHandler { [weak self] next, scrollOrigin, offscreen, outside in
             guard let self else { return }
             if let scrollOrigin, self.liveScrollOrigin != scrollOrigin {
                 self.liveScrollOrigin = scrollOrigin
@@ -255,14 +256,18 @@ final class WebTab: Identifiable {
                 if self.selectedText != next {
                     withAnimation(Motion.quick) { self.selectedText = next }
                 }
-            } else if offscreen && self.hasActiveInlineReply {
-                // Keep the mounted inline Reply capsule intact while the user scrolls past the selection.
+            } else if outside {
+                self.clearSelection()
+            } else if self.hasActiveInlineReply || self.isInlineReplyFocused {
+                // Keep the mounted inline Reply box intact while the user is focused, typing, or
+                // recording (including iOS WKWebView focus transfer or off-screen scroll).
                 return
             } else {
                 self.shouldAutoFocusSelection = false
                 if !offscreen {
                     self.lastSeenSelectionKey = nil
                     self.hasActiveInlineReply = false
+                    self.isInlineReplyFocused = false
                 }
                 if self.selectedText != nil {
                     withAnimation(Motion.quick) { self.selectedText = nil }
@@ -363,6 +368,8 @@ final class WebTab: Identifiable {
       var lastRange = null;
       var highlightSheet = null;
       var highlightRequested = false;
+      var hasNotifiedSelection = false;
+      var tapStart = null;
       var isPointerSelecting = false;
       var dragStartX = 0, dragStartY = 0;
       var dblTimer = null;
@@ -418,6 +425,7 @@ final class WebTab: Identifiable {
       };
       window.__agentixClearSelectionHighlight = function() {
         highlightRequested = false;
+        hasNotifiedSelection = false;
         lastRange = null;
         applyPersistentHighlight(false);
       };
@@ -430,6 +438,10 @@ final class WebTab: Identifiable {
         try {
           var sel = window.getSelection();
           if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+            if (highlightRequested && lastRange && !lastRange.collapsed && lastRange.commonAncestorContainer && lastRange.commonAncestorContainer.isConnected) {
+              applyPersistentHighlight(true);
+              return;
+            }
             highlightRequested = false;
             lastRange = null;
             applyPersistentHighlight(false);
@@ -491,11 +503,47 @@ final class WebTab: Identifiable {
             before = "";
             after = "";
           }
+          hasNotifiedSelection = true;
           mh.postMessage({ text: text.slice(0, 4000), before: before, after: after, rect: rect, offscreen: false, scrollX: sx, scrollY: sy });
         } catch (_) {}
       }
+      function dismissOutside() {
+        if (!highlightRequested && !lastRange && !hasNotifiedSelection) return;
+        highlightRequested = false;
+        hasNotifiedSelection = false;
+        lastRange = null;
+        applyPersistentHighlight(false);
+        var mh = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agentixSelection;
+        if (mh) {
+          mh.postMessage({ text: "", before: "", after: "", offscreen: false, outside: true, scrollX: window.scrollX || 0, scrollY: window.scrollY || 0 });
+        }
+      }
+      document.addEventListener("touchstart", function(e){
+        if (e.touches && e.touches.length === 1 && (highlightRequested || lastRange || hasNotifiedSelection)) {
+          var t = e.touches[0];
+          tapStart = { x: t.clientX, y: t.clientY, t: Date.now() };
+        } else {
+          tapStart = null;
+        }
+      }, { capture: true, passive: true });
+      document.addEventListener("touchmove", function(e){
+        if (!tapStart) return;
+        if (!e.touches || e.touches.length !== 1) { tapStart = null; return; }
+        var t = e.touches[0];
+        if (Math.hypot(t.clientX - tapStart.x, t.clientY - tapStart.y) >= 10) tapStart = null;
+      }, { capture: true, passive: true });
+      document.addEventListener("touchcancel", function(){ tapStart = null; }, { capture: true, passive: true });
+      document.addEventListener("touchend", function(e){
+        var s = tapStart;
+        tapStart = null;
+        if (!s || (Date.now() - s.t) >= 500) return;
+        var t = e.changedTouches && e.changedTouches[0];
+        if (t && Math.hypot(t.clientX - s.x, t.clientY - s.y) >= 10) return;
+        dismissOutside();
+      }, { capture: true, passive: true });
       document.addEventListener("mousedown", function(e){
         cancelDblTimer();
+        dismissOutside();
         if (e.button === 0) {
           isPointerSelecting = true;
           dragStartX = e.clientX;
@@ -654,11 +702,16 @@ final class WebTab: Identifiable {
         }
     }
 
-    func clearSelection() {
+    func resetSelectionState() {
         selectedText = nil
         hasActiveInlineReply = false
+        isInlineReplyFocused = false
         shouldAutoFocusSelection = false
         lastSeenSelectionKey = nil
+    }
+
+    func clearSelection() {
+        resetSelectionState()
         guard let made else { return }
         Task {
             _ = try? await made.callJavaScript(
@@ -743,7 +796,7 @@ final class WebTab: Identifiable {
     func drop() {
         navigationRevision &+= 1
         capturingRegion = false
-        selectedText = nil
+        resetSelectionState()
         made = nil
     }
     /// Starts loading the page off screen, so its chat opens on a page that is already there.
@@ -1143,6 +1196,9 @@ struct PageView: View {
                     onInputActivityChanged: { hasInput, voiceActive in
                         tab.hasActiveInlineReply = hasInput || voiceActive
                     },
+                    onFocusChanged: { focused in
+                        tab.isInlineReplyFocused = focused
+                    },
                     onHighlightChanged: { active in
                         tab.setPersistentHighlight(active)
                     },
@@ -1177,7 +1233,7 @@ struct PageView: View {
                 tab.navigationRevision &+= 1
                 captureTask?.cancel()
                 captureTask = nil
-                tab.selectedText = nil
+                tab.resetSelectionState()
                 tab.capturingRegion = false
                 pinnedRegions = []
                 nav.saveTabs()
@@ -1187,7 +1243,7 @@ struct PageView: View {
                     tab.navigationRevision &+= 1
                     captureTask?.cancel()
                     captureTask = nil
-                    tab.selectedText = nil
+                    tab.resetSelectionState()
                     tab.capturingRegion = false
                     pinnedRegions = []
                 } else if !covered {
@@ -1235,7 +1291,8 @@ struct PageView: View {
             }
     }
 
-    private func annotateSelection(_ sel: PreviewTextSelection, note: String) {
+    @discardableResult
+    private func annotateSelection(_ sel: PreviewTextSelection, note: String) -> Bool {
         let label = tab.address.isEmpty ? (tab.title.isEmpty ? "Webpage" : tab.title) : tab.address
         let src = DraftAnnotation.Source(kind: "web", label: label, location: tab.sourceLabel)
         guard let ann = AnnotationCodec.makeText(
@@ -1244,9 +1301,10 @@ struct PageView: View {
             source: src,
             before: sel.before,
             after: sel.after
-        ) else { return }
+        ) else { return false }
+        guard nav.deliverPreviewAnnotation(ann) else { return false }
         tab.clearSelection()
-        _ = nav.deliverPreviewAnnotation(ann)
+        return true
     }
 
     private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize, note: String) {
@@ -1572,9 +1630,9 @@ struct PhoneWebPage: View {
 /// Breaks the `WKUserContentController` -> handler retain cycle for webpage text selection tracking.
 @MainActor
 private final class WebSelectionHandler: NSObject, WKScriptMessageHandler {
-    private let onUpdate: (PreviewTextSelection?, CGPoint?, Bool) -> Void
+    private let onUpdate: (PreviewTextSelection?, CGPoint?, Bool, Bool) -> Void
 
-    init(onUpdate: @escaping (PreviewTextSelection?, CGPoint?, Bool) -> Void) {
+    init(onUpdate: @escaping (PreviewTextSelection?, CGPoint?, Bool, Bool) -> Void) {
         self.onUpdate = onUpdate
     }
 
@@ -1586,9 +1644,10 @@ private final class WebSelectionHandler: NSObject, WKScriptMessageHandler {
             nil
         }
         let offscreen = (body["offscreen"] as? Bool) ?? false
+        let outside = (body["outside"] as? Bool) ?? false
         let rawText = ((body["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawText.isEmpty else {
-            onUpdate(nil, scrollOrigin, offscreen)
+            onUpdate(nil, scrollOrigin, offscreen, outside)
             return
         }
         let text = String(rawText.prefix(ComposerQuote.maxLength))
@@ -1601,6 +1660,6 @@ private final class WebSelectionHandler: NSObject, WKScriptMessageHandler {
            let w = r["w"] as? Double, let h = r["h"] as? Double {
             anchorRect = CGRect(x: x, y: y, width: w, height: h)
         }
-        onUpdate(PreviewTextSelection(text: text, before: before, after: after, anchorRect: anchorRect), scrollOrigin, false)
+        onUpdate(PreviewTextSelection(text: text, before: before, after: after, anchorRect: anchorRect), scrollOrigin, false, false)
     }
 }

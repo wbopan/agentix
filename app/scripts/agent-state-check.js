@@ -1896,10 +1896,8 @@ if (bad) process.exit(1);
       || !fadeSrc.includes("addTemporaryAttribute(.foregroundColor")
       || !fadeSrc.includes("disableUndoRegistration()")
       || !fadeSrc.includes("restoreTypingInk(on:")
-      || !fadeSrc.includes("func detachFromWindow() {\n        finishImmediately()")
-      || !fadeSrc.includes("func endVoiceMode()")
-      || !fadeSrc.includes("pendingSolidColorRestore")) {
-    problems.push("VoiceTextFadeAnimator.swift: must use VoiceTextFadeTimeline(Motion.arriveTime), Motion.leaveTime, PlatformApp.reduceMotion, AppKit temporary attributes + detach cleanup, UIKit undo-safe storage attributes + typingAttributes ink restore, and IME-safe UITextField endVoiceMode/deferred restore");
+      || !fadeSrc.includes("func detachFromWindow() {\n        finishImmediately()")) {
+    problems.push("VoiceTextFadeAnimator.swift: must use VoiceTextFadeTimeline(Motion.arriveTime), Motion.leaveTime, PlatformApp.reduceMotion, AppKit temporary attributes + detach cleanup, and UIKit undo-safe storage attributes + typingAttributes ink restore");
   }
   if (!macFieldSrc.includes("MacVoiceTextFadeController(") || !macFieldSrc.includes("finishVoiceFadeIfNeeded()")) {
     problems.push("MacComposerTextField.swift: must wire MacVoiceTextFadeController and finishVoiceFadeIfNeeded() on user/IME edits");
@@ -1918,17 +1916,60 @@ if (bad) process.exit(1);
   const txIdx = replyBarSlice.indexOf(".transaction { if !animateBasePlaceholder { $0.animation = nil } }");
   const animIdx = replyBarSlice.indexOf(".animation(\n                        animateBasePlaceholder");
   if (!replySrc.includes("MacVoiceTextFadeController(")
-      || !replySrc.includes("IOSVoiceFieldFadeController(")
+      || !replySrc.includes("IOSVoiceTextFadeController(")
       || !replySrc.includes("VoiceListeningPlaceholder.shouldShow(")
-      || !replySrc.includes("field.endVoiceMode()")
+      || !replySrc.includes("tv.endVoiceMode()")
       || txIdx < 0 || animIdx < 0 || txIdx > animIdx) {
-    problems.push("InlineReplyCapsule.swift: must wire MacVoiceTextFadeController, IOSVoiceFieldFadeController with endVoiceMode(), VoiceListeningPlaceholder, and place .transaction inside .animation on the Reply placeholder so IME composition hides it immediately");
+    problems.push("InlineReplyCapsule.swift: must wire MacVoiceTextFadeController, IOSVoiceTextFadeController with endVoiceMode(), VoiceListeningPlaceholder, and place .transaction inside .animation on the Reply placeholder so IME composition hides it immediately");
   }
   if (problems.length) {
     console.error("voice text fade guard FAILED:\n  " + problems.join("\n  "));
     process.exit(1);
   }
   console.log("voice text fade lint: PASSED");
+}
+
+// iOS/iPadOS inline Reply box overflow and focus-transfer guard:
+// InlineReplyTextField on iOS must wrap a bounded scrollable UITextView with explicit sizeThatFits
+// and low horizontal compression resistance so long comments never push buttons off-screen, must
+// notify onWillFocus before becomeFirstResponder, and gestures.ts must keep native Reply alive
+// across iOS WKWebView focus transfer when selectionHighlight(true) is active.
+{
+  const replySrc = fs.readFileSync(swiftPath("InlineReplyCapsule.swift"), "utf8");
+  const iosReplySlice = replySrc.split("#else\nprivate struct InlineReplyTextField: UIViewRepresentable")[1] || "";
+  const annotSrc = fs.readFileSync(swiftPath("PreviewAnnotator.swift"), "utf8");
+  const gesturesSrc = fs.readFileSync(path.join(dir, "../../frontend/src/chat/gestures.ts"), "utf8");
+  const annotatorTsSrc = fs.readFileSync(path.join(dir, "../../frontend/src/chat/annotator.ts"), "utf8");
+  const pdfSrc = fs.readFileSync(swiftPath("FilePDFView.swift"), "utf8");
+  const paneTabsSrc = fs.readFileSync(swiftPath("PaneTabs.swift"), "utf8");
+  const problems = [];
+
+  if (!iosReplySlice.includes("func sizeThatFits(")
+      || !iosReplySlice.includes("setContentCompressionResistancePriority(.defaultLow, for: .horizontal)")
+      || !iosReplySlice.includes("override func becomeFirstResponder() -> Bool")
+      || !iosReplySlice.includes("onWillFocus?()")
+      || !iosReplySlice.includes("defer { allowNextShiftNewline = false }")) {
+    problems.push("InlineReplyCapsule.swift (iOS): InlineReplyTextField must bound width via sizeThatFits + defaultLow horizontal compression resistance, call onWillFocus?() inside becomeFirstResponder(), and reset allowNextShiftNewline via defer");
+  }
+  if (!annotSrc.includes("IOSInlineKeyboardOverlapProbe")
+      || !annotSrc.includes("func markFocusTransfer()")
+      || !annotSrc.includes("InlineReplyLayout.shouldIgnoreDismiss(")) {
+    problems.push("PreviewAnnotator.swift: InlineReplyAnchor/FloatingRegionNoteBar must observe iOS keyboard overlap and route hide gating through InlineReplyLayout.shouldIgnoreDismiss");
+  }
+  if (!gesturesSrc.includes('deps.getPlatform() === "ios"')
+      || !gesturesSrc.includes("keepNativeReply")
+      || !gesturesSrc.includes("installOutsideTouchDismiss(")
+      || !annotatorTsSrc.includes('opts?.reason === "outside"')) {
+    problems.push("frontend/src/chat/{gestures,annotator}.ts: must keep native Reply across iOS focus transfer, distinguish touch scroll from outside tap via installOutsideTouchDismiss, and send explicit reason:'outside'");
+  }
+  if (!pdfSrc.includes("onOutsideTap") || !paneTabsSrc.includes("outside: true")) {
+    problems.push("FilePDFView.swift / PaneTabs.swift: iOS PDF and webpage previews must dismiss a focused Reply box on outside tap without cancelling scroll");
+  }
+  if (problems.length) {
+    console.error("iOS inline Reply overflow & focus guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("iOS inline Reply overflow & focus lint: PASSED");
 }
 
 // macOS Command Center must own focus via a native AppKit NSTextView (`MacPaletteTextField` /
