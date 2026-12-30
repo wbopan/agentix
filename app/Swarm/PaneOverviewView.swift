@@ -171,6 +171,11 @@ struct PaneOverviewView: View {
             showOlderArtifacts = false
             now = Date().timeIntervalSince1970
         }
+        .onChange(of: availableFilters, initial: true) { _, filters in
+            if !filters.isEmpty && !filters.contains(currentFilter) {
+                setFilter(.all)
+            }
+        }
         .onChange(of: model.overviewFetchedAt[focusID]) { _, fetchedAt in
             if let fetchedAt { now = max(now, fetchedAt) }
         }
@@ -229,9 +234,12 @@ struct PaneOverviewView: View {
                     filterSyncNonce &+= 1
                     return
                 }
-                guard next != selected else { return }
-                Haptics.selection()
-                setFilter(next)
+                if next != selected {
+                    Haptics.selection()
+                }
+                if currentFilter != next {
+                    setFilter(next)
+                }
             }
         )
         return Picker("Filter", selection: selection) {

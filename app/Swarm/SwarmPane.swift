@@ -810,8 +810,8 @@ struct SwarmPane: View {
     @State private var agentCard: AgentCardTarget?
     @State private var pendingAgentCardAction: (@MainActor () -> Void)?
     @State private var overviewFilter: OverviewFilter = .all
-    @State private var overviewFilterSyncNonce = 0
 #if os(macOS)
+    @State private var overviewFilterSyncNonce = 0
     @State private var overviewNow: Double = Date().timeIntervalSince1970
 #endif
 
@@ -840,8 +840,14 @@ struct SwarmPane: View {
 
     var body: some View {
         let _ = Perf.count("body.SwarmPane")
+#if os(macOS)
+        let toolbarFilter: OverviewToolbarState? = (shown == .members) ? overviewToolbarState : nil
+        let overviewFilterInToolbar = toolbarFilter?.plan.showInToolbar == true
+#else
+        let overviewFilterInToolbar = false
+#endif
         ZStack(alignment: .top) {
-            ZStack { content }
+            ZStack { content(overviewFilterInToolbar: overviewFilterInToolbar) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // The pane's pages (Overview, Board, a worker, a web page, a file) and another
                 // chat's Overview replace each other in one frame: the old one fades out over it.
@@ -868,8 +874,7 @@ struct SwarmPane: View {
 #if os(macOS)
         .toolbar {
             if titlebarInteractive {
-                let toolbarFilter = overviewToolbarState
-                if shown == .members, toolbarFilter.plan.showInToolbar {
+                if let toolbarFilter, toolbarFilter.plan.showInToolbar {
                     if isFullWidthOverlay {
                         ToolbarItem(placement: .primaryAction) {
                             PaneOverviewOverlayBackButton()
@@ -1015,10 +1020,6 @@ struct SwarmPane: View {
         )
     }
 
-    private var showsOverviewFilterInToolbar: Bool {
-        titlebarInteractive && shown == .members && overviewToolbarState.plan.showInToolbar
-    }
-
     private func overviewToolbarPicker(state: OverviewToolbarState) -> some View {
         let selection = Binding<OverviewFilter>(
             get: { state.selected },
@@ -1027,9 +1028,12 @@ struct SwarmPane: View {
                     overviewFilterSyncNonce &+= 1
                     return
                 }
-                guard next != state.selected else { return }
-                Haptics.selection()
-                overviewFilter = next
+                if next != state.selected {
+                    Haptics.selection()
+                }
+                if overviewFilter != next {
+                    overviewFilter = next
+                }
             }
         )
         return Picker("Filter", selection: selection) {
@@ -1088,10 +1092,10 @@ struct SwarmPane: View {
         )
     }
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(overviewFilterInToolbar: Bool) -> some View {
         switch shown {
         case .members:
-            overview
+            overview(inToolbar: overviewFilterInToolbar)
 
         case .member(let id):
             MemberPane(conversation: id, topSafeInset: topSafeInset, barHeight: effectiveBarHeight)
@@ -1108,7 +1112,7 @@ struct SwarmPane: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea(.container, edges: .bottom)
             } else {
-                overview.onAppear { fallBack() }
+                overview(inToolbar: false).onAppear { fallBack() }
             }
 
         case .desktop(let node):
@@ -1153,13 +1157,8 @@ struct SwarmPane: View {
         }
     }
 
-    private var overview: some View {
-#if os(macOS)
-        let inToolbar = showsOverviewFilterInToolbar
-#else
-        let inToolbar = false
-#endif
-        return PaneOverviewView(
+    private func overview(inToolbar: Bool) -> some View {
+        PaneOverviewView(
             scopeID: scopeID,
             current: nav.active ?? "",
             topPadding: inToolbar ? 14 : 6,
