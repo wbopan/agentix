@@ -8,6 +8,7 @@ import { channelOf, say } from "../text";
 import { mergeAgents } from "../usage";
 import { bodyOf, FEED, json, objectOf, offline, showsPerson } from "./base";
 import * as fileserve from "./fileserve";
+import { search } from "./history";
 import { withClientSendIdempotency } from "./idempotency";
 import * as machines from "./machines";
 import * as overview from "./overview";
@@ -206,7 +207,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   if (request.method === "GET" && parts.length === 1 && parts[0] === "search") {
     const q = (url.searchParams.get("q") || "").trim();
     const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit")) || 20));
-    const hits = q ? h.mirror.search(q, limit) : [];
+    const hits = q ? await search(h, q, limit) : [];
     return json({ hits });
   }
   if (parts[0] === "configs") return machines.configsApi(h, request, parts, url);

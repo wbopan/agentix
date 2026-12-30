@@ -15,6 +15,7 @@ import { SYSTEM, WORK, type Row } from "../board";
 import { person } from "../text";
 import { artifactKeysFor, collectLiveUnread, resolveSessionUnread } from "./base";
 import type { Hub } from "./hub";
+import { sessionItems, sessionSummary, workspaceOf } from "./history";
 import {
   basenameOf,
   cardHasActionButtons,
@@ -290,7 +291,7 @@ async function collectForAgent(
   // 2) R2 / durable artifacts stored on Hub (strictly read-only check of approval state).
   if (opts.includeR2 && opts.sessionId && h.env.STATE) {
     const keys = artifactKeysFor(h, opts.sessionId);
-    const items = h.mirror.sessionItems(opts.sessionId);
+    const items = sessionItems(h, opts.sessionId);
     const arts = await h.artifacts.listArtifacts(opts.sessionId, keys, items, { readOnly: true });
     for (const a of arts) {
       if (!a.userFacing) continue;
@@ -314,9 +315,9 @@ async function collectForAgent(
       });
     }
   } else if (opts.includeMirror && opts.sessionId) {
-    // 3) Read-only extraction from mirrored transcript items: walk newest-first so the latest
+    // 3) Read-only extraction from transcript items: walk newest-first so the latest
     //    version of each artifact wins, and never use tool timestamps to invalidate file approvals.
-    const items = h.mirror.sessionItems(opts.sessionId);
+    const items = sessionItems(h, opts.sessionId);
     for (let idx = items.length - 1; idx >= 0; idx -= 1) {
       const it = items[idx];
       if (it?.kind !== "tool") continue;
@@ -381,7 +382,7 @@ async function collectForAgent(
   };
 }
 
-/** Extracts up to `limit` recently edited or read workspace files from mirrored transcript items. */
+/** Extracts up to `limit` recently edited or read workspace files from transcript items. */
 function extractWorkspaceFiles(
   items: Row[],
   machine: string | null,
@@ -473,9 +474,8 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
   const myName = me ? String(me.name) : null;
   const myLabel = me ? String(me.display_name || me.name) : null;
   const mySession = me?.session_id ? String(me.session_id) : id;
-  const myMachine = me?.machine ? String(me.machine) : (h.board.machineOf(id) ?? h.mirror.owner(id) ?? null);
+  const { machine: myMachine, cwd: myCwd } = workspaceOf(h, me, mySession);
   const myRepo = me?.repo && String(me.repo) !== "none" ? String(me.repo) : null;
-  const myCwd = me?.cwd ? String(me.cwd) : (h.mirror.summary(mySession)?.cwd ? String(h.mirror.summary(mySession)?.cwd) : null);
 
   const liveAnswers = await liveBoard(h);
   const askingSet = new Set<string>();
@@ -582,7 +582,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     const state = isAsking ? "asking" : isWorking ? "working" : baseState;
     const pose = isAsking ? "asking" : (sid && poses.get(sid)) || (isWorking ? "working" : "idle");
 
-    const sum = sid ? h.mirror.summary(sid) : null;
+    const sum = sid ? sessionSummary(h, sid) : null;
     const [unreadAt, readAt] = (sid ? resolveSessionUnread(sid, machine, liveUnread, sum) : null) ?? [0, 0];
     const rawUnread = unreadAt > readAt;
 
@@ -975,7 +975,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     }
   }
 
-  const selfItems = statuses ? [] : h.mirror.sessionItems(mySession);
+  const selfItems = statuses ? [] : h.local?.items(mySession, true) ?? h.mirror.sessionItems(mySession);
   const workspaceFiles = extractWorkspaceFiles(selfItems, myMachine, mySession, 8);
 
   return {

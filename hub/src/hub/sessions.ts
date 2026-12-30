@@ -3,6 +3,7 @@
 import { api as wire, parseJsonOr } from "@agentix/protocol";
 import type { Hub, Target } from "./hub";
 import { refuse, ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
+import { sessionSummary } from "./history";
 import { isVisiblePageItem } from "../mirror";
 import { homeRole, reservationID } from "../board/home";
 import { acceptDirectInput } from "../board/runner";
@@ -44,7 +45,6 @@ export function mapHistoryItem(item: Row, prevSid: string, depth: number): Row {
     ord: -depth * HIST_ORD_STRIDE + clampedOrd,
   };
 }
-
 
 /** Live `/v1/board` snapshot freshness, bounded wait for `/peers`, and max stale fallback age on timeout. */
 export const BOARD_LIVE_FRESH_MS = 1_500;
@@ -255,7 +255,7 @@ export async function sessionPeers(h: Hub, id: string): Promise<PeerAgent[]> {
       p.pose = poses.get(p.session)!;
     }
     const owner = h.board.machineOf(p.session) ?? h.found.get(p.session);
-    const pair = resolveSessionUnread(p.session, owner, liveUnread, h.mirror.summary(p.session));
+    const pair = resolveSessionUnread(p.session, owner, liveUnread, sessionSummary(h, p.session));
     if (pair) {
       p.unread_at = pair[0];
       p.read_at = pair[1];

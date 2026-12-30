@@ -13,7 +13,7 @@ function bounded(text: string, bytes: number): string {
   return head.toString("utf8", 0, end) + gap + tail.toString("utf8", start);
 }
 
-const sensitiveFile = /\.(?:env|pem|key)\b|\bid_(?:rsa|ed25519|ecdsa|dsa)/i;
+export const sensitiveFile = /\.(?:env|pem|key)\b|\bid_(?:rsa|ed25519|ecdsa|dsa)/i;
 
 // Only called on a transient detail read. Never retain raw results in the session.
 export function toolIO(args: Record<string, unknown>, command: string | undefined, output: string, result?: unknown): ToolIO {

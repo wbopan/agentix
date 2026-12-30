@@ -7,6 +7,25 @@ import { log } from "./env/log";
 import { Link } from "./link/index";
 import { KEEP_HEADERS } from "./link/tunnel";
 import { startRunner } from "./runner";
+import { dropMidTurnNoReply, type Item } from "./transcript/shape";
+import { sensitiveFile } from "./transcript/tool-io";
+import { withinDir } from "./transcript/text";
+
+// Read tools keep the path in their detail-only arguments. Project only a safe
+// workspace path into the overview, never the arguments or tool output.
+function overviewItem(item: Item, cwd: string | null): Item {
+  const tool = item.tool;
+  const slim = { kind: item.kind, ts: item.ts, tool: { name: tool?.name, path: tool?.path } };
+  if (!["Read", "read_file"].includes(tool?.name) || !cwd) return slim;
+  try {
+    const args = typeof tool.args === "string" ? JSON.parse(tool.args) : tool.args;
+    const raw = args?.file_path ?? args?.Path ?? args?.path;
+    if (typeof raw !== "string" || !raw.startsWith("/") || sensitiveFile.test(raw)) return slim;
+    const path = withinDir(cwd, raw);
+    if (path && !sensitiveFile.test(path)) return { ...slim, tool: { name: tool.name, path } };
+  } catch { /* A truncated arguments preview is not a path. */ }
+  return slim;
+}
 
 export async function open(): Promise<LocalEngine> {
   const machine = machineName();
@@ -46,6 +65,22 @@ export async function open(): Promise<LocalEngine> {
     return {
       machine,
       hello: { ...hello, default: true, on_demand: false },
+      summaries() {
+        return new Map([...store.sessions].map(([id, s]) => [id, s.summary()]));
+      },
+      summary(id) {
+        return store.sessions.get(id)?.summary();
+      },
+      items(id, workspace) {
+        const s = store.sessions.get(id);
+        if (!s) return;
+        // Use the same visibility rules as chat pages without pruning queues or touching live tails.
+        const items = s.chatItems(dropMidTurnNoReply(s.dbItems)).filter(it => !it.live)
+          .sort((a, b) => (a.ord ?? 0) - (b.ord ?? 0));
+        if (!workspace) return items;
+        const cwd = s.effectiveCwd;
+        return items.filter(it => it.kind === "tool").map(it => overviewItem(it, cwd));
+      },
       activate({ receive, change, push }) {
         store.notifications.localPush = push;
         store.notifications.pushViaSwarmd = true;

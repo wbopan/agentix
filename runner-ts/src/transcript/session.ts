@@ -827,8 +827,7 @@ export class Session {
     return out;
   }
 
-  chatItems(): Item[] {
-    const items = this.items();
+  chatItems(items: Item[] = this.items()): Item[] {
     const sessionFlag = this.bridge.boardExplicit.has(this.id);
     const originFlag = this.bridge.boardExplicitOrigin.has(this.id);
     const cutoff = explicitCutoffIndex(items, sessionFlag, originFlag);

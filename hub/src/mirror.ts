@@ -130,7 +130,26 @@ function escapeLike(term: string): string {
   return term.replace(/[\\%_]/g, "\\$&");
 }
 
-function extractSnippet(text: string, terms: string[], maxLen = 110): string {
+export function messageText(item: Row): string {
+  let combined = "";
+  if (item.kind === "user" || item.kind === "agent" || item.kind === "inbox") {
+    const rawCite = typeof item.cite === "string" ? item.cite : "";
+    const rawText = typeof item.text === "string" ? item.text : "";
+    combined = rawCite && rawText ? `${rawCite}\n${rawText}` : (rawCite || rawText);
+  } else if (item.kind === "tool" && item.tool?.name === "user_message" && item.tool?.status === "done") {
+    const bubbles = Array.isArray(item.tool?.msg?.bubbles) ? item.tool.msg.bubbles : [];
+    combined = bubbles.map((b: unknown) => String(b ?? "")).filter(Boolean).join("\n\n");
+  } else {
+    return "";
+  }
+  return combined;
+}
+
+export function searchTerms(query: string): string[] {
+  return String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
+}
+
+export function extractSnippet(text: string, terms: string[], maxLen = 110): string {
   const clean = text.replace(/\s+/g, " ").trim();
   if (!clean) return "";
   if (clean.length <= maxLen) return clean;
@@ -514,17 +533,20 @@ export class Mirror {
 
   /** Search across ALL mirrored conversations: titles first, then messages (user/agent/inbox), newest match per chat. */
   search(query: string, limit = 20, excludeIds?: Set<string>): SearchHit[] {
-    const terms = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
+    const terms = searchTerms(query);
     if (!terms.length || limit <= 0) return [];
     const hits: SearchHit[] = [];
     const seen = new Set<string>();
+    // Exclude superseded rows before applying either scan budget.
+    const excluded = excludeIds?.size ? [JSON.stringify([...excludeIds])] : [];
+    const skip = excluded.length ? "NOT IN (SELECT value FROM json_each(?))" : "";
     const titled = this.all(
-      `SELECT id, summary FROM sessions WHERE ${terms.map(() => "summary LIKE ? ESCAPE '\\'").join(" AND ")} ORDER BY sort DESC LIMIT ?`,
-      ...terms.map((t) => `%${escapeLike(t)}%`), limit * 4,
+      `SELECT id, summary FROM sessions WHERE ${skip ? "id " + skip + " AND " : ""}${terms.map(() => "summary LIKE ? ESCAPE '\\'").join(" AND ")} ORDER BY sort DESC LIMIT ?`,
+      ...excluded, ...terms.map((t) => `%${escapeLike(t)}%`), limit * 4,
     );
     for (const r of titled) {
       const sid = String(r.id || "");
-      if (!sid || excludeIds?.has(sid)) continue;
+      if (!sid) continue;
       let sum: Row;
       try { sum = JSON.parse(String(r.summary || "{}")); } catch { continue; }
       const title = typeof sum.title === "string" ? sum.title.trim() : "";
@@ -541,28 +563,18 @@ export class Mirror {
       `SELECT i.session, i.body, s.summary, s.sort
        FROM items i
        JOIN sessions s ON s.id = i.session
-       WHERE ${where}
+       WHERE ${skip ? "i.session " + skip + " AND " : ""}${where}
        ORDER BY s.sort DESC, i.ord DESC
        LIMIT ?`,
-      ...bindings,
+      ...excluded, ...bindings,
     );
     for (const r of rows) {
       const sid = String(r.session || "");
-      if (!sid || seen.has(sid) || excludeIds?.has(sid)) continue;
+      if (!sid || seen.has(sid)) continue;
       let item: Row | null;
       try { item = JSON.parse(String(r.body || "{}")); } catch { continue; }
       if (!item) continue;
-      let combined = "";
-      if (item.kind === "user" || item.kind === "agent" || item.kind === "inbox") {
-        const rawCite = typeof item.cite === "string" ? item.cite : "";
-        const rawText = typeof item.text === "string" ? item.text : "";
-        combined = rawCite && rawText ? `${rawCite}\n${rawText}` : (rawCite || rawText);
-      } else if (item.kind === "tool" && item.tool?.name === "user_message" && item.tool?.status === "done") {
-        const bubbles = Array.isArray(item.tool?.msg?.bubbles) ? item.tool.msg.bubbles : [];
-        combined = bubbles.map((b: unknown) => String(b ?? "")).filter(Boolean).join("\n\n");
-      } else {
-        continue;
-      }
+      const combined = messageText(item);
       if (!combined) continue;
       const low = combined.toLowerCase();
       if (!terms.every((t) => low.includes(t))) continue;
