@@ -1802,3 +1802,46 @@ if (bad) process.exit(1);
   }
   console.log("archive undo/unarchive lint: PASSED");
 }
+
+// Native macOS UNNotificationServiceExtension bundles must declare NSExtensionService_Subsystem in
+// NSExtension.Subsystems (via macOS-only Info-Mac.plist). Without it, PlugInKit only attempts
+// UIKit_PKSubsystem (which refuses setup on native AppKit macOS), never opens apple-extension-service,
+// and usernoted kills the extension after 2s for sluggish startup—falling back to the app icon.
+{
+  const appRoot = path.resolve(__dirname, "..");
+  const projectYml = fs.readFileSync(path.join(appRoot, "project.yml"), "utf8");
+  const macInfoPlist = fs.readFileSync(path.join(appRoot, "NotificationService/Info-Mac.plist"), "utf8");
+  const iosInfoPlist = fs.readFileSync(path.join(appRoot, "NotificationService/Info.plist"), "utf8");
+  const nseSwift = fs.readFileSync(path.join(appRoot, "NotificationService/NotificationService.swift"), "utf8");
+  const problems = [];
+
+  const nseTargetSlice = projectYml.split("  NotificationService:")[1]?.split("\nschemes:")[0] || "";
+  if (!nseTargetSlice.includes('excludes: ["Info*.plist", "*.entitlements"]')) {
+    problems.push("app/project.yml: NotificationService sources must exclude Info*.plist so Info-Mac.plist is not bundled as a resource");
+  }
+  if (!nseTargetSlice.includes('"INFOPLIST_FILE[sdk=macosx*]": NotificationService/Info-Mac.plist')) {
+    problems.push("app/project.yml: NotificationService must set INFOPLIST_FILE[sdk=macosx*] to NotificationService/Info-Mac.plist");
+  }
+  if (!macInfoPlist.includes("<string>com.apple.usernotifications.service</string>")
+      || !macInfoPlist.includes("<key>Subsystems</key>")
+      || !macInfoPlist.includes("<string>NSExtensionService_Subsystem</string>")) {
+    problems.push("app/NotificationService/Info-Mac.plist: must declare com.apple.usernotifications.service and NSExtensionService_Subsystem under NSExtension.Subsystems");
+  }
+  if (iosInfoPlist.includes("<key>Subsystems</key>") || iosInfoPlist.includes("NSExtensionService_Subsystem")) {
+    problems.push("app/NotificationService/Info.plist: keep Subsystems / NSExtensionService_Subsystem scoped to Info-Mac.plist so iOS stays untouched");
+  }
+  const didReceiveSlice = nseSwift.split("override func didReceive(")[1]?.split("override func serviceExtensionTimeWillExpire(")[0] || "";
+  const clearSubIdx = didReceiveSlice.indexOf('base.subtitle = ""');
+  const updateIdx = didReceiveSlice.indexOf("base.updating(from: intent)");
+  const postUpdateSlice = updateIdx >= 0 ? didReceiveSlice.slice(updateIdx) : "";
+  if (clearSubIdx < 0 || updateIdx < 0 || clearSubIdx > updateIdx
+      || !postUpdateSlice.includes("self.finish(updated)")
+      || postUpdateSlice.includes("mutableCopy")) {
+    problems.push("app/NotificationService/NotificationService.swift: didReceive must clear subtitle before calling updating(from: intent) and deliver the returned content unmutated via self.finish(updated)");
+  }
+  if (problems.length) {
+    console.error("macOS NotificationService guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("macOS NotificationService lint: PASSED");
+}

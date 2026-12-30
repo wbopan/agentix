@@ -34,14 +34,18 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             let interaction = INInteraction(intent: intent, response: nil)
             interaction.direction = .incoming
             try? await interaction.donate()
-            guard let updated = try? incoming.updating(from: intent),
-                  let content = updated.mutableCopy() as? UNMutableNotificationContent else {
+            guard let base = incoming.mutableCopy() as? UNMutableNotificationContent else {
                 self.finish(incoming)
                 return
             }
-            // The sender's name is the title now; the line above the text said who it was from.
-            content.subtitle = ""
-            self.finish(content)
+            // The sender's name is the title now; clear subtitle before updating(from:) so the
+            // communication-contextualized content is delivered unmutated per UserNotifications API.
+            base.subtitle = ""
+            guard let updated = try? base.updating(from: intent) else {
+                self.finish(incoming)
+                return
+            }
+            self.finish(updated)
         }
     }
 
