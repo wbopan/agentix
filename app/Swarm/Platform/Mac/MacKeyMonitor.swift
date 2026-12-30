@@ -363,6 +363,9 @@ final class MacSpaceHoldMonitor {
         case .keyDown:
             if event.isSpace {
                 if case .idle = machine.phase {
+                    guard Prefs.bool(Prefs.holdSpaceToDictate, default: SettingsDefaults.holdSpaceToDictate) else {
+                        return false
+                    }
                     guard let ctx = resolveContext?(eventWindow) else { return false }
                     // On an attached sheet, only allow hold-Spacebar when an inline Reply capsule owns it.
                     if eventWindow !== window && ctx.target != .inlineReply {
@@ -373,7 +376,8 @@ final class MacSpaceHoldMonitor {
                         hasEditingModifiers: event.hasEditingModifiers,
                         voiceAlreadyActive: ctx.voiceAlreadyActive,
                         responder: ctx.responder,
-                        target: ctx.target
+                        target: ctx.target,
+                        holdDuration: Prefs.holdSpaceDelaySeconds
                     )
                     switch effect {
                     case .ignore:

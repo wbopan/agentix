@@ -87,7 +87,9 @@ final class MacVoiceTextFadeController {
         singleLine: Bool = false,
         applyText: () -> Void
     ) {
-        let canAnimate = animated && !PlatformApp.reduceMotion && textView?.window != nil
+        let canAnimate = animated && !PlatformApp.reduceMotion
+            && Prefs.bool(Prefs.voiceTextFade, default: SettingsDefaults.voiceTextFade)
+            && textView?.window != nil
         let previewDiff = VoiceTextTransition.diff(from: previousText, to: nextText)
         let now = CACurrentMediaTime()
 
@@ -367,7 +369,9 @@ final class IOSVoiceTextFadeController {
     ) {
         let transferred = source.timeline
         let previousText = transferred.currentText
-        let canAnimate = animated && !PlatformApp.reduceMotion && textView?.window != nil
+        let canAnimate = animated && !PlatformApp.reduceMotion
+            && Prefs.bool(Prefs.voiceTextFade, default: SettingsDefaults.voiceTextFade)
+            && textView?.window != nil
         let previewDiff = VoiceTextTransition.diff(from: previousText, to: nextText)
         let now = CACurrentMediaTime()
 
@@ -404,7 +408,9 @@ final class IOSVoiceTextFadeController {
         animated: Bool,
         applyText: () -> Void
     ) {
-        let canAnimate = animated && !PlatformApp.reduceMotion && textView?.window != nil
+        let canAnimate = animated && !PlatformApp.reduceMotion
+            && Prefs.bool(Prefs.voiceTextFade, default: SettingsDefaults.voiceTextFade)
+            && textView?.window != nil
         let previewDiff = VoiceTextTransition.diff(from: previousText, to: nextText)
         let now = CACurrentMediaTime()
 
@@ -694,7 +700,9 @@ final class IOSVoiceFieldFadeController {
         voiceActive: Bool,
         applyText: () -> Void
     ) {
-        let canAnimate = animated && !PlatformApp.reduceMotion && textField?.window != nil
+        let canAnimate = animated && !PlatformApp.reduceMotion
+            && Prefs.bool(Prefs.voiceTextFade, default: SettingsDefaults.voiceTextFade)
+            && textField?.window != nil
         let previewDiff = VoiceTextTransition.diff(from: previousText, to: nextText)
         let now = CACurrentMediaTime()
 
