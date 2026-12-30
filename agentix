@@ -352,18 +352,14 @@ def stop(name):
         return 0
 
     def running():
+        # ps can lose argv during exit. Track the start time while waiting,
+        # but require the original command and ownership before each signal.
         current = process_identity(pid)
-        if not current or current[0] != identity[0]:
-            return False
-        if current != identity:
-            fail("command changed for %s process %d during shutdown" % (name, pid))
-        return True
+        return current and current[0] == identity[0]
 
     try:
         for sig in (signal.SIGTERM, signal.SIGKILL):
-            if not running():
-                break
-            if pid_of(name) != pid or not owns_group(name, pid, identity):
+            if process_identity(pid) != identity or pid_of(name) != pid or not owns_group(name, pid, identity):
                 if not running():
                     break
                 fail("lost ownership of %s process %d during shutdown" % (name, pid))
