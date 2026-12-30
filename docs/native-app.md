@@ -42,6 +42,10 @@ target visible alongside its note, and clicking any capsule opens an inspector t
 When sent, each annotation renders as a paired quote or region attachment above its own user message
 bubble.
 
+With **Send Audio as Attachment** enabled, the app uploads the recording in the background
+and includes its WAV path with the transcript. New recordings use a single numeric filename
+so agents can copy the path without skipping a UUID segment. Existing recordings keep their paths.
+
 ## Build it
 
 You need Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen):
