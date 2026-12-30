@@ -326,15 +326,33 @@ def ready(pending, now, size=SIZE, quiet=QUIET):
             or now - max(v["last"] for v in pending.values()) >= quiet)
 
 
+def watcher_policy():
+    try:
+        policy = json.loads(BOARD.with_name("policies.json").read_text(encoding="utf-8"))
+        if not isinstance(policy, dict):
+            raise ValueError("Expected a policy object")
+    except FileNotFoundError:
+        policy = {}
+    except (OSError, ValueError, RecursionError):
+        print("watch_memory.py: cannot read policies, using defaults", file=sys.stderr)
+        policy = {}
+
+    def number(key, maximum, default):
+        value = policy.get(key)
+        return value if type(value) is int and 1 <= value <= maximum else default
+
+    enabled = policy.get("memoryWatcherEnabled") is not False
+    size = number("memoryBatchSize", 100, SIZE)
+    quiet = number("memoryQuietMinutes", 1440, QUIET // 60) * 60
+    return enabled, size, quiet
+
+
 def tick(preview=False):
-    policy_path = BOARD.with_name("policies.json")
-    policy = json.loads(policy_path.read_text()) if policy_path.exists() else {}
-    if policy.get("memoryWatcherEnabled") is False:
+    enabled, size, quiet = watcher_policy()
+    if not enabled:
         if preview:
             print(json.dumps({"due": False, "disabled": True}))
         return
-    size = policy.get("memoryBatchSize", SIZE)
-    quiet = policy.get("memoryQuietMinutes", QUIET // 60) * 60
     path = STATE / "watch.json"
     state = json.loads(path.read_text()) if path.exists() else {}
     now = int(time.time())

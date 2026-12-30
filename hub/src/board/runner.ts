@@ -125,7 +125,10 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
   if (recent.length >= limit) {
     b.sql.exec("UPDATE agents SET turn_outcome = 'failed', resumes = ? WHERE name = ?", JSON.stringify(recent), a.name);
     const why = reason === "agy_restart" ? say("引擎进程重启", "an engine restart") : say("机器或服务重启", "a machine or service restart");
-    const msg = say(
+    const msg = limit === 0 ? say(
+      `回合因${why}中断，自动续跑已关闭。请检查当前进度后手动继续。`,
+      `The turn was cut short by ${why}. Automatic resume is disabled. Check progress and continue manually.`,
+    ) : say(
       `回合因${why}中断，30 分钟内已自动续跑 ${limit} 次，已停止自动续跑。请检查当前进度后手动继续。`,
       `The turn was cut short by ${why} and already resumed ${limit} times within 30 minutes, so it no longer resumes on its own. Check its progress and continue by hand.`,
     );
@@ -135,8 +138,9 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
     }
     b.bounceError(
       a,
-      say(`${a.name} 的回合多次被中断`, `${a.name}'s turn was cut short again and again`),
-      say(
+      limit === 0 ? say(`${a.name} 的回合中断`, `${a.name}'s turn was interrupted`)
+        : say(`${a.name} 的回合多次被中断`, `${a.name}'s turn was cut short again and again`),
+      limit === 0 ? `@${a.name} ${msg}` : say(
         `@${a.name} 的回合因${why}中断，30 分钟内已达到自动续跑上限（${limit} 次），已停止自动续跑。请检查其进度后决定是否继续。`,
         `@${a.name}'s turn was cut short by ${why} and reached the limit of ${limit} automatic resumes within 30 minutes, so it stopped resuming. Check its progress and decide whether to continue.`,
       ),
@@ -361,7 +365,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       const chatChannel = b.chatChannel(a);
       const triggerId = existingId && b.hasDirectUserPost(existingId, a)
         ? existingId : b.recordChat(person.id, chatChannel, cleanUser, [a.name], a.name);
-      // Slide any held-updates quiet timer forward to 1 min after this user message, capped by holding_max (10 min).
+      // Slide the quiet timer after this user message without extending the original deadline.
       const holdingDue = Number(a.holding_due) || 0;
       const holdingCap = Number(a.holding_max) || holdingDue;
       const nextHolding = holdingDue > 0 ? Math.min(holdingCap, b.now() + b.policies.holdingQuietMinutes * 60_000) : 0;

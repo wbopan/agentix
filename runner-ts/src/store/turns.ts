@@ -119,9 +119,9 @@ export function applyModelsFromResult(store: Store, s: Session, result: Record<s
     const [listed, current] = claudeModels(result.configOptions);
     if (listed.length) {
       s.models = listed;
-      if (JSON.stringify(listed) !== JSON.stringify(store.claudeModels) || (current && !store.claudeDefault)) {
+      if (JSON.stringify(listed) !== JSON.stringify(store.claudeModels) || (current && !store.learnedClaude)) {
         store.claudeModels = listed;
-        store.claudeDefault ||= current;
+        store.learnedClaude ||= current;
         store.saveClaudeModelsCache();
       }
     }

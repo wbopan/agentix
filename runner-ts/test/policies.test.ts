@@ -1,15 +1,22 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { agyCommand } from "../src/acp/host";
 import { claudeConfigOptions, claudeSessionMeta, claudeEnv } from "../src/engines/claude";
 import { codexConfigOptions, codexEnv } from "../src/engines/codex";
-import { STATE } from "../src/env/paths";
+import { HOME, STATE } from "../src/env/paths";
 import { buildAsrHotwords } from "../src/plugins/settings";
 import { applyPolicies, policies, requiresReview } from "../src/policies";
+import { buildOfferedEngines } from "../src/link/env-ops";
+import { overlay, resetOverlay } from "../src/overlay";
+import { runtimeSettings, writeRuntimeSetting } from "../src/plugins/runtime-settings";
+import { Store } from "../src/store/index";
+import { applyModelsFromResult } from "../src/store/turns";
+import { buildUserMessagePayload } from "../src/transcript/messaging";
+import { Session } from "../src/transcript/session";
 import { Supervisor } from "../src/sync/services";
 
-afterEach(() => { applyPolicies({}); });
+afterEach(() => { resetOverlay(); applyPolicies({}); });
 
 it("uses the latest validated snapshot for engine launches, review and ASR", async () => {
   const body = {
@@ -61,4 +68,77 @@ it("stops a live managed service on disable without disclosing the command", asy
     await supervisor.tick();
     expect(supervisor.status()).toEqual([{ name: "timer", running: false }]);
   } finally { await supervisor.halt(true); }
+});
+
+it("keeps completed bubbles aligned to Hub message IDs across policy changes", () => {
+  const blocks = ["First", "Second", "Third", "Fourth", "Fifth"];
+  const text = blocks.join("\n\n");
+  const ids = blocks.map((_, i) => "msg_" + (i + 1));
+  applyPolicies({ maxBubbles: 1 });
+  expect(buildUserMessagePayload({ text }).bubbles).toEqual([text]);
+  const historical = buildUserMessagePayload({ text }, "Sent " + ids.join(", "));
+  expect(historical.ids).toEqual(ids);
+  expect(historical.bubbles).toEqual(blocks);
+  expect(historical.bubbles[historical.ids.indexOf("msg_5")]).toBe("Fifth");
+  applyPolicies({ maxBubbles: 6 });
+  expect(buildUserMessagePayload({ text }).bubbles).toEqual(blocks);
+  expect(buildUserMessagePayload({ text }, "Sent msg_1").bubbles).toEqual([text]);
+});
+
+it("isolates unavailable runtime probes and rejects a reset without a guard status", async () => {
+  const fail = () => { throw new Error("probe failed"); };
+  overlay.egressGuardStatus = fail;
+  overlay.driveMounted = fail;
+  overlay.resetEgressGuard = fail;
+  expect(await runtimeSettings("direct")).toMatchObject({ egress_guard: { available: false }, drive: { mounted: false } });
+  await expect(writeRuntimeSetting({ resetEgressGuard: true })).rejects.toThrow("Egress guard unavailable");
+});
+
+it("offers the configured Claude model before the first catalog arrives", () => {
+  applyPolicies({ claudeDefaultModel: "opus@high" });
+  mkdirSync(join(HOME, ".local/bin"), { recursive: true });
+  writeFileSync(join(HOME, ".local/bin/claude"), "", { flag: "wx" });
+  const store = new Store();
+  try {
+    const offered = buildOfferedEngines([{
+      id: "claude", family: "claude-code", models: [], model: store.claudeDefault, account_id: "", name: "", email: "",
+    }]);
+    expect(offered.claude.default).toBe("opus@high");
+    expect(offered.claude.models).toContain("opus@high");
+  } finally { store.telemetry.close(); }
+});
+
+it("remembers Claude's first reported model even under an override", () => {
+  applyPolicies({ claudeDefaultModel: "opus@high" });
+  const store = new Store();
+  try {
+    const session = new Session("example", "claude", store.sessionBridge());
+    applyModelsFromResult(store, session, { configOptions: [
+      { id: "model", currentValue: "haiku", options: [{ value: "haiku", name: "Haiku" }] },
+    ] });
+    expect(store.claudeDefault).toBe("opus@high");
+    applyPolicies({});
+    expect(store.claudeDefault).toBe("haiku");
+    expect(JSON.parse(readFileSync(store.stateFile("claude-models.json"), "utf8")).model).toBe("haiku");
+  } finally { store.telemetry.close(); }
+});
+
+it("stops the last disabled service after adopting it on restart", async () => {
+  const configPath = join(STATE, "services-test.json");
+  const options = { configPath, startAfterMs: 0 };
+  const save = (enabled: boolean) => writeFileSync(configPath, JSON.stringify({ services: [{ name: "timer", command: "sleep 30", enabled }] }));
+  const original = new Supervisor(options);
+  save(true);
+  original.connected();
+  try {
+    await original.tick();
+    save(false);
+    const restarted = new Supervisor(options);
+    try {
+      expect(restarted.status()).toEqual([{ name: "timer", running: true }]);
+      restarted.connected();
+      await restarted.tick();
+      expect(restarted.status()).toEqual([{ name: "timer", running: false }]);
+    } finally { await restarted.halt(true); }
+  } finally { await original.halt(true); }
 });

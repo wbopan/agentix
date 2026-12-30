@@ -390,7 +390,7 @@ export class Supervisor {
     try {
       const now = performance.now();
       const specs = this.configured();
-      if (!this.active && this.upSince !== null && now - this.upSince >= this.startAfterMs && Object.keys(specs).length) {
+      if (!this.active && this.upSince !== null && now - this.upSince >= this.startAfterMs && (Object.keys(specs).length || this.procs.size)) {
         this.active = true;
         log("this instance runs the services:", Object.keys(specs).sort().join(", "));
       } else if (this.active && this.downSince !== null && now - this.downSince >= this.stopAfterMs) {

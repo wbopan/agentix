@@ -71,6 +71,23 @@ class MemoryBatchTest(unittest.TestCase):
             with mock.patch.object(watch_memory, "BOARD", root / "board.json"):
                 watch_memory.tick()  # no board or runner required while disabled
 
+    def test_policy_defaults_and_hot_reload(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(watch_memory, "BOARD", Path(tmp) / "board.json"):
+            path = Path(tmp) / "policies.json"
+            defaults = (True, SIZE, QUIET)
+            self.assertEqual(watch_memory.watcher_policy(), defaults)
+            for raw in [b"{bad", b"[]", b"\xff", b"null"]:
+                path.write_bytes(raw)
+                self.assertEqual(watch_memory.watcher_policy(), defaults)
+            for value in (None, 0, True, False, -1, 1441, "12", 1.2):
+                path.write_text(json.dumps({"memoryWatcherEnabled": "false", "memoryBatchSize": value,
+                                            "memoryQuietMinutes": value}))
+                self.assertEqual(watch_memory.watcher_policy(), defaults)
+            path.write_text('{"memoryWatcherEnabled":false,"memoryBatchSize":101,"memoryQuietMinutes":1}')
+            self.assertEqual(watch_memory.watcher_policy(), (False, SIZE, 60))
+            path.write_text('{"memoryWatcherEnabled":0,"memoryBatchSize":100,"memoryQuietMinutes":1440}')
+            self.assertEqual(watch_memory.watcher_policy(), (True, 100, 86400))
+
     def test_only_saved_user_messages(self):
         self.assertTrue(direct({"kind": "user"}))
         for item in ({"kind": "inbox", "sender": "user"}, {"kind": "tool"},

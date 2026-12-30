@@ -283,7 +283,7 @@ export function createTools(b: Board) {
       if (wasLegacy) b.names(String(me.machine));
       if (!me.working) b.finishChat(me.name);
       const holdingNote = reasonRaw === "holding_updates"
-        ? " You will be woken automatically when held updates are due (1 min after user quiet or at most 10 min)."
+        ? ` You will be woken automatically after ${b.policies.holdingQuietMinutes} min of user silence following a message or at most ${b.policies.holdingMaxMinutes} min after the first hold.`
         : "";
       return {
         text: `Confirmed (no_reply_needed: ${reasonRaw}).${holdingNote} Stop now without calling more tools.`,
@@ -565,7 +565,7 @@ export function createTools(b: Board) {
       const place = b.defaultPlace(me);
       const model = b.model(args.model, me, place.machine);
       if (args.compact_at !== undefined) {
-        refuse("compact_at is no longer configurable; active auto-compaction is fixed at 500k tokens.");
+        refuse(`Per-agent compact_at is no longer supported. The shared compaction threshold is ${b.policies.compactTokens} tokens. Board policies can override it per engine.`);
       }
 
       // Resolve pin target and optional badge look before inserting so invalid inputs refuse cleanly.
@@ -707,7 +707,7 @@ export function createTools(b: Board) {
       const a = args.agent ? b.existing(args.agent) : me;
       const model = args.model !== undefined ? b.model(args.model, a, a.machine) : undefined;
       if (args.compact_at !== undefined) {
-        refuse("compact_at is no longer configurable; active auto-compaction is fixed at 500k tokens.");
+        refuse(`Per-agent compact_at is no longer supported. The shared compaction threshold is ${b.policies.compactTokens} tokens. Board policies can override it per engine.`);
       }
       const targetModel = model ?? { engine: a.engine, model: a.model };
       const engineChanged = targetModel.engine !== a.engine;

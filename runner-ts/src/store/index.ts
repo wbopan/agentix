@@ -153,9 +153,8 @@ export class Store {
   models: Item[] | null = null;
   defaultModel: string | null = null;
   claudeModels: Item[] | null = null;
-  private learnedClaude: string | null = null;
+  learnedClaude: string | null = null;
   get claudeDefault() { return policies.claudeDefaultModel ?? this.learnedClaude; }
-  set claudeDefault(value: string | null) { this.learnedClaude = value; }
   codexModels: Item[] = codexCuratedModels();
   private learnedCodex = CODEX_DEFAULT_MODEL;
   get codexDefault() { return policies.codexDefaultModel ?? this.learnedCodex; }

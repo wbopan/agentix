@@ -1084,6 +1084,18 @@ describe("mirror", () => {
 });
 
 describe("auto-resume on restart", () => {
+  it("reports disabled auto-resume on the first interruption", () => {
+    const t = setup();
+    t.board.policies.autoResumeMax = 0;
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/opus" });
+    t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-L" });
+    t.board.receive("mac", { type: "hello", home: "~", engines: t.engines, busy: [], own: [] });
+    expect(t.board.agent("lead")!.working).toBe(0);
+    const err = t.sent.find(m => m.type === "error" && m.session === "S-L");
+    expect(err.text).toContain("自动续跑已关闭");
+    expect(err.text).not.toContain("0 次");
+  });
+
   it("hello() auto-resumes both working=1 board turns and working=2 app chats, without duplicating on reconnect", () => {
     const t = setup();
     // Board worker (working=1) with an existing session
@@ -2058,14 +2070,15 @@ describe("auto-resume on restart", () => {
 
     const up = t.call("lead", "update", { compact_at: 650_000 });
     expect(up.isError).toBe(true);
-    expect(up.text).toMatch(/fixed at 500k/);
+    expect(up.text).toBe("Per-agent compact_at is no longer supported. The shared compaction threshold is 500000 tokens. Board policies can override it per engine.");
+    t.board.policies.compactTokens = 360_000;
 
     const spBad = t.call("lead", "spawn", {
       id: "watcher", name: "Watcher", brief_title: "watch", channel: "watch",
       brief: "watch things", repo: "none", compact_at: 400_000,
     });
     expect(spBad.isError).toBe(true);
-    expect(spBad.text).toMatch(/fixed at 500k/);
+    expect(spBad.text).toBe("Per-agent compact_at is no longer supported. The shared compaction threshold is 360000 tokens. Board policies can override it per engine.");
 
     t.sent.length = 0;
     const spOk = t.call("lead", "spawn", {

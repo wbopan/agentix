@@ -88,7 +88,7 @@ export function tools(autoAttach = true) {
       reason: {
         type: "string",
         enum: ["nothing_to_add", "duplicate", "user_requested_silence", "not_for_me", "holding_updates", "other"],
-        description: "Why no message is needed. Use `holding_updates` when holding back peer updates to send in a single batch later (wakes you after 1 min quiet or at most 10 min).",
+        description: "Why no message is needed. Use `holding_updates` when holding back peer updates to send in a single batch later (the board sets the quiet period and maximum wait).",
       },
       note: str("Optional short internal note recorded for logs."),
     },

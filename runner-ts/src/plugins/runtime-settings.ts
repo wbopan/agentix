@@ -16,9 +16,15 @@ async function version(binary: string): Promise<string> {
   } catch { return ""; }
 }
 
+// A deployment probe can fail independently of ordinary settings reads and writes.
+function probe<T>(read?: () => T): T | undefined {
+  try { return read?.call(overlay); }
+  catch { return undefined; }
+}
+
 export async function runtimeSettings(effective: Backend) {
   const [claudeVersion, codexVersion] = await Promise.all([version(claudeExecutable()), version(codexCliBin())]);
-  const guard = overlay.egressGuardStatus?.();
+  const guard = probe(overlay.egressGuardStatus);
   return {
     claudeVersion, codexVersion,
     gatewayPlugins: overlay.gatewayPlugins ?? [],
@@ -29,7 +35,7 @@ export async function runtimeSettings(effective: Backend) {
     sandbox: { configured: configured(), effective, available: BACKENDS.filter(available) },
     egress_guard: { available: !!guard && !!overlay.resetEgressGuard, locked: guard?.locked },
     services: supervisor?.status() ?? [],
-    drive: { mounted: overlay.driveMounted?.() ?? supervisor?.driveMounted() ?? false },
+    drive: { mounted: probe(overlay.driveMounted) ?? supervisor?.driveMounted() ?? false },
   };
 }
 
@@ -42,7 +48,7 @@ export async function writeRuntimeSetting(body: Record<string, unknown>): Promis
     return;
   }
   if (body.resetEgressGuard !== true) throw new ValidationError("Expected resetEgressGuard: true");
-  if (!overlay.resetEgressGuard || !overlay.egressGuardStatus?.()) throw new BusyError("Egress guard unavailable");
+  if (!overlay.resetEgressGuard || !probe(overlay.egressGuardStatus)) throw new BusyError("Egress guard unavailable");
   try { await overlay.resetEgressGuard(); }
   catch { throw new BusyError("Egress guard reset failed"); }
 }
