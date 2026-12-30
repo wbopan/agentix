@@ -1857,3 +1857,47 @@ if (bad) process.exit(1);
   }
   console.log("macOS NotificationService lint: PASSED");
 }
+
+// Voice dictation text fade guard: streaming voice partials, finalization, and cancellations
+// must animate only newly inserted/revised ranges (or fade out pure removals) via the shared
+// VoiceTextTransition + VoiceTextFadeAnimator controllers across macOS composer, iOS composer,
+// and InlineReplyCapsule while honoring PlatformApp.reduceMotion / accessibilityReduceMotion and
+// never mutating macOS NSTextStorage/UndoManager during fade frames.
+{
+  const fadeSrc = fs.readFileSync(swiftPath("Voice/VoiceTextFadeAnimator.swift"), "utf8");
+  const macFieldSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerTextField.swift"), "utf8");
+  const macViewsSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerViews.swift"), "utf8");
+  const iosComposerSrc = fs.readFileSync(swiftPath("Composer.swift"), "utf8");
+  const replySrc = fs.readFileSync(swiftPath("InlineReplyCapsule.swift"), "utf8");
+  const problems = [];
+
+  if (!fadeSrc.includes("VoiceTextFadeTimeline(fadeInDuration: Motion.arriveTime)")
+      || !fadeSrc.includes("PlatformApp.reduceMotion")
+      || !fadeSrc.includes("Motion.leaveTime")
+      || !fadeSrc.includes("addTemporaryAttribute(.foregroundColor")
+      || !fadeSrc.includes("disableUndoRegistration()")) {
+    problems.push("VoiceTextFadeAnimator.swift: must use VoiceTextFadeTimeline(Motion.arriveTime), Motion.leaveTime, PlatformApp.reduceMotion, AppKit temporary attributes, and UIKit undo-safe storage attributes");
+  }
+  if (!macFieldSrc.includes("MacVoiceTextFadeController(") || !macFieldSrc.includes("finishVoiceFadeIfNeeded()")) {
+    problems.push("MacComposerTextField.swift: must wire MacVoiceTextFadeController and finishVoiceFadeIfNeeded() on user/IME edits");
+  }
+  if (!macViewsSrc.includes("VoiceListeningPlaceholder.shouldShow(")) {
+    problems.push("MacComposerViews.swift: must gate the Listening… placeholder via VoiceListeningPlaceholder.shouldShow");
+  }
+  if (!iosComposerSrc.includes("IOSVoiceTextFadeController(")
+      || !iosComposerSrc.includes("VoiceListeningPlaceholder.shouldShow(")
+      || !iosComposerSrc.includes("textViewFade.handoff(from: voicePreviewFade")
+      || !iosComposerSrc.includes("finishVoiceTextFadeIfNeeded()")) {
+    problems.push("Composer.swift: must wire IOSVoiceTextFadeController with voicePreview -> textView handoff, VoiceListeningPlaceholder, and finishVoiceTextFadeIfNeeded()");
+  }
+  if (!replySrc.includes("MacVoiceTextFadeController(")
+      || !replySrc.includes("IOSVoiceFieldFadeController(")
+      || !replySrc.includes("VoiceListeningPlaceholder.shouldShow(")) {
+    problems.push("InlineReplyCapsule.swift: must wire MacVoiceTextFadeController, IOSVoiceFieldFadeController, and VoiceListeningPlaceholder across macOS and iOS");
+  }
+  if (problems.length) {
+    console.error("voice text fade guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("voice text fade lint: PASSED");
+}

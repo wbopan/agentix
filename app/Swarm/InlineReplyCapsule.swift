@@ -227,6 +227,7 @@ struct InlineReplyBar: View {
     var onFocusChanged: ((Bool) -> Void)? = nil
 
     @State private var hasMarkedText = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var hasText: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -251,20 +252,31 @@ struct InlineReplyBar: View {
         let isFinalizingStop = isFinalizing && !isFinalizingSend
         let hasVoiceError = !isRecording && !isFinalizing && voice.errorMessage != nil
         let activeSubmit = hasText || isRecording || isFinalizingSend
+        let showBasePlaceholder = !voice.isActive && text.isEmpty && !hasMarkedText
+        let showListening = VoiceListeningPlaceholder.shouldShow(
+            voiceActive: voice.isActive,
+            displayedText: text,
+            hasMarkedText: hasMarkedText
+        )
         HStack(spacing: 4) {
             ZStack(alignment: .leading) {
-                if text.isEmpty && !hasMarkedText {
-                    Text(isRecording ? "Listening…" : (voice.errorMessage ?? "Reply"))
-                        .font(.ui(size: isTouch ? 14 : 13.5))
-                        .foregroundStyle(
-                            hasVoiceError
-                                ? Color.red
-                                : (isRecording ? Color.secondary : Color.ink2.opacity(0.75))
-                        )
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .allowsHitTesting(false)
-                }
+                Text(voice.errorMessage ?? "Reply")
+                    .font(.ui(size: isTouch ? 14 : 13.5))
+                    .foregroundStyle(hasVoiceError ? Color.red : Color.ink2.opacity(0.75))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .opacity(showBasePlaceholder ? 1 : 0)
+                    .animation(reduceMotion ? nil : (showBasePlaceholder ? Motion.arrive : Motion.leave), value: showBasePlaceholder)
+                    .transaction { if hasMarkedText || !text.isEmpty { $0.animation = nil } }
+                    .allowsHitTesting(false)
+                Text("Listening…")
+                    .font(.ui(size: isTouch ? 14 : 13.5))
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .opacity(showListening ? 1 : 0)
+                    .animation(reduceMotion ? nil : (showListening ? Motion.arrive : Motion.leave), value: showListening)
+                    .allowsHitTesting(false)
                 InlineReplyTextField(
                     text: $text,
                     selectionText: selectionText,
@@ -430,11 +442,22 @@ private struct InlineReplyTextField: NSViewRepresentable {
         context.coordinator.parent = self
         guard let tv = scroll.documentView as? InlineReplyNSTextView else { return }
         sync(tv, with: context.coordinator)
+        if context.coordinator.lastFocusToken != focusToken {
+            context.coordinator.lastFocusToken = focusToken
+            context.coordinator.wasVoiceActive = voiceActive
+            tv.resetVoiceFade(settledText: text)
+        }
+        let isVoiceUpdate = voiceActive || context.coordinator.wasVoiceActive
+        context.coordinator.wasVoiceActive = voiceActive
         if voiceActive, tv.hasMarkedText() {
             tv.clearMarkedTextForVoice()
         }
         if !tv.hasMarkedText(), tv.string != text {
-            tv.setProgrammaticText(text)
+            if isVoiceUpdate {
+                tv.setVoiceProgrammaticText(text, animated: true)
+            } else {
+                tv.setProgrammaticText(text)
+            }
         }
     }
 
@@ -460,6 +483,8 @@ private struct InlineReplyTextField: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: InlineReplyTextField
         private let textUndoManager = UndoManager()
+        var wasVoiceActive = false
+        var lastFocusToken = ""
 
         init(parent: InlineReplyTextField) { self.parent = parent }
 
@@ -469,6 +494,7 @@ private struct InlineReplyTextField: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? InlineReplyNSTextView else { return }
+            tv.finishVoiceFadeIfNeeded()
             if parent.text != tv.string {
                 parent.text = tv.string
             }
@@ -508,6 +534,7 @@ final class InlineReplyNSTextView: NSTextView {
     private var lastFocusedToken: String?
     private var applyingProgrammaticText = false
     private var unmarkDepth = 0
+    private lazy var voiceFade = MacVoiceTextFadeController(textView: self)
     private nonisolated(unsafe) var mouseUpMonitor: Any?
     private nonisolated(unsafe) var mouseDownMonitor: Any?
     private var doubleClickDeferItem: DispatchWorkItem?
@@ -558,7 +585,27 @@ final class InlineReplyNSTextView: NSTextView {
         applyingProgrammaticText = false
     }
 
-    func setProgrammaticText(_ value: String) {
+    func resetVoiceFade(settledText: String) {
+        voiceFade.reset(settledText: settledText)
+    }
+
+    func finishVoiceFadeIfNeeded() {
+        if !applyingProgrammaticText, voiceFade.isAnimating {
+            voiceFade.finishImmediately()
+        }
+    }
+
+    func setVoiceProgrammaticText(_ value: String, animated: Bool) {
+        let previous = string
+        voiceFade.transition(from: previous, to: value, animated: animated, singleLine: true) {
+            self.setProgrammaticText(value, preserveVoiceFade: true)
+        }
+    }
+
+    func setProgrammaticText(_ value: String, preserveVoiceFade: Bool = false) {
+        if !preserveVoiceFade {
+            voiceFade.reset(settledText: value)
+        }
         applyingProgrammaticText = true
         if hasMarkedText() {
             inputContext?.discardMarkedText()
@@ -581,6 +628,9 @@ final class InlineReplyNSTextView: NSTextView {
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            voiceFade.detachFromWindow()
+        }
         if newWindow == nil, let win = window, win.firstResponder === self {
             // Release first responder to the window instead of letting AppKit advance the key-view
             // loop into an unrelated input (e.g. sidebar search) as the capsule unmounts.
@@ -706,6 +756,7 @@ final class InlineReplyNSTextView: NSTextView {
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        finishVoiceFadeIfNeeded()
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         syncMarkedTextState()
     }
@@ -720,11 +771,13 @@ final class InlineReplyNSTextView: NSTextView {
     }
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
+        finishVoiceFadeIfNeeded()
         super.insertText(string, replacementRange: replacementRange)
         syncMarkedTextState()
     }
 
     override func doCommand(by commandSelector: Selector) {
+        finishVoiceFadeIfNeeded()
         super.doCommand(by: commandSelector)
         syncMarkedTextState()
     }
@@ -844,11 +897,22 @@ private struct InlineReplyTextField: UIViewRepresentable {
     func updateUIView(_ field: InlineReplyUITextField, context: Context) {
         context.coordinator.parent = self
         sync(field, with: context.coordinator)
+        if context.coordinator.lastFocusToken != focusToken {
+            context.coordinator.lastFocusToken = focusToken
+            context.coordinator.wasVoiceActive = voiceActive
+            field.resetVoiceFade(settledText: text)
+        }
+        let isVoiceUpdate = voiceActive || context.coordinator.wasVoiceActive
+        context.coordinator.wasVoiceActive = voiceActive
         if voiceActive, field.markedTextRange != nil {
             field.unmarkText()
         }
         if field.markedTextRange == nil, (field.text ?? "") != text {
-            field.text = text
+            if isVoiceUpdate {
+                field.setVoiceProgrammaticText(text, keepCaretAtEnd: voiceActive, animated: true)
+            } else {
+                field.setProgrammaticText(text)
+            }
         }
     }
 
@@ -865,10 +929,15 @@ private struct InlineReplyTextField: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: InlineReplyTextField
+        var wasVoiceActive = false
+        var lastFocusToken = ""
 
         init(parent: InlineReplyTextField) { self.parent = parent }
 
         @objc func editingChanged(_ sender: UITextField) {
+            if let replyField = sender as? InlineReplyUITextField {
+                replyField.finishVoiceFadeIfNeeded()
+            }
             let next = sender.text ?? ""
             if parent.text != next {
                 parent.text = next
@@ -911,6 +980,29 @@ private final class InlineReplyUITextField: UITextField {
 
     private var pendingFocusToken: String?
     private var lastFocusedToken: String?
+    private lazy var voiceFade = IOSVoiceFieldFadeController(textField: self)
+
+    func resetVoiceFade(settledText: String) {
+        voiceFade.reset(settledText: settledText)
+    }
+
+    func finishVoiceFadeIfNeeded() {
+        if voiceFade.isAnimating {
+            voiceFade.finishImmediately()
+        }
+    }
+
+    func setProgrammaticText(_ value: String) {
+        voiceFade.reset(settledText: value)
+        text = value
+    }
+
+    func setVoiceProgrammaticText(_ value: String, keepCaretAtEnd: Bool, animated: Bool) {
+        let previous = text ?? ""
+        voiceFade.transition(from: previous, to: value, animated: animated, keepCaretAtEnd: keepCaretAtEnd) {
+            self.text = value
+        }
+    }
 
     func autoFocusIfNeeded(token: String, enabled: Bool) {
         guard enabled else { return }
@@ -962,11 +1054,13 @@ private final class InlineReplyUITextField: UITextField {
     }
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        finishVoiceFadeIfNeeded()
         super.setMarkedText(markedText, selectedRange: selectedRange)
         onMarkedTextChanged?(markedTextRange != nil)
     }
 
     override func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
+        finishVoiceFadeIfNeeded()
         super.setAttributedMarkedText(markedText, selectedRange: selectedRange)
         onMarkedTextChanged?(markedTextRange != nil)
     }
@@ -977,11 +1071,13 @@ private final class InlineReplyUITextField: UITextField {
     }
 
     override func insertText(_ text: String) {
+        finishVoiceFadeIfNeeded()
         super.insertText(text)
         onMarkedTextChanged?(markedTextRange != nil)
     }
 
     override func deleteBackward() {
+        finishVoiceFadeIfNeeded()
         super.deleteBackward()
         onMarkedTextChanged?(markedTextRange != nil)
     }

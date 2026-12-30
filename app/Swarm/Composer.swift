@@ -31,6 +31,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let annotationShelf = ComposerAnnotationShelf()
     private let textView = ComposerTextView()
     private let placeholder = UILabel()
+    private let voiceListeningPlaceholder = UILabel()
+    private var showsVoiceListening = false
+    private var voiceListeningSeq = 0
+    private lazy var voicePreviewFade = IOSVoiceTextFadeController(textView: voicePreview)
+    private lazy var textViewFade = IOSVoiceTextFadeController(textView: textView)
     private let attachmentStrip = UIScrollView()
     private let toolbar = UIView()
     private let plusButton = UIButton(type: .system)
@@ -193,6 +198,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         placeholder.lineBreakMode = .byTruncatingTail
         field.addSubview(placeholder)
 
+        voiceListeningPlaceholder.text = "Listening…"
+        voiceListeningPlaceholder.textColor = .tertiaryLabel
+        voiceListeningPlaceholder.isUserInteractionEnabled = false
+        voiceListeningPlaceholder.lineBreakMode = .byTruncatingTail
+        voiceListeningPlaceholder.alpha = 0
+        voiceListeningPlaceholder.isHidden = true
+        field.addSubview(voiceListeningPlaceholder)
+
         voicePreview.backgroundColor = .clear
         voicePreview.isEditable = false
         voicePreview.isSelectable = false
@@ -349,6 +362,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         voicePreview.font = font
         voicePreview.textContainerInset = insets
         placeholder.font = font
+        voiceListeningPlaceholder.font = font
     }
 
     /// Text Size changed (Settings, or another device through the shared prefs): restyle the draft
@@ -377,7 +391,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             flushDraft()
             draftID = UUID()
             // The host keeps the recording (`suspendVoiceInput`); its text comes back as a kept draft.
-            if voice.phase != .idle { exitVoice(restore: true) }
+            if voice.phase != .idle { exitVoice(restore: true, animateVoiceTransition: false) }
             attachments = []
             annotations = []
             annotationThumbs = [:]
@@ -392,7 +406,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
         let wasReadOnly = config.readOnly
         config = next
-        if next.readOnly, !wasReadOnly, voice.phase != .idle { exitVoice(restore: true) }
+        if next.readOnly, !wasReadOnly, voice.phase != .idle { exitVoice(restore: true, animateVoiceTransition: false) }
         if let draft {
             if next.screen == .chat {
                 let split = AnnotationCodec.split(draft)
@@ -675,6 +689,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if voicePreview.textContainerInset != insets { voicePreview.textContainerInset = insets }
         Self.setUnscaledFrame(textView, textBounds)
         placeholder.frame = CGRect(x: 16, y: quoteH + inset, width: field.bounds.width - 32, height: line)
+        voiceListeningPlaceholder.frame = placeholder.frame
         Self.setUnscaledFrame(voicePreview, textBounds)
         dropRing.frame = panel.bounds
         y += fh + m.rowGap
@@ -799,12 +814,59 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     // MARK: Text
 
     private func setText(_ value: String, animated: Bool = false) {
+        textViewFade.reset(settledText: value)
         settingTextProgrammatically = true
         textView.text = value
         textView.typingAttributes = bodyAttributes
         restyleText()
         settingTextProgrammatically = false
         textChanged(userEdit: false, animated: animated)
+    }
+
+    func finishVoiceTextFadeIfNeeded() {
+        if textViewFade.isAnimating {
+            textViewFade.finishImmediately()
+        }
+    }
+
+    private func syncVoiceListeningPlaceholder(animated: Bool) {
+        let shouldShow = VoiceListeningPlaceholder.shouldShow(
+            voiceActive: voice.phase != .idle,
+            displayedText: voicePreview.text ?? "",
+            hasMarkedText: textView.markedTextRange != nil
+        )
+        guard shouldShow != showsVoiceListening else { return }
+        showsVoiceListening = shouldShow
+        voiceListeningSeq &+= 1
+        let seq = voiceListeningSeq
+        let canAnimate = animated && !suppressChromeAnimation && !PlatformApp.reduceMotion && window != nil
+        if !canAnimate {
+            voiceListeningPlaceholder.layer.removeAllAnimations()
+            voiceListeningPlaceholder.alpha = shouldShow ? 1 : 0
+            voiceListeningPlaceholder.isHidden = !shouldShow
+            return
+        }
+        if shouldShow {
+            voiceListeningPlaceholder.isHidden = false
+            UIView.animate(
+                withDuration: Motion.arriveTime,
+                delay: 0,
+                options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.voiceListeningPlaceholder.alpha = 1
+            }
+        } else {
+            UIView.animate(
+                withDuration: Motion.leaveTime,
+                delay: 0,
+                options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.voiceListeningPlaceholder.alpha = 0
+            } completion: { [weak self] _ in
+                guard let self, self.voiceListeningSeq == seq, !self.showsVoiceListening else { return }
+                self.voiceListeningPlaceholder.isHidden = true
+            }
+        }
     }
 
     private func restyleText() {
@@ -835,6 +897,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var fieldHeightCache: CGFloat = 0
 
     func textViewDidChange(_ textView: UITextView) {
+        finishVoiceTextFadeIfNeeded()
         historyIndex = -1
         if textView.markedTextRange == nil {
             if voiceRecordings.count > 0, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { voiceRecordings = [] }
@@ -1810,6 +1873,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         blur()
         if HardwareKeyboard.isConnected { becomeFirstResponder() }
         wave.reset()
+        textViewFade.finishImmediately()
+        voicePreviewFade.reset(settledText: draft)
         renderVoice()
 #if DEBUG
         if Self.voiceShotOnly { return }
@@ -1834,11 +1899,24 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         return true
     }
 
-    private func exitVoice(restore: Bool) {
-        exitVoice(finalText: restore ? voice.preDraft : nil, scrollToCaret: nil)
+    private func exitVoice(restore: Bool, animateVoiceTransition: Bool = true) {
+        exitVoice(finalText: restore ? voice.preDraft : nil, scrollToCaret: nil, animateVoiceTransition: animateVoiceTransition)
     }
 
-    private func exitVoice(finalText: String?, scrollToCaret: Int? = nil) {
+    private func applyFinalVoiceTextToEditor(_ finalText: String, scrollToCaret: Int?) {
+        settingTextProgrammatically = true
+        textView.text = finalText
+        textView.typingAttributes = bodyAttributes
+        restyleText()
+        if let caret = scrollToCaret {
+            let clamped = max(0, min(caret, (finalText as NSString).length))
+            textView.selectedRange = NSRange(location: clamped, length: 0)
+        }
+        settingTextProgrammatically = false
+        syncActionButton()
+    }
+
+    private func exitVoice(finalText: String?, scrollToCaret: Int? = nil, animateVoiceTransition: Bool = true) {
         voice.phase = .idle
         voice.hold = false
         voice.zone = .send
@@ -1849,16 +1927,17 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         releaseHoldLocks()
         if isFirstResponder { resignFirstResponder() }
         if let finalText {
-            settingTextProgrammatically = true
-            textView.text = finalText
-            textView.typingAttributes = bodyAttributes
-            restyleText()
-            if let caret = scrollToCaret {
-                let clamped = max(0, min(caret, (finalText as NSString).length))
-                textView.selectedRange = NSRange(location: clamped, length: 0)
+            if animateVoiceTransition && !suppressChromeAnimation && window != nil {
+                textViewFade.handoff(from: voicePreviewFade, to: finalText, animated: true) {
+                    self.applyFinalVoiceTextToEditor(finalText, scrollToCaret: scrollToCaret)
+                }
+            } else {
+                voicePreviewFade.reset(settledText: "")
+                textViewFade.reset(settledText: finalText)
+                applyFinalVoiceTextToEditor(finalText, scrollToCaret: scrollToCaret)
             }
-            settingTextProgrammatically = false
-            syncActionButton()
+        } else {
+            voicePreviewFade.reset(settledText: "")
         }
         renderVoice()
     }
@@ -1903,10 +1982,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             [voiceCancel, voiceStop, voiceSend].forEach { $0.layoutIfNeeded() }
         }
         if toggled || suppressChromeAnimation {
-            // Pure in-place crossfade (scale: 1): scaling a full-width bar or editor shifts the
-            // buttons and draft inward and snaps them back.
-            Motion.setVisible(textView, visible: !active, offsetY: 0, scale: 1, animated: canAnimate)
-            Motion.setVisible(voicePreview, visible: active, offsetY: 0, scale: 1, animated: canAnimate)
+            // Keep textView and voicePreview at solid opacity across the mode handoff so settled
+            // draft/dictated text never dips; per-range fades and Listening… handle the soft entry/exit.
+            Motion.setVisible(textView, visible: !active, offsetY: 0, scale: 1, animated: false)
+            Motion.setVisible(voicePreview, visible: active, offsetY: 0, scale: 1, animated: false)
             Motion.setVisible(toolbar, visible: !active, offsetY: 0, scale: 1, animated: canAnimate)
             Motion.setVisible(voiceBar, visible: active, offsetY: 0, scale: 1, animated: canAnimate)
         }
@@ -1915,7 +1994,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     private func renderVoicePreview() {
-        guard voice.phase != .idle else { voicePreview.attributedText = nil; return }
+        guard voice.phase != .idle else {
+            voicePreview.attributedText = nil
+            voicePreviewFade.reset(settledText: "")
+            syncVoiceListeningPlaceholder(animated: !suppressChromeAnimation)
+            return
+        }
         // Words still being recognized draw like the rest: dictating never changes how the draft looks
         //. The web composer had grayed them.
         let base = bodyAttributes
@@ -1946,7 +2030,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                 out.append(NSAttributedString(string: (ComposerTextHelpers.needsVoiceSpace(tail, voice.preAfter) ? " " : "") + voice.preAfter, attributes: base))
             }
         }
-        voicePreview.attributedText = out
+        let previousText = voicePreviewFade.currentText
+        let nextText = out.string
+        let canAnimate = !suppressChromeAnimation && window != nil
+        voicePreviewFade.transition(from: previousText, to: nextText, animated: canAnimate) {
+            self.voicePreview.attributedText = out
+        }
+        syncVoiceListeningPlaceholder(animated: !suppressChromeAnimation)
         if !hasVoice {
             if voicePreview.bounds.height > 0 {
                 voicePreview.layoutIfNeeded()
@@ -2015,7 +2105,17 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                 // A recording that outlived its composer, transcribed from the device's copy.
                 if !finalText.isEmpty {
                     if let path = msg["audioPath"] as? String { voiceRecordings.append(path) }
-                    setText(Self.insertVoiceText(text, "", finalText).text)
+                    let prev = text
+                    let inserted = Self.insertVoiceText(prev, "", finalText).text
+                    let canAnimate = !suppressChromeAnimation && window != nil
+                    textViewFade.transition(from: prev, to: inserted, animated: canAnimate) {
+                        self.settingTextProgrammatically = true
+                        self.textView.text = inserted
+                        self.textView.typingAttributes = self.bodyAttributes
+                        self.restyleText()
+                        self.settingTextProgrammatically = false
+                        self.textChanged(userEdit: false, animated: canAnimate)
+                    }
                     scheduleDraftSync()
                 }
                 ack()
@@ -2032,12 +2132,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                     return
                 }
                 let combined = Self.insertVoiceText(before, after, finalText).text
-                exitVoice(finalText: combined)
+                exitVoice(finalText: combined, animateVoiceTransition: false)
                 submit("steer")
                 return
             }
             let (combined, caret) = finalText.isEmpty ? (pre, (before as NSString).length) : Self.insertVoiceText(before, after, finalText)
-            exitVoice(finalText: combined, scrollToCaret: caret)
+            exitVoice(finalText: combined, scrollToCaret: caret, animateVoiceTransition: true)
             if editAfter { focus(caret: caret, quiet: !voice.editByTouch) }
             scheduleDraftSync()
         case "cancelled":
@@ -2181,6 +2281,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             self.cancelFloatIcon.tintColor = engaged ? .white : .systemRed
             self.panel.transform = engaged ? CGAffineTransform(scaleX: 0.982, y: 0.982) : .identity
             self.voicePreview.alpha = engaged ? 0.4 : 1
+            if self.showsVoiceListening {
+                self.voiceListeningPlaceholder.alpha = engaged ? 0.4 : 1
+            }
             switch (hold, zone) {
             case (true, .stop): self.zoneWash.backgroundColor = UIColor.label.withAlphaComponent(0.06); self.zoneWash.alpha = 1
             case (true, .send): self.zoneWash.backgroundColor = UIColor.tintColor.withAlphaComponent(0.1); self.zoneWash.alpha = 1
@@ -2262,11 +2365,13 @@ final class ComposerTextView: UITextView {
     }
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        owner?.finishVoiceTextFadeIfNeeded()
         super.setMarkedText(markedText, selectedRange: selectedRange)
         owner?.syncPlaceholderVisibility()
     }
 
     override func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
+        owner?.finishVoiceTextFadeIfNeeded()
         super.setAttributedMarkedText(markedText, selectedRange: selectedRange)
         owner?.syncPlaceholderVisibility()
     }
@@ -2277,11 +2382,13 @@ final class ComposerTextView: UITextView {
     }
 
     override func insertText(_ text: String) {
+        owner?.finishVoiceTextFadeIfNeeded()
         super.insertText(text)
         owner?.syncPlaceholderVisibility()
     }
 
     override func deleteBackward() {
+        owner?.finishVoiceTextFadeIfNeeded()
         super.deleteBackward()
         owner?.syncPlaceholderVisibility()
     }

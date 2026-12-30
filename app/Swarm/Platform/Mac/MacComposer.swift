@@ -150,7 +150,7 @@ final class ComposerView: NSView {
         if changed {
             flushDraft()
             draftID = UUID()
-            if state.voicePhase != .idle { exitVoice(restore: true) }
+            if state.voicePhase != .idle { exitVoice(restore: true, animateVoiceTransition: false) }
             state.attachments = []
             state.annotations = []
             state.annotationThumbs = [:]
@@ -169,7 +169,7 @@ final class ComposerView: NSView {
         config = next
         state.config = next
         if next.readOnly, !wasReadOnly {
-            if state.voicePhase != .idle { exitVoice(restore: true) }
+            if state.voicePhase != .idle { exitVoice(restore: true, animateVoiceTransition: false) }
             state.textView?.discardMarkedTextIfNeeded()
             state.hasMarkedText = false
         }
@@ -507,7 +507,12 @@ final class ComposerView: NSView {
                 return (t, (u["definite"] as? Bool) ?? false)
             }
             state.refreshVoicePreview()
-            state.textView?.syncVoiceDisplay(active: true, text: state.voicePreviewText, scrollToCaret: state.voicePreviewCaret)
+            state.textView?.syncVoiceDisplay(
+                active: true,
+                text: state.voicePreviewText,
+                scrollToCaret: state.voicePreviewCaret,
+                animateVoiceTransition: !suppressChromeAnimation
+            )
             relayout(animated: true)
         case "finalizing":
             guard state.voicePhase != .idle else { return }
@@ -515,14 +520,28 @@ final class ComposerView: NSView {
             state.voicePhase = .finalizing
             if let mode = msg["mode"] as? String, mode == "send" || mode == "stop" { state.voiceFinishMode = mode }
             state.refreshVoicePreview()
-            state.textView?.syncVoiceDisplay(active: true, text: state.voicePreviewText, scrollToCaret: state.voicePreviewCaret)
+            state.textView?.syncVoiceDisplay(
+                active: true,
+                text: state.voicePreviewText,
+                scrollToCaret: state.voicePreviewCaret,
+                animateVoiceTransition: !suppressChromeAnimation
+            )
         case "final":
             let ack = { if let id = msg["draftId"] as? String { self.onEvent?(.voiceDelivered(id)) } }
             let finalText = ((msg["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if state.voicePhase == .idle {
                 if !finalText.isEmpty {
                     if let path = msg["audioPath"] as? String { voiceRecordings.append(path) }
-                    setText(Self.insertVoiceText(state.text, "", finalText).text, animated: true)
+                    let inserted = Self.insertVoiceText(state.text, "", finalText).text
+                    let canAnimate = !suppressChromeAnimation && window != nil
+                    state.animateTransitions = canAnimate
+                    state.text = inserted
+                    if let tv = state.textView {
+                        tv.setVoiceInsertedText(inserted, animated: canAnimate)
+                    } else {
+                        state.hasMarkedText = false
+                    }
+                    relayout(animated: canAnimate)
                     scheduleDraftSync()
                 }
                 ack()
@@ -539,12 +558,12 @@ final class ComposerView: NSView {
                     return
                 }
                 let combined = Self.insertVoiceText(before, after, finalText).text
-                exitVoice(finalText: combined)
+                exitVoice(finalText: combined, animateVoiceTransition: false)
                 submit("steer")
                 return
             }
             let (combined, caret) = finalText.isEmpty ? (pre, (before as NSString).length) : Self.insertVoiceText(before, after, finalText)
-            exitVoice(finalText: combined, scrollToCaret: caret)
+            exitVoice(finalText: combined, scrollToCaret: caret, animateVoiceTransition: true)
             if editAfter { focus(caret: caret, quiet: true) }
             scheduleDraftSync()
         case "cancelled":
@@ -1174,7 +1193,7 @@ final class ComposerView: NSView {
         state.resetWave()
         state.refreshVoicePreview()
         blur()
-        state.textView?.syncVoiceDisplay(active: true, text: state.voicePreviewText, scrollToCaret: nil)
+        state.textView?.syncVoiceDisplay(active: true, text: state.voicePreviewText, scrollToCaret: nil, animateVoiceTransition: false)
         relayout(animated: true)
         onEvent?(.voiceStart)
     }
@@ -1191,16 +1210,21 @@ final class ComposerView: NSView {
         state.voicePhase = .finalizing
         state.voiceFinishMode = action
         state.refreshVoicePreview()
-        state.textView?.syncVoiceDisplay(active: true, text: state.voicePreviewText, scrollToCaret: state.voicePreviewCaret)
+        state.textView?.syncVoiceDisplay(
+            active: true,
+            text: state.voicePreviewText,
+            scrollToCaret: state.voicePreviewCaret,
+            animateVoiceTransition: !suppressChromeAnimation
+        )
         onEvent?(.voiceEnd(mode: action))
         return true
     }
 
-    private func exitVoice(restore: Bool) {
-        exitVoice(finalText: restore ? state.voicePreDraft : nil, scrollToCaret: nil)
+    private func exitVoice(restore: Bool, animateVoiceTransition: Bool = true) {
+        exitVoice(finalText: restore ? state.voicePreDraft : nil, scrollToCaret: nil, animateVoiceTransition: animateVoiceTransition)
     }
 
-    private func exitVoice(finalText: String?, scrollToCaret: Int? = nil) {
+    private func exitVoice(finalText: String?, scrollToCaret: Int? = nil, animateVoiceTransition: Bool = true) {
         let shouldAnimate = !suppressChromeAnimation && window != nil
         state.animateTransitions = shouldAnimate
         state.voicePhase = .idle
@@ -1213,7 +1237,12 @@ final class ComposerView: NSView {
             state.text = finalText
         }
         if let tv = state.textView {
-            tv.syncVoiceDisplay(active: false, text: state.text, scrollToCaret: scrollToCaret)
+            tv.syncVoiceDisplay(
+                active: false,
+                text: state.text,
+                scrollToCaret: scrollToCaret,
+                animateVoiceTransition: animateVoiceTransition && shouldAnimate
+            )
         } else {
             state.hasMarkedText = false
             if state.text.isEmpty {
