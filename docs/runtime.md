@@ -14,7 +14,7 @@ It needs the same tools as [the launcher](getting-started.md). Perl provides the
 
 Service mode binds the Hub to loopback and leaves public tunnels off. Check the board with
 `curl -fsS http://127.0.0.1:41100/health` and the local CLI with
-`curl -fsS http://127.0.0.1:41120/v1/health`. Adjust the ports if needed. Both belong to the same
+`curl -fsS http://127.0.0.1:41120/v1/meta -o /dev/null`. Adjust the ports if needed. Both belong to the same
 process. Use `journalctl --user -u agentix-hub` on Linux or `~/.agentix/logs/hub.log` on macOS.
 `./agentix status` tracks manual launches only.
 

@@ -419,6 +419,8 @@ class RuntimeTest(unittest.TestCase):
         hub = self.start(*args)
         self.wait(hub, lambda: api("/v1/sessions")["home_agent"] == "everything")
         boot = api("/v1/sessions")["boot"]
+        with urllib.request.urlopen("http://127.0.0.1:" + self.env["RUNNER_PORT"] + "/v1/meta", timeout=3) as reply:
+            self.assertIn("engines", json.load(reply))
         lock = self.home / ".local/share/agentix/runner.lock"
         self.assertEqual(int(lock.read_text()), hub.pid)
         self.cli("python3", "runtime/bootstrap.py", "hub", ok=False)
