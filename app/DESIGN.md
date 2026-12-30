@@ -846,8 +846,12 @@ How to build it (use these, do not write another):
 - **Standard hierarchical right pane & Overview (Proposal A, 2026-12-27)** replaces the retired
   Safari multi-tab bar (`PaneTabBar`) and iPhone numbered tab switcher (`PhoneTabSwitcher`) with a
   calm, standard hierarchical navigation model (`Overview` root + `<` Back):
-  - **Overview (`PaneOverviewView`)**: Coordinators show a frameless white paper stream with a top
-    native segmented control (`Threads | Files | Scheduled`, `Scheduled` omitted when empty). `Threads` partitions
+  - **Overview (`PaneOverviewView`)**: Coordinators show a frameless white paper stream with a
+    native segmented control (`Threads | Files | Scheduled`, `Scheduled` omitted when empty):
+    hosted in the macOS right-pane window toolbar (standalone `ToolbarItem` without
+    `.sharedBackgroundVisibility(.hidden)` so AppKit wraps it in native Liquid Glass, dropping
+    counts and falling back to content-area `.pickerStyle(.tabs)` on very narrow panes), and kept
+    at the top of the Overview content stream on iOS/iPadOS. `Threads` partitions
     owned tracks into 4 deterministic sections (`Needs Attention` from hard protocol signals only:
     blocking question, fresh `<24h` action card/approval, or fresh `<24h` unread reply; `Working`
     for live running tracks + idle tracks with an upcoming scheduled wake so active workers never
@@ -863,8 +867,9 @@ How to build it (use these, do not write another):
     tool steps or file `mtime`. Deliverables and references live cleanly in `Files` (deduplicated
     across `~/artifacts/...` and expanded paths, with `> 7d` artifacts collapsed under `Older
     Artifacts`).
-  - **Mac & iPad (`PaneSafariBar`)**: Overview shows left-aligned `Overview` beside one trailing
-    grouped Liquid Glass capsule `[ + | ⊞ ]`; pushing any peer, file, artifact, webpage, or desktop
+  - **Mac & iPad (`PaneSafariBar`)**: Overview shows left-aligned `Overview` (or on macOS, the
+    native Liquid Glass segmented filter `Picker` directly in the toolbar when tabs are available
+    and fit) beside one trailing grouped Liquid Glass capsule `[ + | ⊞ ]`; pushing any peer, file, artifact, webpage, or desktop
     replaces the leading slot with `< Overview` (or `< <Agent>` when stacked, circular `<` on
     narrow panes), centers the subpage title/capsule, and pairs contextual trailing actions
     (`[ Open in Main | ⊞ ]` grouped capsule on peers; quick action on files or region select on
