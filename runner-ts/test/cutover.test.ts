@@ -138,7 +138,8 @@ it("binds direct sessions once on first MCP use and delivers a spawned peer’s 
   const url = "http://127.0.0.1:" + n;
   f.launch([hub, "--port", String(n)], { AGENTIX_TOKEN: "tok" });
   await vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
-  const { e } = await f.engine();
+  // Keep the reviewer active through the parent’s own_end quiet window.
+  const { e } = await f.engine({ FAKE_SLOW_MS: "9000" });
   e.detach();
   writeFileSync(join(f.state, "claude-models.json"), JSON.stringify({ models: [{ id: "m1", name: "Test" }], default: "m1" }));
   const { post } = await f.runner(url);
@@ -182,16 +183,18 @@ it("binds direct sessions once on first MCP use and delivers a spawned peer’s 
   await vi.waitFor(() => expect(JSON.parse(readFileSync(join(f.state, "board.json"), "utf8")).agents[sid]).toBe(direct[0].name), wait);
 
   // Use the bound session over HTTP and observe prompts crossing the real runner socket.
-  await call("no_reply_needed");
-  // Link.follow waits for five seconds plus a quiet window before reporting own_end.
-  await vi.waitFor(async () => expect(await call()).toContain("(you): idle"), { timeout: 15_000 });
   const task = { name: "Reviewer", brief_title: "Review", brief: "SLOW review", repo: "none" };
   await call("spawn", { ...task, id: "reviewer", channel: "review" });
   expect(await call("subscribe")).toContain("review (from reviewer)");
+  await call("no_reply_needed");
   const worker = async () => (await listAgents()).find(a => a.name === "reviewer")?.session_id;
   await vi.waitFor(async () => expect(await worker(), f.output()).toBeTruthy(), wait);
   const workerId = await worker();
   if (!workerId) throw new Error("missing worker session");
+  // A closed session cannot keep calling agents to observe its own idle state.
+  // Check the same status through the reviewer's live MCP session instead.
+  const expectIdleParent = async () => expect(await call("agents", {}, workerId)).toContain(`@${direct[0].name}: idle`);
+  await vi.waitFor(expectIdleParent, { timeout: 15_000 });
   const prompts = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line))
     .filter(c => c.method === "session/prompt" && c.params.sessionId === sid)
     .map(c => JSON.stringify(c.params.prompt)).filter(text => text.includes("review-progress"));
@@ -199,7 +202,7 @@ it("binds direct sessions once on first MCP use and delivers a spawned peer’s 
   expect(prompts()).toEqual([]);
   await call("send_message", { text: "review-complete", last_message: true }, workerId);
   await call("post", { channel: "review", title: "Report", text: "review-report", to: [direct[0].name] }, workerId);
-  expect(await call()).toContain("(you): idle");
+  await expectIdleParent();
   expect(prompts()).toEqual([]);
   await vi.waitFor(() => expect(f.output()).toContain("turn 1 of reviewer end_turn"), { timeout: 15_000 });
   await vi.waitFor(() => expect(prompts(), f.output()).toEqual([expect.stringMatching(/review-complete.*review-report/)]), wait);
