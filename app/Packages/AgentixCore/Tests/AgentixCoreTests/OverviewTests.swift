@@ -422,7 +422,7 @@ final class OverviewTests: XCTestCase {
 
         // Empty filters never claim the toolbar.
         let empty = OverviewToolbarLayout.resolve(
-            toolbarWidth: 460,
+            paneWidth: 460,
             isFullWidthOverlay: false,
             filters: [],
             filesCount: 0,
@@ -430,84 +430,196 @@ final class OverviewTests: XCTestCase {
         )
         XCTAssertFalse(empty.showInToolbar)
 
-        // Standard split pane (420pt -> toolbarWidth 416pt): 3 tabs with counts fit in toolbar.
-        let wide = OverviewToolbarLayout.resolve(
-            toolbarWidth: 416,
-            isFullWidthOverlay: false,
-            filters: threeTabs,
-            filesCount: 34,
-            scheduledCount: 3
-        )
-        XCTAssertTrue(wide.showInToolbar)
-        XCTAssertTrue(wide.showCounts)
-        XCTAssertGreaterThanOrEqual(wide.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
-        XCTAssertEqual(
-            OverviewToolbarLayout.splitLeadingOverhead + wide.pickerWidth + wide.trailingWidth,
-            416,
-            accuracy: 0.001
-        )
-        XCTAssertEqual(OverviewToolbarLayout.label(for: .files, filesCount: 34, scheduledCount: 3, showCounts: wide.showCounts), "Files 34")
-        XCTAssertEqual(OverviewToolbarLayout.label(for: .scheduled, filesCount: 34, scheduledCount: 3, showCounts: wide.showCounts), "Scheduled 3")
+        // Standard split pane (420 pt): 3 tabs with counts fit on both macOS 27.4 (8 pt right overhead)
+        // and macOS 27.0 (16 pt right overhead), preserving 16 pt leading clearance right of the split divider.
+        for rightOverhead in [OverviewToolbarLayout.baseRightOverhead, OverviewToolbarLayout.defaultRightOverhead] {
+            let wide = OverviewToolbarLayout.resolve(
+                paneWidth: 420,
+                isFullWidthOverlay: false,
+                filters: threeTabs,
+                filesCount: 34,
+                scheduledCount: 3,
+                measuredWithCountsWidth: 297,
+                measuredTitleOnlyWidth: 262.5,
+                rightOverhead: rightOverhead
+            )
+            XCTAssertTrue(wide.showInToolbar)
+            XCTAssertTrue(wide.showCounts)
+            XCTAssertEqual(wide.pickerWidth, 297, accuracy: 0.001)
+            XCTAssertGreaterThanOrEqual(wide.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
+            XCTAssertEqual(
+                OverviewToolbarLayout.splitLeadingInset + wide.pickerWidth + wide.trailingWidth + rightOverhead,
+                420,
+                accuracy: 0.001
+            )
+            XCTAssertEqual(OverviewToolbarLayout.label(for: .files, filesCount: 34, scheduledCount: 3, showCounts: wide.showCounts), "Files 34")
+            XCTAssertEqual(OverviewToolbarLayout.label(for: .scheduled, filesCount: 34, scheduledCount: 3, showCounts: wide.showCounts), "Scheduled 3")
+        }
 
-        // Medium split pane (380pt -> toolbarWidth 376pt): 3 tabs drop counts to stay in toolbar without clipping.
+        // Medium split pane (380 pt on macOS 27.4): 3 tabs drop counts to stay in toolbar without clipping.
         let medium = OverviewToolbarLayout.resolve(
-            toolbarWidth: 376,
+            paneWidth: 380,
             isFullWidthOverlay: false,
             filters: threeTabs,
             filesCount: 34,
-            scheduledCount: 3
+            scheduledCount: 3,
+            measuredWithCountsWidth: 297,
+            measuredTitleOnlyWidth: 262.5,
+            rightOverhead: OverviewToolbarLayout.baseRightOverhead
         )
         XCTAssertTrue(medium.showInToolbar)
         XCTAssertFalse(medium.showCounts)
+        XCTAssertEqual(medium.pickerWidth, 262.5, accuracy: 0.001)
         XCTAssertGreaterThanOrEqual(medium.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
         XCTAssertEqual(
-            OverviewToolbarLayout.splitLeadingOverhead + medium.pickerWidth + medium.trailingWidth,
-            376,
+            OverviewToolbarLayout.splitLeadingInset + medium.pickerWidth + medium.trailingWidth + OverviewToolbarLayout.baseRightOverhead,
+            380,
             accuracy: 0.001
         )
         XCTAssertEqual(OverviewToolbarLayout.label(for: .files, filesCount: 34, scheduledCount: 3, showCounts: medium.showCounts), "Files")
 
-        // Minimum split pane (300pt -> toolbarWidth 296pt):
-        // 3 tabs fall back cleanly to content area; 2 tabs with counts still fit in toolbar.
+        // Minimum split pane (300 pt):
+        // 3 tabs fall back cleanly to content area; 2 tabs with counts still fit in toolbar on both OS builds.
         let narrowThree = OverviewToolbarLayout.resolve(
-            toolbarWidth: 296,
+            paneWidth: 300,
             isFullWidthOverlay: false,
             filters: threeTabs,
             filesCount: 34,
-            scheduledCount: 3
+            scheduledCount: 3,
+            measuredWithCountsWidth: 297,
+            measuredTitleOnlyWidth: 262.5,
+            rightOverhead: OverviewToolbarLayout.baseRightOverhead
         )
         XCTAssertFalse(narrowThree.showInToolbar)
 
-        let narrowTwo = OverviewToolbarLayout.resolve(
-            toolbarWidth: 296,
-            isFullWidthOverlay: false,
-            filters: twoTabs,
-            filesCount: 34,
-            scheduledCount: 0
-        )
-        XCTAssertTrue(narrowTwo.showInToolbar)
-        XCTAssertTrue(narrowTwo.showCounts)
-        XCTAssertGreaterThanOrEqual(narrowTwo.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
-        XCTAssertEqual(
-            OverviewToolbarLayout.splitLeadingOverhead + narrowTwo.pickerWidth + narrowTwo.trailingWidth,
-            296,
-            accuracy: 0.001
-        )
+        for rightOverhead in [OverviewToolbarLayout.baseRightOverhead, OverviewToolbarLayout.defaultRightOverhead] {
+            let narrowTwo = OverviewToolbarLayout.resolve(
+                paneWidth: 300,
+                isFullWidthOverlay: false,
+                filters: twoTabs,
+                filesCount: 34,
+                scheduledCount: 0,
+                measuredWithCountsWidth: 144,
+                rightOverhead: rightOverhead
+            )
+            XCTAssertTrue(narrowTwo.showInToolbar)
+            XCTAssertTrue(narrowTwo.showCounts)
+            XCTAssertGreaterThanOrEqual(narrowTwo.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
+            XCTAssertEqual(
+                OverviewToolbarLayout.splitLeadingInset + narrowTwo.pickerWidth + narrowTwo.trailingWidth + rightOverhead,
+                300,
+                accuracy: 0.001
+            )
+        }
 
-        // Full-width overlay accounts for the leading `<` Back-to-Chat button cleanly.
-        let overlay = OverviewToolbarLayout.resolve(
-            toolbarWidth: 444,
+        // Full-width overlay accounts for `<` Back-to-Chat item and OS hidden-item viewer margins cleanly.
+        let overlay274 = OverviewToolbarLayout.resolve(
+            paneWidth: 544,
             isFullWidthOverlay: true,
             filters: threeTabs,
             filesCount: 34,
-            scheduledCount: 3
+            scheduledCount: 3,
+            measuredWithCountsWidth: 297,
+            rightOverhead: OverviewToolbarLayout.baseRightOverhead
         )
-        XCTAssertTrue(overlay.showInToolbar)
-        XCTAssertFalse(overlay.showCounts)
+        XCTAssertTrue(overlay274.showInToolbar)
+        XCTAssertTrue(overlay274.showCounts)
         XCTAssertEqual(
-            OverviewToolbarLayout.overlayLeadingOverhead + overlay.pickerWidth + overlay.trailingWidth,
-            444,
+            OverviewToolbarLayout.overlayLeadingBase + 4 + overlay274.pickerWidth + overlay274.trailingWidth,
+            544,
             accuracy: 0.001
         )
+
+        let overlay270 = OverviewToolbarLayout.resolve(
+            paneWidth: 544,
+            isFullWidthOverlay: true,
+            filters: threeTabs,
+            filesCount: 34,
+            scheduledCount: 3,
+            measuredWithCountsWidth: 297,
+            rightOverhead: OverviewToolbarLayout.defaultRightOverhead
+        )
+        XCTAssertTrue(overlay270.showInToolbar)
+        XCTAssertTrue(overlay270.showCounts)
+        XCTAssertEqual(overlay270.trailingWidth, overlay274.trailingWidth - 16, accuracy: 0.001)
+
+        // Live right-overhead measurement handles both macOS 27.4 (8 pt) and macOS 27.0 (16 pt)
+        // and rejects transient out-of-range frames.
+        XCTAssertEqual(
+            OverviewToolbarLayout.measuredRightOverhead(windowWidth: 1000, pickerMaxX: 813, trailingWidth: 179),
+            8.0
+        )
+        XCTAssertEqual(
+            OverviewToolbarLayout.measuredRightOverhead(windowWidth: 1000, pickerMaxX: 813, trailingWidth: 171),
+            16.0
+        )
+        XCTAssertNil(OverviewToolbarLayout.measuredRightOverhead(windowWidth: 1000, pickerMaxX: 200, trailingWidth: 179))
+        XCTAssertNil(OverviewToolbarLayout.measuredRightOverhead(windowWidth: 0, pickerMaxX: 813, trailingWidth: 179))
+
+        // Cold-start heuristics (before live measurement) conservatively overestimate all calibrated
+        // macOS 27 AppKit widths so first frames never bounce back to the content area.
+        XCTAssertGreaterThanOrEqual(
+            OverviewToolbarLayout.requiredPickerWidth(filters: twoTabs, filesCount: 34, scheduledCount: 0, showCounts: true),
+            144
+        )
+        XCTAssertGreaterThanOrEqual(
+            OverviewToolbarLayout.requiredPickerWidth(filters: twoTabs, filesCount: 128, scheduledCount: 0, showCounts: true),
+            153
+        )
+        XCTAssertGreaterThanOrEqual(
+            OverviewToolbarLayout.requiredPickerWidth(filters: threeTabs, filesCount: 34, scheduledCount: 3, showCounts: false),
+            262.5
+        )
+        XCTAssertGreaterThanOrEqual(
+            OverviewToolbarLayout.requiredPickerWidth(filters: threeTabs, filesCount: 34, scheduledCount: 3, showCounts: true),
+            297
+        )
+        XCTAssertGreaterThanOrEqual(
+            OverviewToolbarLayout.requiredPickerWidth(filters: threeTabs, filesCount: 34, scheduledCount: 12, showCounts: true),
+            315
+        )
+
+        let coldStartMedium = OverviewToolbarLayout.resolve(
+            paneWidth: 380,
+            isFullWidthOverlay: false,
+            filters: threeTabs,
+            filesCount: 34,
+            scheduledCount: 3,
+            rightOverhead: OverviewToolbarLayout.baseRightOverhead
+        )
+        XCTAssertTrue(coldStartMedium.showInToolbar)
+        XCTAssertFalse(coldStartMedium.showCounts)
+        XCTAssertGreaterThanOrEqual(coldStartMedium.pickerWidth, 262.5)
+        XCTAssertGreaterThanOrEqual(coldStartMedium.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
+
+        // Stale/poisoned cache guards:
+        // 1. A stale with-counts width (297 pt) leaking into title-only cache must fall back to heuristic
+        //    instead of locking out the title-only toolbar tier.
+        let poisonedTitleOnly = OverviewToolbarLayout.resolve(
+            paneWidth: 380,
+            isFullWidthOverlay: false,
+            filters: threeTabs,
+            filesCount: 34,
+            scheduledCount: 3,
+            measuredWithCountsWidth: 297,
+            measuredTitleOnlyWidth: 297,
+            rightOverhead: OverviewToolbarLayout.baseRightOverhead
+        )
+        XCTAssertTrue(poisonedTitleOnly.showInToolbar)
+        XCTAssertFalse(poisonedTitleOnly.showCounts)
+        XCTAssertLessThan(poisonedTitleOnly.pickerWidth, 297)
+
+        // 2. An implausibly small 2-tab width (144 pt) leaking into a 3-tab cache must be rejected.
+        let poisonedSmallThreeTab = OverviewToolbarLayout.resolve(
+            paneWidth: 420,
+            isFullWidthOverlay: false,
+            filters: threeTabs,
+            filesCount: 34,
+            scheduledCount: 3,
+            measuredWithCountsWidth: 144,
+            rightOverhead: OverviewToolbarLayout.baseRightOverhead
+        )
+        XCTAssertTrue(poisonedSmallThreeTab.showInToolbar)
+        XCTAssertGreaterThanOrEqual(poisonedSmallThreeTab.pickerWidth, 297)
     }
 }

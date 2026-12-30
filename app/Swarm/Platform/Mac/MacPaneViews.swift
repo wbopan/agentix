@@ -313,4 +313,117 @@ struct WindowTopSafeAreaObserver: NSViewRepresentable {
         }
     }
 }
+
+/// Reports a toolbar view's committed `NSWindow`-coordinate frame and window width without
+/// affecting layout or hit-testing, so macOS Overview aligns its intrinsic-size Liquid Glass
+/// Picker cleanly inside the right pane across macOS 27.x toolbar viewer margin differences.
+struct ToolbarWindowFrameObserver: NSViewRepresentable {
+    let reportKey: String
+    let onChange: @MainActor (CGRect, CGFloat) -> Void
+
+    func makeNSView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.reportKey = reportKey
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ view: ObserverView, context: Context) {
+        view.onChange = onChange
+        let keyChanged = view.reportKey != reportKey
+        view.reportKey = reportKey
+        view.scheduleReport(force: keyChanged)
+    }
+
+    final class ObserverView: NSView {
+        var reportKey: String = ""
+        var onChange: (@MainActor (CGRect, CGFloat) -> Void)?
+        private var lastFrame: CGRect = .null
+        private var lastWindowWidth: CGFloat = -1
+        private var lastReportKey: String = ""
+        private var reportGeneration: UInt64 = 0
+        private var scheduledGeneration: UInt64?
+        private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
+
+        deinit {
+            observers.forEach(NotificationCenter.default.removeObserver)
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else {
+                // Cancel any pending async sample from the previous window lifecycle.
+                reportGeneration &+= 1
+                scheduledGeneration = nil
+                return
+            }
+            for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification,
+                         NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.scheduleReport(force: false) }
+                })
+            }
+            scheduleReport(force: true)
+        }
+
+        override func layout() {
+            super.layout()
+            scheduleReport(force: false)
+        }
+
+        override func setFrameOrigin(_ newOrigin: NSPoint) {
+            super.setFrameOrigin(newOrigin)
+            scheduleReport(force: false)
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            scheduleReport(force: false)
+        }
+
+        func scheduleReport(force: Bool) {
+            if force {
+                // Bump generation when `reportKey` changes so any previously queued async
+                // callback is dropped instead of attributing pre-layout bounds to the new key.
+                reportGeneration &+= 1
+                lastReportKey = ""
+            }
+            let gen = reportGeneration
+            guard scheduledGeneration != gen else { return }
+            scheduledGeneration = gen
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.reportGeneration == gen else { return }
+                self.scheduledGeneration = nil
+                self.reportNow()
+            }
+        }
+
+        private func reportNow() {
+            guard let window else { return }
+            // Ensure pending AppKit toolbar translations and segmented control sizing have
+            // committed before reading `bounds` and window-space `convert(bounds, to: nil)`.
+            window.layoutIfNeeded()
+            guard bounds.width > 0 else { return }
+            let frame = convert(bounds, to: nil)
+            let winW = window.frame.width
+            guard frame.minX.isFinite, frame.maxX.isFinite, frame.width.isFinite, winW.isFinite, winW > 0 else {
+                return
+            }
+            let sameGeom = !lastFrame.isNull
+                && abs(frame.minX - lastFrame.minX) < 0.5
+                && abs(frame.maxX - lastFrame.maxX) < 0.5
+                && abs(frame.width - lastFrame.width) < 0.5
+                && abs(winW - lastWindowWidth) < 0.5
+            if sameGeom && lastReportKey == reportKey { return }
+            lastFrame = frame
+            lastWindowWidth = winW
+            lastReportKey = reportKey
+            onChange?(frame, winW)
+        }
+    }
+}
 #endif
