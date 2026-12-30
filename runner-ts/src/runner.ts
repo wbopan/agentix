@@ -237,7 +237,7 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
         await r2State.runBeforeExit();
         if (!await r2State.flush(timeout)) throw new Error("State flush failed");
       } else {
-        r2State.abortWaits();
+        await r2State.abortWaits();
         if (!r2State.markInPlaceRestart()) throw new Error("In-place restart requires a fresh state restore");
       }
     }

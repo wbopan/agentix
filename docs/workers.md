@@ -11,6 +11,28 @@ conversation archives. The runner skips uploads, restores and retries for these 
 Existing archives remain in R2. The runner still mirrors transcript items to the hub for offline
 viewing and continues syncing artifacts, service folders and session organization.
 
+### Exclude local artifact trees
+
+Set the following in the runner's private environment and restart it:
+
+```sh
+export AGENTIX_R2_EXCLUDE='["shared/cache","demo/output.bin"]'
+```
+
+Use a JSON array of literal, case-sensitive paths relative to `~/artifacts`, including the
+scope. Each path matches itself and its descendants. For example, `shared/cache` leaves
+`shared/cache-old` in sync. Omit trailing slashes and wildcards. Invalid rules stop startup.
+
+The runner skips local traversal, upload, restore and remote deletion for matching paths.
+The hub still lists the objects and existing copies remain available. Configure every runner
+that syncs these paths. Removing a rule permits normal synchronization again, including restore.
+
+At startup, before pruning matching entries from `~/.local/share/agentix/r2-versions.json`,
+the runner saves the original as `r2-versions.json.<id>.bak` and copies any nonempty
+change log alongside it as `.bak.jsonl`. Allow disk space for the backup and a new snapshot.
+Keep both together. During sync the runner records changes in `r2-versions.json.jsonl`,
+replays complete records after interruption and replaces the JSON snapshot atomically.
+
 ## Check the bundle locally
 
 From a clean checkout, run:
