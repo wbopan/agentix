@@ -88,14 +88,21 @@ Your requests reach other agents word for word. When an agent passes your reques
 its number instead of retyping it, and the hub inserts the original text. The receiving agent can then tell what you
 actually asked for from a peer's summary of it, and treats only the former as your instruction.
 
-When you message an agent directly, its `spawn` and immediate `post` calls to peers automatically
-cite your latest direct input for that turn. The receipt shows `auto-attached channel#seq`.
-The recipient can reply to you, but cannot pass that citation back or on to another agent.
-Only the agent you addressed can cite your message, even when several agents share a channel.
+An immediate `post` to peers or a `spawn` automatically cites the user message that triggered the turn.
+If A passes your request to B, B can pass the same message to C. Each hop keeps the original
+`channel#seq` and reads the text from the hub. The receipt shows `auto-attached channel#seq`.
+When a handoff contains several citations, only the last user message is attached automatically.
+
+C cannot cite that message back to A, B, itself or anyone else you originally addressed.
+The hub checks each message separately, so C can still send A a different request.
+If any recipient would create a loop, the hub omits the automatic citation for the entire post
+and delivers the ordinary text. Explicit circular citations are rejected before posting.
+Send separate posts to hand off a request downstream and report back upstream.
 
 Set `auto_attach: false` for blind reviews and internal reports. Explicit `context_message_ids`
 override the default and can select up to eight messages, including at least one user message
-sent directly to the caller and optionally the caller's own replies.
+sent or cited directly to the caller and optionally the caller's own replies.
+Sharing a channel or reading another agent's messages grants no forwarding rights.
 Broadcasts and scheduled posts never auto-attach. Scheduled posts cannot carry citations.
 A subscriber overhearing a handoff receives it as background.
 

@@ -42,12 +42,12 @@ export function tools() {
   const { id, name: P, him, his } = person;
   const autoAttachProp = {
     type: "boolean", default: true,
-    description: `Automatically cite the direct message from ${P} that triggered this turn. Received citations never propagate. Set false for blind reviews and internal coordination. Scheduled posts and broadcasts never auto-attach.`,
+    description: `Automatically pass on the triggering message from ${P}, received directly or by citation. Omit the citation for the whole post if any target is yourself, an original addressee or upstream for that message. Set false for blind reviews and internal coordination. Scheduled posts and broadcasts never auto-attach.`,
   };
   const contextIdsProp = {
     type: "array",
     items: { type: "string" },
-    description: `Up to 8 message IDs (\`channel#seq\`, \`#seq\`, or your own \`msg_<n>\`) to cite verbatim from the server. Overrides auto_attach for specific or multiple messages. Only cite messages ${P} sent directly to you (at least one) and your own messages. Injects server-verified \`<cited>\` blocks and treats delivery as a direct message from ${P} so recipients reply via \`send_message\`.`,
+    description: `Up to 8 message IDs (\`channel#seq\`, \`#seq\`, or your own \`msg_<n>\`) to cite verbatim from the server. Overrides auto_attach for specific or multiple messages. Include at least one message from ${P} sent or cited directly to you. Use its original ref. You may add your own messages. Circular citations are rejected. Injects server-verified \`<cited>\` blocks and treats delivery as a direct message from ${P} so recipients reply via \`send_message\`.`,
   };
   return [
   tool(
@@ -108,7 +108,7 @@ export function tools() {
   ),
   tool(
     "post",
-    `Post coordination, decisions, results, or user requests to a channel. Addressees in \`to\` and matching subscribers wake. Immediate posts to peers automatically cite ${P}'s triggering direct message so recipients reply directly. Set \`auto_attach: false\` for internal posts. Include key refs or paths because idle recipients may start in a recycled session. Returns the post number and each addressee's delivery status.`,
+    `Post coordination, decisions, results, or user requests to a channel. Addressees in \`to\` and matching subscribers wake. Immediate posts to peers automatically cite ${P}'s triggering direct or cited message so recipients reply directly. Set \`auto_attach: false\` for internal posts. Include key refs or paths because idle recipients may start in a recycled session. Returns the post number and each addressee's delivery status.`,
     {
       channel: str("The channel to post in, which must exist: normally the one the post you are answering came from, or one you spawned an agent into."),
       title: str(`One line saying what the post is, in ${P}'s language (${say("登录超时的根因已找到", "Found the cause of the login timeout")}), shown to ${him} in the app in place of the text. Like a commit subject: what it says, not who it is for. For scheduled wakes (\`at\`), state only what to check or wait for without repeating timestamps or a "scheduled wake" prefix, since the UI already displays the time.`),
@@ -171,7 +171,7 @@ export function tools() {
   ),
   tool(
     "spawn",
-    "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. It automatically receives " + P + "'s triggering direct message. Set `auto_attach: false` for blind reviews and internal work. Returns the requested id, where it runs, and its brief's channel#seq. `agents` lists backend-maintained engine defaults, models, and repos.",
+    "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. It automatically receives " + P + "'s triggering direct or cited message. Set `auto_attach: false` for blind reviews and internal work. Returns the requested id, where it runs, and its brief's channel#seq. `agents` lists backend-maintained engine defaults, models, and repos.",
     {
       id: str("Use a free id of 1–24 lowercase letters or digits with single hyphens between words. Reserved or taken ids are rejected. Reuse an existing agent with post or choose another id. Name it for its job (parser, verifier), not agent-1."),
       name: str(`Short display name in ${P}'s language (Parser, ${say("登录排查", "Login check")}).`),

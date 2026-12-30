@@ -4,6 +4,11 @@
 import { person } from "../text";
 import type { Sql } from "./base";
 
+const CITATION_SCHEMA = `
+CREATE TABLE IF NOT EXISTS post_citations (ref TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (ref, seq)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS post_citations_seq ON post_citations (seq);
+`;
+
 const CI_SCHEMA = `
 CREATE TABLE IF NOT EXISTS ci_watches (
   agent TEXT NOT NULL, repo TEXT NOT NULL, target TEXT NOT NULL, sha TEXT NOT NULL,
@@ -110,6 +115,7 @@ CREATE TABLE IF NOT EXISTS client_sends (
   ts INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS client_sends_ts ON client_sends (ts);
 ${CI_SCHEMA}
+${CITATION_SCHEMA}
 `;
 
 
@@ -141,6 +147,15 @@ export function migrate(sql: Sql, now = Date.now()): void {
   addCol("agents", "recycle_pending", "TEXT NOT NULL DEFAULT ''");
   addCol("machines", "caps", "TEXT NOT NULL DEFAULT '{}'");
   addCol("posts", "cite_items", "TEXT NOT NULL DEFAULT ''");
+  // Index historical structured citations, including any written during a rollback.
+  // Free-form legacy quotes and peer-authored context cannot grant forwarding rights.
+  sql.exec(CITATION_SCHEMA);
+  sql.exec(`INSERT OR IGNORE INTO post_citations (ref, seq)
+    SELECT item.value ->> '$.ref', p.seq FROM posts p
+    CROSS JOIN json_each(CASE WHEN json_valid(p.cite_items) THEN p.cite_items ELSE '[]' END) item
+    WHERE p.seq > coalesce((SELECT max(seq) FROM post_citations), 0)
+      AND p.cite != '' AND item.type = 'object' AND item.value ->> '$.from' = ?
+      AND item.value ->> '$.text' != '' AND item.value ->> '$.ref' != ''`, person.id);
   addCol("posts", "silent", "INTEGER NOT NULL DEFAULT 0");
   // chat_batch is zero for ordinary posts, -1 while a reply is open and positive in release order.
   addCol("posts", "chat_batch", "INTEGER NOT NULL DEFAULT 0");

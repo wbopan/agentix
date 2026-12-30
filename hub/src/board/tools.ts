@@ -13,10 +13,36 @@ import * as format from "./format";
 import { ensureLook, refreshAutoShape } from "./look";
 import * as pins from "./pins";
 
-/** Resolves `context_message_ids` strictly from server-side DB records (no literal text fallback).
- *  Accepts up to 8 message IDs (`channel#seq`, `#seq`, or `msg_<n>`). Only direct messages to this agent from `person.id`
- *  or `me.name` are allowed, and at least one must be authored by `person.id`. */
-export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defaultChannel: string, automatic = false): ResolvedContext | undefined {
+/** Replay only this message's addressed handoffs in delivery order. Older hubs allowed
+ *  unrelated senders to cite a ref, so a disconnected edge must never establish authority. */
+function citationBlock(b: Board, me: Row, source: Row, ref: string, targets: string[]): string | undefined {
+  const roots = new Set(b.all("SELECT name FROM mentions WHERE seq = ?", source.seq).map(r => String(r.name)));
+  const reached = new Set(roots);
+  const parents = new Map<string, Set<string>>();
+  const edges = b.all(`SELECT p.sender, m.name FROM post_citations c
+    JOIN posts p ON p.seq = c.seq JOIN mentions m ON m.seq = c.seq
+    WHERE c.ref = ? AND c.seq > ? ORDER BY c.seq`, ref, source.seq);
+  for (const { sender, name } of edges) {
+    if (!reached.has(sender)) continue;
+    reached.add(name);
+    if (!parents.has(name)) parents.set(name, new Set());
+    parents.get(name)!.add(sender);
+  }
+  if (!reached.has(me.name) || (roots.has(me.name) && !b.hasDirectUserPost(ref, me))) {
+    return `context_message_ids requires a message sent or cited directly to you ("${ref}" belongs to another conversation)`;
+  }
+  // A new edge closes a cycle exactly when its target can already reach the caller.
+  // Also block every original addressee, including co-recipients on another branch.
+  const upstream = new Set<string>([me.name]);
+  for (const name of upstream) {
+    for (const parent of parents.get(name) ?? []) upstream.add(parent);
+  }
+  const blocked = targets.find(name => roots.has(name) || upstream.has(name));
+  if (blocked) return `circular citation of ${ref} to @${blocked}. Send a separate report with auto_attach: false.`;
+}
+
+/** Resolve original user posts and the caller's own context strictly from server records. */
+export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defaultChannel: string, automatic: boolean, targets: string[]): ResolvedContext | undefined {
   if (rawIds === undefined || rawIds === null) return undefined;
   if (!Array.isArray(rawIds)) return refuse("context_message_ids must be an array of message IDs");
   if (rawIds.length === 0) return undefined;
@@ -61,13 +87,14 @@ export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defau
     let found: Row | undefined;
     if (postMatch[1]) {
       const ch = postMatch[1].toLowerCase();
-      found = b.one("SELECT channel, n, sender, text FROM posts WHERE channel = ? AND n = ?", ch, n);
+      found = b.one("SELECT seq, channel, n, sender, text FROM posts WHERE channel = ? AND n = ?", ch, n);
     } else {
-      found = b.one("SELECT channel, n, sender, text FROM posts WHERE channel = ? AND n = ?", ownChannel, n);
+      found = b.one("SELECT seq, channel, n, sender, text FROM posts WHERE channel = ? AND n = ?", ownChannel, n);
       if (!found && defaultChannel && defaultChannel !== ownChannel) {
-        found = b.one("SELECT channel, n, sender, text FROM posts WHERE channel = ? AND n = ?", defaultChannel, n);
+        found = b.one("SELECT seq, channel, n, sender, text FROM posts WHERE channel = ? AND n = ?", defaultChannel, n);
       }
     }
+    if (automatic && found?.sender !== person.id) return undefined;
     const row = found ?? refuse(`message "${token}" not found`);
     const canonical = `${row.channel}#${row.n}`;
     if (seen.has(canonical)) continue;
@@ -76,10 +103,10 @@ export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defau
     if (sender !== person.id && sender !== String(me.name)) {
       return refuse(`context_message_ids can only cite ${person.name}'s messages or your own messages ("${canonical}" was authored by @${sender})`);
     }
-    if (sender === person.id && !b.hasDirectUserPost(canonical, me)) {
-      // In-flight turns from older hubs can still hold an inherited citation.
-      if (automatic) return undefined;
-      return refuse(`context_message_ids can only cite messages ${person.name} sent directly to you ("${canonical}" belongs to another conversation)`);
+    if (sender === person.id) {
+      const reason = citationBlock(b, me, row, canonical, targets);
+      if (reason && automatic) return undefined;
+      if (reason) return refuse(reason);
     }
     const rawText = String(row.text ?? "").replace(/\r\n?/g, "\n").trim();
     if (!rawText) return refuse(`message "${canonical}" has no text to cite`);
@@ -100,11 +127,11 @@ export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defau
   };
 }
 
-function handoffContext(b: Board, me: Row, args: Row, channel: string, immediate: boolean) {
+function handoffContext(b: Board, me: Row, args: Row, channel: string, immediate: boolean, targets: string[]) {
   const enabled = parseOr(AutoAttach, args.auto_attach, refuse);
   const automatic = enabled && immediate && args.context_message_ids == null
     && me.working && me.turn_source === "person" && Boolean(me.turn_message_id);
-  const cited = resolveContextMessages(b, me, automatic ? [me.turn_message_id] : args.context_message_ids, channel, automatic);
+  const cited = resolveContextMessages(b, me, automatic ? [me.turn_message_id] : args.context_message_ids, channel, automatic, targets);
   const citeNote = cited ? ` (${automatic ? "auto-attached" : "citing"} ${cited.citeRef})` : "";
   return { cited, citeNote };
 }
@@ -314,11 +341,9 @@ export function createTools(b: Board) {
       const channel = b.channel(args.channel);
       const hasAt = args.at !== undefined && args.at !== null && args.at !== "";
       const recipients = list(args.to);
-      const hasPeer = recipients.some(t => {
-        const target = b.find(t.replace(/^@/, "").trim());
-        return target && target.name !== me.name;
-      });
-      const { cited, citeNote } = handoffContext(b, me, args, channel, !hasAt && hasPeer);
+      const targets = recipients.map(t => b.find(t.replace(/^@/, "").trim())?.name).filter(Boolean);
+      const hasPeer = targets.some(name => name !== me.name);
+      const { cited, citeNote } = handoffContext(b, me, args, channel, !hasAt && hasPeer, targets);
       if (!title || (!text && !cited)) refuse("title and text are required");
       if (hasAt && cited) {
         refuse("post(at=...) cannot include context_message_ids; scheduled wake-ups must not carry user-message authority");
@@ -553,7 +578,7 @@ export function createTools(b: Board) {
       if ("cite" in args || "forward" in args) {
         refuse("spawn no longer accepts cite or forward. Pass context_message_ids instead.");
       }
-      const { cited, citeNote } = handoffContext(b, me, args, channel, true);
+      const { cited, citeNote } = handoffContext(b, me, args, channel, true, [id]);
       const a = b.create(id, place, model, channel, repo);
       b.sql.exec("UPDATE agents SET display_name = ?, brief_title = ?, spawned_by = ? WHERE name = ?", oneLine(args.name), briefTitle, me.name, a.name);
       if (Object.keys(initialLook).length) {

@@ -1,5 +1,5 @@
 description: Read before changing Hub SQLite/DO storage, mirror uplink sync, relay timeouts, binary tunnel backpressure, reconnect post scans, citations, idempotency, self-hosted Node Hub/APNs, or runner-ts CPU/heap hot paths.
-updated: 2026-12-28
+updated: 2026-12-30
 
 # Hub storage, mirror sync, and runner-ts hot paths
 
@@ -9,7 +9,7 @@ For Overview 24h expiry, persistent archives, References URL filtering, and deli
 
 - **Subscription rollback**: Builds predating batched chat delivery only read `subscriptions.since`. Rolling back directly replays delivered replies and exposes internal posts to automatic followers; advancing `since` to the newest reply skips intervening posts. Keep batch-aware delivery intact when rolling back unrelated changes.
 - **Avoid global `posts` scans on runner reconnect (PR #179)**: Computing a global floor from `min(mentions.seq)` (which includes already-delivered user mentions) rescanned every subsequent post for every idle agent on every runner `hello`. Query `PAGE + 1` candidate IDs per source in `duePosts()` (excluding `person.id` mentions and `chat_only` subs) via partial indexes `posts_due_{channel,sender,pair}` (`silent = 0 AND chat_batch = 0`), merge, and fetch rows with `json_each` (`hub/src/board/{board,schema}.ts`).
-- **Cross-thread user citation isolation (PR #182)**: Multiple conversations can share a channel; checking only `posts.channel` + `sender = person.id` lets an agent cite a user message addressed to a sibling or re-propagate a received citation. Verify ownership with `hasDirectUserPost(ref, agent)` (joining `mentions.name = agent.name` on `chatChannel(agent)`), never copy received `cite_ref` into `triggerId`, and drop inherited citations silently on `automatic` handoff while refusing explicit cross-thread `context_message_ids` (`hub/src/board/{board,runner,tools}.ts`).
+- **Citation provenance across hops**: Keep PR #182's `hasDirectUserPost` check for runner message IDs. A shared channel, subscription or copied quote never proves delivery. For handoffs, `post_citations` indexes original user refs on structured posts. Join through `mentions` and follow edges in post order from the original addressees. This excludes disconnected citations from older hubs. Walk all parents of the caller to detect return paths even after branches converge. Only directly addressed citations set the automatic trigger. Explicit circular requests fail before writes, while automatic handoffs drop the citation and preserve report text (`hub/src/board/{board,runner,schema,tools}.ts`).
 
 ## Relay timeouts, binary tunnel backpressure, and conditional previews
 

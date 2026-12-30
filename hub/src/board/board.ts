@@ -212,6 +212,11 @@ export class Board {
       "INSERT INTO posts (channel, n, sender, title, text, cite, cite_ref, cite_items, ts, silent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
       channel, n, sender, title, text, citeText, citeRef, citeItems, this.now(), silent ? 1 : 0,
     )!.seq;
+    if (cited) {
+      for (const item of cited.items) {
+        if (item.from === person.id) this.sql.exec("INSERT INTO post_citations (ref, seq) VALUES (?, ?)", item.ref, seq);
+      }
+    }
     this.sql.exec("UPDATE agents SET last_post = ? WHERE name = ?", seq, sender);
     this.touch(sender, channel);
     if (silent) return { seq: n };
@@ -321,7 +326,7 @@ export class Board {
     this.sql.exec("DELETE FROM posts WHERE seq = ?", reserved.seq);
   }
 
-  /** Several conversations can share a channel. Only the original addressee owns a user message. */
+  /** Several conversations can share a channel. Runner input must still belong to the original addressee. */
   hasDirectUserPost(ref: string, agent: Row): boolean {
     const m = /^([a-z0-9][a-z0-9-]*)#(\d+)$/i.exec(ref.trim());
     if (!m || !Number.isSafeInteger(Number(m[2]))) return false;
@@ -586,8 +591,13 @@ export class Board {
       const selfWake = batch.every((p) => p.sender === name);
       const personSubOnly = !selfWake && batch.every((p) => p.sender === person.id);
       const peerSubOnly = !selfWake && !personSubOnly && isSubOnly;
-      // A citation requires a user reply but cannot trigger another automatic citation.
-      const hasCitedHuman = !selfWake && batch.some(p => p.is_direct && String(p.cite ?? "").trim());
+      const latestCitation = !selfWake && batch.filter(p => p.is_direct && String(p.cite ?? "").trim()).at(-1);
+      const hasCitedHuman = Boolean(latestCitation);
+      if (latestCitation) {
+        // Only inherit the last user item. The handoff rechecks its path and reads the original post.
+        const ref = format.parseCiteItems(latestCitation).filter(item => item.from === person.id).at(-1)?.ref;
+        if (ref && this.one("SELECT 1 FROM post_citations WHERE ref = ? AND seq = ?", ref, latestCitation.seq)) triggerId = ref;
+      }
       turnSource = hasCitedHuman ? "person" : selfWake ? "self" : (personSubOnly || peerSubOnly) ? "sub" : "board";
       const isBackgroundWake = turnSource === "board" || turnSource === "self" || turnSource === "sub";
       const isUserWake = turnSource === "person";
