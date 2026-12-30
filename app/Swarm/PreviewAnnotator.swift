@@ -466,6 +466,7 @@ struct FloatingRegionNoteBar: View {
     @State private var voice = InlineVoiceSession()
     @State private var focusToken = UUID().uuidString
     @State private var registeredInlineReply = false
+    @State private var voiceHandle: InlineReplyVoiceHandle?
 
     private var isTouch: Bool {
 #if os(iOS)
@@ -508,21 +509,53 @@ struct FloatingRegionNoteBar: View {
                 nav.keys.inlineReplyOpenCount += 1
             }
             wireVoice()
+            registerVoiceHandle()
         }
         .onDisappear {
             if registeredInlineReply, let nav {
                 registeredInlineReply = false
                 nav.keys.inlineReplyOpenCount = max(0, nav.keys.inlineReplyOpenCount - 1)
             }
+            if let handle = voiceHandle {
+                nav?.unregisterInlineReply(handle.id)
+                voiceHandle = nil
+            }
             voice.cancel()
+            nav?.syncVoiceRecordingState()
         }
     }
 
     private func wireVoice() {
         voice.apiProvider = apiProvider ?? { [weak model] in model?.api }
         voice.sessionIDProvider = sessionIDProvider ?? { [weak nav] in nav?.active }
+        voice.onWillStart = { [weak nav] in
+            nav?.suspendAllComposerVoice()
+        }
+        voice.onPhaseChanged = { [weak nav] _ in
+            nav?.syncVoiceRecordingState()
+        }
         voice.onTextUpdate = { next in note = next }
         voice.onCommitFinal = { finalNote in commit(finalNote) }
+    }
+
+    private func registerVoiceHandle() {
+        guard let nav else { return }
+        let handle = voiceHandle ?? InlineReplyVoiceHandle(
+            isRecording: { voice.phase == .recording },
+            isActive: { voice.isActive },
+            toggleVoice: { voice.toggle(currentText: note) },
+            startVoice: { voice.start(currentText: note) },
+            stopVoice: { commitOnFinal in voice.stop(commitOnFinal: commitOnFinal) },
+            cancelVoice: { voice.cancel() }
+        )
+        handle.isRecording = { voice.phase == .recording }
+        handle.isActive = { voice.isActive }
+        handle.toggleVoice = { voice.toggle(currentText: note) }
+        handle.startVoice = { voice.start(currentText: note) }
+        handle.stopVoice = { commitOnFinal in voice.stop(commitOnFinal: commitOnFinal) }
+        handle.cancelVoice = { voice.cancel() }
+        voiceHandle = handle
+        nav.registerInlineReply(handle)
     }
 
     private func commit(_ value: String) {
@@ -781,6 +814,8 @@ final class SelectionAnchorModel {
     @ObservationIgnored var apiProvider: (() -> API?)?
     @ObservationIgnored var sessionIDProvider: (() -> String?)?
     @ObservationIgnored var onWillStartVoice: (() -> Void)?
+    @ObservationIgnored var onVoiceRecordingChanged: ((Bool) -> Void)?
+    @ObservationIgnored var activeVoiceHandle: InlineReplyVoiceHandle?
     @ObservationIgnored var onPresenceChanged: ((Bool) -> Void)?
     @ObservationIgnored var onHitRectChanged: ((CGRect?) -> Void)?
     @ObservationIgnored var onHighlightChanged: ((Bool) -> Void)?
@@ -879,11 +914,16 @@ final class SelectionAnchorModel {
 
     func clear() {
         let hadCurrent = (current != nil)
+        let hadVoice = isVoiceActive
         current = nil
         hasUserInput = false
         isVoiceActive = false
+        activeVoiceHandle = nil
         pendingSeedBuffer = ""
         onHitRectChanged?(nil)
+        if hadVoice {
+            onVoiceRecordingChanged?(false)
+        }
         if hadCurrent || sentHighlight {
             sentHighlight = false
             onHighlightChanged?(false)
@@ -917,6 +957,12 @@ struct WebSelectionAnnotatorOverlay: View {
                 apiProvider: anchor.apiProvider,
                 sessionIDProvider: anchor.sessionIDProvider,
                 onWillStartVoice: anchor.onWillStartVoice,
+                onRegisterVoiceHandle: { handle in
+                    anchor.activeVoiceHandle = handle
+                },
+                onVoiceRecordingChanged: { recording in
+                    anchor.onVoiceRecordingChanged?(recording)
+                },
                 onInputActivityChanged: { hasInput, voiceActive in
                     anchor.hasUserInput = hasInput
                     anchor.isVoiceActive = voiceActive
@@ -966,6 +1012,8 @@ struct InlineReplyAnchor: View {
     var apiProvider: (() -> API?)? = nil
     var sessionIDProvider: (() -> String?)? = nil
     var onWillStartVoice: (() -> Void)? = nil
+    var onRegisterVoiceHandle: ((InlineReplyVoiceHandle?) -> Void)? = nil
+    var onVoiceRecordingChanged: ((Bool) -> Void)? = nil
     var onInputActivityChanged: ((_ hasInput: Bool, _ voiceActive: Bool) -> Void)? = nil
     var onHighlightChanged: ((Bool) -> Void)? = nil
     var onHitRectChanged: ((CGRect) -> Void)? = nil
@@ -1002,6 +1050,8 @@ struct InlineReplyAnchor: View {
         self.apiProvider = nil
         self.sessionIDProvider = nil
         self.onWillStartVoice = nil
+        self.onRegisterVoiceHandle = nil
+        self.onVoiceRecordingChanged = nil
         self.onInputActivityChanged = onInputActivityChanged
         self.onHighlightChanged = onHighlightChanged
         self.onHitRectChanged = nil
@@ -1029,6 +1079,8 @@ struct InlineReplyAnchor: View {
         apiProvider: (() -> API?)? = nil,
         sessionIDProvider: (() -> String?)? = nil,
         onWillStartVoice: (() -> Void)? = nil,
+        onRegisterVoiceHandle: ((InlineReplyVoiceHandle?) -> Void)? = nil,
+        onVoiceRecordingChanged: ((Bool) -> Void)? = nil,
         onInputActivityChanged: ((_ hasInput: Bool, _ voiceActive: Bool) -> Void)? = nil,
         onHighlightChanged: ((Bool) -> Void)? = nil,
         onHitRectChanged: ((CGRect) -> Void)? = nil,
@@ -1051,6 +1103,8 @@ struct InlineReplyAnchor: View {
         self.apiProvider = apiProvider
         self.sessionIDProvider = sessionIDProvider
         self.onWillStartVoice = onWillStartVoice
+        self.onRegisterVoiceHandle = onRegisterVoiceHandle
+        self.onVoiceRecordingChanged = onVoiceRecordingChanged
         self.onInputActivityChanged = onInputActivityChanged
         self.onHighlightChanged = onHighlightChanged
         self.onHitRectChanged = onHitRectChanged
@@ -1063,6 +1117,7 @@ struct InlineReplyAnchor: View {
     @State private var voice = InlineVoiceSession()
     @State private var isInputFocused = false
     @State private var registeredInlineReply = false
+    @State private var voiceHandle: InlineReplyVoiceHandle?
 
     private var hasNote: Bool {
         !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1097,14 +1152,18 @@ struct InlineReplyAnchor: View {
                 registeredInlineReply = true
                 envNav.keys.inlineReplyOpenCount += 1
             }
+            registerVoiceHandle()
         }
         .onDisappear {
             if registeredInlineReply, let envNav {
                 registeredInlineReply = false
                 envNav.keys.inlineReplyOpenCount = max(0, envNav.keys.inlineReplyOpenCount - 1)
             }
+            unregisterVoiceHandle()
             isInputFocused = false
             voice.cancel()
+            onVoiceRecordingChanged?(false)
+            envNav?.syncVoiceRecordingState()
             onHighlightChanged?(false)
             onInputActivityChanged?(false, false)
         }
@@ -1152,6 +1211,7 @@ struct InlineReplyAnchor: View {
         .frame(width: placement.size.width, height: placement.size.height)
         .onAppear {
             wireVoice()
+            registerVoiceHandle()
             onHitRectChanged?(hitRect)
             if highlightActive { onHighlightChanged?(true) }
             drainSeedBufferIfNeeded()
@@ -1198,13 +1258,51 @@ struct InlineReplyAnchor: View {
     private func wireVoice() {
         voice.apiProvider = apiProvider ?? { [weak envModel] in envModel?.api }
         voice.sessionIDProvider = sessionIDProvider ?? { [weak envNav] in envNav?.active }
-        voice.onWillStart = onWillStartVoice
+        voice.onWillStart = onWillStartVoice ?? { [weak envNav] in
+            envNav?.suspendAllComposerVoice()
+        }
+        voice.onPhaseChanged = { [weak envNav] phase in
+            onVoiceRecordingChanged?(phase == .recording)
+            envNav?.syncVoiceRecordingState()
+        }
         voice.onTextUpdate = { next in
             note = next
         }
         voice.onCommitFinal = { finalNote in
             commit(finalNote)
         }
+    }
+
+    private func registerVoiceHandle() {
+        let handle = voiceHandle ?? InlineReplyVoiceHandle(
+            isRecording: { voice.phase == .recording },
+            isActive: { voice.isActive },
+            toggleVoice: { voice.toggle(currentText: note) },
+            startVoice: { voice.start(currentText: note) },
+            stopVoice: { commitOnFinal in voice.stop(commitOnFinal: commitOnFinal) },
+            cancelVoice: { voice.cancel() }
+        )
+        handle.isRecording = { voice.phase == .recording }
+        handle.isActive = { voice.isActive }
+        handle.toggleVoice = { voice.toggle(currentText: note) }
+        handle.startVoice = { voice.start(currentText: note) }
+        handle.stopVoice = { commitOnFinal in voice.stop(commitOnFinal: commitOnFinal) }
+        handle.cancelVoice = { voice.cancel() }
+        voiceHandle = handle
+        if let onRegisterVoiceHandle {
+            onRegisterVoiceHandle(handle)
+        } else {
+            envNav?.registerInlineReply(handle)
+        }
+    }
+
+    private func unregisterVoiceHandle() {
+        if let onRegisterVoiceHandle {
+            onRegisterVoiceHandle(nil)
+        } else if let handle = voiceHandle {
+            envNav?.unregisterInlineReply(handle.id)
+        }
+        voiceHandle = nil
     }
 
     private func drainSeedBufferIfNeeded() {

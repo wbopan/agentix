@@ -961,3 +961,33 @@ test("multi-line selection starting mid-line anchors strictly above line 1 witho
   expect(Math.abs(rect.y - Math.round(metrics.line1Top))).toBeLessThanOrEqual(1);
   expect(Math.abs((rect.y + rect.h) - Math.round(metrics.lastBottom))).toBeLessThanOrEqual(2);
 });
+
+test("pageKeyFocus tracks DOM editable focus and Reply submit uses accent highlight @gate", async ({ page }) => {
+  await page.evaluate(() => {
+    window.__swarmSent.length = 0;
+    const ta = document.createElement("textarea");
+    ta.id = "test-dom-input";
+    document.getElementById("root")!.appendChild(ta);
+    ta.focus();
+  });
+  await expect.poll(() => page.evaluate(() =>
+    window.__swarmSent.filter((m) => m.action === "pageKeyFocus").map((m) => m.owned)
+  )).toEqual([true]);
+  await page.evaluate(() => { (document.getElementById("test-dom-input") as HTMLTextAreaElement).blur(); });
+  await expect.poll(() => page.evaluate(() =>
+    window.__swarmSent.filter((m) => m.action === "pageKeyFocus").map((m) => m.owned)
+  )).toEqual([true, false]);
+
+  const colors = await page.evaluate(() => {
+    const pill = document.getElementById("selection-reply")!;
+    const btn = pill.querySelector<HTMLElement>(".sel-pill-submit")!;
+    const idleBg = getComputedStyle(btn).backgroundColor;
+    pill.classList.add("has-note");
+    const activeBg = getComputedStyle(btn).backgroundColor;
+    const activeFg = getComputedStyle(btn).color;
+    pill.classList.remove("has-note");
+    return { idleBg, activeBg, activeFg };
+  });
+  expect(colors.activeBg).not.toBe(colors.idleBg);
+  expect(colors.activeFg).toBe("rgb(255, 255, 255)");
+});

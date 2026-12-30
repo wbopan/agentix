@@ -18,18 +18,25 @@ final class InlineVoiceSession {
         case finalizing
     }
 
-    var phase: Phase = .idle
+    var phase: Phase = .idle {
+        didSet {
+            if phase != oldValue {
+                onPhaseChanged?(phase)
+            }
+        }
+    }
+    private(set) var finishMode = "stop"
     var errorMessage: String?
 
     @ObservationIgnored var apiProvider: (() -> API?)?
     @ObservationIgnored var sessionIDProvider: (() -> String?)?
     @ObservationIgnored var onWillStart: (() -> Void)?
+    @ObservationIgnored var onPhaseChanged: ((Phase) -> Void)?
     @ObservationIgnored var onTextUpdate: ((String) -> Void)?
     @ObservationIgnored var onCommitFinal: ((String) -> Void)?
 
     @ObservationIgnored private nonisolated(unsafe) var controller: VoiceInputController?
     @ObservationIgnored private var preText = ""
-    @ObservationIgnored private var finishMode = "stop"
     @ObservationIgnored private var clearErrorTask: Task<Void, Never>?
 
     var isActive: Bool { phase != .idle }
@@ -156,6 +163,38 @@ final class InlineVoiceSession {
     }
 }
 
+// MARK: - Inline Reply Voice Routing Handle
+
+/// Lightweight routing handle registered by a visible `InlineReplyAnchor` or
+/// `FloatingRegionNoteBar` so window-level dictation shortcuts (`⌘D`, hold-Spacebar,
+/// Return/Escape while recording) drive the visible `Reply` capsule instead of the bottom composer.
+@MainActor
+final class InlineReplyVoiceHandle {
+    let id = UUID()
+    var isRecording: () -> Bool
+    var isActive: () -> Bool
+    var toggleVoice: () -> Void
+    var startVoice: () -> Void
+    var stopVoice: (_ commitOnFinal: Bool) -> Void
+    var cancelVoice: () -> Void
+
+    init(
+        isRecording: @escaping () -> Bool,
+        isActive: @escaping () -> Bool,
+        toggleVoice: @escaping () -> Void,
+        startVoice: @escaping () -> Void,
+        stopVoice: @escaping (_ commitOnFinal: Bool) -> Void,
+        cancelVoice: @escaping () -> Void
+    ) {
+        self.isRecording = isRecording
+        self.isActive = isActive
+        self.toggleVoice = toggleVoice
+        self.startVoice = startVoice
+        self.stopVoice = stopVoice
+        self.cancelVoice = cancelVoice
+    }
+}
+
 // MARK: - Unified Claude Duet Liquid Glass `Reply` Capsule
 
 /// Native macOS/iOS 27 Liquid Glass `Reply` capsule floating directly above a text or region
@@ -174,6 +213,8 @@ struct InlineReplyBar: View {
     let onCancel: () -> Void
     var onWillFocus: (() -> Void)? = nil
     var onFocusChanged: ((Bool) -> Void)? = nil
+
+    @State private var hasMarkedText = false
 
     private var hasText: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -194,11 +235,13 @@ struct InlineReplyBar: View {
     var body: some View {
         let isRecording = voice.phase == .recording
         let isFinalizing = voice.phase == .finalizing
+        let isFinalizingSend = isFinalizing && voice.finishMode == "send"
+        let isFinalizingStop = isFinalizing && !isFinalizingSend
         let hasVoiceError = !isRecording && !isFinalizing && voice.errorMessage != nil
-        let activeSubmit = hasText || isRecording
+        let activeSubmit = hasText || isRecording || isFinalizingSend
         HStack(spacing: 4) {
             ZStack(alignment: .leading) {
-                if text.isEmpty {
+                if text.isEmpty && !hasMarkedText {
                     Text(isRecording ? "Listening…" : (voice.errorMessage ?? "Reply"))
                         .font(.ui(size: isTouch ? 14 : 13.5))
                         .foregroundStyle(
@@ -234,7 +277,10 @@ struct InlineReplyBar: View {
                         }
                     },
                     onWillFocus: onWillFocus,
-                    onFocusChanged: onFocusChanged
+                    onFocusChanged: onFocusChanged,
+                    onMarkedTextChanged: { marked in
+                        if hasMarkedText != marked { hasMarkedText = marked }
+                    }
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -249,7 +295,7 @@ struct InlineReplyBar: View {
                 voice.toggle(currentText: text)
             } label: {
                 ZStack {
-                    if isFinalizing {
+                    if isFinalizingStop {
                         NativeSpinner(size: 12)
                     } else if isRecording {
                         Circle()
@@ -264,6 +310,7 @@ struct InlineReplyBar: View {
                             .foregroundStyle(hasVoiceError ? Color.red : Color.secondary)
                     }
                 }
+                .opacity(isFinalizing && !isFinalizingStop ? 0.38 : 1)
                 .frame(width: micSize, height: micSize)
                 .hitArea(.circle)
             }
@@ -281,16 +328,17 @@ struct InlineReplyBar: View {
             } label: {
                 ZStack {
                     Circle()
-                        .fill(activeSubmit ? Color.primary : Color(platform: ComposerFill.control))
+                        .fill(activeSubmit ? Color.accentColor : Color(platform: ComposerFill.control))
                         .animation(Motion.quick, value: activeSubmit)
-                    if isFinalizing {
+                    if isFinalizingSend {
                         NativeSpinner(size: 12)
                     } else {
                         Image(systemName: "arrow.up")
                             .font(.system(size: ui(isTouch ? 13 : 12), weight: .semibold))
-                            .foregroundStyle(activeSubmit ? Color.paper : Color.secondary)
+                            .foregroundStyle(activeSubmit ? Color.white : Color.secondary)
                     }
                 }
+                .opacity(isFinalizing && !isFinalizingSend ? 0.38 : 1)
                 .frame(width: submitSize, height: submitSize)
                 .hitArea(.circle)
             }
@@ -300,7 +348,9 @@ struct InlineReplyBar: View {
         }
         .padding(.trailing, 5)
         .frame(height: barHeight)
-        .glassControl(.capsule)
+        .background(Color.hitFill, in: .capsule)
+        .glassPanel(.capsule)
+        .contentShape(.capsule)
     }
 }
 
@@ -320,6 +370,7 @@ private struct InlineReplyTextField: NSViewRepresentable {
     let onCancel: () -> Void
     let onWillFocus: (() -> Void)?
     let onFocusChanged: ((Bool) -> Void)?
+    let onMarkedTextChanged: ((Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -377,6 +428,7 @@ private struct InlineReplyTextField: NSViewRepresentable {
         tv.onCancel = { [weak coordinator] in coordinator?.parent.onCancel() }
         tv.onWillFocus = { [weak coordinator] in coordinator?.parent.onWillFocus?() }
         tv.onFocusChanged = { [weak coordinator] focused in coordinator?.parent.onFocusChanged?(focused) }
+        tv.onMarkedTextChanged = { [weak coordinator] marked in coordinator?.parent.onMarkedTextChanged?(marked) }
         tv.autoFocusIfNeeded(token: focusToken, enabled: autoFocus && !voiceActive)
     }
 
@@ -404,7 +456,7 @@ private struct InlineReplyTextField: NSViewRepresentable {
 }
 
 @MainActor
-private final class InlineReplyNSTextView: NSTextView {
+final class InlineReplyNSTextView: NSTextView {
     @objc var allowsWritingToolsAffordance: Bool { false }
 
     var allowUserEdits = true
@@ -414,6 +466,7 @@ private final class InlineReplyNSTextView: NSTextView {
     var onCancel: (() -> Void)?
     var onWillFocus: (() -> Void)?
     var onFocusChanged: ((Bool) -> Void)?
+    var onMarkedTextChanged: ((Bool) -> Void)?
 
     private var pendingFocusToken: String?
     private var lastFocusedToken: String?
@@ -590,6 +643,21 @@ private final class InlineReplyNSTextView: NSTextView {
         return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
     }
 
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onMarkedTextChanged?(hasMarkedText())
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        onMarkedTextChanged?(hasMarkedText())
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        super.insertText(string, replacementRange: replacementRange)
+        onMarkedTextChanged?(hasMarkedText())
+    }
+
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         if ok { onFocusChanged?(true) }
@@ -675,6 +743,7 @@ private struct InlineReplyTextField: UIViewRepresentable {
     let onCancel: () -> Void
     let onWillFocus: (() -> Void)?
     let onFocusChanged: ((Bool) -> Void)?
+    let onMarkedTextChanged: ((Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -726,6 +795,7 @@ private struct InlineReplyTextField: UIViewRepresentable {
             if parent.text != next {
                 parent.text = next
             }
+            parent.onMarkedTextChanged?(sender.markedTextRange != nil)
         }
 
         func textField(

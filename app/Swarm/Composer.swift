@@ -1744,6 +1744,15 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if voice.phase == .idle { startVoice(hold: false, at: nil) } else { _ = handleVoiceEnter() }
     }
 
+    func startVoiceInput() {
+        startVoice(hold: false, at: nil)
+    }
+
+    @discardableResult
+    func stopVoiceToEdit() -> Bool {
+        handleVoiceEnter()
+    }
+
     /// Enter (and ⌘D) end recording from the keyboard: the text stays and the caret returns.
     func handleVoiceEnter() -> Bool {
         guard voice.phase == .recording else { return false }
@@ -1761,7 +1770,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         return true
     }
 
-    private var canStartVoice: Bool {
+    var canStartVoice: Bool {
         config.screen == .chat && !config.readOnly && voice.phase == .idle && !isHidden
     }
 

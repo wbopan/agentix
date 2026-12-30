@@ -485,19 +485,71 @@ final class Nav {
         if let existing = _paneHost { return existing }
         let created = ChatWebHost()
         created.onVoiceRecordingChanged = { [weak self] _ in self?.syncVoiceRecordingState() }
+        created.selectionAnchor.onVoiceRecordingChanged = { [weak self] _ in self?.syncVoiceRecordingState() }
         created.onTranscriptReady = { [weak self] in self?.revealSplitIfReady() }
         _paneHost = created
         return created
     }
     var loadedPaneHost: ChatWebHost? { _paneHost }
 
-    private func syncVoiceRecordingState() {
-        let active = rootHost.isVoiceRecording || (_paneHost?.isVoiceRecording == true)
+    func registerInlineReply(_ handle: InlineReplyVoiceHandle) {
+        keys.inlineReplyHandles.removeAll { $0.id == handle.id }
+        keys.inlineReplyHandles.append(handle)
+        syncVoiceRecordingState()
+    }
+
+    func unregisterInlineReply(_ id: UUID) {
+        keys.inlineReplyHandles.removeAll { $0.id == id }
+        syncVoiceRecordingState()
+    }
+
+    /// Active inline `Reply` capsule voice handle (prefers any actively recording capsule, then
+    /// SwiftUI-mounted capsules in PDF/Web/Image/MediaPreviewSheet, then WebKit selection anchors).
+    var activeInlineReplyHandle: InlineReplyVoiceHandle? {
+        let candidates: [InlineReplyVoiceHandle] = {
+            var list: [InlineReplyVoiceHandle] = []
+            list.append(contentsOf: keys.inlineReplyHandles.reversed())
+            if let artifact = _artifactHost?.inner.selectionAnchor.activeVoiceHandle {
+                list.append(artifact)
+            }
+            if isPaneActive {
+                if let pane = _paneHost?.selectionAnchor.activeVoiceHandle { list.append(pane) }
+                if let root = rootHost.selectionAnchor.activeVoiceHandle { list.append(root) }
+            } else {
+                if let root = rootHost.selectionAnchor.activeVoiceHandle { list.append(root) }
+                if let pane = _paneHost?.selectionAnchor.activeVoiceHandle { list.append(pane) }
+            }
+            return list
+        }()
+        return candidates.first(where: { $0.isRecording() }) ?? candidates.first
+    }
+
+    var hasActiveVoiceSession: Bool {
+        isVoiceRecording
+            || rootHost.composer?.isRecording == true
+            || _paneHost?.composer?.isRecording == true
+            || activeInlineReplyHandle?.isActive() == true
+    }
+
+    func suspendAllComposerVoice() {
+        rootHost.suspendVoiceInput()
+        _paneHost?.suspendVoiceInput()
+    }
+
+    func syncVoiceRecordingState() {
+        let active = rootHost.isVoiceRecording
+            || (_paneHost?.isVoiceRecording == true)
+            || (rootHost.selectionAnchor.activeVoiceHandle?.isRecording() == true)
+            || (_paneHost?.selectionAnchor.activeVoiceHandle?.isRecording() == true)
+            || (_artifactHost?.inner.selectionAnchor.activeVoiceHandle?.isRecording() == true)
+            || keys.inlineReplyHandles.contains(where: { $0.isRecording() })
         if isVoiceRecording != active { isVoiceRecording = active }
     }
 
     func finishVoiceWithEnter() {
-        if let pane = _paneHost, pane.isVoiceRecording {
+        if let inline = activeInlineReplyHandle, inline.isRecording() {
+            inline.stopVoice(true)
+        } else if let pane = _paneHost, pane.isVoiceRecording {
             pane.sendCommand("voiceEnter")
         } else if rootHost.isVoiceRecording {
             rootHost.sendCommand("voiceEnter")
@@ -505,7 +557,9 @@ final class Nav {
     }
 
     func cancelVoiceWithEscape() {
-        if let pane = _paneHost, pane.isVoiceRecording {
+        if let inline = activeInlineReplyHandle, inline.isActive() {
+            inline.cancelVoice()
+        } else if let pane = _paneHost, pane.isVoiceRecording {
             pane.sendCommand("voiceCancel")
         } else if rootHost.isVoiceRecording {
             rootHost.sendCommand("voiceCancel")
@@ -518,6 +572,8 @@ final class Nav {
     var artifactHost: ArtifactWebHost {
         if let existing = _artifactHost { return existing }
         let created = ArtifactWebHost()
+        created.inner.selectionAnchor.onWillStartVoice = { [weak self] in self?.suspendAllComposerVoice() }
+        created.inner.selectionAnchor.onVoiceRecordingChanged = { [weak self] _ in self?.syncVoiceRecordingState() }
         _artifactHost = created
         return created
     }
@@ -619,6 +675,7 @@ final class Nav {
         deduplicatePersistedWebTabs()
         rootHost.onTranscriptReady = { [weak self] in self?.revealSplitIfReady() }
         rootHost.onVoiceRecordingChanged = { [weak self] _ in self?.syncVoiceRecordingState() }
+        rootHost.selectionAnchor.onVoiceRecordingChanged = { [weak self] _ in self?.syncVoiceRecordingState() }
     }
 
     /// One-time startup deduplication of persisted web tabs across `paneTabStrips`, `tabs`,

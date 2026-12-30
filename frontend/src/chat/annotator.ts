@@ -558,3 +558,24 @@ export function createNativeAnchorBridge(
     },
   };
 }
+
+/** Emits deduplicated `pageKeyFocus` events so native macOS hold-Spacebar never steals Space from DOM inputs/buttons. */
+export function installPageKeyFocusBridge(
+  pageOwnsKey: () => boolean,
+  postToSwift: (msg: Record<string, unknown>) => void,
+) {
+  let lastOwned = false;
+  const sync = () => {
+    const owned = pageOwnsKey();
+    if (owned === lastOwned) return;
+    lastOwned = owned;
+    postToSwift({ action: "pageKeyFocus", owned });
+  };
+  document.addEventListener("focusin", sync, { capture: true, passive: true });
+  document.addEventListener("focusout", () => { queueMicrotask(sync); }, { capture: true, passive: true });
+  window.addEventListener("blur", () => {
+    if (!lastOwned) return;
+    lastOwned = false;
+    postToSwift({ action: "pageKeyFocus", owned: false });
+  });
+}

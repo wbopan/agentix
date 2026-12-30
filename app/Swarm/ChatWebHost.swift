@@ -78,6 +78,8 @@ enum WebAction: Sendable {
 final class SwarmWebView: WKWebView {
     /// True when the user has a non-empty text selection inside a chat message (synced from JS).
     var canReplySelection = false
+    /// True while a DOM input, textarea, button, link, or interactive widget owns focus in JS.
+    var domOwnsKey = false
     /// Invoked when the user picks "Reply" from the native iOS edit menu or macOS context menu.
     var onReplySelection: (() -> Void)?
     /// The selected agent turn's own actions (Copy Message, View Markdown, steps), synced from JS with
@@ -762,6 +764,7 @@ final class ChatWebHost {
         guard isHidden != hidden else { return }
         isHidden = hidden
         if hidden {
+            webView.domOwnsKey = false
             selectionAnchor.clear()
 #if os(macOS)
             if resignFocus, webView.containsFirstResponder {

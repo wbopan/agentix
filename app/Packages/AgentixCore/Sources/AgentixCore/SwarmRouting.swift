@@ -24,6 +24,157 @@ public enum UnfocusedEnterTarget: Equatable, Sendable {
     case pane
 }
 
+/// Which voice input target a keyboard dictation shortcut (`⌘D` or hold-Spacebar) should drive.
+public enum VoiceShortcutTarget: Equatable, Sendable {
+    case inlineReply
+    case mainComposer
+    case paneComposer
+}
+
+/// Classification of the active window's AppKit first responder for hold-Spacebar dictation.
+public enum SpaceHoldResponder: Equatable, Sendable {
+    /// Window itself, nil, or non-editing chrome / read-only container (e.g. NSHostingView, PDFView).
+    case passive
+    /// Focused empty `InlineReplyNSTextView` with no IME marked text.
+    case emptyInlineReply
+    /// Focused empty `MacComposerTextView` with no IME marked text and no open completion menu.
+    case emptyComposer
+    /// Chat/File/Artifact `SwarmWebView` when DOM does not own keyboard focus (`!domOwnsKey`).
+    case passiveSwarmWebView
+    /// Any non-empty text field, IME composition, interactive control, external WebView,
+    /// `SwarmWebView` with DOM input/button focus, or Remote Desktop surface.
+    case blocked
+}
+
+/// Action to replay when a Spacebar press ends before the hold-to-dictate threshold elapses.
+public enum SpaceShortTapAction: Equatable, Sendable {
+    case none
+    case insertSpace
+    case scrollWebView
+}
+
+/// Pure state machine for macOS hold-Spacebar-to-dictate (`280 ms` hold threshold, release to stop).
+public struct SpaceHoldVoiceMachine: Equatable, Sendable {
+    public static let holdDuration: TimeInterval = 0.28
+
+    public enum Phase: Equatable, Sendable {
+        case idle
+        case pending(target: VoiceShortcutTarget, replay: SpaceShortTapAction)
+        case recording(target: VoiceShortcutTarget)
+    }
+
+    public enum KeyDownEffect: Equatable, Sendable {
+        case ignore
+        case consumeAndArm(target: VoiceShortcutTarget, delay: TimeInterval)
+        case consumeRepeat
+    }
+
+    public enum KeyUpEffect: Equatable, Sendable {
+        case ignore
+        case cancelTimerAndReplay(SpaceShortTapAction)
+        case stopVoice(VoiceShortcutTarget)
+    }
+
+    public enum InterruptEffect: Equatable, Sendable {
+        case none
+        case cancelTimerAndReplay(SpaceShortTapAction)
+        case stopVoice(VoiceShortcutTarget)
+        case cancelVoice(VoiceShortcutTarget)
+    }
+
+    public private(set) var phase: Phase = .idle
+
+    public init() {}
+
+    /// Handles a Spacebar `keyDown` (`keyCode == 49`).
+    public mutating func handleSpaceKeyDown(
+        isRepeat: Bool,
+        hasEditingModifiers: Bool,
+        voiceAlreadyActive: Bool,
+        responder: SpaceHoldResponder,
+        target: VoiceShortcutTarget?
+    ) -> KeyDownEffect {
+        switch phase {
+        case .pending, .recording:
+            if isRepeat && !hasEditingModifiers {
+                return .consumeRepeat
+            }
+            return .ignore
+        case .idle:
+            guard !isRepeat, !hasEditingModifiers, !voiceAlreadyActive, let target else {
+                return .ignore
+            }
+            let replay: SpaceShortTapAction
+            switch responder {
+            case .blocked:
+                return .ignore
+            case .emptyInlineReply, .emptyComposer:
+                replay = .insertSpace
+            case .passiveSwarmWebView:
+                replay = target == .inlineReply ? .none : .scrollWebView
+            case .passive:
+                replay = .none
+            }
+            phase = .pending(target: target, replay: replay)
+            return .consumeAndArm(target: target, delay: Self.holdDuration)
+        }
+    }
+
+    /// Fires when the `holdDuration` timer completes without interruption.
+    public mutating func handleHoldTimerFired() -> VoiceShortcutTarget? {
+        guard case .pending(let target, _) = phase else { return nil }
+        phase = .recording(target: target)
+        return target
+    }
+
+    /// Handles Spacebar `keyUp` (`keyCode == 49`). Always finishes an active hold recording even if
+    /// modifiers changed while the key was held so dictation can never get stuck.
+    public mutating func handleSpaceKeyUp() -> KeyUpEffect {
+        switch phase {
+        case .idle:
+            return .ignore
+        case .pending(_, let replay):
+            phase = .idle
+            return .cancelTimerAndReplay(replay)
+        case .recording(let target):
+            phase = .idle
+            return .stopVoice(target)
+        }
+    }
+
+    /// Handles non-Space keyDown, modifier press, pointer click, or focus/window loss.
+    public mutating func handleInterrupt(
+        allowSpaceReplay: Bool,
+        stopRecordingOnInterrupt: Bool,
+        cancelRecordingOnInterrupt: Bool = false
+    ) -> InterruptEffect {
+        switch phase {
+        case .idle:
+            return .none
+        case .pending(_, let replay):
+            phase = .idle
+            return .cancelTimerAndReplay(allowSpaceReplay ? replay : .none)
+        case .recording(let target):
+            if cancelRecordingOnInterrupt {
+                phase = .idle
+                return .cancelVoice(target)
+            }
+            if stopRecordingOnInterrupt {
+                phase = .idle
+                return .stopVoice(target)
+            }
+            return .none
+        }
+    }
+
+    /// Clears recording state if voice ended externally (e.g. Return, Escape, or stop button).
+    public mutating func handleExternalVoiceEnded() {
+        if case .recording = phase {
+            phase = .idle
+        }
+    }
+}
+
 /// Classification of the active window's AppKit first responder for unfocused Return handling.
 public enum UnfocusedEnterResponder: Equatable, Sendable {
     /// Window itself, nil, or non-editing chrome / read-only container (e.g. NSHostingView, PDFView).
@@ -242,5 +393,44 @@ public enum SwarmRouting {
             return nil
         }
         return mainCanSend ? .main : nil
+    }
+
+    /// Routes keyboard dictation shortcuts (`⌘D` and hold-Spacebar). Whenever an inline `Reply`
+    /// capsule is visible, it takes strict priority over both bottom composers (even inside a
+    /// modal preview sheet such as `MediaPreviewSheet`).
+    public static func voiceShortcutTarget(
+        hasInlineReply: Bool,
+        hasActiveChat: Bool,
+        hasPage: Bool,
+        isWindowKey: Bool,
+        hasModalOrSheet: Bool,
+        hasPalette: Bool,
+        hasOverlay: Bool,
+        inDefaultRunLoopMode: Bool,
+        isPaneActive: Bool,
+        paneVisible: Bool,
+        paneCoversMain: Bool,
+        hasPaneMember: Bool,
+        mainCanVoice: Bool,
+        paneCanVoice: Bool
+    ) -> VoiceShortcutTarget? {
+        guard isWindowKey,
+              !hasPalette,
+              !hasOverlay,
+              inDefaultRunLoopMode else { return nil }
+
+        if hasInlineReply {
+            return .inlineReply
+        }
+
+        guard hasActiveChat, !hasPage, !hasModalOrSheet else { return nil }
+
+        if isPaneActive || (paneVisible && paneCoversMain && hasPaneMember) {
+            return (paneVisible && hasPaneMember && paneCanVoice) ? .paneComposer : nil
+        }
+        if paneVisible && paneCoversMain {
+            return nil
+        }
+        return mainCanVoice ? .mainComposer : nil
     }
 }

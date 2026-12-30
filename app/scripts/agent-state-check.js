@@ -1575,3 +1575,57 @@ if (bad) process.exit(1);
   }
   console.log("agent detail trace scroll lint: PASSED");
 }
+
+// Inline Reply submit highlight, voice shortcut routing, and hold-Spacebar dictation guard:
+// 1. InlineReplyBar must highlight its submit button with Color.accentColor + Color.white over
+//    .glassPanel(.capsule) (never Color.primary + Color.paper inside .glassControl, which washes out
+//    on macOS 27 Light Mode Liquid Glass).
+// 2. Keyboard dictation shortcuts (⌘D and hold-Spacebar) must route through
+//    SwarmRouting.voiceShortcutTarget so a visible Reply capsule always wins over the bottom composer.
+// 3. MacSpaceHoldMonitor must stay window/sheet-scoped, guard IME hasMarkedText() and DOM pageKeyFocus,
+//    and drive transitions via SpaceHoldVoiceMachine.
+{
+  const replySrc = fs.readFileSync(swiftPath("InlineReplyCapsule.swift"), "utf8");
+  const annotSrc = fs.readFileSync(swiftPath("PreviewAnnotator.swift"), "utf8");
+  const keyMonSrc = fs.readFileSync(swiftPath("Platform/Mac/MacKeyMonitor.swift"), "utf8");
+  const shortcutsSrc = fs.readFileSync(swiftPath("Shortcuts.swift"), "utf8");
+  const appSrc = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
+  const gesturesSrc = fs.readFileSync(path.join(dir, "../../frontend/src/chat/gestures.ts"), "utf8");
+  const annotatorTsSrc = fs.readFileSync(path.join(dir, "../../frontend/src/chat/annotator.ts"), "utf8");
+  const problems = [];
+
+  const barSlice = replySrc.split("struct InlineReplyBar:")[1]?.split("// MARK: - Native Single-Line")[0] || "";
+  if (!barSlice.includes("activeSubmit ? Color.accentColor : Color(platform: ComposerFill.control)")
+      || !barSlice.includes("activeSubmit ? Color.white : Color.secondary")
+      || !barSlice.includes(".glassPanel(.capsule)")
+      || barSlice.includes("Color.paper")
+      || barSlice.includes(".glassControl(.capsule)")) {
+    problems.push("InlineReplyCapsule.swift: InlineReplyBar must use Color.accentColor + Color.white on active submit over .glassPanel(.capsule) (no Color.paper / .glassControl washout)");
+  }
+  if (!replySrc.includes("final class InlineReplyVoiceHandle")
+      || !annotSrc.includes("activeVoiceHandle")
+      || !annotSrc.includes("registerInlineReply(")) {
+    problems.push("InlineReplyCapsule.swift / PreviewAnnotator.swift: InlineReplyAnchor and FloatingRegionNoteBar must register InlineReplyVoiceHandle");
+  }
+  if (!shortcutsSrc.includes("SwarmRouting.voiceShortcutTarget(")
+      || !shortcutsSrc.includes("toggleVoiceShortcut(model:")
+      || !shortcutsSrc.includes("MacSpaceHoldMonitor()")
+      || !appSrc.includes("var activeInlineReplyHandle: InlineReplyVoiceHandle?")) {
+    problems.push("Shortcuts.swift / SwarmApp.swift: ⌘D and hold-Spacebar must route through SwarmRouting.voiceShortcutTarget and Nav.activeInlineReplyHandle");
+  }
+  if (!keyMonSrc.includes("final class MacSpaceHoldMonitor")
+      || !keyMonSrc.includes("SpaceHoldVoiceMachine")
+      || !keyMonSrc.includes("func classifySpaceHoldResponder(")
+      || !keyMonSrc.includes("eventWindow === window || eventWindow.sheetParent === window")
+      || !keyMonSrc.includes("swarmWeb.domOwnsKey")) {
+    problems.push("MacKeyMonitor.swift: MacSpaceHoldMonitor must use SpaceHoldVoiceMachine, classifySpaceHoldResponder, window/sheet scoping, and SwarmWebView.domOwnsKey");
+  }
+  if (!annotatorTsSrc.includes('action: "pageKeyFocus"') || !gesturesSrc.includes("installPageKeyFocusBridge(")) {
+    problems.push("frontend/src/chat/annotator.ts / gestures.ts: must emit deduplicated pageKeyFocus events so macOS hold-Spacebar never steals Space from DOM inputs/buttons");
+  }
+  if (problems.length) {
+    console.error("reply capsule voice & space-hold guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("reply capsule voice & space-hold lint: PASSED");
+}

@@ -2981,8 +2981,8 @@ html[data-platform="ios"] .sel-pill-btn {
 }
 .selection-reply.has-note .sel-pill-submit,
 .selection-reply.recording .sel-pill-submit {
-  background: var(--ink);
-  color: var(--paper);
+  background: var(--accent);
+  color: #fff;
 }
 .selection-reply.has-note .sel-pill-submit:hover,
 .selection-reply.recording .sel-pill-submit:hover {
