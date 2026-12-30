@@ -120,10 +120,18 @@ and `APNS_TOPIC` (app bundle ID). The server needs outbound TLS with HTTP/2 to A
    and `progress` tables when present. The current hub does not read them.
    Per-table requests take `table`, `limit` (up to
    1000) and the previous page's `next` as `after` (row ID or encoded primary key tuple).
-3. Check the per-table counts and final commit message. The importer checks the source revision
-   and publishes a new `hub.db` only after the transaction succeeds. A write, object eviction,
-   unknown table or incompatible column can interrupt the copy. Resolve the cause and retry in
+3. Check the per-table counts and final commit message. The importer compares a SHA-256 digest
+   of each table's received rows with the same columns read back from SQLite in export order.
+   This detects changes such as a number being stored as text. The check covers the exported
+   values and excludes separate files and objects. Allow time for a local read of every table
+   and a full SQLite integrity check. The importer checks the restored sequences, foreign keys
+   and source revision before publishing `hub.db`. A write, object eviction, unknown table,
+   incompatible column or failed check interrupts the copy. Resolve the cause and retry in
    an unused directory. An existing database is never replaced.
+   The exporter rejects non-finite numbers and invalid UTF-8. Preserve the frozen source
+   and investigate rejected rows before retrying. Embedded NULs in valid text are supported.
+   For those imports, keep the local `host_nul_text` marker table with the board. It enables
+   byte reads for embedded NULs in Node 22, even after a scheduled message becomes a post.
 4. Copy artifacts into a temporary Node host with an empty board. Node keeps objects in `state/objects.db` under the data
    directory. Use the runner bearer key to list `/state/artifacts/`, GET each object from the
    Worker and PUT it to the same path on Node, preserving content type, modification time and

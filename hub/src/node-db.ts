@@ -1,8 +1,33 @@
 import { ALARM_TIMES } from "./board/schema";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 
+// Node 22 truncates TEXT at NUL. On affected boards protect every text result:
+// scheduled posts and private wakes can move between tables after import.
+export function textQuery(db: DatabaseSync, query: string, preserveNul: boolean) {
+  const statement = db.prepare(query);
+  const columns = statement.columns();
+  const plain = { statement, columns, binary: false };
+  if (!preserveNul || !columns.length || !/^\s*(SELECT|WITH)\b/i.test(query)) return plain;
+  const names = columns.map((_, i) => "v" + i);
+  const projection = columns.map((c, i) => {
+    const v = names[i];
+    const value = `CASE WHEN typeof(${v})='text' AND instr(${v},char(0))>0 THEN CAST(${v} AS BLOB) ELSE ${v} END`;
+    return value + ' AS "' + c.name.replaceAll('"', '""') + '"';
+  });
+  const wrapped = db.prepare(`WITH hub_read(${names.join(",")}) AS (${query.trim().replace(/;$/, "")})
+    SELECT ${projection.join(",")} FROM hub_read`);
+  return { statement: wrapped, columns, binary: true };
+}
+
+export function decodeText(row: Record<string, unknown>) {
+  for (const [key, value] of Object.entries(row)) {
+    if (value instanceof Uint8Array) row[key] = Buffer.from(value).toString("utf8");
+  }
+}
+
 /** `ctx.storage.sql` over node:sqlite, with the Durable Object's `exec(...).toArray()` shape. */
 export function sqlOver(db: DatabaseSync) {
+  const preserveNul = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='host_nul_text'").get());
   return {
     transaction<T>(run: () => T): T {
       db.exec("BEGIN IMMEDIATE");
@@ -20,10 +45,11 @@ export function sqlOver(db: DatabaseSync) {
         db.exec(query);
         return { toArray: () => [] };
       }
-      const statement = db.prepare(query);
+      const { statement, columns, binary } = textQuery(db, query, preserveNul);
       // The Hub binds only what SQLite takes (strings, numbers, null); node:sqlite checks each value itself.
       const values = bindings as SQLInputValue[];
-      const rows = statement.columns().length ? statement.all(...values) : (statement.run(...values), []);
+      const rows = columns.length ? statement.all(...values) : (statement.run(...values), []);
+      if (binary) rows.forEach(decodeText);
       return { toArray: () => rows };
     },
   };
