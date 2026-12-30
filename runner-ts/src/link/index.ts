@@ -44,6 +44,10 @@ import { runUplink } from "./uplink";
 
 export { stepText };
 
+const isFinishedClose = (item: Item) => !item.live && messaging.isTerminalMessagingItem(item);
+const localWakeFrame = (sid: string, item: Item) =>
+  ({ type: "step", role: "wake", key: `h-${sid}:${item.id}`, text: "Local wake" });
+
 export interface LinkOptions {
   machine?: string;
   key?: string;
@@ -670,13 +674,14 @@ export class Link {
       page = s.page(40, null)[0];
       const items: Item[] = Array.isArray(page.items) ? page.items : [];
       let emittedThisPass = false;
-      for (const item of items) {
+      for (const [index, item] of items.entries()) {
         const text = stepText(item);
         const version = stepVersion(item, text);
         // Send the boundary once, without forwarding private callback contents.
         if (!seen.has(item.id) && !item.live && isLocalWake(s, item) &&
-            !items.slice(items.indexOf(item) + 1).some(messaging.isTerminalMessagingItem)) {
-          emit({ type: "step", role: "wake", key: `h-${sid}:${item.id}`, text: "Local wake" });
+            !items.slice(index + 1).some(isFinishedClose)) {
+          emit(localWakeFrame(sid, item));
+          emittedThisPass = true;
         }
         if (item.kind !== "tool" && !seen.has(item.id) && said && said[0] === item.kind && said[1] === text) {
           seen.set(item.id, version);
@@ -763,34 +768,25 @@ export class Link {
         return;
       }
       const items: Item[] = Array.isArray(page.items) ? page.items : [];
-      let said = -1;
-      let replied = -1;
-      let lastOpener = -1;
-      for (let i = 0; i < items.length; i += 1) {
-        const it = items[i];
-        if (it.kind === "user") said = i;
-        if (it.kind === "user" || it.kind === "inbox" || isLocalWake(s, it)) lastOpener = i;
-        if (
-          !it.live &&
-          (it.kind === "agent" ||
-            it.kind === "error" ||
-            messaging.isUserMessageItem(it) ||
-            messaging.isNoReplyItem(it))
-        ) {
-          replied = i;
-        }
-      }
-      const terminalAfterUser =
-        said >= 0 && items.slice(said + 1).some((it) => !it.live && messaging.isTerminalMessagingItem(it));
-      const hasActiveUserTurn = said >= 0 && lastOpener === said && !terminalAfterUser;
+      const said = items.findLastIndex(it => it.kind === "user");
+      const replied = items.findLastIndex(it => !it.live && (it.kind === "agent" || it.kind === "error"
+        || messaging.isUserMessageItem(it) || messaging.isNoReplyItem(it)));
+      const lastOpener = items.findLastIndex(it => it.kind === "user" || it.kind === "inbox" || isLocalWake(s, it));
+      const opener = items[lastOpener];
+      const open = lastOpener >= 0 && !items.slice(lastOpener + 1).some(isFinishedClose);
+      const hasActiveUserTurn = open && lastOpener === said;
       const effectiveAdopted = adopted || (fromWatch && !hasActiveUserTurn);
       emit({ type: "own_turn", ...(effectiveAdopted ? { adopted: true } : {}) });
       sentOwnTurn = true;
-      // Pick up a callback already present when the watch attached.
-      const start = said > replied ? said : lastOpener > replied && isLocalWake(s, items[lastOpener])
-        ? lastOpener : items.length;
+      const start = said > replied ? said : items.length;
       const seen = new Map<string, string>();
       for (const it of items.slice(0, start)) seen.set(it.id, stepVersion(it));
+      // Report a pending callback before follow waits. An error or interim text
+      // after the callback does not close it.
+      if (open && !opener.live && isLocalWake(s, opener)) {
+        emit(localWakeFrame(sid, opener));
+        seen.set(opener.id, stepVersion(opener));
+      }
       [stop, error] = await this.follow(sid, seen, emit, { users: true });
       if (turn?.cancelled) {
         stop = "cancelled";

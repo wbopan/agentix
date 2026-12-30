@@ -175,7 +175,7 @@ export function acceptDirectInput(b: Board, reserved: ReservedUserChat, item?: R
   if (!a || a.session_id !== idle.sessionId || a.turn !== idle.turn || a.last_idle_at !== idle.lastIdleAt) return;
   if (!a.working) {
     startOwnTurn(b, a, reserved.ref);
-  } else if (a.working === 2 && !a.turn_message_id && a.turn_outcome === "pending") {
+  } else if (a.working === 2 && !a.turn_message_id && (a.turn_outcome === "pending" || a.closed_at != null)) {
     // own_turn arrived while the HTTP acknowledgement was in flight.
     b.sql.exec("UPDATE agents SET turn_message_id = ? WHERE name = ?", reserved.ref, a.name);
   }
@@ -372,7 +372,16 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       b.sql.exec("UPDATE agents SET closed_at = NULL, closed_turn = 0, turn_outcome = 'idle', turn_source = 'board', turn_message_id = '' WHERE name = ?", a.name);
     } else if (inserted && m.role === "user") {
       const cleanUser = stripHiddenBlocks(text);
-      if (b.isSystemInput(cleanUser) || cleanUser.startsWith("/")) return;
+      if (b.isSystemInput(cleanUser)) return;
+      // Direct turns can close before their opening transcript step arrives.
+      const opener = a.working === 2 && a.turn_source === "person" && !a.turn_message_id && m.turn_start !== false;
+      if (cleanUser.startsWith("/")) {
+        // Slash commands have no chat post. Never carry an old citation into a steer.
+        if (a.working && a.closed_at != null && !opener && !/^\/compact(?:\s|$)/i.test(cleanUser)) {
+          b.sql.exec("UPDATE agents SET closed_at = NULL, turn_message_id = '', turn_source = 'board' WHERE name = ?", a.name);
+        }
+        return;
+      }
       if (!m.agent && !a.working && a.closed_at != null) startOwnTurn(b, a);
       const explicitId = typeof m.message_id === "string" ? m.message_id.trim() : "";
       const existingId = explicitId || extractSentAtMessageId(text);
@@ -388,7 +397,9 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       if (alreadyClosedInFlight) {
         // A new steer can use tools without bouncing the preceding reply on a concurrent
         // turn_end. A late transcript echo of the original direct input cannot reopen it.
-        if (triggerId !== a.turn_message_id) {
+        if (opener) {
+          b.sql.exec("UPDATE agents SET turn_message_id = ?, holding_due = ? WHERE name = ?", triggerId, nextHolding, a.name);
+        } else if (triggerId !== a.turn_message_id) {
           b.sql.exec("UPDATE agents SET closed_at = NULL, turn_source = 'person', turn_message_id = ?, holding_due = ? WHERE name = ?", triggerId, nextHolding, a.name);
         } else if (holdingDue > 0) b.sql.exec("UPDATE agents SET holding_due = ? WHERE name = ?", nextHolding, a.name);
       } else {

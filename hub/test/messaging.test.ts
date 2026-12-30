@@ -253,6 +253,22 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(lead()).toMatchObject({ working: 1, turn: turn + 1, closed_at: null });
   });
 
+  it("keeps a fast close when own_turn beats the direct acknowledgement", () => {
+    const t = setup();
+    const session_id = "local";
+    const { name } = t.board.adopt("mac", { session_id });
+    const reserved = t.board.reserveUserChat(session_id, "First")!;
+    t.board.receive("mac", { type: "own_turn", session_id });
+    expect(t.call(name, "send_message", { text: "Done", last_message: true }).isError).toBe(false);
+    const closed = t.board.agent(name)!.closed_at;
+    acceptDirectInput(t.board, reserved, { kind: "user", message_id: reserved.ref });
+    expect(t.board.agent(name)!.turn_message_id).toBe(reserved.ref);
+    t.board.receive("mac", { type: "step", session_id, role: "user", text: "First", key: "u1", message_id: reserved.ref });
+    expect(closedTurnError(t.board.agent(name)!, closed + 3000)?.isError).toBe(true);
+    t.board.receive("mac", { type: "step", session_id, role: "user", text: "Next", key: "u2" });
+    expect(t.board.agent(name)!.closed_at).toBeNull();
+  });
+
   it("distinguishes new direct and local inputs from echoes with the same turn number", () => {
     const t = setup();
     const session_id = "local";

@@ -313,8 +313,8 @@ describe("swarmd on Node", () => {
       const agent = board.adopt("m1", { session_id: "sess" }).name;
       const post = { channel: agent, title: "Report", text: "Ready" };
       await send({ type: "own_turn", session_id: "sess" });
-      await send({ type: "step", session_id: "sess", role: "user", key: "u1", text: "Start" });
       expect((await call("no_reply_needed")).isError).toBe(false);
+      await send({ type: "step", session_id: "sess", role: "user", key: "u1", text: "Start" });
       expect((await call("post", post)).isError).toBe(false);
       const closed = board.agent(agent);
       await new Promise(r => setTimeout(r, 3050));
@@ -337,6 +337,15 @@ describe("swarmd on Node", () => {
       expect(board.all("SELECT id FROM user_messages")).toEqual([]);
       expect(board.agent("late")).toBeUndefined();
       await send({ type: "step", session_id: "sess", role: "user", key: "u2", text: "Continue", turn_start: false });
+      expect((await call("no_reply_needed")).isError).toBe(false);
+      const clock = vi.spyOn(board, "now").mockReturnValue(Date.now() + 4000);
+      const steer = { type: "step", session_id: "sess", role: "user", turn_start: false };
+      await send({ ...steer, key: "u3", text: "/compact earlier notes" });
+      expect((await call("post", post)).isError).toBe(true);
+      await send({ ...steer, key: "u4", text: "/plan new work" });
+      expect((await call("post", post)).isError).toBe(false);
+      expect(board.agent(agent)?.turn_message_id).toBe("");
+      clock.mockRestore();
       expect((await call("send_message", { text: "done", last_message: true })).isError).toBe(false);
       expect((await call("post", post)).isError).toBe(false);
       expect((await call("update", { archived: true })).isError).toBe(false);
