@@ -275,7 +275,12 @@ extension AppModel {
 
     func refreshList() async throws {
         let fetchVersion = optimistic.version
+        let fetchServerGen = serverGeneration
+        listFetchGeneration &+= 1
+        let fetchGen = listFetchGeneration
         let list = try await api.sessions()
+        guard fetchServerGen == serverGeneration, fetchGen >= appliedListFetchGeneration else { return }
+        appliedListFetchGeneration = fetchGen
         Perf.begin("refreshList")
         defer { Perf.end("refreshList") }
 
@@ -286,12 +291,15 @@ extension AppModel {
             recordReplacement(from: oldID, to: newID)
         }
         homeAgent = list.homeAgent
-        if let archived = list.archivedSessions, Set(archived) != archivedSessions {
-            archivedSessions = Set(archived)
-            for sid in visibleSessionIDs { Task { await self.loadOverview(sid) } }
+        let now = Date().timeIntervalSince1970
+        if let archived = list.archivedSessions {
+            let projectedArchived = optimistic.applyToArchivedSessions(Set(archived), fetchVersion: fetchVersion, now: now)
+            if projectedArchived != archivedSessions {
+                archivedSessions = projectedArchived
+                for sid in visibleSessionIDs { Task { await self.loadOverview(sid) } }
+            }
         }
         if var ids = list.agents {
-            let now = Date().timeIntervalSince1970
             var kept: [String: (agent: String, at: Double)] = [:]
             for (sid, entry) in recentCreatedBoardIDs where ids[sid] == nil && now - entry.at < 15 {
                 ids[sid] = entry.agent
@@ -306,7 +314,6 @@ extension AppModel {
             }
         }
 
-        let now = Date().timeIntervalSince1970
         let rawPinned = list.sessions.filter { $0.isPinned && !$0.isSubagent }
         serverSessions = rawPinned
         let pinnedRows = optimistic

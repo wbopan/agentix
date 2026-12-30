@@ -257,15 +257,61 @@ struct ThreadsView: View {
     }
 
     /// Board agents outside the pinned list whose name or task title matches, best match first.
+    /// Typing `"archived"` / `"已归档"` (optionally followed by a filter term) surfaces archived
+    /// agents sorted by most recently archived while keeping regular matches available.
     private func agentHits(excluding shown: Set<String>) -> [SearchHit] {
         let q = query.trimmingCharacters(in: .whitespaces)
         var seen = shown
+        let parsed = ArchiveUndo.parseArchivedSearch(q)
+        var out: [SearchHit] = []
+        if parsed.isArchivedQuery {
+            let bySession = Dictionary(boardAgents.compactMap { a in a.session.map { ($0, a) } },
+                                       uniquingKeysWith: { a, _ in a })
+            let archivedIDs: Set<String> = model.loadedOnce
+                ? model.archivedSessions
+                : Set(boardAgents.compactMap { a -> String? in
+                    guard let conv = a.session, a.isArchived || model.archivedSessions.contains(conv) else { return nil }
+                    return conv
+                }).union(model.archivedSessions)
+            let entries: [ArchiveUndo.Entry] = archivedIDs.compactMap { conv in
+                guard !seen.contains(conv) else { return nil }
+                let board = bySession[conv]
+                let label = board?.label ?? AgentFacts(id: conv, model: model).name
+                if !parsed.filterTerm.isEmpty {
+                    let fields = [label, board?.name ?? "", plain(board?.briefTitle ?? "")]
+                    guard Fuzzy.score(parsed.filterTerm, fields) != nil else { return nil }
+                }
+                let archivedAt = max(board?.archivedAt ?? 0, model.localArchivedAt[conv] ?? 0)
+                return ArchiveUndo.Entry(
+                    id: conv,
+                    label: label,
+                    archivedAt: archivedAt,
+                    lastWork: board?.lastWork ?? 0
+                )
+            }
+            for entry in ArchiveUndo.sortEntries(entries).prefix(20) {
+                guard seen.insert(entry.id).inserted else { continue }
+                let board = bySession[entry.id]
+                let archivedSeconds = entry.archivedAt > 1e11 ? entry.archivedAt / 1000 : entry.archivedAt
+                let ts = archivedSeconds > 0 ? archivedSeconds : entry.lastWork
+                out.append(SearchHit(
+                    id: entry.id,
+                    title: entry.label,
+                    snippet: plain(board?.briefTitle ?? ""),
+                    ts: ts
+                ))
+            }
+            if !parsed.filterTerm.isEmpty {
+                return out
+            }
+        }
         let scored: [(Int, SearchHit)] = boardAgents.compactMap { a in
             guard let conv = a.session, seen.insert(conv).inserted,
                   let score = Fuzzy.score(q, [a.label, a.name, plain(a.briefTitle)]) else { return nil }
             return (score, SearchHit(id: conv, title: a.label, snippet: plain(a.briefTitle), ts: a.lastWork ?? 0))
         }
-        return scored.sorted { $0.0 != $1.0 ? $0.0 > $1.0 : $0.1.ts > $1.1.ts }.prefix(8).map(\.1)
+        out.append(contentsOf: scored.sorted { $0.0 != $1.0 ? $0.0 > $1.0 : $0.1.ts > $1.1.ts }.prefix(8).map(\.1))
+        return out
     }
 
     @ViewBuilder
@@ -1072,10 +1118,11 @@ private struct SearchHitRow: View {
     }
 
     var body: some View {
+        let isArchived = model.archivedSessions.contains(hit.id)
         Button(action: open) {
             HStack(alignment: .top, spacing: 0) {
                 AgentIcon(look: model.look(of: hit.id), size: RowMetrics.icon,
-                          state: model.agentState(hit.id),
+                          state: isArchived ? .idle : model.agentState(hit.id),
                           unread: false)
                     .padding(.leading, RowMetrics.lead)
                     .padding(.top, RowMetrics.searchIconTopPad)
@@ -1085,6 +1132,14 @@ private struct SearchHitRow: View {
                             .font(.system(size: RowMetrics.searchTitleFont, weight: .medium))
                             .foregroundStyle(Color.primary)
                             .lineLimit(1)
+                        if isArchived {
+                            Text("Archived")
+                                .font(.system(size: RowMetrics.searchMetaFont, weight: .medium))
+                                .foregroundStyle(Color.ink2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.pillFill, in: Capsule())
+                        }
                         Spacer(minLength: 4)
                         if hit.ts > 0 {
                             Text(ago(hit.ts))

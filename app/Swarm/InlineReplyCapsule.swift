@@ -459,8 +459,13 @@ private struct InlineReplyTextField: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: InlineReplyTextField
+        private let textUndoManager = UndoManager()
 
         init(parent: InlineReplyTextField) { self.parent = parent }
+
+        func undoManager(for view: NSTextView) -> UndoManager? {
+            textUndoManager
+        }
 
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? InlineReplyNSTextView else { return }

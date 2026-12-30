@@ -296,9 +296,10 @@ struct AgentDetailMoreMenu: View {
     private var agent: AgentFacts { AgentFacts(id: id, model: model) }
 
     var body: some View {
-        let pinned = agent.pinned
+        let isArchived = model.archivedSessions.contains(id)
+        let pinned = !isArchived && agent.pinned
         let hasBackgroundTasks = !(model.details[id]?.state.backgroundTasks ?? []).isEmpty
-        let canRecycle = agent.boardID(model) != nil && !state.isBusy && !hasBackgroundTasks && !recycling
+        let canRecycle = agent.boardID(model) != nil && !isArchived && !state.isBusy && !hasBackgroundTasks && !recycling
 
         Menu {
             if let showTriggersAction {
@@ -323,12 +324,13 @@ struct AgentDetailMoreMenu: View {
                 if id != model.homeSessionID {
                     Button {
                         let targetID = id
+                        if !pinned { nav.keys.invalidateArchiveUndo(sessionID: targetID) }
                         Task { await model.togglePin(targetID, pinned: pinned) }
                     } label: {
                         Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
                     }
                 }
-                if agent.boardID(model) != nil {
+                if agent.boardID(model) != nil && !isArchived {
                     Button {
                         let targetID = id
                         recycling = true
@@ -356,11 +358,20 @@ struct AgentDetailMoreMenu: View {
 
             if !agent.isSubagent && id != model.homeSessionID {
                 Divider()
-                Button(role: .destructive) {
-                    let targetID = id
-                    runAfterDismiss { nav.archive(targetID, model: model) }
-                } label: {
-                    Label(Cmd.archive.title, systemImage: Cmd.archive.symbol)
+                if isArchived {
+                    Button {
+                        let targetID = id
+                        runAfterDismiss { nav.unarchive(targetID, model: model) }
+                    } label: {
+                        Label("Unarchive", systemImage: "arrow.up.bin")
+                    }
+                } else {
+                    Button(role: .destructive) {
+                        let targetID = id
+                        runAfterDismiss { nav.archive(targetID, model: model) }
+                    } label: {
+                        Label(Cmd.archive.title, systemImage: Cmd.archive.symbol)
+                    }
                 }
             }
         } label: {

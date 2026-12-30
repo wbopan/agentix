@@ -124,6 +124,38 @@ struct OptimisticMutationsTests {
         #expect(projected.pin == "none")
     }
 
+    @Test("Stale refreshList archived_sessions cannot snap back freshly unarchived, re-pinned, or archived sessions.")
+    func staleListCannotSnapBackArchivedSessions() {
+        var store = OptimisticStore()
+
+        // 1. Stale list started before explicit unarchive must not re-add s1 to archivedSessions.
+        let staleBeforeUnarchive = store.version
+        let unarchTok = store.begin(.unarchive(id: "s1"))
+        #expect(store.applyToArchivedSessions(["s1", "s2"], fetchVersion: staleBeforeUnarchive, now: 100) == ["s2"])
+        store.commit(unarchTok, now: 101)
+        #expect(store.applyToArchivedSessions(["s1", "s2"], fetchVersion: staleBeforeUnarchive, now: 102) == ["s2"])
+
+        // Post-commit list reconciles and prunes.
+        let freshAfterUnarchive = store.version
+        #expect(store.applyToArchivedSessions(["s2"], fetchVersion: freshAfterUnarchive, now: 103) == ["s2"])
+        _ = store.applyToList([], fetchVersion: freshAfterUnarchive, now: 103)
+        #expect(store.isEmpty)
+
+        // 2. Stale list started before re-pinning an archived session must not re-add s2 to archivedSessions.
+        let staleBeforePin = store.version
+        let pinTok = store.begin(.setPin(id: "s2", target: "toplevel", order: 1000, promotedChildren: [], fallbackRow: makeSummary(id: "s2")))
+        #expect(store.applyToArchivedSessions(["s2"], fetchVersion: staleBeforePin, now: 200) == [])
+        store.commit(pinTok, now: 201)
+        #expect(store.applyToArchivedSessions(["s2"], fetchVersion: staleBeforePin, now: 202) == [])
+
+        // 3. Stale list started before archiving must keep s3 inside archivedSessions.
+        let staleBeforeArchive = store.version
+        let archTok = store.begin(.archive(id: "s3", promotedChildren: []))
+        #expect(store.applyToArchivedSessions([], fetchVersion: staleBeforeArchive, now: 300) == ["s3"])
+        store.commit(archTok, now: 301)
+        #expect(store.applyToArchivedSessions([], fetchVersion: staleBeforeArchive, now: 302) == ["s3"])
+    }
+
     @Test("Archive protects SSE state, in-flight detail loads, and peers; re-pinning clears isArchived.")
     func archiveProtectsSseStateInFlightDetail() {
         var store = OptimisticStore()

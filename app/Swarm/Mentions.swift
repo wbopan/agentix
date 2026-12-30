@@ -1,7 +1,7 @@
 import AgentixCore
 import Foundation
 
-/// An agent on the board, as swarmd's `GET /api/agents` lists it (flat model, no parent/archived).
+/// An agent on the board, as swarmd's `GET /api/agents` lists it (flat model, with persistent `archived_at`).
 /// `API` decodes snake_case keys into camelCase.
 struct BoardAgent: Decodable, Sendable {
     var isHome: Bool?
@@ -11,19 +11,21 @@ struct BoardAgent: Decodable, Sendable {
     var session: String?
     var spawnedBy: String?
     var lastWork: Double?
+    var archivedAt: Double?
     var state: String?
     /// `"toplevel"` | `"<host-id>"` | `"none"` (nil treated as `"none"`).
     var pin: String?
     /// The conversations it left behind (a move to another engine, machine or directory), newest first.
     var retired: [String]
 
-    enum CodingKeys: String, CodingKey { case isHome, name, displayName, briefTitle, sessionId, pin, retired, spawnedBy, lastWork, state }
+    enum CodingKeys: String, CodingKey { case isHome, name, displayName, briefTitle, sessionId, pin, retired, spawnedBy, lastWork, archivedAt, state }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         isHome = try c.decodeIfPresent(Bool.self, forKey: .isHome)
         spawnedBy = try c.decodeIfPresent(String.self, forKey: .spawnedBy)
-        lastWork = try c.decodeIfPresent(Double.self, forKey: .lastWork)
+        lastWork = (try? c.decodeIfPresent(Double.self, forKey: .lastWork)) ?? nil
+        archivedAt = (try? c.decodeIfPresent(Double.self, forKey: .archivedAt)) ?? nil
         state = try c.decodeIfPresent(String.self, forKey: .state)
         name = try c.decode(String.self, forKey: .name)
         let display = (try? c.decodeIfPresent(String.self, forKey: .displayName)) ?? nil
@@ -32,6 +34,10 @@ struct BoardAgent: Decodable, Sendable {
         session = ((try? c.decodeIfPresent(String.self, forKey: .sessionId)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
         pin = ((try? c.decodeIfPresent(String.self, forKey: .pin)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
         retired = (((try? c.decodeIfPresent([String].self, forKey: .retired)) ?? nil) ?? []).filter { !$0.isEmpty }
+    }
+
+    var isArchived: Bool {
+        (archivedAt ?? 0) > 0
     }
 
     var isPinned: Bool {

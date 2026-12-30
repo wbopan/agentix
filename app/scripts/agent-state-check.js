@@ -1750,3 +1750,55 @@ if (bad) process.exit(1);
   }
   console.log("IME placeholder visibility lint: PASSED");
 }
+
+// Archive Undo & Unarchive guard: archiving must snapshot prior pin placement, register UndoManager
+// synchronously with a dedicated target + ArchiveUndoGate, isolate macOS text undo stacks, protect
+// archivedSessions through OptimisticStore, and offer Unarchive across every archived surface.
+{
+  const shortcutsSrc = fs.readFileSync(swiftPath("Shortcuts.swift"), "utf8");
+  const actionsSrc = fs.readFileSync(swiftPath("Model/AppModelActions.swift"), "utf8");
+  const connSrc = fs.readFileSync(swiftPath("Model/AppModelConnection.swift"), "utf8");
+  const detailSrc = fs.readFileSync(swiftPath("AgentDetail/UnifiedTraceStudioView.swift"), "utf8");
+  const chatSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  const overviewSrc = fs.readFileSync(swiftPath("PaneOverviewView.swift"), "utf8");
+  const macFieldSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerTextField.swift"), "utf8");
+  const replySrc = fs.readFileSync(swiftPath("InlineReplyCapsule.swift"), "utf8");
+  const problems = [];
+  if (!shortcutsSrc.includes("ArchiveUndoToast(")
+      || !shortcutsSrc.includes("ArchiveUndoGate()")
+      || !shortcutsSrc.includes("archiveUndoTarget")
+      || !shortcutsSrc.includes("registerArchiveRedoInManager(")
+      || !shortcutsSrc.includes("Cmd.archivedAgents")
+      || !shortcutsSrc.includes("ctx.nav.unarchive(")) {
+    problems.push("Shortcuts.swift: must wire ArchiveUndoToast, ArchiveUndoGate, dedicated archiveUndoTarget, synchronous redo registration, Cmd.archivedAgents, and Cmd.archive Unarchive toggle");
+  }
+  if (!actionsSrc.includes("func undoArchive(")
+      || !actionsSrc.includes("func startArchiveAgent(")
+      || !actionsSrc.includes("ArchiveUndo.resolve(")
+      || !actionsSrc.includes("ArchiveUndo.shouldFallbackToTopLevel(")) {
+    problems.push("AppModelActions.swift: must serialize archiveTasks via startArchiveAgent and restore via ArchiveUndo.resolve + shouldFallbackToTopLevel");
+  }
+  if (!connSrc.includes("optimistic.applyToArchivedSessions(")) {
+    problems.push("AppModelConnection.swift: refreshList must project archivedSessions through optimistic.applyToArchivedSessions");
+  }
+  if (!macFieldSrc.includes("func undoManager(for view: NSTextView)")
+      || !replySrc.includes("func undoManager(for view: NSTextView)")) {
+    problems.push("MacComposerTextField.swift / InlineReplyCapsule.swift: macOS NSTextView delegates must isolate undoManager(for:) from NSWindow.undoManager");
+  }
+  const detailMenuSlice = detailSrc.split("struct AgentDetailMoreMenu:")[1] || "";
+  if (!detailMenuSlice.includes("model.archivedSessions.contains(id)")
+      || !detailMenuSlice.includes('Label("Unarchive", systemImage: "arrow.up.bin")')) {
+    problems.push("UnifiedTraceStudioView.swift: AgentDetailMoreMenu must offer Unarchive (and hide Archive/Recycle) for archived sessions");
+  }
+  if (!chatSrc.includes("ArchivedSessionBanner(")) {
+    problems.push("ChatView.swift: must show ArchivedSessionBanner with Unarchive/Pin when viewing an archived session");
+  }
+  if (!overviewSrc.includes("OverviewArchivedRow(") || !overviewSrc.includes("nav.unarchive(")) {
+    problems.push("PaneOverviewView.swift: archived tracks must expose an inline Unarchive action via OverviewArchivedRow");
+  }
+  if (problems.length) {
+    console.error("archive undo/unarchive guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("archive undo/unarchive lint: PASSED");
+}
