@@ -289,6 +289,15 @@ it("keeps sensitive reads local while retaining ordinary file previews", () => {
   expect(toolIO({}, "cat .env", "local fixture").output).toBeUndefined();
 });
 
+it("keeps progress steering out of both rollout input streams without closing an open tool", () => {
+  const { session, exec, append } = rollout();
+  exec("await work()");
+  const message = "[agentix] <agentix-nudge>hidden</agentix-nudge>";
+  append({ type: "message", role: "user", content: [{ type: "input_text", text: message }] });
+  append({ type: "user_message", message }, "event_msg");
+  expect(session.chatItems()).toMatchObject([{ kind: "tool", tool: { status: "running" } }]);
+});
+
 function notificationTurn() {
   const { store, session, exec, sent, result } = rollout();
   onTestFinished(() => store.telemetry.close());
