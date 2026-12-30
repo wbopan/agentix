@@ -172,6 +172,18 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(stripHiddenBlocks(wrapped)).toBe("请看这段日志：<system-reminder>user pasted literal</system-reminder>");
   });
 
+  it("keeps widgets and decision cards together even at the highest bubble limit", () => {
+    const t = setup();
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/opus" });
+    t.board.policies.maxBubbles = 6;
+    const text = "First\n\nSecond";
+    const widget = { type: "ui-card", widget_code: "<ui-card>Data</ui-card>" };
+    expect(t.call("lead", "post_widget", { text, widget }).text).toContain("Sent interim msg_1.");
+    const decision = { question: text, options: [{ label: "A" }, { label: "B" }], recommended: 0, reason: "Cost" };
+    expect(t.call("lead", "request_decision", decision).text).toContain("Sent interim msg_2.");
+    expect(t.board.userMessages("lead").map(m => m.text)).toEqual([text, text]);
+  });
+
   it("applies the current bubble cap and retains edit targets after a policy change", () => {
     const t = setup();
     startAgent(t.board, { name: "lead", text: "go", model: "claude-code/opus" });
@@ -520,6 +532,36 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     t.board.receive("mac", { type: "step", agent: "lead", role: "user", text: freshStep, key: "u-dedup-2" });
     expect(t.board.head("lead")).toBe(beforeCount + 2);
   });
+});
+
+it("validates the final card and overlay together on sends and edits", () => {
+  const t = setup();
+  startAgent(t.board, { name: "lead", text: "Choose", model: "claude-code/opus" });
+  const options = [{ id: "a", label: "First" }, { id: "b", label: "Second" }];
+  const card_design = { layout: "decision", answers: "buttons", options, pick_button_id: "a" };
+  const card = { blocks: [{ type: "actions", elements: options }] };
+  const send = (extra: object) => t.call("lead", "send_message", { text: "Choose", ...extra });
+  expect(send({ card_design }).isError).toBe(true);
+  expect(send({ card, card_design }).isError).toBe(false);
+  const edit = (extra: object) => t.call("lead", "update_message", { message_id: "msg_1", ...extra });
+  expect(edit({ card_design: { ...card_design, options: options.slice().reverse() }, card_as_is: true }).isError).toBe(true);
+  expect(t.board.userMessages("lead")[0].card_design).toEqual(card_design);
+  const progress = { type: "progress", value: 1 };
+  const dense = { blocks: [progress, progress] };
+  expect(edit({ card: dense }).text).toContain("multiple data blocks");
+  expect(edit({ card: dense, card_as_is: true }).isError).toBe(false);
+  expect(edit({ text: "New preview" }).isError).toBe(false);
+  expect(send({ card: { blocks: Array(6).fill({ type: "context", text: "detail" }) } }).text).toContain("five content blocks");
+  expect(send({ card: { blocks: Array(13).fill(progress) }, card_as_is: true }).isError).toBe(true);
+  expect(send({ card, card_as_is: "true" }).isError).toBe(true);
+});
+
+it("matches normalized option labels and ids against scalar action fields", () => {
+  const t = setup();
+  startAgent(t.board, { name: "lead", text: "Choose", model: "claude-code/opus" });
+  const options = [{ id: " a ", label: " First " }, { id: "1", label: "1" }];
+  const card = { blocks: [{ type: "actions", elements: [options[0], { id: 1, label: 1 }] }] };
+  expect(t.call("lead", "send_message", { text: "Choose", card, card_design: { options } }).isError).toBe(false);
 });
 
 it("authorizes progress on real inputs and emits only successful send receipts", () => {

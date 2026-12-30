@@ -2,6 +2,7 @@
 // and the posts it is woken with are drawn the way the app draws a swarm: a board card, a spawn card, messages from
 // members. Also: who wrote a prompt the runner delivered (the authored ledger), and @id links.
 
+import { PostWidget, RequestDecision } from "@agentix/protocol";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { readObject, writeJsonAtomic } from "../env/fsx";
@@ -188,6 +189,8 @@ export function boardCall(name: string, rawArgs: unknown): [string, string, Reco
       return [tool, "swarm", title ? { action: "title", title: str(title) } : { action: "update" }];
     }
     case "read_conversation": return [tool, "read_conversation", { agent: str(args.agent || "") }];
+    case "request_decision":
+    case "post_widget":
     case "send_message": return [tool, "user_message", { ...args }];
     case "update_message": return [tool, "update_message", { ...args }];
     case "no_reply_needed": return [tool, "no_reply_needed", { ...args }];
@@ -210,6 +213,21 @@ export const BOARD_POST_MAX = 1200;
 /** What a board tool's result adds to its row: the posts a read returned, the id a spawned agent got, and the title
  * of a post or of a spawned agent's brief. */
 export function boardResult(tool: string, shown: Record<string, unknown>, args: Record<string, unknown>, output: string, limit = BOARD_POST_MAX): void {
+  if (tool === "request_decision" || tool === "post_widget") {
+    const parsed = (tool === "request_decision" ? RequestDecision : PostWidget).safeParse(args);
+    const ids = messaging.parseSendMessageIds(output);
+    if (!parsed.success || !ids.length || shown.status !== "done") {
+      if (shown.status === "done") shown.status = "failed";
+      return;
+    }
+    const msg = messaging.buildUserMessagePayload(parsed.data, output);
+    if ("widget" in parsed.data) {
+      msg.widget = parsed.data.widget;
+      msg.bubbles = messaging.splitMessageBubbles(parsed.data.text, true);
+    }
+    shown.msg = msg;
+    return;
+  }
   if (tool === "send_message") { shown.msg = messaging.buildUserMessagePayload(args, output, resolveBoardAgent); return; }
   if (tool === "update_message") { shown.msg = messaging.buildUpdateMessagePayload(args); return; }
   if (tool === "no_reply_needed") { shown.msg = messaging.buildNoReplyPayload(args); return; }

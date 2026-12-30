@@ -214,6 +214,11 @@ final class Bridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, WKNavi
             decisionHandler(allowed ? .allow : .cancel)
             return
         }
+        if (url.scheme == "mailto" || url.scheme == "tel"), action.navigationType == .linkActivated {
+            PlatformApp.open(url)
+            decisionHandler(.cancel)
+            return
+        }
         if url.scheme == "http" || url.scheme == "https" {
             // A link goes to `Nav.openWeb`, which picks the viewer or the browser; ⌘-click, the browser.
             if action.modifierFlags.contains(.command) || host?.onAction == nil {

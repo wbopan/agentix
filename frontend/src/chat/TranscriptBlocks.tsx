@@ -7,6 +7,7 @@ import {
 } from "./agents";
 import { splitAnnotationSegments, splitLeadingAnnotations, type AnnotationSegment, type DraftAnnotation } from "./annotations";
 import { AnsweredCard, ArtifactCard, AttachedOutputs, InteractiveCard, QuickReplies, type CardRenderCtx } from "./Cards";
+import { WidgetBlock, type WidgetRenderCtx } from "./WidgetCard";
 import {
   boardBody, boardWho, formatClock, formatNote, L as LBase, MONTHS_EN,
   splitLeadingQuote, timeSepLabel,
@@ -45,6 +46,7 @@ export interface BlockRenderEnv {
   openQuoteFolds: Set<string>;
   boardMessages: Map<string, BoardPost>;
   cardCtx: () => CardRenderCtx;
+  widgetCtx: () => WidgetRenderCtx;
 }
 
 function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | null; id: string; env: BlockRenderEnv }) {
@@ -653,6 +655,10 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
     case "card": {
       const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since, appState.lang) : "";
       return <InteractiveCard block={block} ctx={env.cardCtx()} daySep={day} />;
+    }
+    case "widget": {
+      const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since, appState.lang) : "";
+      return <WidgetBlock block={block} ctx={env.widgetCtx()} daySep={day} />;
     }
     case "outputs":
       return <AttachedOutputs block={block} ctx={env.cardCtx()} />;

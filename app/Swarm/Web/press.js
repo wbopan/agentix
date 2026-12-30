@@ -16,7 +16,8 @@
   ].join(",");
   const ROW = [
     ".checklist", ".artifact-card", ".question-opt", ".question-btn", ".icard-btn",
-    ".icard-radio", ".att-output-row", ".qr-chip", ".earlier-btn",
+    ".icard-radio", ".uic-btn", ".uic-chip", ".uic-check-row", ".uic-item.is-action",
+    ".widget-confirm-btn", ".att-output-row", ".qr-chip", ".earlier-btn",
     ".live-card", ".pop-item", ".bpanel-row[data-open-board-msg]", ".msg-context-menu [role=menuitem]",
   ].join(",");
   const DIM = [

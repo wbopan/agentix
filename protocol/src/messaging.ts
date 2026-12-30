@@ -3,6 +3,8 @@
 // message here is the refusal text an agent reads: keep them specific.
 
 import { z } from "zod";
+export { utf8Bytes } from "./widgets";
+import { byteText, utf8Bytes, Widget } from "./widgets";
 
 export const NO_REPLY_REASONS = [
   "nothing_to_add",
@@ -36,14 +38,14 @@ const textLength = (v: unknown) => String(v ?? "").trim().length;
 /** A required text field of `min..max` trimmed characters, with one refusal message for every way it can be wrong.
  *  A model may also give it as a number or boolean (a table cell of 42): it is checked by its string's length. */
 function text(min: number, max: number, message: string) {
-  return z.union([z.string(), z.number(), z.boolean()], { error: message })
+  return z.union([z.string().max(max, { error: message }), z.number(), z.boolean()], { error: message })
     .refine((v) => textLength(v) >= min && textLength(v) <= max, { error: message });
 }
 /** An optional text field of at most `max` trimmed characters. */
 function optionalText(max: number, message: string) {
-  return z.unknown().refine((v) => v === undefined || textLength(v) <= max, { error: message }).optional();
+  return z.string({ error: message }).max(max, { error: message }).optional();
 }
-const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
 
 // Attachments and reply chips -------------------------------------------------------------------------------------
 
@@ -96,12 +98,18 @@ export const BadgeTone = z.enum(["neutral", "positive", "negative", "attention"]
 export const ButtonStyle = z.enum(["default", "primary", "danger"]);
 export const TimeStyle = z.enum(["clock", "countdown", "relative"]);
 
-/** `accessory` on a header or section: a badge (its tone checked) or a time; anything else passes as it is. */
-const Accessory = z.unknown().refine((acc) => {
-  if (!acc || typeof acc !== "object") return true;
-  const a = acc as Record<string, unknown>;
-  return a.type !== "badge" || a.tone === undefined || BadgeTone.safeParse(String(a.tone)).success;
-}, { error: "card badge.tone must be neutral, positive, negative or attention" }).optional();
+const timeFields = {
+  timestamp: z.number({ error: "card time.timestamp must be a finite number" }).optional(),
+  iso: z.string().optional(),
+  style: TimeStyle.optional(),
+  label: z.string().optional(),
+};
+const hasTime = (t: { timestamp?: number; iso?: string }) => t.timestamp !== undefined || !!t.iso?.trim();
+const timeError = { error: "card time requires timestamp (Unix ms/s) or iso string" };
+const Accessory = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("badge"), text: z.string().min(1), tone: z.enum(BadgeTone.options, { error: "card badge.tone must be neutral, positive, negative or attention" }).optional() }),
+  z.object({ type: z.literal("time"), ...timeFields }).refine(hasTime, timeError),
+], { error: "card accessory must be a badge or time" }).optional();
 
 const block = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) =>
   z.looseObject({ type: z.literal(type), accessory: Accessory, ...shape });
@@ -133,14 +141,14 @@ export const TableBlock = block("table", {
     .max(10, { error: "card table.rows allows at most 10 rows" }),
 }).refine((t) => t.rows.every((row) => row.length <= t.headers.length), { error: "card table row must be an array matching headers" });
 export const ProgressBlock = block("progress", {
-  value: z.unknown().refine((v) => finite(v) && v >= 0, { error: "card progress.value must be a non-negative finite number" }),
-  max: z.unknown().refine((v) => v === undefined || (finite(v) && v > 0), { error: "card progress.max must be a positive finite number" }).optional(),
+  value: z.number({ error: "card progress.value must be a non-negative finite number" }).min(0, { error: "card progress.value must be a non-negative finite number" }),
+  max: z.number({ error: "card progress.max must be a positive finite number" }).positive({ error: "card progress.max must be a positive finite number" }).optional(),
   label: optionalText(120, "card progress.label must be at most 120 characters"),
 });
 export const RouteBlock = block("route", {
   legs: z.array(z.looseObject({
-    from: z.unknown().optional(),
-    to: z.unknown().optional(),
+    from: z.string({ error: "card route leg requires from and to (1..80 characters each)" }),
+    to: z.string({ error: "card route leg requires from and to (1..80 characters each)" }),
     meta: optionalText(120, "card route leg.meta must be at most 120 characters"),
   }, { error: "each card route leg must be an object" }).refine(
     (l) => textLength(l.from) >= 1 && textLength(l.from) <= 80 && textLength(l.to) >= 1 && textLength(l.to) <= 80,
@@ -148,18 +156,13 @@ export const RouteBlock = block("route", {
   ), { error: "card route.legs must have 1..4 items" })
     .min(1, { error: "card route.legs must have 1..4 items" }).max(4, { error: "card route.legs must have 1..4 items" }),
 });
-export const TimeBlock = block("time", {
-  timestamp: z.unknown().refine((v) => v === undefined || finite(v), { error: "card time.timestamp must be a finite number" }).optional(),
-  iso: z.unknown().optional(),
-  style: z.unknown().optional(),
-  label: z.unknown().optional(),
-}).refine((t) => t.timestamp !== undefined || (typeof t.iso === "string" && t.iso.trim() !== ""), { error: "card time requires timestamp (Unix ms/s) or iso string" });
+export const TimeBlock = block("time", timeFields).refine(hasTime, timeError);
 export const CardButton = z.looseObject({
   type: z.literal("button", { error: "card actions only support type \"button\"" }).optional(),
   id: text(1, 40, "card button.id must be 1..40 characters"),
   label: text(1, 30, "card button.label must be 1..30 characters"),
   done_label: optionalText(30, "card button.done_label must be at most 30 characters"),
-  style: z.unknown().refine((s) => s === undefined || ButtonStyle.safeParse(String(s)).success, {
+  style: z.enum(ButtonStyle.options, {
     error: (iss) => `card button.style must be default, primary or danger (got "${String(iss.input)}")`,
   }).optional(),
 }, { error: "each card action element must be an object" });
@@ -188,7 +191,7 @@ export const Card = z.object({
   blocks: z.array(CardBlock, { error: "card.blocks must be a non-empty array" })
     .min(1, { error: "card.blocks must be a non-empty array" })
     .max(MAX_CARD_BLOCKS, { error: `card.blocks allows at most ${MAX_CARD_BLOCKS} blocks` }),
-  source: z.unknown().optional(),
+  source: z.string().optional(),
 }, { error: "card must be an object" }).superRefine((card, ctx) => {
   const fail = (message: string) => ctx.addIssue({ code: "custom", message });
   if (card.blocks.filter((b) => b.type === "table").length > 1) fail("card allows at most 1 table block");
@@ -209,30 +212,73 @@ export const Card = z.object({
 });
 export type Card = z.infer<typeof Card>;
 
-/** The styled overlay paired with a card: only `theme`, `accent` and `layout`, each 1..40 characters. */
-export const CardDesign = z.record(z.string(), z.unknown(), { error: "card_design must be an object" })
-  .refine((d) => !Array.isArray(d), { error: "card_design must be an object" })
-  .transform((design, ctx) => {
-    const out: { theme?: string; accent?: string; layout?: string } = {};
-    for (const [k, v] of Object.entries(design)) {
-      if (k !== "theme" && k !== "accent" && k !== "layout") {
-        ctx.addIssue({ code: "custom", message: `card_design does not accept ${k}` });
-        return z.NEVER;
-      }
-      if (v === undefined || v === null) continue;
-      const s = String(v).trim();
-      if (!s || s.length > 40) {
-        ctx.addIssue({ code: "custom", message: `card_design.${k} must be 1..40 characters` });
-        return z.NEVER;
-      }
-      out[k] = s;
+const choiceId = z.string().trim().regex(/^[A-Za-z0-9_-]{1,40}$/).refine(id => id !== "dismiss", "dismiss is reserved");
+const choiceLabel = z.string().trim().min(1).max(40).regex(/^[^"\r\n]+$/);
+const designOption = z.strictObject({
+  id: choiceId.optional(),
+  button_id: choiceId.optional(),
+  label: choiceLabel,
+  line: z.string().trim().min(1).max(240).optional(),
+  tradeoff: z.string().trim().min(1).max(240).optional(),
+}).refine(o => !(o.id && o.button_id), "Use either id or button_id");
+
+const styleName = z.string().trim().min(1).max(40).nullish();
+const answerSizes = { rows: [2, 6], chips: [2, 3], one_by_one: [1, 3], buttons: [2, 2] };
+
+export const CardDesign = z.strictObject({
+  theme: styleName, accent: styleName, layout: styleName,
+  answers: z.enum(["rows", "chips", "one_by_one", "buttons"]).optional(),
+  answers_heading: z.string().trim().min(1).max(80).optional(),
+  date: z.iso.date().optional(),
+  options: z.array(designOption).min(1).max(6).optional(),
+  pick_button_id: choiceId.optional(),
+  confirm_label: choiceLabel.optional(),
+  dismiss_label: choiceLabel.optional(),
+}, { error: issue => issue.code === "unrecognized_keys"
+  ? "card_design does not accept " + issue.keys[0] : "card_design must be an object" })
+  .transform(({ theme, accent, layout, options, ...rest }) => ({
+    ...rest, ...(theme && { theme }), ...(accent && { accent }), ...(layout && { layout }),
+    ...(options && { options: options.map(({ button_id, ...o }, i) => ({ ...o, id: o.id ?? button_id ?? "opt_" + (i + 1) })) }),
+  })).superRefine((d, ctx) => {
+    const fail = (message: string) => ctx.addIssue({ code: "custom", message });
+    if (!d.options) {
+      if (d.answers || d.answers_heading || d.pick_button_id || d.confirm_label || d.dismiss_label) fail("card_design requires options");
+      return;
     }
-    return out;
+    const [min, max] = answerSizes[d.answers ?? "rows"];
+    if (d.options.length < min || d.options.length > max) fail("Expected " + min + ".." + max + " options for this answer style");
+    const ids = new Set(d.options.map(o => o.id));
+    if (ids.size !== d.options.length) fail("Duplicate option id");
+    if (d.pick_button_id && !ids.has(d.pick_button_id)) fail("Unknown pick_button_id");
   });
 export type CardDesign = z.infer<typeof CardDesign>;
 
-/** UTF-8 bytes of a string. */
-export const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
+/** Both the hub and the transcript reader derive the same ordinary, non-terminal card. */
+export const RequestDecision = z.strictObject({
+  question: byteText(300),
+  context: byteText(1200).optional(),
+  options: z.array(z.strictObject({
+    id: choiceId.optional(),
+    label: choiceLabel.refine(v => utf8Bytes(v) <= 40, "Option label exceeds 40 bytes"),
+    consequence: byteText(200).optional(),
+  })).min(2).max(4),
+  recommended: z.int().min(0).max(3).describe("Zero-based index into options."),
+  reason: byteText(200),
+}).refine(d => d.recommended < d.options.length, "recommended must index an option")
+  .refine(d => new Set(d.options.map((o, i) => o.id ?? "opt_" + (i + 1))).size === d.options.length, "Duplicate option id")
+  .transform(d => {
+    const options = d.options.map((o, i) => ({
+      id: o.id ?? "opt_" + (i + 1), label: o.label, ...(o.consequence && { line: o.consequence }),
+    }));
+    const blocks: CardBlock[] = [];
+    if (d.context) blocks.push({ type: "section", text: d.context });
+    blocks.push({ type: "section", text: d.question }, { type: "context", text: d.reason });
+    return {
+      text: d.question, card: { blocks },
+      card_design: { layout: "decision", options, pick_button_id: options[d.recommended].id },
+    };
+  });
+export type RequestDecision = z.input<typeof RequestDecision>;
 
 /** Whether a card and its design together fit MAX_CARD_BYTES. */
 export function cardFitsBudget(card: Card | undefined, design: CardDesign | undefined): boolean {
@@ -251,6 +297,7 @@ export const UserMessage = z.object({
   referenced_agent_ids: z.array(z.string()),
   suggested_replies: z.array(z.string()),
   attached_outputs: z.array(AttachedOutput),
+  widget: Widget.optional(),
   card: Card.nullable(),
   card_design: CardDesign.nullable(),
   last_message: z.boolean(),

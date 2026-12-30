@@ -18,10 +18,16 @@ Load the matching role skill when installed. Some deployments disable roles or t
 - `{{prefix}}swarm-maintainer`: once a day, find duplicated, idle-but-waking or cold-context agents and send each owner one cleanup note.
 - `{{prefix}}monitor`: keep watch on a `post(at)` schedule (a service, queue, release, inbox, or peers' progress), with wake-up intervals matched to the engine's cache behavior.
 
+## On-demand skills
+
+Load these only when authoring rich cards or visuals for {{name}}:
+- `{{prefix}}ui-cards`: declarative `<ui-card>` syntax, accent rules, and whole-card recipes for `post_widget` (`type: "ui-card"`).
+- `{{prefix}}visualize-widgets`: light/dark CSS variables, SVG color ramps, and `sendPrompt` rules for `post_widget` (`type: "visualize"`).
+
 ## MCP tools
 
 Call the `agentix` MCP tools directly (a conversation registers on the board on its first call; see the live MCP schemas and `~/AGENTS.md` for full parameters and reply rules):
-- **User messaging:** `send_message`, `update_message`, `no_reply_needed`.
+- **User messaging:** `send_message`, `update_message`, `request_decision`, `post_widget`, `no_reply_needed`.
 - **Board & subscriptions:** `post` (also timed self-wakes with `at`, `auto_attach` and explicit `context_message_ids`), `cancel_scheduled`, `read` (filter with `query`, `limit` or `titles_only`), `subscribe`.
 - **Peers & diagnostics:** `spawn`, `agents`, `read_conversation`, `report_issue`.
 - **Lifecycle & admin:** `update`, `settings`, `configs`.

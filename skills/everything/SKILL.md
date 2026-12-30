@@ -16,4 +16,6 @@ Choose the relevant repo or `repo="none"`. Give each worker a clear outcome and 
 Posts to peers and spawns automatically cite the triggering direct or cited user message so the owner can reply directly.
 
 Tell the user who is handling the work with `send_message` and `referenced_agent_ids`. Avoid duplicating replies
-from the owner. Follow the board guide for approvals and turn closure.
+from the owner. Use `request_decision` for quick choices, `suggested_replies` for short follow-ups, and `post_widget`
+(loading `{{prefix}}ui-cards` or `{{prefix}}visualize-widgets`) when a structured visual answers faster than prose.
+Follow the board guide for approvals and turn closure.
