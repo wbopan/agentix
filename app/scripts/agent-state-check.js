@@ -335,6 +335,7 @@ if (bad) process.exit(1);
     drawerProblems.push("PaneOverviewView.swift: thread rows and Overview must not render retired inline image cards (OverviewDeliverableCard)");
   }
   const themeSrc = stripComments(fs.readFileSync(swiftPath("Theme.swift"), "utf8"));
+  const paneSrc = stripComments(fs.readFileSync(swiftPath("SwarmPane.swift"), "utf8"));
   const filterStripStart = overviewSrc.indexOf("private func filterStrip(");
   const filterStripEnd = filterStripStart >= 0 ? overviewSrc.indexOf("private var allContent:", filterStripStart) : -1;
   const filterStripSlice = filterStripStart >= 0 && filterStripEnd > filterStripStart
@@ -343,12 +344,30 @@ if (bad) process.exit(1);
   if (
     !filterStripSlice.includes("Picker(") ||
     !filterStripSlice.includes(".pickerStyle(.segmented)") ||
+    !filterStripSlice.includes(".pickerStyle(.tabs)") ||
     !filterStripSlice.includes("filterSyncNonce &+= 1") ||
     !filterStripSlice.includes(".id(filterSyncNonce)") ||
     filterStripSlice.includes(".glassControl(") ||
     /\bsegThumb(?:Fill|Border)\b/.test(overviewSrc + "\n" + themeSrc)
   ) {
-    drawerProblems.push("PaneOverviewView.swift: filterStrip must use native SwiftUI Picker(.segmented) with drawer-tap resync instead of a custom glass capsule");
+    drawerProblems.push("PaneOverviewView.swift: filterStrip must use native SwiftUI Picker (.tabs on macOS fallback, .segmented on iOS) with drawer-tap resync instead of a custom glass capsule");
+  }
+  const macToolbarPickerStart = paneSrc.indexOf("private func overviewToolbarPicker(");
+  const macToolbarPickerEnd = macToolbarPickerStart >= 0 ? paneSrc.indexOf("private var toolbarWidth:", macToolbarPickerStart) : -1;
+  const macToolbarPickerSlice = macToolbarPickerStart >= 0 && macToolbarPickerEnd > macToolbarPickerStart
+    ? paneSrc.slice(macToolbarPickerStart, macToolbarPickerEnd)
+    : "";
+  if (
+    !paneSrc.includes("OverviewToolbarLayout.resolve(") ||
+    !macToolbarPickerSlice.includes("Picker(") ||
+    !macToolbarPickerSlice.includes(".pickerStyle(.tabs)") ||
+    !macToolbarPickerSlice.includes("overviewFilterSyncNonce &+= 1") ||
+    !macToolbarPickerSlice.includes(".id(overviewFilterSyncNonce)") ||
+    macToolbarPickerSlice.includes(".glassControl(") ||
+    /titlebarInteractive\s*&&\s*shown\s*==\s*\.members/.test(paneSrc) ||
+    /ToolbarItem\s*\(\s*placement:\s*\.primaryAction\s*\)\s*\{\s*overviewToolbarPicker\([^}]*\}\s*\.sharedBackgroundVisibility\s*\(\s*\.hidden\s*\)/.test(paneSrc)
+  ) {
+    drawerProblems.push("SwarmPane.swift: macOS Overview filter Picker must live in a standalone ToolbarItem without .sharedBackgroundVisibility(.hidden), compute overviewToolbarState only on Overview without gating content layout on titlebarInteractive, and keep overviewFilterSyncNonce resync");
   }
   if (/\bpoppingPage\b/.test(appSrcForTabs) || /\bdropsPage\b/.test(appSrcForTabs)) {
     drawerProblems.push("SwarmApp.swift: iPhone right-drawer swipe must slide directly back to main chat while preserving the active subpage (never pop subpage-to-Overview or reset pane on swipe-close)");
@@ -1457,17 +1476,21 @@ if (bad) process.exit(1);
       || !keyMonSrc.includes("hasMarkedText()")
       || !keyMonSrc.includes("current is WKWebView")
       || !keyMonSrc.includes("responder is NSText")
-      || !keyMonSrc.includes("responder is NSOutlineView")
-      || !keyMonSrc.includes("responder is NSTableView")
+      || !keyMonSrc.includes("table.editedRow >= 0 || table.numberOfSelectedRows > 0")
+      || !keyMonSrc.includes("NSMenu.didBeginTrackingNotification")
+      || !keyMonSrc.includes("NSMenu.didEndTrackingNotification")
+      || !keyMonSrc.includes("static var isMenuTracking: Bool")
       || !keyMonSrc.includes("responder is NSButton")) {
-    problems.push("MacKeyMonitor.swift: must expose startUnfocusedEnter and classifyUnfocusedEnterResponder guarding modifiers, repeats, IME, NSText, NSButton, NSOutlineView/NSTableView, and WKWebView");
+    problems.push("MacKeyMonitor.swift: must expose startUnfocusedEnter, isMenuTracking (NSMenu tracking notifications), and classifyUnfocusedEnterResponder guarding modifiers, repeats, IME, NSText, NSButton, selected/editing NSTableView, and WKWebView");
   }
   if (!shortcutsSrc.includes("SwarmRouting.unfocusedEnterTarget(")
       || !shortcutsSrc.includes("unfocusedEnterKeys.startUnfocusedEnter")
       || !shortcutsSrc.includes("ModelPickerPresenter.hasShownPopover(in: window)")
-      || !shortcutsSrc.includes("RunLoop.current.currentMode == .default")
+      || !shortcutsSrc.includes("SwarmRouting.allowsUnfocusedEnterRunLoop(")
+      || !shortcutsSrc.includes("MacKeyMonitor.isMenuTracking")
+      || shortcutsSrc.includes("inDefaultRunLoopMode: RunLoop.current.currentMode == .default")
       || !shortcutsSrc.includes("hasActiveInlineReply")) {
-    problems.push("Shortcuts.swift: KeyboardHost/Nav must route unfocused Return through SwarmRouting.unfocusedEnterTarget with modal/popover/run-loop/inline-reply guards");
+    problems.push("Shortcuts.swift: KeyboardHost/Nav must route unfocused Return through SwarmRouting.unfocusedEnterTarget and SwarmRouting.allowsUnfocusedEnterRunLoop (never raw RunLoop.current.currentMode == .default, which is nil in NSEvent local monitors)");
   }
   const unfocusedCase = chatViewSrc.split("case .unfocusedEnter:")[1]?.split("case .")[0] || "";
   if (!unfocusedCase.includes("!host.isHidden")
@@ -1574,6 +1597,91 @@ if (bad) process.exit(1);
     process.exit(1);
   }
   console.log("agent detail trace scroll lint: PASSED");
+}
+
+// Custom placeholder overlays over NSTextView / UITextView / UITextField must hide immediately
+// during IME pre-edit composition (marked text) and restore immediately when composition is
+// canceled or deleted back to empty. AppKit NSTextView does not post textDidChange during
+// setMarkedText / setMarkedText(""), so every native input must sync marked-text state across
+// setMarkedText, unmarkText, insertText, and doCommand(by:) / deleteBackward.
+{
+  const macStateSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerState.swift"), "utf8");
+  const macViewsSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerViews.swift"), "utf8");
+  const macFieldSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerTextField.swift"), "utf8");
+  const iosComposerSrc = fs.readFileSync(swiftPath("Composer.swift"), "utf8");
+  const bugSrc = fs.readFileSync(swiftPath("BugReport.swift"), "utf8");
+  const problems = [];
+
+  if (!macStateSrc.includes("var hasMarkedText = false")) {
+    problems.push("MacComposerState.swift: must track var hasMarkedText = false for IME placeholder visibility");
+  }
+  if (!macViewsSrc.includes("ComposerPlaceholderVisibility.shouldShow(")
+      || !macViewsSrc.includes("hasMarkedText: state.hasMarkedText")) {
+    problems.push("MacComposerViews.swift: showPlaceholder must gate on ComposerPlaceholderVisibility.shouldShow(..., hasMarkedText: state.hasMarkedText, ...)");
+  }
+  if (macViewsSrc.includes(".animation(quickAnim, value: showPlaceholder)")
+      || !macViewsSrc.includes(".transaction { $0.animation = nil }")) {
+    problems.push("MacComposerViews.swift: placeholder opacity must toggle immediately with .transaction { $0.animation = nil } and no fade overlap");
+  }
+  for (const sig of [
+    "_ = tv.layoutManager",
+    "private var imeUpdateDepth = 0",
+    "inputContext?.discardMarkedText()",
+    "func syncMarkedTextState()",
+    "override func setMarkedText(",
+    "override func unmarkText()",
+    "override func insertText(",
+    "override func doCommand(by selector: Selector)",
+    "override func resignFirstResponder()",
+  ]) {
+    if (!macFieldSrc.includes(sig)) {
+      problems.push(`MacComposerTextField.swift: MacComposerTextView missing ${sig}`);
+    }
+  }
+
+  if (!iosComposerSrc.includes("func syncPlaceholderVisibility()")
+      || !iosComposerSrc.includes("ComposerPlaceholderVisibility.shouldShow(")
+      || !iosComposerSrc.includes("hasMarkedText: textView.markedTextRange != nil")) {
+    problems.push("Composer.swift: iOS ComposerView must sync placeholder via ComposerPlaceholderVisibility.shouldShow(..., hasMarkedText: textView.markedTextRange != nil, ...)");
+  }
+  const iosFieldSlice = iosComposerSrc.slice(iosComposerSrc.indexOf("final class ComposerTextView:"));
+  for (const sig of [
+    "override func setMarkedText(",
+    "override func setAttributedMarkedText(",
+    "override func unmarkText()",
+    "override func insertText(",
+    "override func deleteBackward()",
+  ]) {
+    if (!iosFieldSlice.includes(sig)) {
+      problems.push(`Composer.swift: ComposerTextView missing ${sig}`);
+    }
+  }
+
+  const bugNoteSlice = bugSrc.split("// MARK: Sheet")[1]?.split("private struct BugReportPreview:")[0] || "";
+  if (bugNoteSlice.includes("TextEditor(text:")) {
+    problems.push("BugReport.swift: macOS BugNoteField must use native NSTextView instead of SwiftUI TextEditor overlay (which overlaps IME marked text)");
+  }
+  for (const sig of [
+    "private final class BugNoteNSTextView:",
+    "private var imeUpdateDepth = 0",
+    "inputContext?.discardMarkedText()",
+    "ComposerPlaceholderVisibility.shouldShow(",
+    "override func setMarkedText(_ string: Any",
+    "override func setMarkedText(_ markedText: String?",
+    "override func setAttributedMarkedText(",
+    "override func doCommand(by selector: Selector)",
+    "override func deleteBackward()",
+  ]) {
+    if (!bugNoteSlice.includes(sig)) {
+      problems.push(`BugReport.swift: missing ${sig} for IME placeholder sync`);
+    }
+  }
+
+  if (problems.length) {
+    console.error("IME placeholder visibility guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("IME placeholder visibility lint: PASSED");
 }
 
 // Archive Undo & Unarchive guard: archiving must snapshot prior pin placement, register UndoManager
