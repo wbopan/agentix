@@ -785,7 +785,11 @@ export function createGestureController(deps: GestureDeps) {
     if (!el || el === document.body || el === document.documentElement) return false;
     return Boolean(el.isContentEditable || el.closest?.(INTERACTIVE_KEY_SELECTOR));
   }
-  installPageKeyFocusBridge(pageOwnsKey, postToSwift);
+  installPageKeyFocusBridge(() => {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el || el === document.body || el === document.documentElement) return false;
+    return Boolean(el.isContentEditable || el.closest?.("input, textarea, select"));
+  }, postToSwift);
 
   document.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229 || e.which === 229) return;
