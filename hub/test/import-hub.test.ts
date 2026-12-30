@@ -37,6 +37,21 @@ it("copies a real SQLite DO through the Worker, verifies pages and sequences and
             \`);
             return new Response("ok");
           }
+          if (new URL(req.url).pathname === "/api/legacy") {
+            this.ctx.storage.sql.exec(\`
+              CREATE TABLE meta (machine TEXT PRIMARY KEY, body TEXT NOT NULL);
+              CREATE TABLE plans (lead TEXT PRIMARY KEY, body TEXT NOT NULL);
+              CREATE TABLE progress (agent TEXT PRIMARY KEY, body TEXT NOT NULL);
+              INSERT INTO meta(rowid,machine,body) VALUES(12,'m','{"old":true}');
+              INSERT INTO plans VALUES('a','["plan"]');
+              INSERT INTO progress VALUES('a','[]');
+            \`);
+            return new Response("ok");
+          }
+          if (new URL(req.url).pathname === "/api/unknown") {
+            this.ctx.storage.sql.exec("CREATE TABLE unknown (id INTEGER)");
+            return new Response("ok");
+          }
           if (new URL(req.url).pathname === "/api/interrupt") {
             this.interrupt = true;
             return new Response("ok");
@@ -92,6 +107,7 @@ it("copies a real SQLite DO through the Worker, verifies pages and sequences and
     for (const [table, n] of Object.entries(manifest.counts)) expect(stdout).toContain(`${table}: ${n}/${n}\n`);
     await expect(run("admin")).rejects.toThrow("Refusing to replace");
     const db = new DatabaseSync(target);
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE name IN ('meta','plans','progress')").all()).toEqual([]);
     expect(db.prepare("SELECT name,seq FROM sqlite_sequence ORDER BY name").all()).toEqual(manifest.sequences);
     expect(db.prepare("SELECT text FROM steps WHERE step=1002").get()?.text).toBe("🌅1002");
     expect(db.prepare("SELECT session, fingerprint, status, body FROM client_sends WHERE id='cid-1'").get())
@@ -122,6 +138,23 @@ it("copies a real SQLite DO through the Worker, verifies pages and sequences and
       expect(live.prepare("INSERT INTO posts(channel,sender,text,ts) VALUES('c','a','next',1)").run().lastInsertRowid).toBe(1002);
       live.close();
     } finally { if (child.exitCode === null) child.kill("SIGKILL"); }
+
+    expect((await fetch(origin + "/api/legacy", { headers })).status).toBe(200);
+    const legacy = await fetch(url, { headers });
+    expect(legacy.status).toBe(200);
+    expect(await legacy.json()).toMatchObject({ counts: { meta: 1, plans: 1, progress: 1 } });
+    const upgraded = join(directory, "upgraded");
+    await promisify(execFile)(process.execPath, [join(directory, "import-hub.cjs"), origin, upgraded],
+      { env: { HUB_KEY: "admin" }, timeout: 12000 });
+    const old = new DatabaseSync(join(upgraded, "hub.db"), { readOnly: true });
+    try {
+      expect(old.prepare("SELECT rowid,* FROM meta").all()).toEqual([{ rowid: 12, machine: "m", body: '{"old":true}' }]);
+      expect(old.prepare("SELECT * FROM plans").all()).toEqual([{ lead: "a", body: '["plan"]' }]);
+      expect(old.prepare("SELECT * FROM progress").all()).toEqual([{ agent: "a", body: "[]" }]);
+    } finally { old.close(); }
+    expect((await fetch(origin + "/api/unknown", { headers })).status).toBe(200);
+    expect((await fetch(url, { headers })).status).toBe(409);
+    expect((await fetch(url + "?table=unknown", { headers })).status).toBe(400);
   } finally {
     await mf.dispose();
     rmSync(directory, { recursive: true, force: true });
