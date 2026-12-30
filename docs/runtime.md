@@ -62,6 +62,10 @@ The source must be an initialized Node Hub with an event identity. SQLite online
 a committed read view, including changes still in the WAL. The exporter never starts the Hub.
 Only accept a zero exit and both `hub.db` and `manifest.json`. Validate the SHA-256 before use.
 Protect both files as secrets. Use a fresh directory after any failure.
+The SQLite copy checks a five-minute deadline between batches to limit WAL retention.
+Set an outer job timeout too. A suspended process or stalled filesystem cannot run that
+check. After a crash, reclaim only the job's own incomplete staging directories once all
+writers have stopped. Ordinary export failures remove the partial database.
 
 Format 1 records the source path, copy hash, start and finish times in milliseconds, SQLite
 schema cookie, table counts, event boot and head, SQLite sequences, last post and message

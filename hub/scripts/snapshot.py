@@ -81,13 +81,26 @@ def manifest(db):
 def snapshot(data, output):
     source = (data / "hub.db").resolve(strict=True)
     output.mkdir(mode=0o700)  # A failed export cannot replace a previous generation.
+    try:
+        export_database(source, output)
+    except BaseException:
+        # Never sweep the parent or touch a generation we did not create.
+        for name in ("manifest.tmp", "hub.db-journal", "hub.db-wal", "hub.db-shm", "hub.db"):
+            (output / name).unlink(missing_ok=True)
+        raise
+
+
+def export_database(source, output):
     target = output / "hub.db"
     started = now_ms()
     # sqlite3.backup retries BUSY/LOCKED independently of the connection timeout.
     last_progress = time.monotonic()
+    deadline = last_progress + 300
 
     def progress(status, remaining, total):
         nonlocal last_progress
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Hub snapshot exceeded the five-minute read window")
         if status in (sqlite3.SQLITE_OK, sqlite3.SQLITE_DONE):
             last_progress = time.monotonic()
         elif time.monotonic() - last_progress > 5:

@@ -13,7 +13,7 @@ import { CodexSession } from "../engines/codex-session";
 import { type Session } from "../transcript/session";
 import { isDbBusy, withDbInfo } from "../engines/sqlite";
 import { readJson, writeJsonAtomic } from "../env/fsx";
-import { tryUploadLock } from "../env/lock";
+import { withUploadLock } from "../env/lock";
 import { log } from "../env/log";
 import { HOME, UPLOADS } from "../env/paths";
 import { hasMismatchedRegistration, isWorktreeCwd, VALID_NAME_RE } from "../home/worktrees";
@@ -107,13 +107,7 @@ export function checkBoardCwd(store: Store, s: Session): string | undefined {
 }
 
 export async function cleanupUploads(root: string = UPLOADS, maxAgeSec: number = policies.uploadDays * 86400): Promise<number> {
-  const lock = await tryUploadLock(dirname(root));
-  if (!lock) return 0;
-  try {
-    return removeExpiredUploads(root, maxAgeSec);
-  } finally {
-    lock.kill();
-  }
+  return withUploadLock(dirname(root), () => removeExpiredUploads(root, maxAgeSec));
 }
 
 function removeExpiredUploads(root: string, maxAgeSec: number): number {

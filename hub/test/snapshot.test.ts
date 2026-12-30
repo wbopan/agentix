@@ -70,6 +70,7 @@ it("exports committed WAL rows, deadlines and file references from one Node Hub 
     const invalid = join(data, "invalid");
     expect(() => snapshot(data, invalid)).toThrow(/Invalid attachment list/);
     expect(existsSync(join(invalid, "manifest.json"))).toBe(false);
+    expect(existsSync(join(invalid, "hub.db"))).toBe(false);
     expect(() => snapshot(join(data, "missing"), invalid)).toThrow(/FileNotFoundError/);
   } finally {
     db.close();
