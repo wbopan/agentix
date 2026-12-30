@@ -365,7 +365,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
     ? (design.options as Record<string, unknown>[]).filter((o) => o && typeof o === "object")
     : [];
   if (designOpts.length && !receipt) {
-    const pickDefault = String(design.pick_button_id || design.pick || "");
+    const pickDefault = String(design.pick_button_id || design.pickButtonId || design.pick || "");
     const normOpts = designOpts.map((o, i) => ({
       id: String(o.button_id || o.button || o.id || `opt_${i + 1}`),
       label: String(o.label || o.title || o.text || ""),
@@ -383,8 +383,8 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
       const activeIdx = Math.max(0, normOpts.findIndex((o) => o.id === savedId || (!savedId && o.id === pickDefault)));
       const active = normOpts[activeIdx] || normOpts[0];
       const recLabel = L(ctx.lang, "Recommended", "推荐");
-      const confirmLbl = String(design.confirm_label || L(ctx.lang, "Confirm", "就这个"));
-      const dismissLbl = String(design.dismiss_label || L(ctx.lang, "Later", "稍后再说"));
+      const confirmLbl = String(design.confirm_label || design.confirmLabel || L(ctx.lang, "Confirm", "就这个"));
+      const dismissLbl = String(design.dismiss_label || design.dismissLabel || L(ctx.lang, "Later", "稍后再说"));
 
       if (answersHeading) {
         bodyParts.push(<div key="d-heading" className="icard-answers-heading">{answersHeading}</div>);

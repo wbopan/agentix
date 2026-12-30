@@ -189,18 +189,6 @@ import "../fileview/main";
     localCardChoices,
   });
 
-  const openExternalLink = (url: string): void => {
-    if (!/^(?:https?:|mailto:|tel:)/i.test(url)) return;
-    const a = document.createElement("a");
-    a.href = url;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    a.style.display = "none";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  };
-
   const widgetCtx = (): WidgetRenderCtx => ({
     lang: appState.lang,
     platform: appState.platform,
@@ -237,7 +225,6 @@ import "../fileview/main";
         attachments: [],
       });
     },
-    onOpenLink: openExternalLink,
   });
 
   const clearPendingTray = () => pendingTrayCtrl.clear();

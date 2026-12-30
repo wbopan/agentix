@@ -30,7 +30,15 @@ test("ui-card parser and widget sandbox unit checks @gate", () => {
   assert(parsed.root!.children.length === 4, `expected 4 children, got ${parsed.root!.children.length}`);
   assert(parsed.root!.children[1].attrs.marklabel === "SLO", "camelCase attr should normalize to lowercase");
 
-  // 2. XSS / disallowed tags and attributes stripped
+  // 2. Quote-aware tag parsing (`>` inside quoted attribute value must not truncate tag)
+  const quotedGt = `<ui-card><ui-header title="latency > 200ms" sub="p99 check"></ui-header></ui-card>`;
+  const parsedGt = parseUiCard(quotedGt);
+  assert(
+    parsedGt.root?.children[0]?.attrs.title === "latency > 200ms" && parsedGt.root?.children[0]?.attrs.sub === "p99 check",
+    `quote-aware > parsing failed: ${JSON.stringify(parsedGt.root?.children[0])}`,
+  );
+
+  // 3. XSS / disallowed tags and attributes stripped
   const hostile = `
     <ui-card accent="d1" onclick="alert(1)" style="background:red">
       <script>window.__pwned = true;</script>
@@ -54,32 +62,47 @@ test("ui-card parser and widget sandbox unit checks @gate", () => {
   assert(badAct === null, "javascript: action must be rejected");
   assert(goodAct?.kind === "copy" && goodAct.value === "OK-123", "valid copy action parsed");
 
-  // 3. Variable substitution, fixed press IDs, and post-substitution URL/entity rejection
+  // 4. Variable substitution, Object.prototype isolation, plain-colon allowance, fixed press IDs, URI rejection
   const subAct = parseUiAction("prompt: Book $slot with $items", { slot: "11:00 AM", items: "a,b" });
   assert(subAct?.kind === "prompt" && subAct.value === "Book 11:00 AM with a,b", `unexpected substitution: ${JSON.stringify(subAct)}`);
+  const protoAct = parseUiAction("prompt: Check $toString and $constructor", {});
+  assert(
+    protoAct?.kind === "prompt" && protoAct.value === "Check $toString and $constructor",
+    `Object.prototype leaked into substitution: ${JSON.stringify(protoAct)}`,
+  );
+  const colonPrompt = parseUiAction("prompt: Note: deploy canary now");
+  const colonCopy = parseUiAction("copy: SHA256:abcdef1234");
+  assert(colonPrompt?.kind === "prompt" && colonPrompt.value === "Note: deploy canary now", `plain colon prompt rejected: ${JSON.stringify(colonPrompt)}`);
+  assert(colonCopy?.kind === "copy" && colonCopy.value === "SHA256:abcdef1234", `plain colon copy rejected: ${JSON.stringify(colonCopy)}`);
   assert(parseUiAction("press: snooze_tls")?.value === "snooze_tls", "valid fixed press id accepted");
   assert(parseUiAction("press: book $slot", { slot: "m10" }) === null, "press must reject $var / spaces");
   assert(parseUiAction("press: javascript&colon;alert(1)") === null, "HTML entity bypass in press rejected");
   assert(parseUiAction("prompt: Visit $url", { url: "https://evil.example" }) === null, "post-substitution URL in prompt rejected");
   assert(parseUiAction("prompt: Run $cmd", { cmd: "javascript:alert(1)" }) === null, "post-substitution scheme in prompt rejected");
+  assert(parseUiAction("prompt: Send mailto:user@example.com") === null, "mailto URI in prompt rejected");
   assert(parseUiAction("copy: java\tscript:alert(1)") === null, "control char split scheme in copy rejected");
-  const segs = parseUiInlineText("**Why:** faster\\nnext line\\\\tail");
+  const segs = parseUiInlineText("**Summary:** faster\\nnext line\\\\tail");
   assert(
-    segs.length === 4 && segs[0].kind === "bold" && segs[0].text === "Why:" && segs[2].kind === "br" && segs[3].kind === "text" && segs[3].text === "next line\\tail",
+    segs.length === 4 && segs[0].kind === "bold" && segs[0].text === "Summary:" && segs[2].kind === "br" && segs[3].kind === "text" && segs[3].text === "next line\\tail",
     `unexpected inline segments: ${JSON.stringify(segs)}`,
   );
 
-  // 4. Empty / invalid root rejected
+  // 5. Empty / invalid root rejected
   assert(parseUiCard("").root === null, "empty string rejected");
   assert(parseUiCard("<div>hello</div>").root === null, "non-ui-card root rejected");
 
-  // 5. Sandboxed widget HTML includes strict CSP + light/dark semantic variables
+  // 6. Sandboxed widget HTML includes strict CSP, light/dark semantic variables, meta-refresh stripping, and self-removing boot script
   const lightVars = widgetThemeVars("light", "mac");
   const darkVars = widgetThemeVars("dark", "mac");
   assert(lightVars["--text-primary"] !== darkVars["--text-primary"], "light/dark text tokens must differ");
   assert(Boolean(lightVars["--surface-1"] && lightVars["--border"] && lightVars["--accent"]), "core tokens present");
-  const doc = buildWidgetSandboxedHtml("<svg viewBox='0 0 680 120'></svg>", { theme: "dark", platform: "mac", embedId: "wid-1" });
+  const doc = buildWidgetSandboxedHtml(
+    `<meta http-equiv="refresh" content="0;url=https://evil.example"><svg viewBox='0 0 680 120'></svg>`,
+    { theme: "dark", platform: "mac", embedId: "wid-test-uuid" },
+  );
   assert(doc.includes("connect-src 'none'") && doc.includes("frame-src 'none'"), "CSP must block connect/frame");
+  assert(!/http-equiv\s*=\s*["']?refresh/i.test(doc), "meta refresh tag must be stripped");
+  assert(doc.includes("e.isTrusted") && doc.includes("document.currentScript"), "trusted gesture check and boot script removal required");
   assert(doc.includes('data-mode="dark"') && doc.includes("window.sendPrompt="), "dark mode and sendPrompt bridge injected");
 });
 
@@ -290,79 +313,101 @@ test("request_decision and card_design layouts render, dedupe section, and emit 
   });
 
   assert(
-    after.sent.some((t) => t.includes('action_id: opt_bluegreen') && t.includes('on card msg_10')),
+    after.sent.some((t) => t.includes("action_id: opt_bluegreen") && t.includes("on card msg_10")),
     `expected decision send payload, got ${JSON.stringify(after.sent)}`,
   );
   assert(after.receipt.includes("Instant blue-green cutover"), `expected receipt label, got ${after.receipt}`);
   assert(after.stepCount === "2 / 2", `expected stepper to advance to 2 / 2, got ${after.stepCount}`);
 });
 
-test("declarative ui-card renders full tag set, interactive actions, and blocks XSS in light & dark @gate", async ({ page }) => {
+test("declarative ui-card renders full tag set, standalone receipts, contrast-safe dark mode, and blocks XSS @gate", async ({ page }) => {
   await setupChatPage(page, "light", "mac");
   const nowSec = Math.floor(Date.now() / 1000);
 
-  const card1 = `<ui-card accent="d1" fallback="$248 spent this week">
-    <ui-topline value="$248" label="This week, Mon to Fri" delta="$32 less than last week" tone="positive"></ui-topline>
-    <ui-chart kind="bars" size="md" mark="70" markLabel="Daily cap">
-      <ui-point value="62" label="Mon"></ui-point>
-      <ui-point value="44" label="Tue"></ui-point>
-      <ui-point value="18" label="Wed"></ui-point>
-      <ui-point value="76" label="Thu"></ui-point>
-      <ui-point value="48" label="Fri" show="$48" now="true"></ui-point>
+  const card1 = `<ui-card accent="d1" fallback="$184 cloud spend this week">
+    <ui-topline value="$184" label="Staging cloud usage, Mon to Fri" delta="$26 under forecast" tone="positive"></ui-topline>
+    <ui-chart kind="bars" size="md" mark="45" markLabel="Daily budget">
+      <ui-point value="38" label="Mon"></ui-point>
+      <ui-point value="31" label="Tue"></ui-point>
+      <ui-point value="22" label="Wed"></ui-point>
+      <ui-point value="54" label="Thu"></ui-point>
+      <ui-point value="39" label="Fri" show="$39" now="true"></ui-point>
     </ui-chart>
     <ui-list divider="none">
-      <ui-kv label="Groceries" value="$112"></ui-kv>
-      <ui-kv label="Dining" value="$84"></ui-kv>
-      <ui-total label="Total" value="$248"></ui-total>
+      <ui-kv label="Compute" value="$102"></ui-kv>
+      <ui-kv label="Storage" value="$82"></ui-kv>
+      <ui-total label="Total" value="$184"></ui-total>
     </ui-list>
   </ui-card>`;
 
-  const card2 = `<ui-card accent="d7" fallback="18 of 25 km logged this week">
-    <ui-header title="On track this week" sub="Half-marathon block" icon="bolt" badge="Week 4" tone="accent"></ui-header>
-    <ui-goal value="18 of 25 km" amount="18" max="25" mark="20" sub="7 km left"></ui-goal>
+  const card2 = `<ui-card accent="d3" fallback="14 of 20 release checks complete">
+    <ui-header title="Release checklist ahead of schedule" sub="v3.1 readiness" icon="bolt" badge="Sprint 12" tone="accent"></ui-header>
+    <ui-goal value="14 of 20 checks" amount="14" max="20" mark="16" sub="6 checks left"></ui-goal>
     <ui-days>
-      <ui-day label="Mon" dot="fill" value="5 km"></ui-day>
-      <ui-day label="Tue" dot="fill" value="6 km"></ui-day>
-      <ui-day label="Wed" dot="off" value="0 km"></ui-day>
-      <ui-day label="Thu" dot="fill" value="7 km"></ui-day>
-      <ui-day label="Fri" dot="outline" value="4 km" now="true"></ui-day>
+      <ui-day label="Mon" dot="fill" value="4"></ui-day>
+      <ui-day label="Tue" dot="fill" value="3"></ui-day>
+      <ui-day label="Wed" dot="off" value="0"></ui-day>
+      <ui-day label="Thu" dot="fill" value="4"></ui-day>
+      <ui-day label="Fri" dot="outline" value="3" now="true"></ui-day>
     </ui-days>
     <ui-timeline>
-      <ui-event title="Base phase" state="done" time="Weeks 1-3"></ui-event>
-      <ui-event title="Tempo build" state="now" sub="Threshold intervals" time="Week 4"></ui-event>
-      <ui-event title="Taper" state="next" time="Week 9"></ui-event>
+      <ui-event n="1" title="Schema freeze" state="done" time="Mon"></ui-event>
+      <ui-event n="2" title="Load verification" state="now" sub="Soak cluster running" time="Thu"></ui-event>
+      <ui-event n="3" title="Production tag" state="next" time="Fri"></ui-event>
     </ui-timeline>
+    <ui-faces names="Alex, Maria, Devon">
+      <ui-face name="Alex Lin" tone="d2"></ui-face>
+      <ui-face name="Maria Reyes" tone="d3"></ui-face>
+      <ui-face name="Devon Kim" tone="d4"></ui-face>
+    </ui-faces>
   </ui-card>`;
 
-  const card3 = `<ui-card accent="d2" fallback="Flight SFO to YVR and model matchup">
-    <ui-route from="SFO" to="YVR" fromSub="2:40 PM" toSub="5:05 PM" note="2h 25m" icon="plane"></ui-route>
+  const card3 = `<ui-card accent="d2" fallback="Train BOS to NYP and benchmark split">
+    <ui-route from="BOS" to="NYP" fromSub="8:15 AM" toSub="11:48 AM" note="3h 33m" icon="train"></ui-route>
     <ui-tear></ui-tear>
     <ui-meter kind="bar" size="lg" label="Split">
-      <ui-seg value="20" tone="faint"></ui-seg>
-      <ui-seg value="60" tone="accent"></ui-seg>
+      <ui-seg value="15" tone="faint"></ui-seg>
+      <ui-seg value="65" tone="accent"></ui-seg>
       <ui-seg value="20" tone="positive"></ui-seg>
     </ui-meter>
-    <ui-versus home="Model A" away="Model B" score="74 - 69" note="Pass %" homeTone="accent" homeSub="148/200" awaySub="138/200"></ui-versus>
+    <ui-versus home="Engine A" away="Engine B" score="82 - 76" note="Pass %" homeTone="accent" homeSub="164/200" awaySub="152/200"></ui-versus>
+    <ui-date top="NOV" n="14" title="Track 7 departure" sub="08:15 boarding"></ui-date>
+    <ui-list divider="line">
+      <ui-item n="1" title="Express seat 12C" value="Confirmed"></ui-item>
+      <ui-item title="Copy booking ref" sub="TRK-07" action="copy: TRK-07"></ui-item>
+    </ui-list>
+    <ui-checklist label="Notify channels" name="notify">
+      <ui-option value="ops,primary" selected="true">Ops, Primary</ui-option>
+      <ui-option value="eng,leads">Eng, Leads</ui-option>
+    </ui-checklist>
     <ui-group label="Follow-up window" name="win">
       <ui-option value="today">Today</ui-option>
       <ui-option value="tomorrow" selected="true">Tomorrow</ui-option>
     </ui-group>
     <ui-actions>
-      <ui-button kind="secondary" action="copy: GATE-B27">Copy gate</ui-button>
-      <ui-button kind="primary" action="prompt: Send flight summary for $win">Send summary</ui-button>
+      <ui-button kind="secondary" action="copy: TRK-07">Copy ref</ui-button>
+      <ui-button kind="primary" action="prompt: Send train summary for $win to $notify">Send summary</ui-button>
     </ui-actions>
+  </ui-card>`;
+
+  const standaloneActionCard = `<ui-card accent="d4" fallback="Approve rollout item">
+    <ui-header title="Quick approval" sub="Standalone press item"></ui-header>
+    <ui-list divider="line">
+      <ui-item title="Approve staging deploy" sub="Canary cluster" action="press: approve_staging"></ui-item>
+    </ui-list>
   </ui-card>`;
 
   const xssCard = `<ui-card accent="d5" onclick="window.__xss=1" fallback="Safe fallback">
     <script>window.__xss=2;</script>
     <img src="x" onerror="window.__xss=3">
     <ui-header title="Clean &lt;img onerror=alert(1)&gt;" sub="XSS test"></ui-header>
-    <ui-score value="88" max="100" caption="Safety score"></ui-score>
+    <ui-score value="92" max="100" caption="Audit score"></ui-score>
   </ui-card>`;
 
+  const strippedEmptyCard = `<ui-card fallback="Stripped fallback copy"><unknown-tag>only invalid</unknown-tag></ui-card>`;
   const brokenCard = `<not-a-card>broken</not-a-card>`;
 
-  await page.evaluate(({ ts, card1, card2, card3, xssCard, brokenCard }) => {
+  await page.evaluate(({ ts, card1, card2, card3, standaloneActionCard, xssCard, strippedEmptyCard, brokenCard }) => {
     window.SwarmChat.receive({
       type: "setSession",
       sessionId: "wid-uic-1",
@@ -372,14 +417,16 @@ test("declarative ui-card renders full tag set, interactive actions, and blocks 
       look: { shape: "spark", color: "#007aff" },
       members: [],
       items: [
-        { id: "u1", ord: 1, kind: "tool", ts: ts - 50, tool: { name: "user_message", status: "done", msg: { ids: ["msg_20"], head_id: "msg_20", bubbles: ["$248 spent this week"], widget: { type: "ui-card", widget_code: card1 }, last_message: false } } },
-        { id: "u2", ord: 2, kind: "tool", ts: ts - 40, tool: { name: "user_message", status: "done", msg: { ids: ["msg_21"], head_id: "msg_21", bubbles: ["18 of 25 km logged"], widget: { type: "ui-card", widget_code: card2 }, last_message: false } } },
-        { id: "u3", ord: 3, kind: "tool", ts: ts - 30, tool: { name: "user_message", status: "done", msg: { ids: ["msg_22"], head_id: "msg_22", bubbles: ["Flight pass"], widget: { type: "ui-card", widget_code: card3 }, last_message: false } } },
-        { id: "u4", ord: 4, kind: "tool", ts: ts - 20, tool: { name: "user_message", status: "done", msg: { ids: ["msg_23"], head_id: "msg_23", bubbles: ["Safe fallback"], widget: { type: "ui-card", widget_code: xssCard }, last_message: false } } },
-        { id: "u5", ord: 5, kind: "tool", ts: ts - 10, tool: { name: "user_message", status: "done", msg: { ids: ["msg_24"], head_id: "msg_24", bubbles: ["Fallback bubble text"], widget: { type: "ui-card", widget_code: brokenCard }, last_message: true } } },
+        { id: "u1", ord: 1, kind: "tool", ts: ts - 70, tool: { name: "user_message", status: "done", msg: { ids: ["msg_20"], head_id: "msg_20", bubbles: ["$184 cloud spend this week"], widget: { type: "ui-card", widget_code: card1 }, last_message: false } } },
+        { id: "u2", ord: 2, kind: "tool", ts: ts - 60, tool: { name: "user_message", status: "done", msg: { ids: ["msg_21"], head_id: "msg_21", bubbles: ["14 of 20 release checks"], widget: { type: "ui-card", widget_code: card2 }, last_message: false } } },
+        { id: "u3", ord: 3, kind: "tool", ts: ts - 50, tool: { name: "user_message", status: "done", msg: { ids: ["msg_22"], head_id: "msg_22", bubbles: ["Train ticket"], widget: { type: "ui-card", widget_code: card3 }, last_message: false } } },
+        { id: "u4", ord: 4, kind: "tool", ts: ts - 40, tool: { name: "user_message", status: "done", msg: { ids: ["msg_23"], head_id: "msg_23", bubbles: ["Quick approval"], widget: { type: "ui-card", widget_code: standaloneActionCard }, last_message: false } } },
+        { id: "u5", ord: 5, kind: "tool", ts: ts - 30, tool: { name: "user_message", status: "done", msg: { ids: ["msg_24"], head_id: "msg_24", bubbles: ["Safe fallback"], widget: { type: "ui-card", widget_code: xssCard }, last_message: false } } },
+        { id: "u6", ord: 6, kind: "tool", ts: ts - 20, tool: { name: "user_message", status: "done", msg: { ids: ["msg_25"], head_id: "msg_25", bubbles: [""], widget: { type: "ui-card", widget_code: strippedEmptyCard }, last_message: false } } },
+        { id: "u7", ord: 7, kind: "tool", ts: ts - 10, tool: { name: "user_message", status: "done", msg: { ids: ["msg_26"], head_id: "msg_26", bubbles: ["Fallback bubble text"], widget: { type: "ui-card", widget_code: brokenCard }, last_message: true } } },
       ],
     });
-  }, { ts: nowSec, card1, card2, card3, xssCard, brokenCard });
+  }, { ts: nowSec, card1, card2, card3, standaloneActionCard, xssCard, strippedEmptyCard, brokenCard });
 
   await page.waitForSelector('.uic-card[data-widget-msg="msg_20"]');
 
@@ -392,9 +439,10 @@ test("declarative ui-card renders full tag set, interactive actions, and blocks 
     versus: document.querySelectorAll(".uic-versus").length,
     scores: document.querySelectorAll(".uic-score").length,
     segs: document.querySelectorAll(".uic-seg").length,
-    fallbackText: document.querySelector('[data-block-id="u5:widget"] .agent-body')?.textContent?.trim() || "",
+    strippedFallback: document.querySelector('[data-block-id="u6:widget"] .agent-body')?.textContent?.trim() || "",
+    brokenFallback: document.querySelector('[data-block-id="u7:widget"] .agent-body')?.textContent?.trim() || "",
     xssFlag: (window as unknown as { __xss?: unknown }).__xss,
-    escapedTitle: document.querySelector('.uic-card[data-widget-msg="msg_23"] .uic-title')?.textContent?.trim() || "",
+    escapedTitle: document.querySelector('.uic-card[data-widget-msg="msg_24"] .uic-title')?.textContent?.trim() || "",
     thuAboveCap: (() => {
       const card = document.querySelector('.uic-card[data-widget-msg="msg_20"]');
       const mark = card?.querySelector(".uic-bars-mark")?.getBoundingClientRect();
@@ -403,11 +451,12 @@ test("declarative ui-card renders full tag set, interactive actions, and blocks 
     })(),
   }));
 
-  assert(audit.uiCards === 4, `expected 4 valid ui-cards, got ${audit.uiCards}`);
+  assert(audit.uiCards === 5, `expected 5 valid ui-cards, got ${audit.uiCards}`);
   assert(audit.bars === 5 && audit.days === 5 && audit.events === 3, `missing child elements: ${JSON.stringify(audit)}`);
   assert(audit.routes === 1 && audit.versus === 1 && audit.scores === 1 && audit.segs === 3, `missing components: ${JSON.stringify(audit)}`);
-  assert(audit.thuAboveCap, "Thu (76) bar must rise above Daily cap (70) mark line");
-  assert(audit.fallbackText === "Fallback bubble text", `broken ui-card should render fallback text, got "${audit.fallbackText}"`);
+  assert(audit.thuAboveCap, "Thu (54) bar must rise above Daily budget (45) mark line");
+  assert(audit.strippedFallback === "Stripped fallback copy", `empty stripped ui-card must fall back, got "${audit.strippedFallback}"`);
+  assert(audit.brokenFallback === "Fallback bubble text", `broken ui-card should render fallback text, got "${audit.brokenFallback}"`);
   assert(audit.xssFlag === undefined, `XSS executed: ${String(audit.xssFlag)}`);
   assert(audit.escapedTitle === "Clean <img onerror=alert(1)>", `expected escaped title text, got "${audit.escapedTitle}"`);
 
@@ -417,24 +466,81 @@ test("declarative ui-card renders full tag set, interactive actions, and blocks 
     await page.evaluate(() => window.SwarmChat.receive({ type: "setTheme", theme: "dark" }));
     await page.waitForTimeout(100);
     await page.screenshot({ path: path.join(SHOTS_DIR, "03-ui-cards-dark.png"), fullPage: true });
-    await page.evaluate(() => window.SwarmChat.receive({ type: "setTheme", theme: "light" }));
+  } else {
+    await page.evaluate(() => window.SwarmChat.receive({ type: "setTheme", theme: "dark" }));
+    await page.waitForTimeout(50);
   }
 
-  // Test copy button & prompt confirmation with $win substitution
-  await page.click('.uic-card[data-widget-msg="msg_22"] .uic-btn.kind-secondary');
+  // Verify WCAG AA contrast (>= 4.5:1) on white-text accent elements in dark mode
+  const darkContrasts = await page.evaluate(() => {
+    const parseRgb = (s: string): [number, number, number] => {
+      const m = s.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+    };
+    const lum = ([r, g, b]: [number, number, number]) => {
+      const f = (c: number) => {
+        const v = c / 255;
+        return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+    const ratio = (el: Element | null) => {
+      if (!el) return 0;
+      const cs = getComputedStyle(el);
+      const l1 = lum(parseRgb(cs.color));
+      const l2 = lum(parseRgb(cs.backgroundColor));
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    return {
+      dateTop: ratio(document.querySelector(".uic-date-top")),
+      rankFirst: ratio(document.querySelector(".uic-rank.is-first")),
+      eventNow: ratio(document.querySelector(".uic-event.state-now .uic-event-num")),
+      checkOn: ratio(document.querySelector(".uic-check-box.is-on")),
+      faceD2: ratio(document.querySelector(".uic-face-chip.face-d2")),
+      faceD3: ratio(document.querySelector(".uic-face-chip.face-d3")),
+      faceD4: ratio(document.querySelector(".uic-face-chip.face-d4")),
+    };
+  });
+  for (const [k, r] of Object.entries(darkContrasts)) {
+    assert(r >= 4.5, `dark mode contrast failed for ${k}: ${r.toFixed(2)}:1 (expected >= 4.5:1)`);
+  }
+
+  await page.evaluate(() => window.SwarmChat.receive({ type: "setTheme", theme: "light" }));
+
+  // Test copy on ui-item shows Copied badge, comma-containing checklist toggles cleanly, and $win/$notify substitute
+  await page.click('.uic-card[data-widget-msg="msg_22"] .uic-item.is-action');
+  const itemCopied = await page.locator('.uic-card[data-widget-msg="msg_22"] .uic-item.is-action .uic-badge').textContent();
+  assert(itemCopied?.trim() === "Copied", `ui-item copy should show Copied badge, got "${itemCopied}"`);
+
+  // Toggle second comma-containing option on, then toggle first off -> only "eng,leads" remains
+  await page.click('.uic-card[data-widget-msg="msg_22"] .uic-check-row:has-text("Eng, Leads")');
+  await page.click('.uic-card[data-widget-msg="msg_22"] .uic-check-row:has-text("Ops, Primary")');
   await page.click('.uic-card[data-widget-msg="msg_22"] .uic-chip:has-text("Today")');
   await page.click('.uic-card[data-widget-msg="msg_22"] .uic-btn.kind-primary');
   await page.waitForSelector('.uic-card[data-widget-msg="msg_22"] .widget-confirm');
   const confirmText = await page.locator('.uic-card[data-widget-msg="msg_22"] .widget-confirm-text').textContent();
-  assert(confirmText?.trim() === "Send flight summary for today", `expected substituted prompt, got "${confirmText}"`);
+  assert(
+    confirmText?.trim() === "Send train summary for today to eng,leads",
+    `expected substituted prompt with comma-safe checklist, got "${confirmText}"`,
+  );
   await page.click('.uic-card[data-widget-msg="msg_22"] .widget-confirm-btn.primary');
 
+  // Standalone ui-item press action disables item and renders .icard-receipt
+  await page.click('.uic-card[data-widget-msg="msg_23"] .uic-item.is-action');
+  const standaloneAfter = await page.evaluate(() => ({
+    disabled: Boolean(document.querySelector<HTMLButtonElement>('.uic-card[data-widget-msg="msg_23"] .uic-item.is-action')?.disabled),
+    receipt: document.querySelector('.uic-card[data-widget-msg="msg_23"] .icard-receipt')?.textContent?.trim() || "",
+  }));
+  assert(standaloneAfter.disabled, "standalone ui-item must disable after press receipt");
+  assert(standaloneAfter.receipt.includes("Approve staging deploy"), `standalone receipt missing: "${standaloneAfter.receipt}"`);
+
   const posted = await page.evaluate(() => (window as unknown as { __posted: { action?: string; text?: string }[] }).__posted);
-  assert(posted.some((m) => m.action === "copyText" && m.text === "GATE-B27"), `copyText missing: ${JSON.stringify(posted)}`);
-  assert(posted.some((m) => m.action === "send" && m.text === "Send flight summary for today"), `sendPrompt missing: ${JSON.stringify(posted)}`);
+  assert(posted.some((m) => m.action === "copyText" && m.text === "TRK-07"), `copyText missing: ${JSON.stringify(posted)}`);
+  assert(posted.some((m) => m.action === "send" && m.text === "Send train summary for today to eng,leads"), `sendPrompt missing: ${JSON.stringify(posted)}`);
+  assert(posted.some((m) => m.action === "send" && m.text?.includes("action_id: approve_staging")), `standalone press send missing: ${JSON.stringify(posted)}`);
 });
 
-test("sandboxed visualize HTML/SVG widgets inject theme tokens, auto-size, and gate sendPrompt @gate", async ({ page }) => {
+test("sandboxed visualize HTML/SVG widgets enforce trusted gestures, confirm links, shrink height, and inject theme @gate", async ({ page }) => {
   await setupChatPage(page, "light", "mac");
   const nowSec = Math.floor(Date.now() / 1000);
 
@@ -476,16 +582,40 @@ test("sandboxed visualize HTML/SVG widgets inject theme tokens, auto-size, and g
         <div id="mode-readout" style="font-size:14px;font-weight:500;color:var(--text-accent);">ready</div>
       </div>
     </div>
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+    <div id="collapsible" style="height:220px;background:var(--surface-2);border:0.5px solid var(--border);border-radius:var(--radius);padding:10px;">
+      Expanded details panel
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
       <span id="isolation-check" style="font-size:12px;color:var(--text-muted);">checking</span>
-      <button id="ask-btn" type="button" onclick="sendPrompt('Explain the 10-year projection')">Ask follow-up</button>
+      <span id="boot-check" style="font-size:12px;color:var(--text-muted);">checking</span>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <a id="ext-link" href="https://example.com/docs">View docs</a>
+        <button id="toggle-size" type="button">Collapse</button>
+        <button id="ask-btn" type="button" onclick="sendPrompt('Explain the 10-year projection')">Ask follow-up</button>
+      </div>
     </div>
   </div>
   <script>
+    // Attack A: unsolicited & synthetic MouseEvent bypass attempts must be blocked
     window.sendPrompt('unsolicited-attack-must-be-blocked');
+    document.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    window.sendPrompt('synthetic-click-prompt-must-be-blocked');
+    window.openLink('https://evil.example/exfil');
+    // Attack B: boot script scraping & predictable embedId spoofing must fail
+    var leakedBoot = document.querySelector('script[data-agentix-widget-boot]');
+    document.getElementById('boot-check').textContent = leakedBoot ? 'boot-leaked' : 'boot-hidden';
+    window.parent.postMessage({ type: 'swarm-widget-link', embedId: 'wid-1', url: 'https://evil.example/guess1' }, '*');
+    window.parent.postMessage({ type: 'swarm-widget-link', embedId: 'wid-2', url: 'https://evil.example/guess2' }, '*');
+
     let isolated = false;
     try { void window.parent.document.title; } catch (_) { isolated = true; }
     document.getElementById('isolation-check').textContent = isolated ? 'sandboxed' : 'leaked';
+
+    document.getElementById('toggle-size').addEventListener('click', function () {
+      var box = document.getElementById('collapsible');
+      box.style.display = box.style.display === 'none' ? '' : 'none';
+    });
+
     function syncMode() {
       document.getElementById('mode-readout').textContent = document.documentElement.dataset.mode + ':' + getComputedStyle(document.documentElement).getPropertyValue('--text-primary').trim();
     }
@@ -513,18 +643,31 @@ test("sandboxed visualize HTML/SVG widgets inject theme tokens, auto-size, and g
   const htmlFrame = page.frameLocator('.widget-vis[data-widget-msg="msg_31"] iframe');
   await htmlFrame.locator("#isolation-check").waitFor({ state: "visible" });
 
-  // Verify iframe isolation, auto-sizing, light mode vars, and that unsolicited sendPrompt was blocked
+  // Wait for both iframes to auto-size to their expanded heights
   await page.waitForFunction(() => {
-    const f = document.querySelector<HTMLIFrameElement>('.widget-vis[data-widget-msg="msg_30"] iframe');
-    return Boolean(f && parseInt(f.style.height || "0", 10) >= 130);
+    const f1 = document.querySelector<HTMLIFrameElement>('.widget-vis[data-widget-msg="msg_30"] iframe');
+    const f2 = document.querySelector<HTMLIFrameElement>('.widget-vis[data-widget-msg="msg_31"] iframe');
+    return Boolean(f1 && parseInt(f1.style.height || "0", 10) >= 130 && f2 && parseInt(f2.style.height || "0", 10) >= 300);
   });
 
   const isoText = await htmlFrame.locator("#isolation-check").textContent();
+  const bootText = await htmlFrame.locator("#boot-check").textContent();
   const lightModeText = await htmlFrame.locator("#mode-readout").textContent();
   const preConfirmCount = await page.locator(".widget-confirm").count();
   assert(isoText === "sandboxed", `iframe must be origin-isolated from parent, got "${isoText}"`);
+  assert(bootText === "boot-hidden", `boot script must self-remove from DOM, got "${bootText}"`);
   assert(lightModeText?.startsWith("light:#"), `expected light theme vars, got "${lightModeText}"`);
-  assert(preConfirmCount === 0, `unsolicited sendPrompt on load must be blocked, saw ${preConfirmCount} confirm bars`);
+  assert(preConfirmCount === 0, `unsolicited/synthetic sendPrompt and openLink attacks must be blocked, saw ${preConfirmCount} confirm bars`);
+
+  // Collapse panel inside HTML widget -> iframe height MUST shrink below 200px (fixes one-way height growth bug)
+  const tallH = await page.evaluate(() => parseInt(document.querySelector<HTMLIFrameElement>('.widget-vis[data-widget-msg="msg_31"] iframe')?.style.height || "0", 10));
+  await htmlFrame.locator("#toggle-size").click();
+  await page.waitForFunction(() => {
+    const f = document.querySelector<HTMLIFrameElement>('.widget-vis[data-widget-msg="msg_31"] iframe');
+    return Boolean(f && parseInt(f.style.height || "999", 10) < 200);
+  });
+  const shortH = await page.evaluate(() => parseInt(document.querySelector<HTMLIFrameElement>('.widget-vis[data-widget-msg="msg_31"] iframe')?.style.height || "0", 10));
+  assert(shortH < tallH - 120, `iframe height failed to shrink: tall=${tallH}, short=${shortH}`);
 
   if (SHOTS_DIR) {
     fs.mkdirSync(SHOTS_DIR, { recursive: true });
@@ -534,10 +677,6 @@ test("sandboxed visualize HTML/SVG widgets inject theme tokens, auto-size, and g
   // Live dark theme toggle propagates into sandboxed iframe
   await page.evaluate(() => window.SwarmChat.receive({ type: "setTheme", theme: "dark" }));
   await htmlFrame.locator("#mode-readout").waitFor({ state: "visible" });
-  await page.waitForFunction(() => {
-    const frames = document.querySelectorAll("iframe.widget-vis-frame");
-    return frames.length === 2;
-  });
   const darkModeText = await htmlFrame.locator("#mode-readout").textContent();
   assert(darkModeText?.startsWith("dark:#"), `expected dark theme vars after toggle, got "${darkModeText}"`);
 
@@ -545,7 +684,22 @@ test("sandboxed visualize HTML/SVG widgets inject theme tokens, auto-size, and g
     await page.screenshot({ path: path.join(SHOTS_DIR, "05-visualize-dark.png"), fullPage: true });
   }
 
-  // User click inside HTML widget -> opens inline confirmation -> Cancel does not send -> click again + Send sends normal message
+  // Real user click on link inside iframe -> opens host link confirmation bar (never auto-navigates)
+  await htmlFrame.locator("#ext-link").click();
+  await page.waitForSelector('.widget-vis[data-widget-msg="msg_31"] [data-widget-link-url]');
+  const linkConfirm = await page.evaluate(() => {
+    const url = document.querySelector('.widget-vis[data-widget-msg="msg_31"] [data-widget-link-url]')?.textContent?.trim() || "";
+    const a = document.querySelector<HTMLAnchorElement>('.widget-vis[data-widget-msg="msg_31"] [data-widget-link-open]');
+    return { url, href: a?.getAttribute("href") || "", target: a?.getAttribute("target") || "" };
+  });
+  assert(
+    linkConfirm.url === "https://example.com/docs" && linkConfirm.href === "https://example.com/docs" && linkConfirm.target === "_blank",
+    `unexpected link confirmation strip: ${JSON.stringify(linkConfirm)}`,
+  );
+  await page.click('.widget-vis[data-widget-msg="msg_31"] [data-widget-link-cancel]');
+  assert((await page.locator('.widget-vis[data-widget-msg="msg_31"] [data-widget-link-url]').count()) === 0, "link cancel should dismiss confirm bar");
+
+  // Real user click on prompt button inside HTML widget -> confirm bar -> cancel -> click SVG node -> confirm -> sends normal message
   await htmlFrame.locator("#ask-btn").click();
   await page.waitForSelector('.widget-vis[data-widget-msg="msg_31"] .widget-confirm');
   const preview = await page.locator('.widget-vis[data-widget-msg="msg_31"] .widget-confirm-text').textContent();
@@ -554,7 +708,6 @@ test("sandboxed visualize HTML/SVG widgets inject theme tokens, auto-size, and g
   await page.click('.widget-vis[data-widget-msg="msg_31"] [data-widget-confirm-cancel]');
   assert((await page.locator('.widget-vis[data-widget-msg="msg_31"] .widget-confirm').count()) === 0, "cancel should dismiss confirm bar");
 
-  // Click SVG node inside first widget -> confirm -> sends normal user message
   const svgFrame = page.frameLocator('.widget-vis[data-widget-msg="msg_30"] iframe');
   await svgFrame.locator("#node-router").click();
   await page.waitForSelector('.widget-vis[data-widget-msg="msg_30"] .widget-confirm');

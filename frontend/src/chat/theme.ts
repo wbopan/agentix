@@ -186,7 +186,10 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
     callbacks: { onPrompt: (text: string) => void; onOpenLink: (url: string) => void },
   ): string {
     pruneDisconnectedEmbeds();
-    const id = `wid-${++embedSeq}`;
+    const rand = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${++embedSeq}-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+    const id = `wid-${rand}`;
     liveEmbeds.set(id, {
       iframe,
       mode: "inline",
@@ -256,7 +259,7 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
     if (!d || typeof d !== "object" || !d.embedId) return;
     const entry = liveEmbeds.get(String(d.embedId));
     if (!entry || !entry.iframe || !entry.iframe.isConnected) return;
-    if (entry.iframe.contentWindow && e.source !== entry.iframe.contentWindow) return;
+    if (!entry.iframe.contentWindow || e.source !== entry.iframe.contentWindow) return;
     if (d.type === "swarm-widget-prompt" && entry.isWidget && entry.onPrompt) {
       const text = typeof d.text === "string" ? d.text.trim().slice(0, 2000) : "";
       if (text) entry.onPrompt(text);

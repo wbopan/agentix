@@ -96,17 +96,30 @@ function CheckReceiptIcon() {
   );
 }
 
-function collectInitialSelections(node: UiNode, out: Record<string, string>): void {
+function collectInitialSelections(
+  node: UiNode,
+  groups: Record<string, string>,
+  checklists: Record<string, string[]>,
+): void {
   if (node.tag === "ui-group" && node.attrs.name) {
     const opts = node.children.filter((c) => c.tag === "ui-option");
     const picked = opts.find((o) => parseUiBool(o.attrs.selected)) || opts[0];
-    if (picked) out[node.attrs.name] = picked.attrs.value || picked.text;
+    if (picked) groups[node.attrs.name] = picked.attrs.value || picked.text;
   } else if (node.tag === "ui-checklist" && node.attrs.name) {
     const opts = node.children.filter((c) => c.tag === "ui-option");
-    const picked = opts.filter((o) => parseUiBool(o.attrs.selected)).map((o) => o.attrs.value || o.text).filter(Boolean);
-    out[node.attrs.name] = picked.join(",");
+    checklists[node.attrs.name] = opts
+      .filter((o) => parseUiBool(o.attrs.selected))
+      .map((o) => o.attrs.value || o.text)
+      .filter(Boolean);
   }
-  for (const child of node.children) collectInitialSelections(child, out);
+  for (const child of node.children) collectInitialSelections(child, groups, checklists);
+}
+
+function hasExplicitActionHost(node: UiNode): boolean {
+  if (node.tag === "ui-actions" || node.tag === "ui-nudge") {
+    return node.children.some((c) => c.tag === "ui-button");
+  }
+  return node.children.some((c) => hasExplicitActionHost(c));
 }
 
 function UiChart({ node }: { node: UiNode }) {
@@ -295,19 +308,28 @@ function UiMeter({ node }: { node: UiNode }) {
 
 export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks }) {
   const accent = normalizeUiAccent(root.attrs.accent);
-  const initialSelections = useMemo(() => {
-    const map: Record<string, string> = {};
-    collectInitialSelections(root, map);
-    return map;
+  const initialState = useMemo(() => {
+    const groups: Record<string, string> = {};
+    const checklists: Record<string, string[]> = {};
+    collectInitialSelections(root, groups, checklists);
+    return { groups, checklists, hasActionHost: hasExplicitActionHost(root) };
   }, [root]);
-  const [selections, setSelections] = useState<Record<string, string>>(initialSelections);
+  const [groupPicks, setGroupPicks] = useState<Record<string, string>>(initialState.groups);
+  const [checklistPicks, setChecklistPicks] = useState<Record<string, string[]>>(initialState.checklists);
   const [copiedKey, setCopiedKey] = useState<string>("");
   const [pendingPrompt, setPendingPrompt] = useState<string>("");
 
+  const selectionMap = useMemo(() => {
+    const out: Record<string, string> = { ...groupPicks };
+    for (const [k, list] of Object.entries(checklistPicks)) out[k] = list.join(", ");
+    return out;
+  }, [groupPicks, checklistPicks]);
+
   useEffect(() => {
-    setSelections(initialSelections);
+    setGroupPicks(initialState.groups);
+    setChecklistPicks(initialState.checklists);
     setPendingPrompt("");
-  }, [initialSelections]);
+  }, [initialState]);
 
   useEffect(() => {
     if (!copiedKey) return;
@@ -464,7 +486,8 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
       }
       case "ui-item": {
         const tone = normalizeUiTone(a.tone);
-        const action = parseUiAction(a.action, selections);
+        const action = parseUiAction(a.action, selectionMap);
+        const isCopied = copiedKey === key;
         const lead = a.n
           ? <span className={`uic-rank${a.n === "1" ? " is-first" : ""}`}>{a.n}</span>
           : a.initials
@@ -479,12 +502,17 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
               {a.title ? <div className="uic-item-title"><InlineText text={a.title} /></div> : null}
               {a.sub ? <div className="uic-item-sub"><InlineText text={a.sub} /></div> : null}
             </div>
-            {a.value ? <span className={`uic-item-val${tone ? ` tone-${tone}` : ""}`}>{a.value}</span> : null}
+            {isCopied ? (
+              <span className="uic-badge tone-positive">{L(host.lang, "Copied", "已复制")}</span>
+            ) : a.value ? (
+              <span className={`uic-item-val${tone ? ` tone-${tone}` : ""}`}>{a.value}</span>
+            ) : null}
           </>
         );
         if (action) {
           return (
             <button key={key} type="button" className="uic-item is-action"
+              disabled={Boolean(host.receipt)}
               onClick={() => runAction(action, key, a.title || action.value, "default")}>
               {inner}
             </button>
@@ -731,7 +759,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         const name = a.name || key;
         const opts = node.children.filter((c) => c.tag === "ui-option");
         if (!opts.length) return null;
-        const current = selections[name] ?? "";
+        const current = Object.prototype.hasOwnProperty.call(groupPicks, name) ? groupPicks[name] : "";
         return (
           <div key={key} className="uic-group">
             {a.label ? <div className="uic-group-lbl">{a.label}</div> : null}
@@ -744,10 +772,11 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
                   <button key={i} type="button" role="radio" aria-checked={active ? "true" : "false"}
                     disabled={disabled} className={`uic-chip${active ? " is-active" : ""}`}
                     onClick={() => {
-                      const next = { ...selections, [name]: val };
-                      setSelections(next);
+                      const nextGroups = { ...groupPicks, [name]: val };
+                      setGroupPicks(nextGroups);
                       if (a.action) {
-                        const act = parseUiAction(a.action, next);
+                        const nextMap = { ...selectionMap, [name]: val };
+                        const act = parseUiAction(a.action, nextMap);
                         runAction(act, `${key}:${i}`, opt.text || val, "default");
                       }
                     }}>
@@ -763,7 +792,8 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         const name = a.name || key;
         const opts = node.children.filter((c) => c.tag === "ui-option");
         if (!opts.length) return null;
-        const checkedSet = new Set((selections[name] || "").split(",").filter(Boolean));
+        const checkedList = Object.prototype.hasOwnProperty.call(checklistPicks, name) ? checklistPicks[name] : [];
+        const checkedSet = new Set(checkedList);
         return (
           <div key={key} className="uic-checklist">
             {a.title ? <div className="uic-group-lbl">{a.title}</div> : null}
@@ -775,13 +805,11 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
                 <button key={i} type="button" role="checkbox" aria-checked={on ? "true" : "false"}
                   disabled={disabled} className={`uic-check-row${on ? " is-done" : ""}`}
                   onClick={() => {
-                    const nextSet = new Set(checkedSet);
-                    if (on) nextSet.delete(val);
-                    else nextSet.add(val);
-                    const next = { ...selections, [name]: Array.from(nextSet).join(",") };
-                    setSelections(next);
+                    const nextList = on ? checkedList.filter((item) => item !== val) : [...checkedList, val];
+                    setChecklistPicks((prev) => ({ ...prev, [name]: nextList }));
                     if (a.action) {
-                      const act = parseUiAction(a.action, next);
+                      const nextMap = { ...selectionMap, [name]: nextList.join(", ") };
+                      const act = parseUiAction(a.action, nextMap);
                       runAction(act, `${key}:${i}`, opt.text || val, "default");
                     }
                   }}>
@@ -820,17 +848,20 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
     }
   };
 
+  const renderReceipt = (key: string) => {
+    if (!host.receipt) return null;
+    const toneCls = host.receipt.style === "primary" ? " tone-primary" : host.receipt.style === "danger" ? " tone-danger" : "";
+    const clock = formatClock(host.receipt.ts || host.fallbackTs);
+    return (
+      <div key={key} className={`icard-receipt${toneCls}`}>
+        <span className="icard-receipt-left"><CheckReceiptIcon /><span>{host.receipt.doneLabel || host.receipt.label}</span></span>
+        {clock ? <span className="icard-receipt-time">{clock}</span> : null}
+      </div>
+    );
+  };
+
   const renderButtons = (btns: UiNode[], key: string) => {
-    if (host.receipt) {
-      const toneCls = host.receipt.style === "primary" ? " tone-primary" : host.receipt.style === "danger" ? " tone-danger" : "";
-      const clock = formatClock(host.receipt.ts || host.fallbackTs);
-      return (
-        <div key={key} className={`icard-receipt${toneCls}`}>
-          <span className="icard-receipt-left"><CheckReceiptIcon /><span>{host.receipt.doneLabel || host.receipt.label}</span></span>
-          {clock ? <span className="icard-receipt-time">{clock}</span> : null}
-        </div>
-      );
-    }
+    if (host.receipt) return renderReceipt(key);
     return (
       <div key={key} className="uic-actions">
         {btns.map((b, i) => {
@@ -839,7 +870,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
             ? b.attrs.kind.toLowerCase()
             : "secondary";
           const size = (b.attrs.size || "").toLowerCase() === "sm" ? "sm" : "md";
-          const action = parseUiAction(b.attrs.action, selections);
+          const action = parseUiAction(b.attrs.action, selectionMap);
           const label = b.text || "";
           const isCopied = copiedKey === bKey;
           const mappedStyle = kind === "primary" ? "primary" : kind === "danger" ? "danger" : "default";
@@ -859,6 +890,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
   return (
     <div className="uic-card" data-accent={accent} data-widget-msg={host.msgId}>
       {root.children.map((child, idx) => renderNode(child, `r.${idx}`))}
+      {host.receipt && !initialState.hasActionHost ? renderReceipt("r.receipt") : null}
       {pendingPrompt ? (
         <div className="widget-confirm" role="region" aria-label={L(host.lang, "Confirm message", "确认发送消息")}>
           <div className="widget-confirm-text">{pendingPrompt}</div>

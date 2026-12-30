@@ -19,7 +19,6 @@ export interface WidgetRenderCtx {
   onCopy: (text: string) => void;
   onSendPrompt: (text: string) => void;
   onPressAction: (msgId: string, actionId: string, label: string, doneLabel: string, style: string) => void;
-  onOpenLink: (url: string) => void;
 }
 
 function VisualizeWidget({
@@ -35,6 +34,7 @@ function VisualizeWidget({
 }) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [pendingPrompt, setPendingPrompt] = useState("");
+  const [pendingLink, setPendingLink] = useState("");
   const [sentNotice, setSentNotice] = useState(false);
 
   useEffect(() => {
@@ -49,10 +49,14 @@ function VisualizeWidget({
     const embedId = ctx.registerWidgetFrame(frame, {
       onPrompt: (text) => {
         setSentNotice(false);
+        setPendingLink("");
         setPendingPrompt(text);
       },
       onOpenLink: (url) => {
-        ctx.onOpenLink(url);
+        if (!/^(?:https?:|mailto:|tel:)/i.test(url)) return;
+        setSentNotice(false);
+        setPendingPrompt("");
+        setPendingLink(url);
       },
     });
     frame.srcdoc = buildWidgetSandboxedHtml(code, {
@@ -93,6 +97,23 @@ function VisualizeWidget({
             </button>
           </div>
         </div>
+      ) : pendingLink ? (
+        <div className="widget-confirm" role="region" aria-label={L(ctx.lang, "Confirm link", "确认打开链接")}>
+          <div className="widget-confirm-text" data-widget-link-url="1">{pendingLink}</div>
+          <div className="widget-confirm-actions">
+            <button type="button" className="widget-confirm-btn" data-widget-link-cancel="1"
+              onClick={() => setPendingLink("")}>
+              {L(ctx.lang, "Cancel", "取消")}
+            </button>
+            <a className="widget-confirm-btn primary" href={pendingLink}
+              target={/^https?:/i.test(pendingLink) ? "_blank" : undefined}
+              rel={/^https?:/i.test(pendingLink) ? "noopener noreferrer" : undefined}
+              data-widget-link-open="1"
+              onClick={() => { setTimeout(() => setPendingLink(""), 0); }}>
+              {L(ctx.lang, "Open", "打开")}
+            </a>
+          </div>
+        </div>
       ) : sentNotice ? (
         <div className="widget-sent-note" role="status">{L(ctx.lang, "Sent", "已发送")}</div>
       ) : null}
@@ -113,8 +134,8 @@ export function WidgetBlock({ block, ctx, daySep }: { block: ChatBlock; ctx: Wid
   if (!widget || !code) return null;
 
   if (widget.type === "ui-card") {
-    if (!parsedUiCard?.root) {
-      const fallback = block.widgetFallback || "";
+    if (!parsedUiCard?.root || parsedUiCard.root.children.length === 0) {
+      const fallback = block.widgetFallback || parsedUiCard?.root?.attrs.fallback || "";
       if (!fallback) return null;
       return (
         <>

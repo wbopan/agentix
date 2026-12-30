@@ -1,6 +1,9 @@
 // Sandboxed HTML/SVG document builder for inline `post_widget` (`visualize`) widgets.
 // Injects Agentix light/dark semantic CSS variables, pre-built SVG diagram/color-ramp classes,
-// auto-height measurement, and gesture-gated `sendPrompt(text)` / `openLink(url)` messaging.
+// auto-height measurement, and trusted-gesture-gated `sendPrompt(text)` / `openLink(url)` messaging.
+// Note: in the browser Web shell (without native WKNavigationDelegate), CSP blocks external fetches,
+// images, and subframes, and `<meta http-equiv="refresh">` is stripped below; browser sandboxed
+// iframes without `allow-top-navigation` still permit self-frame `location` navigation.
 
 const WIDGET_CSP =
   "default-src 'none'; " +
@@ -184,12 +187,13 @@ export function buildWidgetSandboxedHtml(
 
   const bootScript =
     `(function(){` +
+    `var cs=document.currentScript;if(cs&&cs.parentNode)cs.parentNode.removeChild(cs);` +
     `var id=${JSON.stringify(embedId)};` +
     `var root=document.documentElement;` +
     `root.dataset.mode=${JSON.stringify(theme)};` +
     `root.classList.toggle("light",${theme === "light" ? "true" : "false"});` +
     `var lastGesture=0;` +
-    `function markGesture(){lastGesture=Date.now();}` +
+    `function markGesture(e){if(e&&e.isTrusted)lastGesture=Date.now();}` +
     `document.addEventListener("pointerdown",markGesture,true);` +
     `document.addEventListener("click",markGesture,true);` +
     `document.addEventListener("keydown",markGesture,true);` +
@@ -210,7 +214,7 @@ export function buildWidgetSandboxedHtml(
     `var a=e.target&&e.target.closest?e.target.closest("a[href]"):null;` +
     `if(!a)return;` +
     `var href=a.getAttribute("href")||"";` +
-    `if(/^(?:https?:|mailto:|tel:)/i.test(href)){e.preventDefault();markGesture();window.openLink(href);}` +
+    `if(/^(?:https?:|mailto:|tel:)/i.test(href)){e.preventDefault();if(e.isTrusted){lastGesture=Date.now();window.openLink(href);}}` +
     `else if(!href.startsWith("#")){e.preventDefault();}` +
     `},true);` +
     `window.addEventListener("message",function(e){` +
@@ -226,9 +230,9 @@ export function buildWidgetSandboxedHtml(
     `}});` +
     `var lastH=0,raf=0,pt=0;` +
     `function measure(){raf=0;if(!document.body)return;` +
-    `var h=Math.ceil(Math.max(document.body.scrollHeight,document.body.offsetHeight,document.documentElement.scrollHeight));` +
-    `var svgs=document.body.querySelectorAll("svg");` +
-    `for(var i=0;i<svgs.length;i++){var r=svgs[i].getBoundingClientRect();if(r.bottom>h)h=Math.ceil(r.bottom+4);}` +
+    `var h=Math.ceil(Math.max(document.body.scrollHeight,document.body.offsetHeight));` +
+    `var kids=document.body.children;` +
+    `for(var i=0;i<kids.length;i++){var r=kids[i].getBoundingClientRect();if(r.bottom>h)h=Math.ceil(r.bottom+4);}` +
     `if(h>0&&Math.abs(h-lastH)>=1){lastH=h;try{window.parent.postMessage({type:"swarm-embed-height",embedId:id,height:h},"*");}catch(_){}}}` +
     `function ping(){if(!raf)raf=requestAnimationFrame(measure);clearTimeout(pt);pt=setTimeout(function(){raf=0;measure();},100);}` +
     `document.addEventListener("DOMContentLoaded",function(){` +
@@ -245,6 +249,7 @@ export function buildWidgetSandboxedHtml(
     `<style data-agentix-widget-base="1">:root{${varsCss};color-scheme:${theme};}${WIDGET_BASE_CSS}</style>` +
     `<script data-agentix-widget-boot="1">${bootScript}<` + `/script>`;
 
-  const body = String(rawCode || "").trim();
+  // Defense in depth: strip `<meta http-equiv="refresh">` tags before embedding in srcdoc.
+  const body = String(rawCode || "").replace(/<meta\b[^>]*http-equiv\s*=\s*(?:"refresh"|'refresh'|refresh)[^>]*>/gi, "").trim();
   return `<!DOCTYPE html><html data-mode="${theme}" class="${theme === "light" ? "light" : ""}"><head>${head}</head><body>${body}</body></html>`;
 }

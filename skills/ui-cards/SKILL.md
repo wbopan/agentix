@@ -13,7 +13,7 @@ Because Agentix owns the stylesheet, typography, spacing, and light/dark adaptat
 ## Core Design Principles
 
 1. **One card, one answer.** Serve a single question per card. Leave caveats, multi-paragraph explanation, or secondary topics in your chat message outside the widget.
-2. **Headline delivers the verdict.** Put the answer in the top title or topline (under ~32 characters): "No rain until Thursday" rather than "Weather forecast". The card must stand on its own when revisited later.
+2. **Headline delivers the verdict.** Put the answer in the top title or topline (under ~32 characters): "Clear skies through Wednesday" rather than "Weather forecast". The card must stand on its own when revisited later.
 3. **Lead with a drawn figure when possible.** Prefer a chart, goal bar, score ring, split meter, route, timeline, or day strip over bare text rows.
 4. **Keep it scannable in five seconds.** Target 25–45 words total. Do not repeat the same figure in both the headline and a supporting block.
 5. **Single accent, sparse semantic tones.** Pick one card accent (`d1`–`d8`) on `<ui-card accent="...">`. Reserve `tone="positive"` (green) and `tone="negative"` (red) strictly for genuine verdicts on values, deltas, or status badges—never on calm neutral cards.
@@ -35,7 +35,7 @@ Set `accent` on `<ui-card>`:
 ## Strict XML Syntax Rules
 
 - Root tag must be `<ui-card accent="d1" fallback="...">...</ui-card>`.
-- Every tag starts with `ui-` and must use an explicit closing tag (`<ui-divider></ui-divider>`, never `<ui-divider/>`).
+- Every tag starts with `ui-`. Prefer explicit closing tags (`<ui-divider></ui-divider>`); self-closing empty tags (`<ui-divider/>`) are also accepted.
 - Quote every attribute value (`"..."` or `'...'`); write boolean flags as `now="true"`, `selected="true"`, `disabled="true"`, `off="true"`, `names="true"`.
 - No `style`, `on*`, `href`, `src`, or external URLs anywhere inside `<ui-card>`. Place clickable external links in Markdown or `attached_outputs`.
 - Inline text supports `**bold**`, literal `\n` for line breaks, and `\\` for a literal backslash.
@@ -58,7 +58,7 @@ Set `accent` on `<ui-card>`:
 
 ### Headers & Text
 - `<ui-header title="..." sub="..." icon="..." initials="..." badge="..." tone="neutral|accent|positive|negative">` — card heading with at most one leading visual (`icon` or `initials`) and an optional trailing badge.
-- `<ui-date top="OCT" n="16" title="..." sub="...">` — calendar-leaf header for a dated event or deadline (use instead of `ui-header`).
+- `<ui-date top="NOV" n="04" title="..." sub="...">` — calendar-leaf header for a dated event or deadline (use instead of `ui-header`).
 - `<ui-topline value="..." over="..." label="..." delta="..." tone="positive|negative|accent" tint="accent">` — hero display figure that acts as the card's own headline.
 - `<ui-text role="jumbo|display|title|heading|body|label|caption|micro" tone="...">...</ui-text>` — styled prose slot.
 - `<ui-badge tone="neutral|accent|positive|negative">...</ui-badge>` — standalone status pill.
@@ -77,15 +77,15 @@ Set `accent` on `<ui-card>`:
 ### Managed Data Figures
 - `<ui-chart kind="bars|line" size="sm|md|lg" max="100" mark="75" markLabel="Target" caption="..." summary="...">` containing `<ui-point value="42" label="Mon" show="42" now="true">` — bar or line trend without raw SVG; charts containing negative values automatically render as a line.
 - `<ui-meter kind="bar|ring" size="sm|md|lg" value="68" max="100" mark="80" center="68%" tone="..." label="..." caption="...">` — progress ring, single bar with optional limit tick, or segmented split bar containing `<ui-seg value="30" tone="accent|faint|d1..d8" label="..." off="true">`.
-- `<ui-bar label="..." value="58%" amount="58" max="100" mark="70" tone="...">` — labeled horizontal bar against a scale or target mark.
-- `<ui-score value="86" max="100" caption="..." tone="accent|positive|negative">` — prominent circular score gauge.
-- `<ui-goal value="18 of 25 km" amount="18" max="25" mark="20" sub="7 km left" tone="...">` — headline progress figure over a wide progress bar.
+- `<ui-bar label="..." value="64%" amount="64" max="100" mark="80" tone="...">` — labeled horizontal bar against a scale or target mark.
+- `<ui-score value="92" max="100" caption="..." tone="accent|positive|negative">` — prominent circular score gauge.
+- `<ui-goal value="14 of 20 PRs" amount="14" max="20" mark="16" sub="6 PRs left" tone="...">` — headline progress figure over a wide progress bar.
 
 ### Schedules, Routes & Comparisons
-- `<ui-timeline>` containing `<ui-event title="..." sub="..." at="9:30 AM" time="Mon" state="done|now|next|plan" n="1">` — vertical progress rail or chronological schedule (use `at` for leading clock times OR `time` for trailing timestamps, not both).
+- `<ui-timeline>` containing `<ui-event title="..." sub="..." at="8:30 AM" time="Mon" state="done|now|next|plan" n="1">` — vertical progress rail or chronological schedule (use `at` for leading clock times OR `time` for trailing timestamps, not both).
 - `<ui-days>` containing 2–7 `<ui-day label="Fri" icon="sun" dot="fill|outline|off" value="22°" sub="15°" now="true">` — compact day/hour strip.
-- `<ui-daybar label="..." from="9 AM" mid="1 PM" to="5 PM">` containing `<ui-seg value="60" tone="accent">` and `<ui-seg value="30" off="true">` — proportional busy/free day timeline.
-- `<ui-route from="SFO" to="NRT" fromSub="11:20 AM" toSub="3:05 PM" note="10 hr 45 min" icon="plane" names="false">` — point-to-point transit or flight block.
+- `<ui-daybar label="..." from="8 AM" mid="12 PM" to="4 PM">` containing `<ui-seg value="60" tone="accent">` and `<ui-seg value="30" off="true">` — proportional busy/free day timeline.
+- `<ui-route from="BOS" to="NYP" fromSub="10:15 AM" toSub="1:45 PM" note="3 hr 30 min" icon="train" names="false">` — point-to-point transit or flight block.
 - `<ui-versus home="Team A" away="Team B" score="3-1" note="Final" homeSub="..." awaySub="..." homeTone="accent" awayTone="...">` — head-to-head comparison of two named sides.
 
 ### Interactive Controls
@@ -94,7 +94,7 @@ Set `accent` on `<ui-card>`:
 - `<ui-actions>` containing 1–2 `<ui-button kind="primary|secondary|plain|danger" size="md|sm" action="...">Label</ui-button>` — card footer buttons (start labels with an imperative verb, 1–3 words).
 
 ### Built-in Icon Names
-`check`, `x`, `info`, `warning`, `clock`, `calendar`, `pin`, `star`, `heart`, `card`, `bank`, `dollar`, `home`, `food`, `phone`, `mail`, `person`, `doc`, `chart`, `tasks`, `cloud`, `rain`, `snow`, `storm`, `moon`, `bell`, `sun`, `plane`, `train`, `code`, `bolt`, `shield`, `globe`.
+`bank`, `bell`, `bolt`, `calendar`, `card`, `chart`, `check`, `cloud`, `code`, `doc`, `dollar`, `food`, `globe`, `heart`, `home`, `info`, `mail`, `moon`, `person`, `phone`, `pin`, `plane`, `rain`, `shield`, `snow`, `star`, `storm`, `sun`, `tasks`, `train`, `warning`, `x`.
 
 ---
 
@@ -104,51 +104,51 @@ Adapt the closest pattern and omit unused slots. Replace sample figures with ver
 
 ### 1. Spend or Metric Total Over Daily Bars
 ```xml
-<ui-card accent="d1" fallback="$248 spent across 5 days, $32 less than last week.">
-  <ui-topline value="$248" label="This week, Mon to Fri" delta="$32 less than last week" tone="positive"></ui-topline>
-  <ui-chart kind="bars" size="md" summary="Daily spending Monday through Friday">
-    <ui-point value="62" label="Mon"></ui-point>
-    <ui-point value="44" label="Tue"></ui-point>
-    <ui-point value="18" label="Wed"></ui-point>
-    <ui-point value="76" label="Thu"></ui-point>
-    <ui-point value="48" label="Fri" show="$48" now="true"></ui-point>
+<ui-card accent="d1" fallback="$184 API spend across 5 days, $27 under budget.">
+  <ui-topline value="$184" label="Workweek API spend, Mon to Fri" delta="$27 less than last week" tone="positive"></ui-topline>
+  <ui-chart kind="bars" size="md" summary="Daily API spend Monday through Friday">
+    <ui-point value="42" label="Mon"></ui-point>
+    <ui-point value="31" label="Tue"></ui-point>
+    <ui-point value="19" label="Wed"></ui-point>
+    <ui-point value="58" label="Thu"></ui-point>
+    <ui-point value="34" label="Fri" show="$34" now="true"></ui-point>
   </ui-chart>
   <ui-list divider="none">
-    <ui-kv label="Groceries" value="$112"></ui-kv>
-    <ui-kv label="Dining" value="$84"></ui-kv>
-    <ui-kv label="Transit" value="$52"></ui-kv>
+    <ui-kv label="Inference" value="$118"></ui-kv>
+    <ui-kv label="Embeddings" value="$41"></ui-kv>
+    <ui-kv label="Eval jobs" value="$25"></ui-kv>
   </ui-list>
 </ui-card>
 ```
 
 ### 2. Total Breakdown With Split Meter & Legend
 ```xml
-<ui-card accent="d1" fallback="Leave in 12 minutes for a 42-minute commute.">
-  <ui-topline value="12 min" over="Leave in" label="Depart 8:15 AM, arrive 8:57 AM"></ui-topline>
-  <ui-meter kind="bar" size="lg" label="Commute segments">
-    <ui-seg value="8" tone="faint"></ui-seg>
-    <ui-seg value="28" tone="accent"></ui-seg>
-    <ui-seg value="6" tone="faint"></ui-seg>
+<ui-card accent="d2" fallback="CI pipeline runs in 14 min: 4 min build, 7 min tests, 3 min deploy.">
+  <ui-topline value="14 min" over="Pipeline duration" label="Main branch release job"></ui-topline>
+  <ui-meter kind="bar" size="lg" label="Pipeline stage breakdown">
+    <ui-seg value="4" tone="faint"></ui-seg>
+    <ui-seg value="7" tone="accent"></ui-seg>
+    <ui-seg value="3" tone="faint"></ui-seg>
   </ui-meter>
   <ui-list divider="none">
-    <ui-legend label="Walk to Central Station" value="8 min" tone="faint"></ui-legend>
-    <ui-legend label="Express Line, 5 stops" value="28 min" tone="accent"></ui-legend>
-    <ui-legend label="Walk to campus" value="6 min" tone="faint"></ui-legend>
+    <ui-legend label="Compile and bundle" value="4 min" tone="faint"></ui-legend>
+    <ui-legend label="Integration test suite" value="7 min" tone="accent"></ui-legend>
+    <ui-legend label="Artifact publish" value="3 min" tone="faint"></ui-legend>
   </ui-list>
 </ui-card>
 ```
 
-### 3. Goal Progress With Weekly Habit Strip
+### 3. Goal Progress With Weekly Activity Strip
 ```xml
-<ui-card accent="d7" fallback="18 of 25 km logged this week, 7 km remaining.">
-  <ui-header title="On track this week" sub="Half-marathon block, week 4 of 10" icon="bolt"></ui-header>
-  <ui-goal value="18 of 25 km" amount="18" max="25" sub="7 km left before Sunday"></ui-goal>
+<ui-card accent="d7" fallback="14 of 20 sprint issues closed this week, 6 remaining.">
+  <ui-header title="Ahead of sprint pace" sub="Milestone v3.1, week 2 of 3" icon="bolt"></ui-header>
+  <ui-goal value="14 of 20 issues" amount="14" max="20" mark="16" sub="6 issues left before freeze"></ui-goal>
   <ui-days>
-    <ui-day label="Mon" dot="fill" value="5 km"></ui-day>
-    <ui-day label="Tue" dot="fill" value="6 km"></ui-day>
-    <ui-day label="Wed" dot="off" value="0 km"></ui-day>
-    <ui-day label="Thu" dot="fill" value="7 km"></ui-day>
-    <ui-day label="Fri" dot="outline" value="4 km" now="true"></ui-day>
+    <ui-day label="Mon" dot="fill" value="3"></ui-day>
+    <ui-day label="Tue" dot="fill" value="4"></ui-day>
+    <ui-day label="Wed" dot="off" value="0"></ui-day>
+    <ui-day label="Thu" dot="fill" value="5"></ui-day>
+    <ui-day label="Fri" dot="outline" value="2" now="true"></ui-day>
   </ui-days>
 </ui-card>
 ```
@@ -169,7 +169,7 @@ Adapt the closest pattern and omit unused slots. Replace sample figures with ver
 ### 5. Weather or Multi-Day Forecast Strip
 ```xml
 <ui-card accent="d1" fallback="Clear through Monday; rain arrives Tuesday at 16°C.">
-  <ui-header title="No umbrella until Tuesday" sub="Harbor District, 5-day outlook"></ui-header>
+  <ui-header title="Clear skies through Monday" sub="Harbor District, 5-day outlook"></ui-header>
   <ui-days>
     <ui-day label="Fri" icon="sun" value="23°" sub="17°" now="true"></ui-day>
     <ui-day label="Sat" icon="sun" value="24°" sub="18°"></ui-day>
@@ -180,76 +180,76 @@ Adapt the closest pattern and omit unused slots. Replace sample figures with ver
 </ui-card>
 ```
 
-### 6. Flight or Transit Pass
+### 6. Transit or Rail Pass
 ```xml
-<ui-card accent="d1" fallback="Flight AC 418 SFO to YVR is on time, departing 2:40 PM from Gate B27.">
-  <ui-header title="San Francisco to Vancouver" sub="Flight AC 418, Oct 12" badge="On time" tone="positive"></ui-header>
-  <ui-route from="SFO" to="YVR" fromSub="2:40 PM" toSub="5:05 PM" note="2 hr 25 min" icon="plane"></ui-route>
+<ui-card accent="d1" fallback="Train NE 216 BOS to NYP departs 10:15 AM from Track 7.">
+  <ui-header title="Boston to New York" sub="Regional NE 216, Nov 04" badge="On time" tone="positive"></ui-header>
+  <ui-route from="BOS" to="NYP" fromSub="10:15 AM" toSub="1:45 PM" note="3 hr 30 min" icon="train"></ui-route>
   <ui-tear></ui-tear>
   <ui-columns>
-    <ui-fact label="Gate" value="B27"></ui-fact>
-    <ui-fact label="Seat" value="14A"></ui-fact>
-    <ui-fact label="Boards" value="2:05 PM"></ui-fact>
+    <ui-fact label="Track" value="7"></ui-fact>
+    <ui-fact label="Car" value="4"></ui-fact>
+    <ui-fact label="Seat" value="12C"></ui-fact>
   </ui-columns>
-  <ui-item title="Leave by 12:15 PM" icon="clock" sub="Drive is 35 min with current traffic"></ui-item>
+  <ui-item title="Arrive by 9:55 AM" icon="clock" sub="South Station security walk is 12 min"></ui-item>
 </ui-card>
 ```
 
 ### 7. Score Ring With Supporting Facts
 ```xml
-<ui-card accent="d7" fallback="Sleep score 86 out of 100 with 7 hr 42 min total sleep.">
-  <ui-header title="Solid recovery overnight" sub="Last night, 11:18 PM to 7:00 AM"></ui-header>
-  <ui-score value="86" max="100" caption="Sleep score"></ui-score>
+<ui-card accent="d7" fallback="Build health score 92 out of 100 with 0.4% flake rate.">
+  <ui-header title="Build pipeline healthy" sub="Rolling 7-day window"></ui-header>
+  <ui-score value="92" max="100" caption="Reliability score"></ui-score>
   <ui-columns>
-    <ui-fact label="Duration" value="7h 42m"></ui-fact>
-    <ui-fact label="Deep" value="1h 38m"></ui-fact>
-    <ui-fact label="Resting HR" value="54 bpm" tone="positive"></ui-fact>
+    <ui-fact label="Pass rate" value="99.6%" tone="positive"></ui-fact>
+    <ui-fact label="Flake rate" value="0.4%"></ui-fact>
+    <ui-fact label="P95 time" value="4m 18s"></ui-fact>
   </ui-columns>
 </ui-card>
 ```
 
 ### 8. Benchmark Levels Against a Threshold
 ```xml
-<ui-card accent="d2" fallback="Test coverage is 84% overall; parser module is below the 75% target at 62%.">
+<ui-card accent="d2" fallback="Test coverage is 84% overall; parser module is below the 80% target at 64%.">
   <ui-header title="Parser module below target" sub="Line coverage by package"></ui-header>
   <ui-list divider="none">
-    <ui-bar label="Core runtime" value="91%" amount="91" max="100" mark="75"></ui-bar>
-    <ui-bar label="Protocol" value="88%" amount="88" max="100" mark="75"></ui-bar>
-    <ui-bar label="Parser" value="62%" amount="62" max="100" mark="75" tone="negative"></ui-bar>
+    <ui-bar label="Core runtime" value="91%" amount="91" max="100" mark="80"></ui-bar>
+    <ui-bar label="Protocol" value="88%" amount="88" max="100" mark="80"></ui-bar>
+    <ui-bar label="Parser" value="64%" amount="64" max="100" mark="80" tone="negative"></ui-bar>
   </ui-list>
-  <ui-context text="Vertical tick marks the 75% release threshold."></ui-context>
+  <ui-context text="Vertical tick marks the 80% release threshold."></ui-context>
 </ui-card>
 ```
 
 ### 9. Day Availability Bar + Schedule Plan
 ```xml
-<ui-card accent="d1" fallback="Free after 2:00 PM today with three morning meetings.">
-  <ui-header title="Free after 2:00 PM" sub="Thursday, Oct 15" icon="calendar"></ui-header>
-  <ui-daybar label="Workday blocks" from="9 AM" mid="1 PM" to="5 PM">
+<ui-card accent="d1" fallback="Open block from 1:30 PM to 4:00 PM after two morning reviews.">
+  <ui-header title="Open afternoon after 1:30 PM" sub="Wednesday, Nov 06" icon="calendar"></ui-header>
+  <ui-daybar label="Workday blocks" from="8 AM" mid="12 PM" to="4 PM">
     <ui-seg value="30" off="true"></ui-seg>
-    <ui-seg value="60" tone="accent"></ui-seg>
-    <ui-seg value="60" off="true"></ui-seg>
+    <ui-seg value="45" tone="accent"></ui-seg>
+    <ui-seg value="75" off="true"></ui-seg>
     <ui-seg value="90" tone="accent"></ui-seg>
-    <ui-seg value="60" off="true"></ui-seg>
-    <ui-seg value="180" off="true"></ui-seg>
+    <ui-seg value="90" off="true"></ui-seg>
+    <ui-seg value="150" off="true"></ui-seg>
   </ui-daybar>
   <ui-timeline>
-    <ui-event title="Design sync" at="9:30 AM" state="plan"></ui-event>
-    <ui-event title="Architecture review" at="11:30 AM" sub="Room 4B" state="plan"></ui-event>
-    <ui-event title="Focus window" at="2:00 PM" sub="3 hours clear" state="now"></ui-event>
+    <ui-event title="Team standup" at="8:30 AM" state="plan"></ui-event>
+    <ui-event title="Incident triage" at="10:30 AM" sub="Bridge B" state="plan"></ui-event>
+    <ui-event title="Deep work block" at="1:30 PM" sub="2.5 hours clear" state="now"></ui-event>
   </ui-timeline>
 </ui-card>
 ```
 
 ### 10. Dated Event Stub With Itemized Total
 ```xml
-<ui-card accent="d5" fallback="Chamber Concert on Oct 18, 2 tickets totaling $108.">
-  <ui-date top="OCT" n="18" title="Autumn Chamber Concert" sub="Civic Hall, doors 7:00 PM"></ui-date>
+<ui-card accent="d5" fallback="Systems Symposium on Nov 08, registration totaling $165.">
+  <ui-date top="NOV" n="08" title="Systems Symposium" sub="Engineering Hall, check-in 8:30 AM"></ui-date>
   <ui-tear></ui-tear>
   <ui-list divider="none">
-    <ui-kv label="2 Balcony seats" value="$96"></ui-kv>
-    <ui-kv label="Service fees" value="$12"></ui-kv>
-    <ui-total label="Total paid" value="$108"></ui-total>
+    <ui-kv label="Main track pass" value="$140"></ui-kv>
+    <ui-kv label="Workshop lab" value="$25"></ui-kv>
+    <ui-total label="Total paid" value="$165"></ui-total>
   </ui-list>
 </ui-card>
 ```
@@ -263,7 +263,7 @@ Adapt the closest pattern and omit unused slots. Replace sample figures with ver
     <ui-face name="Maya Patel" tone="d3"></ui-face>
     <ui-face name="Sam Ortiz" tone="d5"></ui-face>
   </ui-faces>
-  <ui-group label="Tuesday, Oct 20" name="slot">
+  <ui-group label="Tuesday, Nov 12" name="slot">
     <ui-option value="10:00 AM">10:00 AM</ui-option>
     <ui-option value="11:00 AM" selected="true">11:00 AM</ui-option>
     <ui-option value="2:30 PM">2:30 PM</ui-option>
@@ -288,7 +288,7 @@ Adapt the closest pattern and omit unused slots. Replace sample figures with ver
 
 ### 13. Compact Action Nudge
 ```xml
-<ui-card accent="d4" fallback="SSL certificate for api.example.com expires in 5 days.">
+<ui-card accent="d4" fallback="TLS certificate for api.example.com expires in 5 days.">
   <ui-nudge title="TLS certificate expires in 5 days" sub="api.example.com renews via DNS challenge" icon="warning">
     <ui-button kind="secondary" size="sm" action="press: snooze_tls">Remind tomorrow</ui-button>
     <ui-button kind="primary" size="sm" action="prompt: Renew the TLS certificate for api.example.com now">Renew now</ui-button>
@@ -298,13 +298,13 @@ Adapt the closest pattern and omit unused slots. Replace sample figures with ver
 
 ### 14. Itemized Savings or Recurring Charges
 ```xml
-<ui-card accent="d3" fallback="Canceling 3 unused subscriptions saves $42 per month ($504 per year).">
-  <ui-topline value="$504" over="Annual savings" label="3 subscriptions unused for 90+ days" tone="positive"></ui-topline>
+<ui-card accent="d3" fallback="Retiring 3 idle staging instances saves $30 per month ($360 per year).">
+  <ui-topline value="$360" over="Annual savings" label="3 staging VMs idle for 60+ days" tone="positive"></ui-topline>
   <ui-list>
-    <ui-item title="Cloud Drive Plus" sub="Last synced 4 months ago" value="$12/mo"></ui-item>
-    <ui-item title="Design Kit Pro" sub="Last opened in June" value="$18/mo"></ui-item>
-    <ui-item title="News Digest" sub="0 articles read this quarter" value="$12/mo"></ui-item>
-    <ui-total label="Monthly total" value="$42/mo"></ui-total>
+    <ui-item title="stage-search-02" sub="Zero traffic in 72 days" value="$12/mo"></ui-item>
+    <ui-item title="stage-cache-01" sub="Detached from load balancer" value="$10/mo"></ui-item>
+    <ui-item title="stage-worker-04" sub="0 jobs since September" value="$8/mo"></ui-item>
+    <ui-total label="Monthly total" value="$30/mo"></ui-total>
   </ui-list>
 </ui-card>
 ```
@@ -336,12 +336,12 @@ Adapt the closest pattern and omit unused slots. Replace sample figures with ver
 </ui-card>
 ```
 
-### 17. Single Copyable Value or Access Code
+### 17. Single Copyable Value or Access Token
 ```xml
-<ui-card accent="d8" fallback="Building entry code is 4417#, valid until 10:00 PM.">
-  <ui-topline value="4417#" over="Entry code, North Lab" label="Active until 10:00 PM today"></ui-topline>
+<ui-card accent="d8" fallback="Staging invite token is DEV-7924, valid until 6:00 PM.">
+  <ui-topline value="DEV-7924" over="Staging invite token" label="Expires at 6:00 PM today"></ui-topline>
   <ui-actions>
-    <ui-button kind="primary" action="copy: 4417#">Copy code</ui-button>
+    <ui-button kind="primary" action="copy: DEV-7924">Copy token</ui-button>
   </ui-actions>
 </ui-card>
 ```
@@ -351,7 +351,7 @@ Adapt the closest pattern and omit unused slots. Replace sample figures with ver
 <ui-card accent="d1" fallback="Recommend Option B for lower memory overhead and zero schema migrations.">
   <ui-header title="Recommend Option B" sub="Cache layer refactor" badge="Lower risk" tone="positive"></ui-header>
   <ui-panel>
-    <ui-text role="body">**Why it wins:** Reuses the existing SQLite connection pool and cuts peak memory by 35% with no migration downtime.</ui-text>
+    <ui-text role="body">**Rationale:** Reuses the existing SQLite connection pool and cuts peak memory by 35% with no migration downtime.</ui-text>
   </ui-panel>
   <ui-columns>
     <ui-fact label="Peak RAM" value="-35%" tone="positive"></ui-fact>

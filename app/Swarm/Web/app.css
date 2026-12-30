@@ -2822,7 +2822,7 @@ html[data-platform="mac"] .icard-btn {
 
 .uic-card {
   --uic-accent: light-dark(#007aff, #0a84ff);
-  --uic-accent-fill: light-dark(#007aff, #0a84ff);
+  --uic-accent-fill: #0066d6;
   --uic-accent-soft: light-dark(rgba(0, 122, 255, .13), rgba(10, 132, 255, .20));
   --uic-accent-ink: light-dark(#0062cc, #5aa9ff);
   --uic-d1: light-dark(#007aff, #0a84ff);
@@ -2833,6 +2833,14 @@ html[data-platform="mac"] .icard-btn {
   --uic-d6: light-dark(#e05336, #ff6b4a);
   --uic-d7: light-dark(#7c3aed, #bf5af2);
   --uic-d8: light-dark(#525866, #98a2b3);
+  --uic-face-d1: #0066d6;
+  --uic-face-d2: #0f766e;
+  --uic-face-d3: #1f7a34;
+  --uic-face-d4: #b45309;
+  --uic-face-d5: #be123c;
+  --uic-face-d6: #c2410c;
+  --uic-face-d7: #7c3aed;
+  --uic-face-d8: #475467;
   width: 100%;
   max-width: 460px;
   margin: 2px 0;
@@ -2848,13 +2856,13 @@ html[data-platform="mac"] .icard-btn {
   color: var(--ink);
 }
 html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
-.uic-card[data-accent="d2"] { --uic-accent: var(--uic-d2); --uic-accent-fill: light-dark(#0d9488, #0f766e); --uic-accent-soft: light-dark(rgba(13, 148, 136, .13), rgba(45, 212, 191, .20)); --uic-accent-ink: light-dark(#0f766e, #5eead4); }
-.uic-card[data-accent="d3"] { --uic-accent: var(--uic-d3); --uic-accent-fill: light-dark(#248a3d, #1f7a34); --uic-accent-soft: light-dark(rgba(36, 138, 61, .13), rgba(48, 209, 88, .20)); --uic-accent-ink: light-dark(#1b7f36, #4ade80); }
-.uic-card[data-accent="d4"] { --uic-accent: var(--uic-d4); --uic-accent-fill: light-dark(#b45309, #b45309); --uic-accent-soft: light-dark(rgba(217, 119, 6, .14), rgba(255, 159, 10, .20)); --uic-accent-ink: light-dark(#b45309, #fbbf24); }
-.uic-card[data-accent="d5"] { --uic-accent: var(--uic-d5); --uic-accent-fill: light-dark(#e11d62, #be123c); --uic-accent-soft: light-dark(rgba(225, 29, 98, .12), rgba(255, 55, 95, .20)); --uic-accent-ink: light-dark(#be123c, #fb7185); }
-.uic-card[data-accent="d6"] { --uic-accent: var(--uic-d6); --uic-accent-fill: light-dark(#c2410c, #c2410c); --uic-accent-soft: light-dark(rgba(224, 83, 54, .13), rgba(255, 107, 74, .20)); --uic-accent-ink: light-dark(#c2410c, #fb923c); }
-.uic-card[data-accent="d7"] { --uic-accent: var(--uic-d7); --uic-accent-fill: light-dark(#7c3aed, #7c3aed); --uic-accent-soft: light-dark(rgba(124, 58, 237, .12), rgba(191, 90, 242, .20)); --uic-accent-ink: light-dark(#6d28d9, #d8b4fe); }
-.uic-card[data-accent="d8"] { --uic-accent: var(--uic-d8); --uic-accent-fill: light-dark(#475467, #475467); --uic-accent-soft: light-dark(rgba(82, 88, 102, .12), rgba(152, 162, 179, .20)); --uic-accent-ink: var(--ink2); }
+.uic-card[data-accent="d2"] { --uic-accent: var(--uic-d2); --uic-accent-fill: #0f766e; --uic-accent-soft: light-dark(rgba(13, 148, 136, .13), rgba(45, 212, 191, .20)); --uic-accent-ink: light-dark(#0f766e, #5eead4); }
+.uic-card[data-accent="d3"] { --uic-accent: var(--uic-d3); --uic-accent-fill: #1f7a34; --uic-accent-soft: light-dark(rgba(36, 138, 61, .13), rgba(48, 209, 88, .20)); --uic-accent-ink: light-dark(#1b7f36, #4ade80); }
+.uic-card[data-accent="d4"] { --uic-accent: var(--uic-d4); --uic-accent-fill: #b45309; --uic-accent-soft: light-dark(rgba(217, 119, 6, .14), rgba(255, 159, 10, .20)); --uic-accent-ink: light-dark(#b45309, #fbbf24); }
+.uic-card[data-accent="d5"] { --uic-accent: var(--uic-d5); --uic-accent-fill: #be123c; --uic-accent-soft: light-dark(rgba(225, 29, 98, .12), rgba(255, 55, 95, .20)); --uic-accent-ink: light-dark(#be123c, #fb7185); }
+.uic-card[data-accent="d6"] { --uic-accent: var(--uic-d6); --uic-accent-fill: #c2410c; --uic-accent-soft: light-dark(rgba(224, 83, 54, .13), rgba(255, 107, 74, .20)); --uic-accent-ink: light-dark(#c2410c, #fb923c); }
+.uic-card[data-accent="d7"] { --uic-accent: var(--uic-d7); --uic-accent-fill: #7c3aed; --uic-accent-soft: light-dark(rgba(124, 58, 237, .12), rgba(191, 90, 242, .20)); --uic-accent-ink: light-dark(#6d28d9, #d8b4fe); }
+.uic-card[data-accent="d8"] { --uic-accent: var(--uic-d8); --uic-accent-fill: #475467; --uic-accent-soft: light-dark(rgba(82, 88, 102, .12), rgba(152, 162, 179, .20)); --uic-accent-ink: var(--ink2); }
 
 .uic-header, .uic-date, .uic-nudge-top {
   display: flex;
@@ -2932,7 +2940,7 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
 .uic-date-top {
   width: 100%;
   text-align: center;
-  background: var(--uic-accent);
+  background: var(--uic-accent-fill);
   color: #ffffff;
   font-size: 10px;
   font-weight: 650;
@@ -3089,13 +3097,14 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
 }
 .uic-item.is-action {
   padding: 6px 8px;
-  margin: -6px -8px;
+  margin: 0 -8px;
   width: calc(100% + 16px);
   border-radius: var(--r-row);
   cursor: pointer;
   transition: background-color var(--t-quick) ease;
 }
 .uic-item.is-action:hover { background: var(--icard-callout); }
+.uic-item.is-action:disabled { opacity: .55; cursor: default; pointer-events: none; }
 .uic-item-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .uic-item-title { font-size: var(--font-ui); font-weight: 500; color: var(--ink); line-height: 1.32; }
 .uic-item-sub { font-size: var(--font-sub); color: var(--ink2); line-height: 1.32; }
@@ -3122,7 +3131,7 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
   justify-content: center;
   font-variant-numeric: tabular-nums;
 }
-.uic-rank.is-first { background: var(--uic-accent); color: #ffffff; }
+.uic-rank.is-first { background: var(--uic-accent-fill); color: #ffffff; }
 .uic-track.is-now .uic-item-title { color: var(--uic-accent-ink); font-weight: 600; }
 .uic-track-n { width: 18px; text-align: center; font-size: var(--font-sub); color: var(--ink-quiet); font-variant-numeric: tabular-nums; }
 
@@ -3137,19 +3146,19 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
   font-size: 10px;
   font-weight: 650;
   color: #ffffff;
-  background: var(--uic-d1);
+  background: var(--uic-face-d1);
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 .uic-face-chip:first-child { margin-left: 0; }
-.uic-face-chip.face-d2 { background: var(--uic-d2); }
-.uic-face-chip.face-d3 { background: var(--uic-d3); }
-.uic-face-chip.face-d4 { background: var(--uic-d4); }
-.uic-face-chip.face-d5 { background: var(--uic-d5); }
-.uic-face-chip.face-d6 { background: var(--uic-d6); }
-.uic-face-chip.face-d7 { background: var(--uic-d7); }
-.uic-face-chip.face-d8 { background: var(--uic-d8); }
+.uic-face-chip.face-d2 { background: var(--uic-face-d2); }
+.uic-face-chip.face-d3 { background: var(--uic-face-d3); }
+.uic-face-chip.face-d4 { background: var(--uic-face-d4); }
+.uic-face-chip.face-d5 { background: var(--uic-face-d5); }
+.uic-face-chip.face-d6 { background: var(--uic-face-d6); }
+.uic-face-chip.face-d7 { background: var(--uic-face-d7); }
+.uic-face-chip.face-d8 { background: var(--uic-face-d8); }
 .uic-faces-names { font-size: var(--font-sub); color: var(--ink2); }
 
 /* Charts (bars & line) */
@@ -3174,12 +3183,12 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
 }
 .uic-bars-mark-lbl {
   position: absolute;
-  right: 0;
+  left: 0;
   top: -15px;
   font-size: 10.5px;
   color: var(--ink-quiet);
   background: var(--card);
-  padding-left: 4px;
+  padding-right: 4px;
 }
 .uic-bar-col {
   flex: 1;
@@ -3377,7 +3386,7 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
   margin-top: 1px;
   flex: none;
 }
-.uic-event.state-now .uic-event-num { background: var(--uic-accent); color: #ffffff; }
+.uic-event.state-now .uic-event-num { background: var(--uic-accent-fill); color: #ffffff; }
 .uic-event-line { flex: 1; width: 1.5px; background: var(--line-soft); margin: 3px 0; min-height: 12px; }
 .uic-event.state-done .uic-event-line { background: var(--uic-accent-soft); }
 .uic-event-body { flex: 1; min-width: 0; padding-bottom: 10px; }
@@ -3514,7 +3523,7 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
   color: #ffffff;
   transition: background-color var(--t-quick) ease, border-color var(--t-quick) ease;
 }
-.uic-check-box.is-on { background: var(--uic-accent); border-color: var(--uic-accent); }
+.uic-check-box.is-on { background: var(--uic-accent-fill); border-color: var(--uic-accent-fill); }
 .uic-check-row.is-done .uic-check-lbl { color: var(--ink-quiet); text-decoration: line-through; }
 
 .uic-actions {
@@ -3571,8 +3580,8 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
 .widget-vis-frame {
   display: block;
   width: 100%;
-  min-height: 64px;
-  height: 120px;
+  min-height: 48px;
+  height: 64px;
   border: 0;
   background: transparent;
 }
@@ -3600,6 +3609,9 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
 }
 .widget-confirm-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .widget-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 28px;
   padding: 0 10px;
   border-radius: var(--r-small);
@@ -3607,6 +3619,7 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
   color: var(--ink2);
   font-size: calc(var(--font-sub) - 0.5px);
   font-weight: 500;
+  text-decoration: none;
   cursor: pointer;
 }
 .widget-confirm-btn.primary {

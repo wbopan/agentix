@@ -127,7 +127,7 @@ export function decodeXmlEntities(raw: string): string {
 const PRESS_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
 const CTRL_OR_ZERO_WIDTH_RE = /[\x00-\x1f\x7f\u200b-\u200d\ufeff]/;
 const HTML_ENTITY_RE = /&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]+);/i;
-const DISALLOWED_URI_RE = /\/\/|\\\\|[a-z][a-z0-9+.-]*:/i;
+const DISALLOWED_URI_RE = /\/\/|\\\\|(?:javascript|data|vbscript|https?|file|mailto|tel|ftp|blob|wss?|about|swarm|sidecar|sms):/i;
 
 function parseAttributes(tag: string, rawAttrs: string): Record<string, string> {
   const allowed = UI_CARD_TAG_ATTRS[tag];
@@ -160,8 +160,7 @@ export function parseUiAction(raw: string | undefined, selections?: Record<strin
   }
   if (kind === "prompt" && selections) {
     value = value.replace(/\$([a-zA-Z0-9_-]+)/g, (_, name: string) => {
-      const picked = selections[name];
-      return picked !== undefined ? picked : `$${name}`;
+      return Object.prototype.hasOwnProperty.call(selections, name) ? selections[name] : `$${name}`;
     });
   }
   const clean = value.trim();
@@ -254,7 +253,19 @@ export function parseUiCard(source: string): UiCardParseResult {
       }
     }
 
-    const gt = input.indexOf(">", lt + 1);
+    let gt = -1;
+    let quote = "";
+    for (let i = lt + 1; i < input.length; i += 1) {
+      const ch = input[i];
+      if (quote) {
+        if (ch === quote) quote = "";
+      } else if (ch === "\"" || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        gt = i;
+        break;
+      }
+    }
     if (gt < 0) break;
     const inside = input.slice(lt + 1, gt).trim();
     pos = gt + 1;

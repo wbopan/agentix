@@ -322,7 +322,7 @@ export function findCardButton(
   }
   if (cardDesign && typeof cardDesign === "object") {
     if (actionId === "dismiss") {
-      const dismissLbl = String(cardDesign.dismiss_label || cardDesign.dismissLabel || "").trim() || L(lang, "Later", "先放着");
+      const dismissLbl = String(cardDesign.dismiss_label || cardDesign.dismissLabel || "").trim() || L(lang, "Later", "稍后再说");
       return { id: "dismiss", label: dismissLbl, done_label: L(lang, "Deferred", "已暂缓"), style: "default" };
     }
     if (Array.isArray(cardDesign.options)) {
