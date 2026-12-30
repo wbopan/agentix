@@ -1659,8 +1659,18 @@ struct KeyboardHost: ViewModifier {
     @State private var name = ""
 
     func body(content: Content) -> some View {
-        @Bindable var keys = nav.keys
-        content
+        let base = overlayAndShortcuts(content)
+#if os(macOS)
+        let monitored = macMonitors(base)
+#else
+        let monitored = base
+#endif
+        return promptsAndFocus(lifecycleObservers(monitored))
+    }
+
+    private func overlayAndShortcuts<V: View>(_ content: V) -> some View {
+        let keys = nav.keys
+        return content
             .focusedSceneValue(nav)
 #if os(macOS)
             .sheet(item: Binding(get: { nav.step }, set: { nav.step = $0 })) { step in
@@ -1715,7 +1725,11 @@ struct KeyboardHost: ViewModifier {
                     .hidden()
                 }
             }
+    }
+
 #if os(macOS)
+    private func macMonitors<V: View>(_ content: V) -> some View {
+        content
             .macWindow { win in
                 voiceKeys.window = win
                 unfocusedEnterKeys.window = win
@@ -1752,7 +1766,12 @@ struct KeyboardHost: ViewModifier {
                 unfocusedEnterKeys.stop()
                 spaceHoldVoice.stop()
             }
+    }
 #endif
+
+    private func lifecycleObservers<V: View>(_ content: V) -> some View {
+        let keys = nav.keys
+        return content
             .onChange(of: undo, initial: true) { _, u in keys.undo = u }
             .onChange(of: model.serverGeneration) { _, _ in keys.invalidateAllArchiveUndo() }
             .task {
@@ -1776,6 +1795,11 @@ struct KeyboardHost: ViewModifier {
                     keys.paneFocused = false
                 }
             }
+    }
+
+    private func promptsAndFocus<V: View>(_ content: V) -> some View {
+        @Bindable var keys = nav.keys
+        return content
             .iconPicker($keys.picking)
             .textPrompt("Rename", isPresented: Binding(get: { keys.renaming != nil }, set: { if !$0 { keys.renaming = nil } }),
                         text: $name, placeholder: "Name") {
