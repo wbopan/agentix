@@ -1,5 +1,5 @@
 description: Read before changing ACP engine hosts, Antigravity/Claude/Codex turn queues, prompt handoff, gateway model catalogs, transcript parsing, or worktree sandboxing.
-updated: 2026-12-29
+updated: 2026-12-30
 
 # ACP engines, turn queues, and sandboxing
 
@@ -19,6 +19,8 @@ updated: 2026-12-29
 
 - **Keep Codex live ACP plans out of transcript items (PR #187)**: Injecting an evaluated plan as a synthetic `LIVE_STREAM_ORD - 1` tool item (`codex-live-plan`) pinned it above later rollout actions and returned HTTP 404 on detail fetches. Expose prompt-scoped plans off `chatItems()` via `Session.livePlanItem()`, pass them with history to `checklistProgress(history, livePlan)`, replace the plan object reference only on real step diffs (ignoring replays via `isDeepStrictEqual` so timestamps stay stable) for progress-only SSE updates, and fall back to the recorded checklist when cleared (`engines/codex-session.ts`, `transcript/session.ts`, `transcript/text.ts`).
 - **Dynamic JS args & quote escapes in Codex replies (PR #94, #135)**: Without a recorded MCP call, dynamic JS args fall back to scalar parsing where the 512-char preview clipped replies; share the message/edit string limit across both parsers while bounding ordinary tool previews, and leave unevaluated template expressions literal (never execute scripts). In `jsReadString` (`text/tools.ts`), decode escapes in one pass across all three JS quote styles before paragraph splitting so `\n\n` and escaped backticks do not collapse bubbles (`test/messaging-tools.test.ts`).
+- **Codex `@persistent` has no duration or minimum-runtime parameter**: Verified against `codex-cli 0.177.4`, `app-server` JSON schema (`ThreadStartParams`/`TurnStartParams`), `codex-acp 2.15.0`, and `config.toml`: `gpt-6.3-astra@persistent` passes only `reasoning_effort = "persistent"`. Its server-pushed `persistent_turn_budget` (`86400s`, refreshed every 12h) is a rolling upper-bound prompt hint, not a minimum runtime (and Goals' `tokenBudget` is a token ceiling); finishing early is normal and there is no omitted Agentix passthrough flag.
+- **Voice attachment IDs are 19-digit decimal strings (PR #198)**: Models occasionally dropped a hyphenated UUID group when passing recorded WAV paths to file tools; new recordings use a single 19-digit decimal string (exceeding JS `Number.MAX_SAFE_INTEGER`). Always keep voice attachment IDs as strings in runner/JS code (never coerce via `Number`) while continuing to accept legacy UUIDs.
 - **Premature truncation in `serializeBoundedJson` (PR #101)**: Try `strCap = limit` first, stepping down (`0.9 * limit`, `0.75 * limit`) only when total serialized length exceeds `limit` (`transcript/text.ts`).
 
 ## Claude gateway models and context window

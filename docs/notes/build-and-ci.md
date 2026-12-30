@@ -1,5 +1,5 @@
 description: Read before debugging CI flakes, Playwright @gate races, Xcode/RPATH/entitlements failures, guardrails ratchets, or runner-ts test isolation.
-updated: 2026-12-26
+updated: 2026-12-30
 
 # Build, test, CI, and verification recipes
 
@@ -16,6 +16,7 @@ updated: 2026-12-26
 - **Sandboxed macOS file picker requires explicit read-only entitlement**: Native macOS Release builds without `com.apple.security.files.user-selected.read-only` fail to present `NSOpenPanel` (PR #64). Verify Release entitlements whenever changing `app/project.yml` or macOS signing templates.
 - **Linux cannot compile `AgentixCore` Swift tests**: `swift test` fails on Linux (`no such module 'CoreGraphics'`). Local Linux verification covers `app/scripts/*` and `scripts/guardrails.mjs`; rely on the `App` GitHub Actions workflow (`core-tests`, `build (macOS)`, `build (iOS)`) or a macOS host for Swift compilation and tests.
 - **Swift Testing `#expect` macro rejects mutating calls**: Writing `#expect(state.mutate() == ...)` fails Swift compilation inside `#expect` macro expansion; bind the result to a local `let` before asserting (caught in PR #104 CI).
+- **macOS Swift compiler type-checking timeout on monolithic modifier chains (PR #199)**: Expanding `KeyboardHost.body(content:)` (`app/Swarm/Shortcuts.swift`) as one long modifier chain triggers `unable to type-check this expression in reasonable time` on macOS builds (invisible to Linux `app-lint`). Keep `KeyboardHost` split into small `-> some View` helpers (`overlayAndShortcuts`, `macMonitors`, `lifecycleObservers`, `promptsAndFocus`).
 
 ## Playwright `@gate` races and known WebKit skip bug
 
