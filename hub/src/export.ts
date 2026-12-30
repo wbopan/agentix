@@ -74,11 +74,24 @@ export function exportPage(request: Request, key: string | undefined, sql: SqlSt
   const rows = [];
   let size = 0;
   for (const row of result.raw()) {
-    if (row.some(v => v instanceof ArrayBuffer || (Number.isInteger(v) && !Number.isSafeInteger(v)))) {
+    if (row.some(v => v instanceof ArrayBuffer || (typeof v === "number"
+      && (!Number.isFinite(v) || (Number.isInteger(v) && !Number.isSafeInteger(v)))))) {
       return reply({ error: "unsupported value" }, 422);
     }
     rows.push(row);
-    for (const v of row) if (typeof v === "string") size += v.length;
+    for (const [i, value] of row.entries()) {
+      if (typeof value !== "string") continue;
+      size += value.length;
+      // The Worker may decode invalid UTF-8 with replacement. Distinguish that
+      // from a real replacement character by checking the original SQLite bytes.
+      if (value.includes("\ufffd")) {
+        const column = columns[i].replaceAll('"', '""');
+        const key = rowid ? [row[0]] : keys.map(k => row[columns.indexOf(k)]);
+        const match = sql.exec(`SELECT 1 FROM "${table}" WHERE (${order}) = (${keys.map(() => "?").join(",")})
+          AND CAST("${column}" AS BLOB) = CAST(? AS BLOB)`, ...key, value);
+        if (!match.toArray().length) return reply({ error: "invalid text" }, 422);
+      }
+    }
     if (size >= 2_000_000) break;
   }
   const last = rows.at(-1);

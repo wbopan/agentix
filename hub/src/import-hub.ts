@@ -4,7 +4,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { legacyTables, tables, type Manifest, type Page } from "./export";
-import { ensureAlarm, restoreAlarm, sqlOver } from "./node-db";
+import { decodeText, ensureAlarm, restoreAlarm, sqlOver, textQuery } from "./node-db";
 import { SCHEMA, migrate } from "./board/schema";
 import { Artifacts } from "./artifacts";
 import { Configs } from "./configs";
@@ -38,9 +38,12 @@ function restoreSequences(db: DatabaseSync, sequences: Manifest["sequences"]) {
       throw new Error(`Sequence behind imported rows in ${row.name}`);
     }
   }
+  const counters = new Set(db.prepare(
+    "SELECT name FROM sqlite_schema WHERE type='table' AND upper(sql) LIKE '%AUTOINCREMENT%'",
+  ).all().map(row => row.name));
   db.exec("DELETE FROM sqlite_sequence");
   for (const { name, seq } of sequences) {
-    if (!tables.includes(name) || !Number.isSafeInteger(seq) || seq < 0) throw new Error("Invalid sequence");
+    if (!counters.has(name) || !Number.isSafeInteger(seq) || seq < 0) throw new Error("Invalid sequence");
     db.prepare("INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)").run(name, seq);
   }
   const restored = db.prepare("SELECT name,seq FROM sqlite_sequence ORDER BY name").all();
@@ -64,6 +67,7 @@ async function copy(db: DatabaseSync, origin: URL, key: string) {
   db.exec("BEGIN IMMEDIATE");
   try {
     schema(db);
+    const nul = new Set<string>();
     for (const [table, expected] of Object.entries(counts)) {
       const legacy = legacyTables.get(table);
       if (legacy) db.exec(legacy);
@@ -90,6 +94,9 @@ async function copy(db: DatabaseSync, origin: URL, key: string) {
         const insert = db.prepare(`INSERT INTO "${table}" (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`);
         for (const row of page.rows) {
           if (row.length !== fields.length) throw new Error(`Invalid row in ${table}`);
+          for (const [i, value] of row.entries()) {
+            if (typeof value === "string" && value.includes("\0")) nul.add(`${table}.${fields[i]}`);
+          }
           source.update(JSON.stringify(row) + "\n");
           insert.run(...row);
         }
@@ -105,11 +112,19 @@ async function copy(db: DatabaseSync, origin: URL, key: string) {
         .sort((a, b) => Number(a.pk) - Number(b.pk)).map(r => `"${r.name}"`);
       if (!order.length) throw new Error(`Missing ordering key in ${table}`);
       const projection = fields.map(name => name === "__rid" ? "rowid AS __rid" : `"${name}"`);
-      const rows = db.prepare(`SELECT ${projection.join(",")} FROM "${table}" ORDER BY ${order.join(",")}`);
+      const select = `SELECT ${projection.join(",")} FROM "${table}" ORDER BY ${order.join(",")}`;
+      const { statement, binary } = textQuery(db, select, nul);
       const target = createHash("sha256");
-      for (const row of rows.iterate()) target.update(JSON.stringify(fields.map(name => row[name])) + "\n");
+      for (const row of statement.iterate()) {
+        if (binary) decodeText(row);
+        target.update(JSON.stringify(fields.map(name => row[name])) + "\n");
+      }
       if (!source.digest().equals(target.digest())) throw new Error(`Content mismatch in ${table}`);
       console.log(`${table}: ${actual}/${expected}`);
+    }
+    if (nul.size) {
+      db.exec("CREATE TABLE host_nul_columns(field TEXT PRIMARY KEY)");
+      for (const field of nul) db.prepare("INSERT INTO host_nul_columns VALUES(?)").run(field);
     }
     restoreSequences(db, sequences);
     restoreAlarm(db);
