@@ -1952,7 +1952,8 @@ public struct RuntimeSettingsInfo: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case claudeVersion, codexVersion, gatewayPlugins, claudeGateways, sandbox
-        case egressGuard = "egress_guard"
+        case egressGuard
+        case egressGuardSnake = "egress_guard"
         case services, drive
     }
 
@@ -1974,6 +1975,32 @@ public struct RuntimeSettingsInfo: Codable, Equatable, Sendable {
         self.egressGuard = egressGuard
         self.services = services
         self.drive = drive
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        claudeVersion = try c.decodeIfPresent(String.self, forKey: .claudeVersion)
+        codexVersion = try c.decodeIfPresent(String.self, forKey: .codexVersion)
+        gatewayPlugins = try c.decodeIfPresent([String].self, forKey: .gatewayPlugins)
+        claudeGateways = try c.decodeIfPresent([RuntimeClaudeGatewayInfo].self, forKey: .claudeGateways)
+        sandbox = try c.decodeIfPresent(RuntimeSandboxInfo.self, forKey: .sandbox)
+        // Works with both default JSONDecoder ("egress_guard") and API.makeDecoder (.convertFromSnakeCase -> "egressGuard").
+        egressGuard = try c.decodeIfPresent(RuntimeEgressGuardInfo.self, forKey: .egressGuard)
+            ?? c.decodeIfPresent(RuntimeEgressGuardInfo.self, forKey: .egressGuardSnake)
+        services = try c.decodeIfPresent([RuntimeServiceStatus].self, forKey: .services)
+        drive = try c.decodeIfPresent(RuntimeDriveStatus.self, forKey: .drive)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(claudeVersion, forKey: .claudeVersion)
+        try c.encodeIfPresent(codexVersion, forKey: .codexVersion)
+        try c.encodeIfPresent(gatewayPlugins, forKey: .gatewayPlugins)
+        try c.encodeIfPresent(claudeGateways, forKey: .claudeGateways)
+        try c.encodeIfPresent(sandbox, forKey: .sandbox)
+        try c.encodeIfPresent(egressGuard, forKey: .egressGuardSnake)
+        try c.encodeIfPresent(services, forKey: .services)
+        try c.encodeIfPresent(drive, forKey: .drive)
     }
 }
 

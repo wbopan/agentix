@@ -242,6 +242,15 @@ final class SettingsCatalogTests: XCTestCase {
         XCTAssertEqual(rt.services?.first?.running, true)
         XCTAssertEqual(rt.drive?.mounted, true)
 
+        // Verify decoding also succeeds with .convertFromSnakeCase (used by API.makeDecoder).
+        let snakeDecoder = JSONDecoder()
+        snakeDecoder.keyDecodingStrategy = .convertFromSnakeCase
+        let snakeCfg = try snakeDecoder.decode(AgyConfig.self, from: Data(settingsJSON.utf8))
+        XCTAssertEqual(snakeCfg.runtime?.egressGuard?.available, true)
+        XCTAssertEqual(snakeCfg.runtime?.egressGuard?.locked, true)
+        XCTAssertEqual(snakeCfg.runtime?.sandbox?.effective, "bwrap")
+        XCTAssertEqual(snakeCfg.runtime?.drive?.mounted, true)
+
         // Legacy Hub without `runtime` decodes cleanly with runtime == nil.
         let legacyJSON = #"{"version":"1.18.0","trusted":[],"settings":[]}"#
         let legacy = try JSONDecoder().decode(AgyConfig.self, from: Data(legacyJSON.utf8))

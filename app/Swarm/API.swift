@@ -683,13 +683,13 @@ struct API {
 
     func policies() async throws -> SettingsPoliciesEnvelope {
         let raw = try await data("/v1/configs/policies", timeout: 15)
-        return try await Self.decode(SettingsPoliciesEnvelope.self, from: raw)
+        return try JSONDecoder().decode(SettingsPoliciesEnvelope.self, from: raw)
     }
 
     func savePolicies(version: Int, body: SettingsPolicies) async throws -> SettingsPoliciesEnvelope {
         let payload = SettingsPoliciesUpdatePayload(version: version, body: body)
         let raw = try await putEncodable("/v1/configs/policies", payload, timeout: 20)
-        return try await Self.decode(SettingsPoliciesEnvelope.self, from: raw)
+        return try JSONDecoder().decode(SettingsPoliciesEnvelope.self, from: raw)
     }
 
     func setPrefs(_ prefs: [String: Any]) async throws {
