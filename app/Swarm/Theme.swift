@@ -36,6 +36,24 @@ extension Color {
     /// Soft dim scrim and frosted high-legibility surface backing behind floating Liquid Glass popovers.
     static let popoverScrim = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.12), dark: PlatformColor(white: 0, alpha: 0.36)))
     static let popoverSurface = Color(platform: .dynamic(light: PlatformColor(white: 0.985, alpha: 0.94), dark: PlatformColor(rgb: 0x1E1E22).withAlphaComponent(0.94)))
+    /// Elevated high-opacity floating surface, crisp hairline border, and two-layer shadow for the
+    /// inline `Reply` capsule so dark/light transcript text underneath never bleeds through.
+    static let replyCapsuleSurface = Color(platform: .dynamic(
+        light: PlatformColor(white: 1.0, alpha: 0.97),
+        dark: PlatformColor(rgb: 0x26262A).withAlphaComponent(0.96)
+    ))
+    static let replyCapsuleBorder = Color(platform: .dynamic(
+        light: PlatformColor(white: 0, alpha: 0.14),
+        dark: PlatformColor(white: 1, alpha: 0.16)
+    ))
+    static let replyCapsuleContactShadow = Color(platform: .dynamic(
+        light: PlatformColor(white: 0, alpha: 0.09),
+        dark: PlatformColor(white: 0, alpha: 0.38)
+    ))
+    static let replyCapsuleCastShadow = Color(platform: .dynamic(
+        light: PlatformColor(white: 0, alpha: 0.18),
+        dark: PlatformColor(white: 0, alpha: 0.54)
+    ))
     /// Glass controls over a remote desktop or other dark content: a charcoal tint keeps them legible.
     static let darkGlassTint = Color(white: 0.14).opacity(0.65)
 
@@ -359,6 +377,27 @@ extension View {
     /// without the press feedback of `glassControl`.
     func glassPanel<S: Shape>(_ shape: S) -> some View {
         glassEffect(.regular, in: shape)
+    }
+
+    /// Elevated high-opacity floating capsule for inline `Reply` bars: places `.glassPanel` in a
+    /// sibling backdrop layer beneath `replyCapsuleSurface` so foreground icons/buttons never suffer
+    /// glass-vibrancy washout, blocking underlying prose bleed-through with a crisp hairline border
+    /// and two-layer elevation shadow in both Light and Dark Mode.
+    func replyCapsuleChrome() -> some View {
+        background {
+            ZStack {
+                Capsule()
+                    .fill(Color.clear)
+                    .glassPanel(.capsule)
+                Capsule()
+                    .fill(Color.replyCapsuleSurface)
+                Capsule()
+                    .strokeBorder(Color.replyCapsuleBorder, lineWidth: 0.75)
+            }
+            .shadow(color: Color.replyCapsuleContactShadow, radius: 2.5, y: 1)
+            .shadow(color: Color.replyCapsuleCastShadow, radius: 16, y: 6)
+        }
+        .contentShape(.capsule)
     }
 
     /// The whole `shape` takes clicks and taps, also on the Mac where a clear area does not:

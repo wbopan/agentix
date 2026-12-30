@@ -1,7 +1,7 @@
 // Selection floating Reply pill, message context menu, swipe-to-quote (touch & trackpad),
 // rich selection copy (preserving KaTeX TeX and agent chip names), and transcript keyboard shortcuts.
 import {
-  createAnnotatorController, createNativeAnchorBridge,
+  createAnnotatorController, createNativeAnchorBridge, installPageKeyFocusBridge,
   resolveWebViewAnnotationSource, setSelectionReplyHighlight, type AnnotationSourceMeta,
 } from "./annotator";
 import { formatSpan } from "./format";
@@ -783,8 +783,14 @@ export function createGestureController(deps: GestureDeps) {
   function pageOwnsKey(): boolean {
     const el = document.activeElement as HTMLElement | null;
     if (!el || el === document.body || el === document.documentElement) return false;
-    return Boolean(el.isContentEditable || el.closest?.(INTERACTIVE_KEY_SELECTOR));
+    return Boolean(el.tagName === "IFRAME" || el.isContentEditable || el.closest?.(INTERACTIVE_KEY_SELECTOR));
   }
+  installPageKeyFocusBridge(() => {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el || el === document.body || el === document.documentElement) return false;
+    if (el.tagName === "IFRAME" || el.isContentEditable || el.closest?.("input, textarea, select")) return true;
+    return Boolean(el.closest?.(INTERACTIVE_KEY_SELECTOR)?.matches?.(":focus-visible"));
+  }, postToSwift);
 
   document.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229 || e.which === 229) return;

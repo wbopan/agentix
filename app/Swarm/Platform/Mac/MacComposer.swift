@@ -448,8 +448,27 @@ final class ComposerView: NSView {
         return true
     }
 
+    var canStartVoice: Bool {
+        config.screen == .chat && !config.readOnly && !isHidden && state.voicePhase == .idle
+    }
+
+    func isEmptyFocusedTextView(_ responder: NSResponder) -> Bool {
+        guard let tv = state.textView, responder === tv else { return false }
+        return canStartVoice && state.completion == nil && !state.completionVisible
+            && !tv.hasMarkedText() && tv.string.isEmpty
+    }
+
     func toggleVoice() {
         if state.voicePhase == .idle { startVoice() } else { _ = handleVoiceEnter() }
+    }
+
+    func startVoiceInput() {
+        startVoice()
+    }
+
+    @discardableResult
+    func stopVoiceToEdit() -> Bool {
+        handleVoiceEnter()
     }
 
     func handleVoiceEnter() -> Bool {

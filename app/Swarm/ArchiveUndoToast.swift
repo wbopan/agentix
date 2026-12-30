@@ -1,0 +1,99 @@
+import SwiftUI
+
+/// Brief floating Liquid Glass pill shown right after archiving an agent so the user can Undo
+/// with one tap or `⌘Z`.
+struct ArchiveUndoToast: View {
+    let title: String
+    let onUndo: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "archivebox")
+                .font(.system(size: ui(13), weight: .medium))
+                .foregroundStyle(Color.ink2)
+                .fixedSize()
+            Text("Archived \(title)")
+                .font(.ui(size: 13.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Button("Undo", action: onUndo)
+                .buttonStyle(.plain)
+                .font(.ui(size: 13.5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .fixedSize()
+                .layoutPriority(1)
+                .hitArea(.capsule)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: ui(10.5), weight: .semibold))
+                    .foregroundStyle(Color.ink2)
+                    .frame(width: 22, height: 22)
+                    .hitArea(.circle)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .layoutPriority(1)
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.vertical, 8)
+        .glassPanel(Capsule())
+        .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+        .padding(.horizontal, 16)
+    }
+}
+
+/// Compact floating Liquid Glass pill shown at the top of an opened archived conversation so the
+/// user can restore or re-pin it without having to send a message first.
+struct ArchivedSessionBanner: View {
+    let canPin: Bool
+    let onUnarchive: () -> Void
+    let onPin: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "archivebox")
+                    .font(.system(size: ui(12.5), weight: .medium))
+                    .foregroundStyle(Color.ink2)
+                Text("Archived")
+                    .font(.ui(size: 13, weight: .medium))
+                    .foregroundStyle(Color.ink2)
+            }
+            .fixedSize()
+            Button("Unarchive", action: onUnarchive)
+                .buttonStyle(.plain)
+                .font(.ui(size: 13, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .fixedSize()
+                .layoutPriority(1)
+                .hitArea(.capsule)
+            if canPin {
+                Rectangle()
+                    .fill(Color.cardHairline)
+                    .frame(width: 0.5, height: 14)
+                Button("Pin", action: onPin)
+                    .buttonStyle(.plain)
+                    .font(.ui(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .fixedSize()
+                    .layoutPriority(1)
+                    .hitArea(.capsule)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .glassPanel(Capsule())
+        .shadow(color: .black.opacity(0.1), radius: 12, y: 4)
+        .padding(.horizontal, 16)
+    }
+}

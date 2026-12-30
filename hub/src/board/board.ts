@@ -484,6 +484,9 @@ export class Board {
     let text: string;
     let delivered: number = a.delivered;
     const prevSubs = this.subsOf(name);
+    const takenSubs: Row[] = [];
+    const pending = new Set<number>(JSON.parse(a.pending_chat));
+    let chatIds: number[] = [];
     let subUpdates: { channel: string; sender: string; remove?: boolean; since?: number; chatSince?: number; wakes?: string }[] = [];
     // null means preserve existing turn_targets (when auto-resuming an interrupted turn).
     let turnTargets: TurnTarget[] | null = [];
@@ -526,7 +529,8 @@ export class Board {
       }
     } else {
       const due = this.duePosts(name, Number(a.delivered) || 0, prevSubs);
-      const chat = nextChat(this, name, prevSubs);
+      const chat = nextChat(this, name, prevSubs, pending);
+      chatIds = chat.map(p => p.seq);
       if (!due.length && !chat.length) return;
       const batch = due.slice(0, PAGE);
       if (batch.length) delivered = Math.max(delivered, batch[batch.length - 1].seq);
@@ -558,16 +562,18 @@ export class Board {
           && !(p.sender === person.id && this.one("SELECT 1 FROM mentions WHERE name = ? AND seq = ?", name, p.seq)),
         );
         if (!matched.length) continue;
+        takenSubs.push(s);
         const maxSeq = Math.max(s.since, ...matched.filter(p => !p.chat_batch).map(p => p.seq));
         const chatSince = Math.max(s.chat_since, ...matched.map(p => p.chat_batch));
         if (s.once) {
           subUpdates.push({ channel: s.channel, sender: s.sender, remove: true });
           continue;
         }
-        if (isSubOnly && s.sender !== person.id && matched.every((p) => p.sender !== person.id)) {
+        if (isSubOnly && !s.chat_only && s.sender !== person.id && matched.every((p) => p.sender !== person.id)) {
           const recent = runner.parseWindow(s.wakes, now, SUB_LOOP_WINDOW);
           recent.push(now);
           if (recent.length >= SUB_LOOP_MAX) {
+            s.loopRemoved = true;
             subUpdates.push({ channel: s.channel, sender: s.sender, remove: true });
             loopNotices.push(`[agentix] Unsubscribed from ${format.formatSub(s)} after ${SUB_LOOP_MAX} subscription wakes in 5 minutes to prevent a loop; subscribe again if still needed.`);
             continue;
@@ -635,10 +641,15 @@ export class Board {
     }
     const taken = {
       delivered: a.delivered,
-      subs: prevSubs,
+      subs: takenSubs,
+      chatIds,
       inbox: intro ? [] : direct.map((d) => ({ text: String(d.text), message_id: String(d.message_id || ""), private_wake: d.private_wake })),
     };
     this.sql.exec("UPDATE agents SET taken = ? WHERE name = ?", JSON.stringify(taken), name);
+    if (pending.size && chatIds.length) {
+      for (const id of chatIds) pending.delete(id);
+      this.sql.exec("UPDATE agents SET pending_chat = ? WHERE name = ?", JSON.stringify([...pending]), name);
+    }
     if (intro) {}  // what was due stays due: it comes in the next turn
     else if (direct.length) this.sql.exec("DELETE FROM inbox WHERE agent = ? AND id IN (SELECT value FROM json_each(?))", name, JSON.stringify(direct.map(d => d.id)));
     else {

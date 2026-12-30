@@ -168,7 +168,7 @@ enum Cmd {
         return .pick("Appearance", rows)
     }
     static let voice = make("voice", "Voice Input", ["语音输入", "听写"], "mic", .general, "d") {
-        $0.nav.keys.send(.voice)
+        $0.nav.toggleVoiceShortcut(model: $0.model)
         return nil
     }
     static let chatList = make("chatList", "Toggle Chat List", ["侧边栏", "对话列表"], "sidebar.left", .general, "b") { ctx in
@@ -256,23 +256,33 @@ enum Cmd {
         return nil
     }
     static let pin = make("pin", "Pin", ["置顶", "取消置顶", "固定"], "pin", .chats, "p", [.command, .option],
-                          name: { $0.agent?.pinned == true ? "Unpin" : "Pin" },
+                          name: { ctx in
+                              let isArchived = ctx.target.map { ctx.model.archivedSessions.contains($0) } ?? false
+                              return (!isArchived && ctx.agent?.pinned == true) ? "Unpin" : "Pin"
+                          },
                           needs: movableAgent) { ctx in
         guard let id = ctx.target, let agent = ctx.agent, !agent.isSubagent else { return nil }
-        Task { await ctx.model.togglePin(id, pinned: agent.pinned) }
+        let isArchived = ctx.model.archivedSessions.contains(id)
+        let pinned = !isArchived && agent.pinned
+        if !pinned { ctx.nav.keys.invalidateArchiveUndo(sessionID: id) }
+        Task { await ctx.model.togglePin(id, pinned: pinned) }
         return nil
     }
     static let pinUnder = make("pinUnder", "Pin Under…", ["挂到下面", "归属", "移到顶层"], "arrow.turn.down.right", .chats,
                                needs: { ctx in
                                    guard let id = ctx.target, let agent = ctx.agent, !agent.isSubagent, id != ctx.model.homeSessionID else { return false }
-                                   if agent.pinState != "none" && agent.pinState != "toplevel" { return true }
+                                   let isArchived = ctx.model.archivedSessions.contains(id)
+                                   if !isArchived && agent.pinState != "none" && agent.pinState != "toplevel" { return true }
                                    return ctx.model.topLevelPins.contains { $0.id != id }
                                }) { ctx in
         guard let id = ctx.target, let agent = ctx.agent else { return nil }
         let model = ctx.model
+        let nav = ctx.nav
+        let isArchived = model.archivedSessions.contains(id)
         var rows: [Choice] = []
-        if agent.pinState != "toplevel" {
+        if isArchived || agent.pinState != "toplevel" {
             rows.append(Choice(id: "toplevel", title: "Move to Top Level", symbol: "arrow.up.left") {
+                nav.keys.invalidateArchiveUndo(sessionID: id)
                 Task { await model.setPin(id, to: "toplevel") }
                 return nil
             })
@@ -282,7 +292,8 @@ enum Cmd {
             let title = plain(host.title).isEmpty ? "Agent" : plain(host.title)
             rows.append(Choice(id: "host:" + host.id, title: title, look: model.look(of: host.id),
                                state: model.agentState(host.id),
-                               checked: agent.pinState == hostKey || agent.pinState == host.id) {
+                               checked: !isArchived && (agent.pinState == hostKey || agent.pinState == host.id)) {
+                nav.keys.invalidateArchiveUndo(sessionID: id)
                 Task { await model.setPin(id, to: hostKey) }
                 return nil
             })
@@ -332,11 +343,54 @@ enum Cmd {
         return nil
     }
     static let archiveHint = "Stop the agent and remove it from the sidebar."
-    static let archive = make("archive", "Archive", ["归档", "终止", "Kill"], "archivebox", .chats, "a", [.command, .shift],
+    static let unarchiveHint = "Reopen this archived agent."
+    static let archive = make("archive", "Archive", ["归档", "取消归档", "恢复", "撤销归档", "终止", "Kill"], "archivebox", .chats, "a", [.command, .shift],
+                              name: { $0.model.archivedSessions.contains($0.target ?? "") ? "Unarchive" : "Archive" },
                               needs: movableAgent) { ctx in
         guard let id = ctx.target else { return nil }
-        ctx.nav.archive(id, model: ctx.model)
+        if ctx.model.archivedSessions.contains(id) {
+            ctx.nav.unarchive(id, model: ctx.model)
+        } else {
+            ctx.nav.archive(id, model: ctx.model)
+        }
         return nil
+    }
+    static let archivedAgentsTitle = "Archived Agents"
+
+    @MainActor
+    static func archivedAgentChoices(model: AppModel, nav: Nav) -> [Choice] {
+        let bySession = Dictionary(Mentions.cachedAgents.compactMap { a in a.session.map { ($0, a) } },
+                                   uniquingKeysWith: { a, _ in a })
+        let entries: [ArchiveUndo.Entry] = model.archivedSessions.map { sid in
+            let board = bySession[sid]
+            let label = board?.label ?? AgentFacts(id: sid, model: model).name
+            let archivedAt = max(board?.archivedAt ?? 0, model.localArchivedAt[sid] ?? 0)
+            return ArchiveUndo.Entry(
+                id: sid,
+                label: label,
+                archivedAt: archivedAt,
+                lastWork: board?.lastWork ?? 0
+            )
+        }
+        return ArchiveUndo.sortEntries(entries).map { entry in
+            let board = bySession[entry.id]
+            let detail = board.flatMap { $0.briefTitle.isEmpty ? nil : plain($0.briefTitle) }
+            return Choice(
+                id: entry.id,
+                title: entry.label,
+                detail: detail,
+                look: model.look(of: entry.id),
+                state: .idle
+            ) {
+                nav.open(entry.id)
+                return nil
+            }
+        }
+    }
+
+    static let archivedAgents = make("archivedAgents", archivedAgentsTitle, ["已归档", "归档列表", "找回归档", "恢复归档"], "archivebox", .chats,
+                                     needs: { !$0.model.archivedSessions.isEmpty }) { ctx in
+        .pick(archivedAgentsTitle, archivedAgentChoices(model: ctx.model, nav: ctx.nav))
     }
     static let copyID = make("copyID", "Copy ID", ["复制 ID"], "doc.on.doc", .chats, "c", [.command, .shift],
                              needs: { $0.agent?.copyableBoardID($0.model) != nil }) {
@@ -457,7 +511,7 @@ enum Cmd {
     /// In the command center's order.
     static let all: [AppCommand] = [
         goToEverything, commandCenter, showCommands, goToAgent, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, zoomIn, zoomOut, zoomReset, reportBug,
-        nextChat, previousChat, chatN, back, forward, pin, pinUnder, rename, avatar, changeModel, recycle, stop, archive, copyID,
+        nextChat, previousChat, chatN, back, forward, pin, pinUnder, rename, avatar, changeModel, recycle, stop, archive, archivedAgents, copyID,
         memberN, goToMember, nextMember, previousMember, overview, artifact, newTab, editWebAddress, desktop, closeTab,
         queue, attach,
     ]
@@ -511,6 +565,8 @@ final class Keys {
     @ObservationIgnored var previewCapturingRegion = false
     /// Non-zero while any SwiftUI `InlineReplyAnchor`, `RegionCaptureOverlay`, or `FloatingRegionNoteBar` is mounted in this window.
     @ObservationIgnored var inlineReplyOpenCount = 0
+    /// Live voice handles registered by mounted SwiftUI inline `Reply` capsules (`InlineReplyAnchor` / `FloatingRegionNoteBar`).
+    @ObservationIgnored var inlineReplyHandles: [InlineReplyVoiceHandle] = []
     var searchFocus = 0
     /// Incremented by `⌘L` when a web tab is active in the right pane to focus its inline URL field.
     var focusWebAddress = 0
@@ -531,8 +587,91 @@ final class Keys {
     var renaming: String?
     /// An agent's Change Avatar picker, opened from its menu (`AgentMenu`).
     var picking: IconPickerTarget?
+    struct ArchiveUndoNotice: Equatable, Identifiable {
+        let token: UUID
+        let snapshot: ArchiveUndoSnapshot
+        var id: UUID { token }
+    }
+
+    /// Dedicated UndoManager target for archive actions so clearing expired/cross-server archive
+    /// undo entries never strips unrelated actions (such as Rename on `Nav`).
+    @MainActor
+    final class ArchiveUndoTarget {}
+
     @ObservationIgnored fileprivate var archiving = Set<String>()
+    @ObservationIgnored fileprivate var unarchiving = Set<String>()
+    @ObservationIgnored fileprivate let archiveUndoTarget = ArchiveUndoTarget()
+    @ObservationIgnored fileprivate var archiveUndoGate = ArchiveUndoGate()
+    @ObservationIgnored private var archiveUndoDismissTask: Task<Void, Never>?
+    var archiveUndo: ArchiveUndoNotice?
     var archiveError: String?
+
+    @discardableResult
+    func registerArchiveUndo(_ snapshot: ArchiveUndoSnapshot) -> UUID {
+        let token = archiveUndoGate.recordArchive(sessionID: snapshot.id)
+        showArchiveUndoToast(token: token, snapshot: snapshot)
+        return token
+    }
+
+    func showArchiveUndoToast(token: UUID, snapshot: ArchiveUndoSnapshot) {
+        archiveUndoDismissTask?.cancel()
+        let notice = ArchiveUndoNotice(token: token, snapshot: snapshot)
+        archiveUndo = notice
+        archiveUndoDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(ArchiveUndo.toastDurationSeconds))
+            guard !Task.isCancelled, let self, self.archiveUndo?.token == token else { return }
+            self.invalidateArchiveUndo(token: token)
+        }
+    }
+
+    func consumeArchiveUndo(token: UUID, allowRedo: Bool) -> Bool {
+        let ok = archiveUndoGate.consumeUndo(token: token, allowRedo: allowRedo)
+        if archiveUndo?.token == token {
+            archiveUndoDismissTask?.cancel()
+            archiveUndoDismissTask = nil
+            archiveUndo = nil
+        }
+        if archiveUndoGate.isEmpty {
+            undo?.removeAllActions(withTarget: archiveUndoTarget)
+        }
+        return ok
+    }
+
+    func consumeArchiveRedo(token: UUID) -> Bool {
+        archiveUndoGate.consumeRedo(token: token)
+    }
+
+    func invalidateArchiveUndo(token: UUID) {
+        archiveUndoGate.invalidate(token: token)
+        if archiveUndo?.token == token {
+            archiveUndoDismissTask?.cancel()
+            archiveUndoDismissTask = nil
+            archiveUndo = nil
+        }
+        if archiveUndoGate.isEmpty {
+            undo?.removeAllActions(withTarget: archiveUndoTarget)
+        }
+    }
+
+    func invalidateArchiveUndo(sessionID: String) {
+        archiveUndoGate.invalidate(sessionID: sessionID)
+        if archiveUndo?.snapshot.id == sessionID {
+            archiveUndoDismissTask?.cancel()
+            archiveUndoDismissTask = nil
+            archiveUndo = nil
+        }
+        if archiveUndoGate.isEmpty {
+            undo?.removeAllActions(withTarget: archiveUndoTarget)
+        }
+    }
+
+    func invalidateAllArchiveUndo() {
+        archiveUndoGate.invalidateAll()
+        archiveUndoDismissTask?.cancel()
+        archiveUndoDismissTask = nil
+        archiveUndo = nil
+        undo?.removeAllActions(withTarget: archiveUndoTarget)
+    }
 
     /// True when the user last interacted with (or currently focuses) the right-hand pane.
     var paneFocused = false
@@ -596,11 +735,240 @@ extension Nav {
     /// True while any floating selection Reply capsule or region-capture overlay is active in this window.
     var hasActiveInlineReply: Bool {
         keys.inlineReplyOpenCount > 0
+            || !keys.inlineReplyHandles.isEmpty
             || keys.previewCapturingRegion
             || rootHost.selectionAnchor.current != nil
             || loadedPaneHost?.selectionAnchor.current != nil
             || loadedArtifactHost?.inner.selectionAnchor.current != nil
     }
+
+    /// Routes `⌘D` (`Cmd.voice`) to the foreground inline `Reply` capsule whenever one is visible,
+    /// falling back to the active main or right-pane composer otherwise. Never starts background
+    /// composer recording when a modal, popover, palette, overlay, or full-width pane blocks input.
+    func toggleVoiceShortcut(model: AppModel) {
+        let resolution = resolveVoiceShortcutResolution(model: model, allowActiveRecording: true)
+        if let target = resolution.target {
+            switch target {
+            case .inlineReply:
+                (activeRecordingInlineReplyHandle ?? activeInlineReplyHandle(forModal: resolution.isModal))?.toggleVoice()
+            case .mainComposer:
+                rootHost.sendCommand("toggleVoice")
+            case .paneComposer:
+                loadedPaneHost?.sendCommand("toggleVoice")
+            }
+            return
+        }
+        // Only stop an already-active recording when foreground routing is blocked; never broadcast
+        // `.voice` to start a new recording under a modal sheet, popover, palette, or overlay.
+        if isVoiceRecording {
+            if let inline = activeRecordingInlineReplyHandle, inline.isRecording() {
+                inline.stopVoice(false)
+            } else if let pane = loadedPaneHost, pane.isVoiceRecording {
+                pane.sendCommand("voiceEnter")
+            } else if rootHost.isVoiceRecording {
+                rootHost.sendCommand("voiceEnter")
+            }
+        }
+    }
+
+    func resolveVoiceShortcutTarget(
+        model: AppModel,
+        allowActiveRecording: Bool = false
+    ) -> VoiceShortcutTarget? {
+        resolveVoiceShortcutResolution(model: model, allowActiveRecording: allowActiveRecording).target
+    }
+
+    private func resolveVoiceShortcutResolution(
+        model: AppModel,
+        allowActiveRecording: Bool
+    ) -> (target: VoiceShortcutTarget?, isModal: Bool) {
+#if os(macOS)
+        return resolveMacVoiceShortcutResolution(
+            model: model,
+            window: rootHost.webView.window ?? loadedPaneHost?.webView.window,
+            allowActiveRecording: allowActiveRecording
+        )
+#else
+        let hasModalOrSheet = keys.dismissPreview != nil || Self.activeIOSPresentedViewController() != nil
+        let mainCanVoice = (rootHost.composer?.canStartVoice == true)
+            || (allowActiveRecording && rootHost.composer?.isRecording == true)
+        let paneCanVoice = (loadedPaneHost?.composer?.canStartVoice == true)
+            || (allowActiveRecording && loadedPaneHost?.composer?.isRecording == true)
+        let target = SwarmRouting.voiceShortcutTarget(
+            hasModalInlineReply: modalInlineReplyHandle != nil,
+            hasMainInlineReply: mainInlineReplyHandle != nil,
+            hasPaneInlineReply: paneInlineReplyHandle != nil,
+            hasActiveChat: active != nil,
+            hasPage: page != nil,
+            isWindowKey: true,
+            hasModalOrSheet: hasModalOrSheet,
+            hasPopover: false,
+            hasPalette: keys.palette != nil,
+            hasOverlay: hasOverlayOpen(model: model),
+            inDefaultRunLoopMode: true,
+            isPaneActive: isPaneActive,
+            paneVisible: isRightPaneVisible,
+            paneCoversMain: !split || paneCoversMain,
+            hasPaneMember: paneMember != nil,
+            mainCanVoice: mainCanVoice,
+            paneCanVoice: paneCanVoice
+        )
+        return (target, hasModalOrSheet)
+#endif
+    }
+
+#if os(macOS)
+    func resolveMacVoiceShortcutTarget(
+        model: AppModel,
+        window: NSWindow?,
+        allowActiveRecording: Bool
+    ) -> VoiceShortcutTarget? {
+        resolveMacVoiceShortcutResolution(
+            model: model,
+            window: window,
+            allowActiveRecording: allowActiveRecording
+        ).target
+    }
+
+    private func resolveMacVoiceShortcutResolution(
+        model: AppModel,
+        window: NSWindow?,
+        allowActiveRecording: Bool
+    ) -> (target: VoiceShortcutTarget?, isModal: Bool) {
+        let isWindowKey: Bool
+        let hasModalOrSheet: Bool
+        let hasPopover: Bool
+        if let window {
+            isWindowKey = window.isKeyWindow || window.attachedSheet?.isKeyWindow == true
+            hasModalOrSheet = window.attachedSheet != nil
+                || NSApp.modalWindow != nil
+                || MacWindows.frontmostModal(for: window) != nil
+                || keys.dismissPreview != nil
+            hasPopover = ModelPickerPresenter.hasShownPopover(in: window)
+        } else {
+            isWindowKey = true
+            hasModalOrSheet = keys.dismissPreview != nil
+            hasPopover = false
+        }
+        let mainCanVoice = (rootHost.composer?.canStartVoice == true)
+            || (allowActiveRecording && rootHost.composer?.isRecording == true)
+        let paneCanVoice = (loadedPaneHost?.composer?.canStartVoice == true)
+            || (allowActiveRecording && loadedPaneHost?.composer?.isRecording == true)
+        let target = SwarmRouting.voiceShortcutTarget(
+            hasModalInlineReply: modalInlineReplyHandle != nil,
+            hasMainInlineReply: mainInlineReplyHandle != nil,
+            hasPaneInlineReply: paneInlineReplyHandle != nil,
+            hasActiveChat: active != nil,
+            hasPage: page != nil,
+            isWindowKey: isWindowKey,
+            hasModalOrSheet: hasModalOrSheet,
+            hasPopover: hasPopover,
+            hasPalette: keys.palette != nil,
+            hasOverlay: hasOverlayOpen(model: model),
+            inDefaultRunLoopMode: SwarmRouting.allowsVoiceShortcutRunLoop(
+                mode: RunLoop.current.currentMode,
+                isMenuTracking: MacKeyMonitor.isMenuTracking
+            ),
+            isPaneActive: isPaneActive,
+            paneVisible: isRightPaneVisible,
+            paneCoversMain: !split || paneCoversMain,
+            hasPaneMember: paneMember != nil,
+            mainCanVoice: mainCanVoice,
+            paneCanVoice: paneCanVoice
+        )
+        return (target, hasModalOrSheet)
+    }
+
+    func resolveMacSpaceHoldContext(model: AppModel, eventWindow: NSWindow) -> MacSpaceHoldMonitor.Context {
+        let hostWindow = eventWindow.sheetParent ?? eventWindow
+        let paneIsDesktop: Bool = {
+            guard isRightPaneVisible else { return false }
+            if case .desktop = pane { return true }
+            return false
+        }()
+        let responder = MacKeyMonitor.classifySpaceHoldResponder(
+            in: eventWindow,
+            paneIsDesktop: paneIsDesktop,
+            rootWebView: rootHost.webView,
+            paneWebView: loadedPaneHost?.webView,
+            artifactWebView: loadedArtifactHost?.inner.webView,
+            rootComposer: rootHost.composer,
+            paneComposer: loadedPaneHost?.composer
+        )
+        let resolution = resolveMacVoiceShortcutResolution(model: model, window: hostWindow, allowActiveRecording: false)
+        let textView: NSTextView? = (responder == .emptyInlineReply || responder == .emptyComposer)
+            ? (eventWindow.firstResponder as? NSTextView)
+            : nil
+        let webView: SwarmWebView? = {
+            guard responder == .passiveSwarmWebView, let view = eventWindow.firstResponder as? NSView else { return nil }
+            var cursor: NSView? = view
+            while let current = cursor {
+                if let swarmWeb = current as? SwarmWebView { return swarmWeb }
+                cursor = current.superview
+            }
+            return nil
+        }()
+        return MacSpaceHoldMonitor.Context(
+            responder: responder,
+            target: resolution.target,
+            isModal: resolution.isModal,
+            voiceAlreadyActive: hasActiveVoiceSession,
+            textView: textView,
+            webView: webView
+        )
+    }
+
+    @discardableResult
+    func startHoldVoice(target: VoiceShortcutTarget, forModal: Bool) -> Bool {
+        switch target {
+        case .inlineReply:
+            guard let handle = activeInlineReplyHandle(forModal: forModal) else { return false }
+            handle.startVoice()
+            return handle.isActive()
+        case .mainComposer:
+            guard rootHost.composer?.canStartVoice == true else { return false }
+            rootHost.sendCommand("startHoldVoice")
+            return rootHost.composer?.isRecording == true || rootHost.isVoiceRecording
+        case .paneComposer:
+            guard let pane = loadedPaneHost, pane.composer?.canStartVoice == true else { return false }
+            pane.sendCommand("startHoldVoice")
+            return pane.composer?.isRecording == true || pane.isVoiceRecording
+        }
+    }
+
+    func stopHoldVoice(target: VoiceShortcutTarget, forModal: Bool) {
+        switch target {
+        case .inlineReply:
+            (activeRecordingInlineReplyHandle ?? activeInlineReplyHandle(forModal: forModal))?.stopVoice(false)
+        case .mainComposer:
+            rootHost.sendCommand("stopHoldVoice")
+        case .paneComposer:
+            loadedPaneHost?.sendCommand("stopHoldVoice")
+        }
+    }
+
+    func commitHoldVoice(target: VoiceShortcutTarget, forModal: Bool) {
+        switch target {
+        case .inlineReply:
+            (activeRecordingInlineReplyHandle ?? activeInlineReplyHandle(forModal: forModal))?.stopVoice(true)
+        case .mainComposer:
+            rootHost.sendCommand("voiceEnter")
+        case .paneComposer:
+            loadedPaneHost?.sendCommand("voiceEnter")
+        }
+    }
+
+    func cancelHoldVoice(target: VoiceShortcutTarget, forModal: Bool) {
+        switch target {
+        case .inlineReply:
+            (activeRecordingInlineReplyHandle ?? activeInlineReplyHandle(forModal: forModal))?.cancelVoice()
+        case .mainComposer:
+            rootHost.sendCommand("voiceCancel")
+        case .paneComposer:
+            loadedPaneHost?.sendCommand("voiceCancel")
+        }
+    }
+#endif
 
     /// True while a sheet, prompt, alert, or top-level modal overlay managed by `KeyboardHost` is open.
     func hasOverlayOpen(model: AppModel) -> Bool {
@@ -722,7 +1090,30 @@ extension Nav {
     /// responds with zero wait; `archiveAgent` rolls back the sidebar row and reports an error on failure.
     func archive(_ id: String, model: AppModel) {
         guard id != model.homeSessionID, !model.archivedSessions.contains(id),
-              !AgentFacts(id: id, model: model).isSubagent, keys.archiving.insert(id).inserted else { return }
+              !AgentFacts(id: id, model: model).isSubagent,
+              !keys.unarchiving.contains(id),
+              keys.archiving.insert(id).inserted else { return }
+        let facts = AgentFacts(id: id, model: model)
+        let summary = model.summary(id)
+        let detailState = model.details.peek(id)?.state
+        let promoted = model.isPinnedTopLevel(id)
+            ? (model.childrenByHostID[id] ?? []).map {
+                ArchiveUndoSnapshot.PromotedChildState(id: $0.id, previousOrder: $0.pinOrder)
+            }
+            : []
+        let snapshot = ArchiveUndoSnapshot(
+            id: id,
+            title: facts.name,
+            previousPin: facts.pinState,
+            previousPinOrder: summary?.pinOrder ?? detailState?.pinOrder,
+            previousPinFolded: model.isFolded(id),
+            promotedChildren: promoted,
+            wasOpenInMain: current == id,
+            wasOpenInPane: pane == .member(id) || agentPane == .member(id),
+            originScopeID: current,
+            archivedAt: Date().timeIntervalSince1970
+        )
+
         Haptics.interrupt()
         pruneArchivedSession(id)
         if current == id {
@@ -732,11 +1123,114 @@ extension Nav {
         } else if agentPane == .member(id) {
             agentPane = .members
         }
+
+        let token = keys.registerArchiveUndo(snapshot)
+        registerArchiveUndoInManager(token: token, snapshot: snapshot, model: model)
+
+        let archiveTask = model.startArchiveAgent(id)
         Task {
             defer { keys.archiving.remove(id) }
-            if let error = await model.archiveAgent(id) {
+            if let error = await archiveTask.value {
+                keys.invalidateArchiveUndo(sessionID: id)
                 Haptics.error()
                 keys.archiveError = error
+            }
+        }
+    }
+
+    private func registerArchiveUndoInManager(token: UUID, snapshot: ArchiveUndoSnapshot, model: AppModel) {
+        guard let manager = keys.undo else { return }
+        manager.registerUndo(withTarget: keys.archiveUndoTarget) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.keys.consumeArchiveUndo(token: token, allowRedo: true) else { return }
+                // Synchronous registration while `manager.isUndoing == true` places redo on the Redo stack.
+                self.registerArchiveRedoInManager(token: token, snapshot: snapshot, model: model)
+                self.undoArchive(snapshot, model: model)
+            }
+        }
+        manager.setActionName("Archive")
+    }
+
+    private func registerArchiveRedoInManager(token: UUID, snapshot: ArchiveUndoSnapshot, model: AppModel) {
+        guard let manager = keys.undo else { return }
+        manager.registerUndo(withTarget: keys.archiveUndoTarget) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.keys.consumeArchiveRedo(token: token) else { return }
+                // Synchronous registration while `manager.isRedoing == true` restores the Undo stack entry.
+                self.registerArchiveUndoInManager(token: token, snapshot: snapshot, model: model)
+                self.performRedoArchive(snapshot, token: token, model: model)
+            }
+        }
+        manager.setActionName("Archive")
+    }
+
+    private func performRedoArchive(_ snapshot: ArchiveUndoSnapshot, token: UUID, model: AppModel) {
+        let id = snapshot.id
+        guard id != model.homeSessionID, !model.archivedSessions.contains(id),
+              keys.archiving.insert(id).inserted else { return }
+        Haptics.interrupt()
+        pruneArchivedSession(id)
+        if current == id {
+            home()
+        } else if pane == .member(id) {
+            pane = .members
+        } else if agentPane == .member(id) {
+            agentPane = .members
+        }
+        keys.showArchiveUndoToast(token: token, snapshot: snapshot)
+        let archiveTask = model.startArchiveAgent(id)
+        Task {
+            defer { keys.archiving.remove(id) }
+            if let error = await archiveTask.value {
+                keys.invalidateArchiveUndo(sessionID: id)
+                Haptics.error()
+                keys.archiveError = error
+            }
+        }
+    }
+
+    func triggerToastUndo(_ notice: Keys.ArchiveUndoNotice, model: AppModel) {
+        guard keys.consumeArchiveUndo(token: notice.token, allowRedo: false) else { return }
+        undoArchive(notice.snapshot, model: model)
+    }
+
+    func undoArchive(_ snapshot: ArchiveUndoSnapshot, model: AppModel) {
+        let id = snapshot.id
+        guard model.archivedSessions.contains(id) || model.archiveTasks[id] != nil else { return }
+        guard keys.unarchiving.insert(id).inserted else { return }
+        Task {
+            defer { keys.unarchiving.remove(id) }
+            do {
+                let restored = try await model.undoArchive(snapshot)
+                guard restored else { return }
+                Haptics.success()
+                if snapshot.wasOpenInMain {
+                    open(id)
+                } else if snapshot.wasOpenInPane,
+                          current != id,
+                          current == snapshot.originScopeID,
+                          pane == .members {
+                    pane = .member(id)
+                }
+            } catch {
+                keys.invalidateArchiveUndo(sessionID: id)
+                Haptics.error()
+                model.reportActionError(title: "Unarchive Failed", error: error)
+            }
+        }
+    }
+
+    func unarchive(_ id: String, model: AppModel) {
+        keys.invalidateArchiveUndo(sessionID: id)
+        guard keys.unarchiving.insert(id).inserted else { return }
+        Task {
+            defer { keys.unarchiving.remove(id) }
+            do {
+                try await model.unarchiveAgent(id)
+                Haptics.success()
+            } catch {
+                Haptics.error()
+                model.reportActionError(title: "Unarchive Failed", error: error)
             }
         }
     }
@@ -961,7 +1455,8 @@ struct SwarmCommands: Commands {
             item(Cmd.changeModel)
             item(Cmd.copyID)
             Divider()
-            item(Cmd.archive).help(Cmd.archiveHint)
+            item(Cmd.archive).help(archiveMenuHelp)
+            item(Cmd.archivedAgents)
         }
         // Named "Agents": on Mac Catalyst a CommandMenu sharing the app's name collides with the
         // application menu and drops both this menu and Settings… (⌘,).
@@ -1103,6 +1598,11 @@ struct SwarmCommands: Commands {
     }
 #endif
 
+    private var archiveMenuHelp: String {
+        guard let target = nav?.focusedSessionID else { return Cmd.archiveHint }
+        return model.archivedSessions.contains(target) ? Cmd.unarchiveHint : Cmd.archiveHint
+    }
+
     /// The menu bar acts on the conversation the keyboard is in.
     private func context(_ nav: Nav) -> CommandContext {
         CommandContext(nav: nav, model: model, openWindow: openWindow, target: nav.focusedSessionID)
@@ -1110,7 +1610,8 @@ struct SwarmCommands: Commands {
 
     /// A command's menu item. A command that needs more (a name, a model) opens the command center there.
     private func item(_ c: AppCommand) -> some View {
-        Button(c.title) {
+        let title = nav.map { c.title(context($0)) } ?? c.title
+        return Button(title) {
             guard let nav else { return }
             if let step = c.run(context(nav)) { nav.keys.openPalette(">", step: step) }
         }
@@ -1149,6 +1650,7 @@ struct KeyboardHost: ViewModifier {
 #if os(macOS)
     @State private var voiceKeys = MacKeyMonitor()
     @State private var unfocusedEnterKeys = MacKeyMonitor()
+    @State private var spaceHoldVoice = MacSpaceHoldMonitor()
 #endif
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
@@ -1157,14 +1659,38 @@ struct KeyboardHost: ViewModifier {
     @State private var name = ""
 
     func body(content: Content) -> some View {
-        @Bindable var keys = nav.keys
-        content
+        let base = overlayAndShortcuts(content)
+#if os(macOS)
+        let monitored = macMonitors(base)
+#else
+        let monitored = base
+#endif
+        return promptsAndFocus(lifecycleObservers(monitored))
+    }
+
+    private func overlayAndShortcuts<V: View>(_ content: V) -> some View {
+        let keys = nav.keys
+        return content
             .focusedSceneValue(nav)
 #if os(macOS)
             .sheet(item: Binding(get: { nav.step }, set: { nav.step = $0 })) { step in
                 StepSheet(step: step).modifier(PreviewShortcut(nav: nav)).environment(model)
             }
 #endif
+            .overlay(alignment: .top) {
+                if let notice = keys.archiveUndo, keys.palette == nil {
+                    ArchiveUndoToast(
+                        title: notice.snapshot.title,
+                        onUndo: { nav.triggerToastUndo(notice, model: model) },
+                        onDismiss: { keys.invalidateArchiveUndo(token: notice.token) }
+                    )
+                    .padding(.top, archiveUndoTopPadding)
+                    .transition(reduceMotion
+                        ? .opacity
+                        : .move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(reduceMotion ? nil : Motion.surface, value: keys.archiveUndo?.id)
             .overlay {
                 if let request = keys.palette {
                     CommandCenter(request: request, step: keys.paletteStep)
@@ -1199,14 +1725,21 @@ struct KeyboardHost: ViewModifier {
                     .hidden()
                 }
             }
+    }
+
 #if os(macOS)
+    private func macMonitors<V: View>(_ content: V) -> some View {
+        content
             .macWindow { win in
                 voiceKeys.window = win
                 unfocusedEnterKeys.window = win
+                spaceHoldVoice.window = win
                 startUnfocusedEnterMonitorIfNeeded()
+                startSpaceHoldMonitorIfNeeded()
             }
             .onAppear {
                 startUnfocusedEnterMonitorIfNeeded()
+                startSpaceHoldMonitorIfNeeded()
             }
             .onChange(of: voiceKeysActive, initial: true) { _, active in
                 if active {
@@ -1218,12 +1751,29 @@ struct KeyboardHost: ViewModifier {
                     voiceKeys.stop()
                 }
             }
+            .onChange(of: nav.isVoiceRecording) { _, recording in
+                if !recording {
+                    spaceHoldVoice.notifyExternalVoiceEnded()
+                }
+            }
+            .onChange(of: nav.keys.palette != nil || overlayOpen) { _, covered in
+                if covered {
+                    spaceHoldVoice.interruptForOverlay()
+                }
+            }
             .onDisappear {
                 voiceKeys.stop()
                 unfocusedEnterKeys.stop()
+                spaceHoldVoice.stop()
             }
+    }
 #endif
+
+    private func lifecycleObservers<V: View>(_ content: V) -> some View {
+        let keys = nav.keys
+        return content
             .onChange(of: undo, initial: true) { _, u in keys.undo = u }
+            .onChange(of: model.serverGeneration) { _, _ in keys.invalidateAllArchiveUndo() }
             .task {
                 // Screenshots: `-palette all` (or ">", "@") opens the command center at launch.
                 if let prefix = UserDefaults.standard.string(forKey: "palette") {
@@ -1245,6 +1795,11 @@ struct KeyboardHost: ViewModifier {
                     keys.paneFocused = false
                 }
             }
+    }
+
+    private func promptsAndFocus<V: View>(_ content: V) -> some View {
+        @Bindable var keys = nav.keys
+        return content
             .iconPicker($keys.picking)
             .textPrompt("Rename", isPresented: Binding(get: { keys.renaming != nil }, set: { if !$0 { keys.renaming = nil } }),
                         text: $name, placeholder: "Name") {
@@ -1303,7 +1858,46 @@ struct KeyboardHost: ViewModifier {
             return nav.handleMacUnfocusedEnter(model: model, window: window, checkResponder: true)
         }
     }
+
+    private func startSpaceHoldMonitorIfNeeded() {
+        guard spaceHoldVoice.window != nil, !spaceHoldVoice.isRunning else { return }
+        spaceHoldVoice.start(
+            resolveContext: { [weak nav, weak model] eventWindow in
+                guard let nav, let model else {
+                    return MacSpaceHoldMonitor.Context(
+                        responder: .blocked,
+                        target: nil,
+                        isModal: false,
+                        voiceAlreadyActive: false,
+                        textView: nil,
+                        webView: nil
+                    )
+                }
+                return nav.resolveMacSpaceHoldContext(model: model, eventWindow: eventWindow)
+            },
+            onStartVoice: { [weak nav] target, forModal in
+                nav?.startHoldVoice(target: target, forModal: forModal) ?? false
+            },
+            onStopVoice: { [weak nav] target, forModal in
+                nav?.stopHoldVoice(target: target, forModal: forModal)
+            },
+            onCommitVoice: { [weak nav] target, forModal in
+                nav?.commitHoldVoice(target: target, forModal: forModal)
+            },
+            onCancelVoice: { [weak nav] target, forModal in
+                nav?.cancelHoldVoice(target: target, forModal: forModal)
+            }
+        )
+    }
 #endif
+
+    private var archiveUndoTopPadding: CGFloat {
+#if os(macOS)
+        10
+#else
+        nav.split ? 58 : 54
+#endif
+    }
 
     private var voiceKeysActive: Bool {
         nav.isVoiceRecording && nav.keys.palette == nil && !overlayOpen

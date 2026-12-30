@@ -571,7 +571,20 @@ struct PaneOverviewView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
                         if idx > 0 { streamDivider }
-                        trackRow(track, look: resolvedLook(for: track, in: looks), bucket: .archived)
+                        OverviewArchivedRow(
+                            track: track,
+                            look: resolvedLook(for: track, in: looks),
+                            subtitle: plain(track.missionText),
+                            timeText: trackTimestamp(track),
+                            onOpen: {
+                                guard !nav.isIgnoringDrawerTap else { return }
+                                if let session = track.session { onOpenPeer(session) }
+                            },
+                            onUnarchive: {
+                                guard !nav.isIgnoringDrawerTap, let session = track.session else { return }
+                                nav.unarchive(session, model: model)
+                            }
+                        )
                     }
                 }
                 .transition(.opacity)
@@ -591,7 +604,24 @@ struct PaneOverviewView: View {
                     case .working: .working
                     case .idle: track.hasActiveWait ? .working : .idle
                     }
-                    trackRow(track, look: resolvedLook(for: track, in: looks), bucket: bucket)
+                    if bucket == .archived {
+                        OverviewArchivedRow(
+                            track: track,
+                            look: resolvedLook(for: track, in: looks),
+                            subtitle: plain(track.missionText),
+                            timeText: trackTimestamp(track),
+                            onOpen: {
+                                guard !nav.isIgnoringDrawerTap else { return }
+                                if let session = track.session { onOpenPeer(session) }
+                            },
+                            onUnarchive: {
+                                guard !nav.isIgnoringDrawerTap, let session = track.session else { return }
+                                nav.unarchive(session, model: model)
+                            }
+                        )
+                    } else {
+                        trackRow(track, look: resolvedLook(for: track, in: looks), bucket: bucket)
+                    }
                 }
             }
         }
@@ -1194,6 +1224,99 @@ private struct OverviewDesktopRow: View {
         }
         .padding(.vertical, 8)
         .onHover { hovering = $0 }
+    }
+}
+
+private struct OverviewArchivedRow: View {
+    @Environment(AppModel.self) private var model
+    let track: OverviewTrack
+    let look: Look
+    let subtitle: String
+    let timeText: String?
+    let onOpen: () -> Void
+    let onUnarchive: () -> Void
+    @State private var hovering = false
+
+    private var showInlineUnarchive: Bool {
+#if os(macOS)
+        hovering
+#else
+        true
+#endif
+    }
+
+    private var showTimeLabel: Bool {
+#if os(macOS)
+        !showInlineUnarchive
+#else
+        true
+#endif
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Button(action: onOpen) {
+                HStack(alignment: .top, spacing: 11) {
+                    AgentIcon(look: look, size: 28, state: .idle)
+                        .padding(.top, 1)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(track.label)
+                                .font(.ui(size: 14.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 6)
+                            if showTimeLabel, let timeText {
+                                Text(timeText)
+                                    .font(.ui(size: 12))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color(.tertiaryLabel))
+                            }
+                        }
+                        if !subtitle.isEmpty {
+                            model.agentText(subtitle, size: 13)
+                                .font(.ui(size: 13))
+                                .foregroundStyle(Color.ink2)
+                                .lineLimit(1)
+                                .agentSpans()
+                        }
+                    }
+                }
+                .padding(.vertical, 9)
+                .hitArea(.rect)
+            }
+            .buttonStyle(OverviewRowButtonStyle())
+            .disabled(track.session == nil)
+
+            if showInlineUnarchive, track.session != nil {
+                Button(action: onUnarchive) {
+#if os(macOS)
+                    Image(systemName: "arrow.up.bin")
+                        .font(.system(size: ui(12.5), weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 28, height: 28)
+                        .background(Color.pillFill, in: .circle)
+                        .hitArea(.circle)
+#else
+                    Image(systemName: "arrow.up.bin")
+                        .font(.system(size: ui(13.5), weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 30, height: 30)
+                        .background(Color.pillFill, in: .circle)
+                        .frame(width: 44, height: 44)
+                        .hitArea(.circle)
+#endif
+                }
+                .buttonStyle(.plain)
+                .help("Unarchive")
+                .accessibilityLabel("Unarchive \(track.label)")
+            }
+        }
+        .onHover { hovering = $0 }
+        .contextMenu {
+            if let conv = track.session { AgentMenu(id: conv) }
+        }
     }
 }
 

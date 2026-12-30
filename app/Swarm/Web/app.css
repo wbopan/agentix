@@ -2906,6 +2906,9 @@ html.native-reply-highlight ::selection {
   height: 36px;
   padding: 0 5px 0 14px;
   border-radius: var(--r-capsule);
+  background: rgba(255, 255, 255, 0.97);
+  border: 0.75px solid rgba(0, 0, 0, 0.14);
+  box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.09), 0 6px 16px rgba(0, 0, 0, 0.18);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2915,6 +2918,18 @@ html.native-reply-highlight ::selection {
   user-select: none;
   opacity: 0;
   transition: opacity var(--t-quick) ease;
+}
+html[data-theme="dark"] .selection-reply {
+  background: rgba(38, 38, 42, 0.96);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.38), 0 6px 16px rgba(0, 0, 0, 0.54);
+}
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .selection-reply {
+    background: rgba(38, 38, 42, 0.96);
+    border-color: rgba(255, 255, 255, 0.16);
+    box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.38), 0 6px 16px rgba(0, 0, 0, 0.54);
+  }
 }
 html[data-platform="ios"] .selection-reply {
   height: 40px;
@@ -2981,8 +2996,8 @@ html[data-platform="ios"] .sel-pill-btn {
 }
 .selection-reply.has-note .sel-pill-submit,
 .selection-reply.recording .sel-pill-submit {
-  background: var(--ink);
-  color: var(--paper);
+  background: var(--accent);
+  color: #fff;
 }
 .selection-reply.has-note .sel-pill-submit:hover,
 .selection-reply.recording .sel-pill-submit:hover {

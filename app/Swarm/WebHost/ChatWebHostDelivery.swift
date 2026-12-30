@@ -107,6 +107,8 @@ extension ChatWebHost {
                 if (payload as? String) == "model" { handleComposer(.modelPicker(composer.panelFrame)) }
                 return
             case "toggleVoice": composer.toggleVoice(); return
+            case "startHoldVoice": composer.startVoiceInput(); return
+            case "stopHoldVoice": _ = composer.stopVoiceToEdit(); return
             case "voiceEnter": _ = composer.handleVoiceEnter(); return
             case "voiceCancel": _ = composer.handleVoiceEscape(); return
             case "submitSteer": composer.submit("steer"); return
@@ -287,6 +289,7 @@ extension ChatWebHost {
         clearPendingPatch()
         queuedMessages.removeAll()
         webView.canReplySelection = false
+        webView.domOwnsKey = false
         selectionAnchor.clear()
         sentCovers = []
 #if os(iOS)
@@ -312,6 +315,7 @@ extension ChatWebHost {
             injectIconNamesIfReady()
         }
         sentDisplay = Self.display
+        webView.domOwnsKey = false
 #if os(macOS)
         var initMsg: [String: Any] = [
             "type": "init",
@@ -808,6 +812,8 @@ extension ChatWebHost {
             if let key = body["key"] as? String {
                 selectionAnchor.handleKey(key)
             }
+        case "pageKeyFocus":
+            webView.domOwnsKey = (body["owned"] as? Bool) ?? false
         case "composerState":
             composer?.setPageState(Self.composerPageState(body))
         case "composerQuote":

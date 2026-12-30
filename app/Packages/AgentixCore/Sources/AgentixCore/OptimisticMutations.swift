@@ -22,6 +22,8 @@ public struct PromotedChild: Equatable, Sendable {
 public enum OptimisticMutation: Equatable, Sendable {
     /// Archive = kill + unpin (`pin = "none"`), plus promoting any pinned children to `toplevel` tail.
     case archive(id: String, promotedChildren: [PromotedChild])
+    /// Explicit unarchive (`archived = false`) keeping the session unpinned.
+    case unarchive(id: String)
     /// Pin / unpin / reparent (`target` = `"none"`, `"toplevel"`, or `"<host_agent_name>"`).
     case setPin(
         id: String,
@@ -138,6 +140,33 @@ public struct OptimisticStore: Equatable, Sendable {
         }
     }
 
+    /// Projects active (in-flight + post-`fetchVersion` committed) archive/unarchive/pin mutations
+    /// onto an incoming `archived_sessions` set so a stale in-flight `GET /v1/sessions` snapshot
+    /// cannot snap a freshly unarchived or re-pinned session back into `archivedSessions`.
+    /// Call before `applyToList` (which prunes committed entries older than `fetchVersion`).
+    public func applyToArchivedSessions(_ incoming: Set<String>, fetchVersion: UInt64, now: Double) -> Set<String> {
+        var out = incoming
+        for entry in entries {
+            switch entry.lifecycle {
+            case .inFlight:
+                break
+            case .committed(let committedVersion, let at):
+                guard fetchVersion < committedVersion && (now - at) < Self.listGraceSeconds else { continue }
+            }
+            switch entry.mutation {
+            case .archive(let id, _):
+                out.insert(id)
+            case .unarchive(let id):
+                out.remove(id)
+            case .setPin(let id, let target, _, _, _) where target != "none":
+                out.remove(id)
+            default:
+                break
+            }
+        }
+        return out
+    }
+
     /// Reconciles an incoming `GET /v1/sessions` snapshot started at `fetchVersion`.
     /// Committed mutations older than or equal to `fetchVersion` are pruned; in-flight mutations and
     /// mutations committed after `fetchVersion` stay projected so stale snapshots never snap back.
@@ -220,7 +249,7 @@ public struct OptimisticStore: Equatable, Sendable {
                     if case .set(let s) = shape { out[i].shape = s }
                     if case .set(let c) = color { out[i].color = c }
                 }
-            case .setPin, .setFolded, .reorder, .setModel:
+            case .unarchive, .setPin, .setFolded, .reorder, .setModel:
                 break
             }
         }
@@ -241,6 +270,8 @@ public struct OptimisticStore: Equatable, Sendable {
             switch entry.mutation {
             case .archive(let targetID, _) where targetID == id:
                 archived = true
+            case .unarchive(let targetID) where targetID == id:
+                archived = false
             case .setPin(let targetID, let target, _, _, _) where targetID == id && target != "none":
                 archived = false
             default:
@@ -265,6 +296,9 @@ public struct OptimisticStore: Equatable, Sendable {
         case .archive(let id, let promotedChildren):
             promote(promotedChildren, in: &rows)
             rows.removeAll { $0.id == id }
+
+        case .unarchive:
+            break
 
         case .setPin(let id, let target, let order, let promotedChildren, let fallbackRow):
             promote(promotedChildren, in: &rows)
@@ -338,6 +372,9 @@ public struct OptimisticStore: Equatable, Sendable {
                     st.pinOrder = child.order
                     st.pinFolded = false
                 }
+
+            case .unarchive:
+                break
 
             case .setPin(let id, let target, let order, let promotedChildren, _):
                 if st.id == id {
