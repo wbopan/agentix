@@ -1,11 +1,36 @@
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { acquireRunnerLock } from "../src/env/lock";
+import { cleanupUploads } from "../src/store/catalog";
 import { dist, port, setup } from "./cli-fixture";
 
 describe("runner lock", () => {
+  it("defers expired upload removal while the snapshot owner stages files", async () => {
+    const f = setup();
+    const uploads = join(f.state, "uploads");
+    mkdirSync(uploads);
+    const file = join(uploads, "old");
+    writeFileSync(file, "keep");
+    utimesSync(file, 1, 1);
+    const backup = f.launch(["-I", "-c", `
+import fcntl, sys
+with open(sys.argv[1], 'a') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    print("locked", flush=True)
+    sys.stdin.read()
+`, join(f.state, "uploads.lock")], {}, "python3");
+    await vi.waitFor(() => expect(f.output()).toContain("locked"));
+    expect(await cleanupUploads(uploads)).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("keep");
+    const exited = once(backup, "exit");
+    backup.stdin.end();
+    expect(await exited).toEqual([0, null]);
+    await f.runner();
+    await vi.waitFor(() => expect(existsSync(file), f.output()).toBe(false));
+  });
+
   it("isolates different state directories and frees the lock on release", async () => {
     const a = setup(), b = setup();
     const first = await acquireRunnerLock(a.state, 0);
