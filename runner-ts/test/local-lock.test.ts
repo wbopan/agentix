@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { buildSync } from "esbuild";
 import { expect, it, vi } from "vitest";
@@ -16,6 +16,11 @@ if mode != "unlocked":
     fcntl.flock(fd, (fcntl.LOCK_SH if mode == "shared" else fcntl.LOCK_EX) | fcntl.LOCK_NB)
 if mode == "second":
     fd = os.open(path, os.O_RDWR)
+if mode in ("high", "duplicate"):
+    os.dup2(fd, 64)
+    if mode == "high":
+        os.close(fd)
+        fd = 64
 os.set_inheritable(fd, True)
 print("prepared", flush=True)
 sys.stdin.readline()
@@ -45,19 +50,27 @@ with open(sys.argv[1], "r+") as f:
   }
   async function prepare(mode: string) {
     const n = await port();
+    const runnerPort = await port();
     const child = f.launch(["-I", "-c", bootstrap, file, mode, node, hub, String(n)],
-      { AGENTIX_TOKEN: "test", RUNNER_PORT: String(await port()) }, "python3");
+      { AGENTIX_TOKEN: "test", RUNNER_PORT: String(runnerPort),
+        TAR_OPTIONS: "--checkpoint=1 --checkpoint-action=sleep=2" }, "python3");
     await vi.waitFor(() => expect(f.output()).toContain("prepared"), { timeout: 5000 });
-    return { child, url: "http://127.0.0.1:" + n };
+    return { child, url: "http://127.0.0.1:" + n, runner: "http://127.0.0.1:" + runnerPort };
   }
   return { ...f, prepare, busy, file };
 }
 
 it.each(["SIGTERM", "SIGKILL"] as const)("adopts the preparation lock and holds it through %s", async signal => {
   const f = fixture();
-  const { child, url } = await f.prepare("locked");
+  const { child, url, runner } = await f.prepare("locked");
   expect(f.busy()).toBe(true);
   child.stdin.end("\n");
+  if (process.platform !== "linux") {
+    await vi.waitFor(() => expect(child.exitCode).toBe(1), { timeout: 5000 });
+    expect(f.output()).toContain("Invalid inherited runner lock");
+    expect(f.busy()).toBe(false);
+    return;
+  }
   await vi.waitFor(() => {
     expect(child.exitCode, f.output()).toBeNull();
     expect(f.output()).toContain("swarmd listening");
@@ -65,13 +78,30 @@ it.each(["SIGTERM", "SIGKILL"] as const)("adopts the preparation lock and holds 
   expect((await fetch(url + "/health")).status).toBe(200);
   expect(readFileSync(f.file, "utf8").trim()).toBe(String(child.pid));
   expect(f.busy()).toBe(true);
+  let tar: string | undefined;
+  if (signal === "SIGKILL") {
+    // Observe a real subprocess while it is listing an archive, then kill only the Hub.
+    const path = join(f.home, "test.tar.xz");
+    execFileSync("tar", ["-cJf", path, "-C", f.state, "runner.lock"], { timeout: 5000 });
+    void fetch(runner + "/v1/archive?path=" + encodeURIComponent(path), { signal: AbortSignal.timeout(5000) })
+      .catch(() => {}); // Killing the server closes this request.
+    tar = await vi.waitFor(() => {
+      const pids = readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, "utf8").trim().split(/\s+/);
+      const pid = pids.find(p => p && readFileSync(`/proc/${p}/comm`, "utf8").trim() === "tar");
+      expect(pid).toBeTruthy();
+      return pid;
+    }, { timeout: 4000 });
+    const dir = `/proc/${tar}/fd`;
+    expect(readdirSync(dir).map(fd => readlinkSync(join(dir, fd)))).not.toContain(f.file);
+  }
   const exit = once(child, "exit");
   child.kill(signal);
   expect(await exit).toEqual(signal === "SIGTERM" ? [0, null] : [null, signal]);
+  if (tar) expect(readFileSync(`/proc/${tar}/comm`, "utf8").trim()).toBe("tar");
   expect(f.busy()).toBe(false);
 });
 
-it.each(["unlocked", "other", "shared", "second"])("rejects an invalid descriptor (%s) before opening the board", async mode => {
+it.each(["unlocked", "other", "shared", "second", "high", "duplicate"])("rejects an invalid descriptor (%s) before opening the board", async mode => {
   const f = fixture();
   const { child } = await f.prepare(mode);
   child.stdin.end("\n");

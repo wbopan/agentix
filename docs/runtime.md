@@ -70,9 +70,12 @@ inheritable only for the final exec of `node hub/dist/hub-node.cjs --local
 Use the same open file description throughout. Do not release the lock, reopen
 the file, or leave copies in a supervisor or helper.
 
-The Hub verifies the descriptor against the lock file and checks exclusive ownership
+Use the lowest available descriptor, normally 3. This handoff requires Linux procfs.
+The Hub verifies that the process itself already holds the exclusive flock on that
+file description and that Node has set close-on-exec. Some runtimes leave high
+descriptors inheritable. The Hub refuses these, duplicates and unverifiable locks
 before starting engines. It writes its PID and holds the descriptor until process
-exit. Invalid descriptors fail startup. Ordinary launches without this option
+exit. Ordinary launches without this option
 continue to acquire the lock themselves.
 
 ## Diagnose a slow request
