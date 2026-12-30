@@ -5,6 +5,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { CodexSession } from "../src/engines/codex-session";
 import { toolIO } from "../src/transcript/tool-io";
 import { stepFrame, stepText, stepVersion } from "../src/link/env-ops";
+import { applyPolicies } from "../src/policies";
 import { swarmdPushBody } from "../src/store/notifications";
 import { Store } from "../src/store/index";
 import { onAcpNotify } from "../src/store/turns";
@@ -353,6 +354,26 @@ function notificationTurn() {
   };
   return { n, session, at, send, flush, directory };
 }
+
+it("keeps the original notification age after a delay change and state reload", () => {
+  const { n, session, at, send, flush } = notificationTurn();
+  onTestFinished(() => { applyPolicies({}); });
+  applyPolicies({ notificationDelaySeconds: 10 });
+  at(1);
+  n.updatePresence("phone", "other", true);
+  send(1);
+  expect(flush(1)).toEqual([]);
+  const entry = n.sessionState(session.id);
+  expect(entry.deferred_until).toBeCloseTo(entry.sort_at + 10);
+  applyPolicies({ notificationDelaySeconds: 0 });
+  n.load();
+  at(280);
+  expect(flush(280)).toMatchObject([{ body: "Reply 1" }]);
+  at(281);
+  n.updatePresence("phone", "other", true);
+  send(2);
+  expect(flush(281)).toMatchObject([{ body: "Reply 2" }]);
+});
 
 it("marks a quiet message unread without alerting or replacing a pending alert", () => {
   const { n, session, at, send, flush } = notificationTurn();

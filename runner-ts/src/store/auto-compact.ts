@@ -1,9 +1,9 @@
 // Automatic /compact scheduling for Antigravity sessions once context exceeds threshold.
 
+import { policies } from "../policies";
 import { AcpDetached } from "../acp/rpc";
 import { agyContextUsage } from "../engines/sqlite";
 import { log, sleep } from "../env/log";
-import { DEFAULT_COMPACT_AT } from "../engines/claude";
 import { type Session } from "../transcript/session";
 import { STEP_STATUS_CLEARED, STEP_STATUS_DONE, STEP_TYPE_CHECKPOINT } from "../transcript/shape";
 import { type Store } from "./index";
@@ -18,15 +18,15 @@ function capCompactThreshold(threshold: number, window = 0): number {
 }
 
 export function scheduleAutoCompact(store: Store, s: Session): void {
-  if (s.source !== "cli" || s.compacting || s.compactScheduled) return;
+  if (!policies.agyCompactEnabled || s.source !== "cli" || s.compacting || s.compactScheduled) return;
   const nowMono = performance.now() / 1000;
   if (nowMono < s.compactCooldownUntil) return;
   if (s.userSteps <= s.compactLastUserSteps && s.plannerDone <= s.compactLastPlannerDone) return;
   s.compactScheduled = true;
-  void runAutoCompact(store, s, DEFAULT_COMPACT_AT);
+  void runAutoCompact(store, s);
 }
 
-async function runAutoCompact(store: Store, s: Session, threshold = DEFAULT_COMPACT_AT): Promise<boolean> {
+async function runAutoCompact(store: Store, s: Session): Promise<boolean> {
   let scheduledCleared = false;
   let compactingSet = false;
   try {
@@ -34,12 +34,12 @@ async function runAutoCompact(store: Store, s: Session, threshold = DEFAULT_COMP
     s.compactScheduled = false;
     scheduledCleared = true;
     const nowMono = performance.now() / 1000;
-    if (s.source !== "cli" || s.compacting || s.loading || store.inTurn(s) || s.working || s.busy || s.question || !s.loaded) return false;
+    if (!policies.agyCompactEnabled || s.source !== "cli" || s.compacting || s.loading || store.inTurn(s) || s.working || s.busy || s.question || !s.loaded) return false;
     if (nowMono < s.compactCooldownUntil) return false;
     if (s.userSteps <= s.compactLastUserSteps && s.plannerDone <= s.compactLastPlannerDone) return false;
 
     const [used, window] = agyContextUsage(s.dbPath);
-    const effective = capCompactThreshold(threshold, window);
+    const effective = capCompactThreshold(policies.agyCompactTokens ?? policies.compactTokens, window);
     if (used < effective) return false;
 
     s.compacting = true;

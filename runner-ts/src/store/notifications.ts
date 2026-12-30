@@ -1,6 +1,7 @@
 // Notification, unread state, presence, and APNs dispatch queue (via hub POST /sync/push).
 // Port of runner/runner.py notification state machine.
 
+import { policies } from "../policies";
 import { join } from "node:path";
 import { buildAlertPayload, buildBackgroundClearPayload } from "../apns";
 import { readJson, writeJsonAtomic } from "../env/fsx";
@@ -31,6 +32,7 @@ export interface NotifyEntry {
   alert_message_id?: string;
   notified_step: number;
   deferred_until?: number;
+  deferred_at?: number;
   sort_at: number;
   unread_at: number;
   read_at: number;
@@ -133,6 +135,7 @@ export class NotificationManager {
           alert_message_id: typeof entry.alert_message_id === "string" ? entry.alert_message_id : undefined,
           notified_step: Math.trunc(Number(entry.notified_step) || 0),
           deferred_until: Number(entry.deferred_until) || 0,
+          deferred_at: Number(entry.deferred_at) || undefined,
           sort_at: Number(entry.sort_at) || 0,
           unread_at: Number(entry.unread_at) || 0,
           read_at: Number(entry.read_at) || 0,
@@ -518,7 +521,7 @@ export class NotificationManager {
       body,
       thread_id: s.id,
       category: "SWARM_QUESTION",
-      interruption_level: "time-sensitive",
+      ...(policies.timeSensitiveQuestions ? { interruption_level: "time-sensitive" } : {}),
       collapse_id: `q-${s.id}`,
       badge: this.unreadCount(),
       user_info: { kind: "question", session_id: s.id, request_id: rid, sender: this.sender(s) },
@@ -677,7 +680,7 @@ export class NotificationManager {
             // The reply passed the age check when scheduled. Bound replay by
             // the original schedule, independent of later quiet messages.
             if ((kind === 15 || kind === 132) && st.unread_at > Math.max(st.read_at, st.dismissed_at)
-                && wall - (deadline - ACTIVE_REPLY_DELAY) <= MAX_NOTIFY_AGE) {
+                && wall - (st.deferred_at ?? deadline - ACTIVE_REPLY_DELAY) <= MAX_NOTIFY_AGE) {
               const job = this.turnAlert(s, kind, item);
               st.alert_at = wall;
               st.alert_message_id = job.message_id;
@@ -757,8 +760,12 @@ export class NotificationManager {
       }
       // A newer reply can supersede a deferred one during a long turn.
       // Once the grace period has elapsed, deliver the fresh reply now.
-      if ((stepKind === 15 || stepKind === 132) && this.presence.size && (!deadline || deadline > wall)) {
-        st.deferred_until = st.deferred_until || wall + ACTIVE_REPLY_DELAY;
+      const grace = policies.notificationDelaySeconds;
+      if ((stepKind === 15 || stepKind === 132) && this.presence.size && grace > 0 && (!deadline || deadline > wall)) {
+        if (!st.deferred_until) {
+          st.deferred_at = wall;
+          st.deferred_until = wall + grace;
+        }
         continue;
       }
       delete st.deferred_until;

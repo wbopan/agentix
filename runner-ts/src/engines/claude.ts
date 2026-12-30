@@ -2,6 +2,7 @@
 // the account's own login). One engine process per account. A gateway account runs another provider's model through
 // an Anthropic Messages endpoint: no Claude login, its key from ~/.env, and a config dir of its own.
 
+import { policies } from "../policies";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -32,7 +33,12 @@ export const claudeFind = (id?: string | null, o?: AccountFiles) => findAccount(
 
 export function claudeGateway(acc: Account | null | undefined) {
   const a = acc?.auth;
-  return a && a.kind === GATEWAY_KIND && a.base_url && a.model ? { base_url: a.base_url, key_env: a.key_env, model: a.model, context: a.context && a.context > 0 ? a.context : DEFAULT_COMPACT_AT } : null;
+  if (!acc || !a || a.kind !== GATEWAY_KIND || !a.base_url || !a.model) return null;
+  const override = policies.claudeGateways?.[acc.slot];
+  return {
+    base_url: a.base_url, key_env: a.key_env, model: override?.model ?? a.model,
+    context: override?.context ?? (a.context && a.context > 0 ? a.context : DEFAULT_COMPACT_AT),
+  };
 }
 /** The family the board sees: a gateway account is its own, so moving a conversation between it and a Claude account
  * starts a new one (other providers' thinking blocks carry no Anthropic signature). */
@@ -54,7 +60,6 @@ export const claudeSocket = (id?: string | null) => {
 };
 
 const RUNNER_SETTINGS: Record<string, string> = {
-  CLAUDE_CODE_THINKING_DISPLAY: "summarized",
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
   // The checklist is TodoWrite, the whole list each call (the Task* tools change it one task at a time).
   CLAUDE_CODE_ENABLE_TODO_TOOLS: "1",
@@ -77,6 +82,9 @@ export function claudePluginRoot(name: string): string {
   const last = paths.at(-1);
   return last && existsSync(last) ? last : "";
 }
+
+// Policies can narrow the deployment's allowlist, never grant access to a new plugin.
+const gatewayPlugins = () => (overlay.gatewayPlugins ?? []).filter(p => !policies.gatewayPlugins || policies.gatewayPlugins.includes(p));
 
 const isLink = (p: string) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 function link(path: string, target: string): void {
@@ -110,7 +118,7 @@ export function gatewayHome(): string {
         wanted[key] = path;
       });
     } else {
-      for (const plugin of overlay.gatewayPlugins || []) {
+      for (const plugin of gatewayPlugins()) {
         const root = claudePluginRoot(plugin);
         const skills = root ? join(root, "skills") : "";
         if (skills && existsSync(skills)) for (const name of readdirSync(skills)) wanted[name] ??= join(skills, name);
@@ -132,7 +140,7 @@ export function claudeMcpServers(): Record<string, unknown>[] {
 /** The HTTP MCP servers of the plugins only gateway accounts get. */
 function gatewayMcpServers(): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
-  for (const plugin of overlay.gatewayPlugins || []) {
+  for (const plugin of gatewayPlugins()) {
     const doc = readJson<{ mcpServers?: Record<string, { url?: string; type?: string; headers?: Record<string, string> }> }>(join(claudePluginRoot(plugin), ".mcp.json"), {});
     const servers = doc?.mcpServers || {};
     for (const [name, cfg] of Object.entries(servers)) {
@@ -150,7 +158,9 @@ export function claudeEnv(id?: string | null): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...scrubEngineEnv(baseEnv()), ...loadDotenv() };
   for (const name of ROUTE_VARS) delete env[name];
   // Runner-owned settings win over ~/.env.
-  Object.assign(env, RUNNER_SETTINGS, { CLAUDE_CODE_EXECUTABLE: claudeExecutable() });
+  Object.assign(env, RUNNER_SETTINGS, {
+    CLAUDE_CODE_EXECUTABLE: claudeExecutable(), CLAUDE_CODE_THINKING_DISPLAY: policies.claudeThinkingDisplay,
+  });
   delete env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
   delete env.CLAUDE_CODE_OAUTH_TOKEN;
   const gw = claudeGateway(acc);
@@ -199,7 +209,8 @@ export function claudeSpec(id: string | null | undefined, o: SpecOptions = {}): 
 export const claudeModelWindow = (model?: string | null) => (splitModel(model)[0].toLowerCase().includes("haiku") ? 200_000 : 0);
 
 export function claudeCompactTokens(window: number) {
-  return window > 0 && window < DEFAULT_COMPACT_AT ? Math.max(AUTOCOMPACT_MIN, Math.trunc(window * 0.8)) : DEFAULT_COMPACT_AT;
+  const threshold = policies.claudeCompactTokens ?? policies.compactTokens;
+  return window > 0 && window < threshold ? Math.max(AUTOCOMPACT_MIN, Math.trunc(window * 0.8)) : threshold;
 }
 
 /** `_meta` for session/new and session/resume: Claude Code's own auto-compact at 500k tokens (80% of a smaller
@@ -207,13 +218,13 @@ export function claudeCompactTokens(window: number) {
 export function claudeSessionMeta(model?: string | null, window?: number) {
   const win = window ?? claudeModelWindow(model);
   const tokens = claudeCompactTokens(win);
-  return { claudeCode: { options: { env: { CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS: "1800000" }, extraArgs: { autocompact: String(tokens) } } } };
+  return { claudeCode: { options: { env: { CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS: String(policies.claudeDialogMinutes * 60_000) }, extraArgs: { autocompact: String(tokens) } } } };
 }
 
 /** configOptions for session/new and session/resume: bypassPermissions (a resume otherwise keeps its transcript's
  * mode, and `~` as the folder drops settings' bypass), plus model and effort. */
 export function claudeConfigOptions(model?: string | null) {
-  const opts: { configId: string; value: string }[] = [{ configId: "mode", value: "bypassPermissions" }];
+  const opts: { configId: string; value: string }[] = [{ configId: "mode", value: policies.claudeMode }];
   const [name, effort] = splitModel(model);
   if (name && name !== "default") {
     opts.push({ configId: "model", value: name });

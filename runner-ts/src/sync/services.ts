@@ -19,6 +19,7 @@ export const DRIVE_UNMOUNT_TIMEOUT_MS = 25_000;
 export interface ServiceSpec {
   name: string;
   command: string;
+  enabled?: boolean;
   state?: string;
 }
 
@@ -131,7 +132,16 @@ export class Supervisor {
     this.adopt();
   }
 
-  configured(): Record<string, ServiceSpec> {
+  status() {
+    return Object.keys(this.configured(true)).map(name => ({ name, running: this.alive(name) }));
+  }
+
+  driveMounted(): boolean {
+    const raw = readJson<{ mount?: string } | null>(this.drivePidPath, null);
+    return this.isDriveMounted(raw?.mount || join(HOME, "drive"));
+  }
+
+  configured(includeDisabled = false): Record<string, ServiceSpec> {
     const raw = readJson<Record<string, unknown> | null>(this.configPath, null);
     if (!raw || typeof raw !== "object") return {};
     const body = (raw.body && typeof raw.body === "object" ? raw.body : raw) as Record<string, unknown>;
@@ -140,7 +150,7 @@ export class Supervisor {
     for (const s of items) {
       if (s && typeof s === "object" && typeof (s as ServiceSpec).name === "string" && typeof (s as ServiceSpec).command === "string") {
         const spec = s as ServiceSpec;
-        if (spec.name && spec.command) out[spec.name] = spec;
+        if (spec.name && spec.command && (includeDisabled || spec.enabled !== false)) out[spec.name] = spec;
       }
     }
     return out;
@@ -380,7 +390,7 @@ export class Supervisor {
     try {
       const now = performance.now();
       const specs = this.configured();
-      if (!this.active && this.upSince !== null && now - this.upSince >= this.startAfterMs && Object.keys(specs).length) {
+      if (!this.active && this.upSince !== null && now - this.upSince >= this.startAfterMs && (Object.keys(specs).length || this.procs.size)) {
         this.active = true;
         log("this instance runs the services:", Object.keys(specs).sort().join(", "));
       } else if (this.active && this.downSince !== null && now - this.downSince >= this.stopAfterMs) {

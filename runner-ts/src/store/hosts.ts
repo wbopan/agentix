@@ -10,7 +10,7 @@ import { AGY_DEFAULT, agyFind } from "../engines/agy";
 import { ClaudeSession } from "../engines/claude-session";
 import { log } from "../env/log";
 import { DEFAULT_WORKSPACE, expandHome, HOME } from "../env/paths";
-import { DEPS_IDLE } from "../sandbox/index";
+import { policies } from "../policies";
 import { type Session } from "../transcript/session";
 import { RELEASE_IDLE_SEC, type Store } from "./index";
 import { startQueuedPrompt } from "./turns-send";
@@ -284,7 +284,7 @@ export function collectSandboxBusyDirs(store: Store): string[] {
         s.backgroundTasks.length > 0 ||
         s.subagentsLive > 0 ||
         store.inTurn(s) ||
-        t - (s.updated || 0) < DEPS_IDLE;
+        t - (s.updated || 0) < policies.dependencyHours * 3600;
       if (cwd && active) out.push(cwd);
     } catch {
       if (s.cwd) out.push(s.cwd);

@@ -1,3 +1,4 @@
+import { runtimeSettings, writeRuntimeSetting } from "../plugins/runtime-settings";
 // All /v1 HTTP and SSE routes mounted on the shared Router (used by both the localhost HTTP server and the hub tunnel).
 // Port of runner/runner.py Handler (skipping dead /v1/health and /v1/telemetry(/summary) per ARCHITECTURE.md).
 
@@ -428,7 +429,7 @@ export function buildRouter(deps: RouteDeps): Router {
   });
 
   router.get("/v1/processes", async () => json(200, await processesSnapshot(deps.machineName || "")));
-  router.get("/v1/settings", () => json(200, getSettings(settingsView)));
+  router.get("/v1/settings", async () => json(200, { ...getSettings(settingsView), runtime: await runtimeSettings(store.sandboxBackend) }));
 
   router.get("/v1/instructions", ({ query }) =>
     json(200, getInstructions(instPaths(), (query.get("target") || "").trim() || null)),
@@ -606,9 +607,15 @@ export function buildRouter(deps: RouteDeps): Router {
     return json(200, writeControl(typeof body.key === "string" ? body.key : "", body.value, instPaths(), settingsView));
   });
 
-  router.post("/v1/settings", ({ req }) => {
-    writeSettings(bodyObject(req), { store: settingsView });
-    return json(200, getSettings(settingsView));
+  router.post("/v1/settings", async ({ req }) => {
+    const body = bodyObject(req);
+    if ("sandbox" in body || "resetEgressGuard" in body) {
+      if (!req.viaHub || deps.readOnly) throw new ForbiddenError("Use the authenticated Hub on a writable runner");
+      await writeRuntimeSetting(body);
+    } else {
+      writeSettings(body, { store: settingsView });
+    }
+    return json(200, { ...getSettings(settingsView), runtime: await runtimeSettings(store.sandboxBackend) });
   });
 
   router.post("/v1/instructions", ({ req, query }) =>

@@ -1,3 +1,4 @@
+import { shouldRecycle } from "../src/board/recycle";
 import { startAgent } from "./fixtures";
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
 import { DatabaseSync } from "node:sqlite";
@@ -2802,4 +2803,22 @@ describe("client_msg_id idempotency", () => {
     });
     expect(wsSent.filter((m) => m.type === "organize")).toHaveLength(0);
   });
+});
+
+it("applies config edits from HTTP and MCP to subsequent board decisions", async () => {
+  const { hub } = makeHub();
+  const api = (method: string, body?: unknown) => hub.fetch(new Request("https://hub.test/v1/configs/policies", {
+    method, body: JSON.stringify(body), headers: { "Content-Type": "application/json" },
+  }));
+  expect(shouldRecycle(hub.board, 60 * 60_000, 180_000)).toBe(true);
+  expect((await api("PUT", { version: 0, body: { recycleIdleMinutes: 61 } })).status).toBe(200);
+  expect(shouldRecycle(hub.board, 60 * 60_000, 180_000)).toBe(false);
+  expect(shouldRecycle(hub.board, 61 * 60_000, 180_000)).toBe(true);
+  expect((await api("PUT", { version: 0, body: {} })).status).toBe(409);
+  expect((await api("PUT", { version: 1, body: { maxBubbles: -1 } })).status).toBe(400);
+  expect(mcp.configsTool(hub, "test", { name: "policies", version: 1, body: { recycleEnabled: false } }).isError).toBe(false);
+  expect(shouldRecycle(hub.board, 90 * 60_000, 200_000)).toBe(false);
+  expect((await api("DELETE")).status).toBe(200);
+  expect(shouldRecycle(hub.board, 60 * 60_000, 180_000)).toBe(true);
+  expect(await (await api("GET")).json()).toMatchObject({ version: 3, body: {}, defaults: { maxBubbles: 4 } });
 });

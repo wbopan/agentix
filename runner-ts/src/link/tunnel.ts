@@ -147,6 +147,7 @@ export async function runTunnelRequest(
   let deflate: DeflateRaw | null = null;
   try {
     const res = await host.router.handle({
+      viaHub: true,
       method: m.method,
       url: m.path,
       headers,

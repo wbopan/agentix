@@ -108,7 +108,7 @@ export function loadStoreCaches(store: Store): void {
   const cmc = readJson<Record<string, unknown> | null>(store.stateFile("claude-models.json"), null);
   if (cmc && typeof cmc === "object") {
     if (Array.isArray(cmc.models)) store.claudeModels = cmc.models;
-    if (typeof cmc.model === "string") store.claudeDefault = cmc.model;
+    if (typeof cmc.model === "string") store.learnedClaude = cmc.model;
   }
 
   const codexLoaded = readJson<Record<string, CodexSessionRec> | null>(store.stateFile("codex.json"), null);

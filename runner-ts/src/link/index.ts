@@ -2,6 +2,7 @@
 // Port of runner/link.py using `ws` + `@agentix/protocol`, calling Store and Router directly in-process
 // (eliminating the loopback 127.0.0.1 HTTP hop and 1s/2s HTTP polling).
 
+import { applyPolicies } from "../policies";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import WebSocket from "ws";
@@ -531,6 +532,13 @@ export class Link {
         return;
       case "config":
         if (m.name === "environment") this.reconcileEnvironment(m.version);
+        if (m.name === "policies" && applyPolicies(m.body)) {
+          const engines = this.engines();
+          if (JSON.stringify(engines) !== JSON.stringify(this.offered)) {
+            this.offered = engines;
+            this.sendMessage({ type: "engines", engines });
+          }
+        }
         return;
       case "names":
         this.swarmdRecycle = Boolean(m.caps?.recycle);

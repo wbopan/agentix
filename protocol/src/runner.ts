@@ -193,7 +193,7 @@ export const HubMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("organize"), session: z.string(), title: opt(z.string()), shape: opt(z.string()), color: opt(z.string()) }),
   z.object({ type: z.literal("error"), session: z.string(), text: z.string() }),
   z.object({ type: z.literal("set_engine"), session_id: z.string(), engine: z.string(), model: z.string() }),
-  z.object({ type: z.literal("config"), name: z.string(), version: z.number() }),
+  z.object({ type: z.literal("config"), name: z.string(), version: z.number(), body: z.unknown().optional() }),
   z.object({ type: z.literal("shared") }),
   z.object({ type: z.literal("handoff") }),
   z.object({

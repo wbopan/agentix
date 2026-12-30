@@ -159,7 +159,10 @@ export function buildOfferedEngines(unified: EngineMetaEntry[]): Record<string, 
     } else if (fam === "antigravity" && hasAgy) {
       found[eid] = { ...FALLBACK_ENGINES.antigravity, ...extra(eng) } as EngineInfo;
     } else if (fam === "claude-code" && hasClaude) {
-      found[eid] = { ...FALLBACK_ENGINES["claude-code"], ...extra(eng) } as EngineInfo;
+      const fallback = FALLBACK_ENGINES["claude-code"];
+      const preferred = eng.model && eng.model !== "default" ? eng.model : fallback.default;
+      const models = fallback.models.includes(preferred) ? fallback.models : [...fallback.models, preferred];
+      found[eid] = { ...fallback, models, default: preferred, ...extra(eng) } as EngineInfo;
     } else if (fam === "codex" && hasCodex) {
       found[eid] = { ...FALLBACK_ENGINES.codex, ...extra(eng) } as EngineInfo;
     }

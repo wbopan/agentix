@@ -169,7 +169,7 @@ export function notifiable(b: Board, a: Row | undefined): boolean {
   if (a.pin === "toplevel") return true;
   if (a.pin && a.pin !== "none") {
     const host = b.agent(String(a.pin));
-    return Boolean(host && host.pin === "toplevel" && !host.pin_folded);
+    return b.policies.notifyChildren && Boolean(host && host.pin === "toplevel" && !host.pin_folded);
   }
   return false;
 }
