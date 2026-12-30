@@ -598,6 +598,10 @@ final class ShakeMonitor {
     /// The report sheet is open (`RootView`). When it closes the detector settles again before it listens.
     var paused = false { didSet { if paused != oldValue { update() } } }
 
+    func refreshEnabled() {
+        update()
+    }
+
     func start() {
         guard motion.isDeviceMotionAvailable else { return }
         motion.deviceMotionUpdateInterval = 1.0 / 30
@@ -608,6 +612,9 @@ final class ShakeMonitor {
         center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { ShakeMonitor.shared.setForeground(false) }
         }
+        center.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ShakeMonitor.shared.update() }
+        }
         setForeground(UIApplication.shared.applicationState == .active)
     }
 
@@ -617,7 +624,8 @@ final class ShakeMonitor {
     }
 
     private func update() {
-        let listen = foreground && !paused && motion.isDeviceMotionAvailable
+        let userEnabled = Prefs.bool(Prefs.shakeToReportBug, default: SettingsDefaults.shakeToReportBug)
+        let listen = userEnabled && foreground && !paused && motion.isDeviceMotionAvailable
         guard listen != listening else { return }
         listening = listen
         if listen {

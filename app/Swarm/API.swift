@@ -667,6 +667,24 @@ struct API {
         try await post("/v1/prefs", prefs, timeout: 15)
     }
 
+    /// Reads the deduplicated list of global & engine instruction rules from `/v1/instructions`.
+    func instructionsList() async throws -> InstructionsListResponse {
+        try await get("/v1/instructions", timeout: 20)
+    }
+
+    /// Reads one instruction rule's latest content from `/v1/instructions?target=<key>`.
+    func instruction(target: String) async throws -> InstructionRuleItem {
+        let encoded = target.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? target
+        return try await get("/v1/instructions?target=\(encoded)", timeout: 20)
+    }
+
+    /// Saves updated text to an editable instruction rule via `POST /v1/instructions?target=<key>`.
+    func saveInstruction(target: String, text: String) async throws -> InstructionRuleItem {
+        let encoded = target.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? target
+        let data = try await post("/v1/instructions?target=\(encoded)", ["target": target, "text": text], timeout: 20)
+        return try await Self.decode(InstructionRuleItem.self, from: data)
+    }
+
     private static func encodeRelPath(_ relPath: String) -> String {
         relPath
             .split(separator: "/", omittingEmptySubsequences: false)

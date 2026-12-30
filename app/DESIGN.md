@@ -927,10 +927,16 @@ How to build it (use these, do not write another):
      3. `Threads` (interacted peers from `GET /v1/sessions/<id>/peers` + direct subagents, ordered by work priority then recency + open-frequency lift; defaults to top 6 rows with a `Show all (N)` toggle, tapping navigates directly to that thread)
      4. `Webpages` (and active `Remote Desktop` sessions in scope)
   3. **On-Demand Agent Detail (`AgentScanCard.swift`, zero space when idle/working)**: opens only when the user taps the avatar (to `Status`) or the status capsule (to `Steps`) to inspect or debug the agent. Native `.sheet` on iPhone (snug on `Status`, `.large` on `Steps`) and adaptive popover (`432 pt` wide, up to `620 pt` tall on `Steps`) on iPad/Mac; slide-over drawer in the Web shell (`web/shell.js`). `Status` holds the 48h context/wake chart, compact `Compact ×N` / `Recycle ×N` runtime strip, context breakdown, and 4 borderless capsule actions. `Steps` holds the full-conversation chronological turn-grouped trace with `All / Tools / Thinking / Messages` filters, `Load earlier turns` across retired lineage, context-reset dividers, active checklist, live tailing, and inline `StepDetail` drill-down. No separate Agents page; historical turn steps also remain reachable from transcript actions via `ReasoningView` / `StepSheet`.
-- **Runtime page** (was Environment; native SwiftUI in `Swarm/Runtime/`, while the browser shell keeps `pages.html`): four sections in a native segmented control, Usage (opens first), Plugins, Processes,
- Settings (`.principal` on iPad and Mac, `.safeAreaInset(edge:.top)` below the title on iPhone).
- No Status tab. Each section shows signals and numbers as they are;
- nothing is picked out, ranked as a problem or colored for crossing a threshold (present raw signals without auto-judging "needs attention"). The old stored tab `repos` opens Settings.
+- **Settings (Option A, Classic Apple System Settings, 2026-12-30):** all configurable app, engine,
+  mechanism, and environment settings live in one unified 4 × 3 (12-pane) architecture:
+  1. **Client:** `Display & Chat`, `Voice & Input`, `Notifications`.
+  2. **Engines (three equal first-class panes sharing a 4-section skeleton — Defaults & Accounts, Instructions & Rules, Execution & Permissions, Built-in Guards):** `Antigravity`, `Claude Code`, `Codex` (brand accents `Color.engineAntigravity`, `Color.engineClaude`, `Color.engineCodex`).
+  3. **Mechanisms:** `Context & Lifecycle`, `Coordination`, `Memory & Rules`.
+  4. **Environment & System:** `Environment` (migrated from the retired Runtime Settings tab), `Network & Services`, `All Mechanisms` (interactive 52-mechanism catalog jumping directly to each owning pane, plus About and Reset Local Defaults).
+  - **macOS (`MacSettingsWindow`):** `846 × 720 pt` `NavigationSplitView` with live bilingual search at the top of the sidebar, classic Apple colored rounded icon squares (`SettingsIconSquare`, `Corner.icon(20)`), neutral gray sidebar selection (`systemFill` / `tertiarySystemFill`), a light-gray detail canvas (`Color.toolsCanvas`) holding crisp white `Color.paper` grouped cards (`Corner.tile`, `0.5 pt` `Color.cardHairline`), subtle accent-blue modified dots paired with inline `Reset`, and a collapsed-by-default `Built-in Guards & Mechanisms` card at the bottom of each pane.
+  - **iOS / iPadOS (`SettingsView`):** native 4 × 3 grouped `Form` inside `NavigationStack` with `.searchable` across all 12 panes and 52 mechanisms, `Corner.icon(28)` colored icon squares, and matching detail panes with collapsible `Built-in Guards & Mechanisms`.
+  - **Zero fake toggles:** local preferences (hold Spacebar to dictate + threshold, unfocused Return to send, voice text fade-in, Mac automatic speech gain, cancelled recording retention, iOS haptics, iOS shake to report bug) wire directly to runtime logic; server-side policies awaiting backend `configs("policies")` wiring render honestly as read-only active defaults (`SettingsPolicyDisplayRow`).
+- **Runtime page** (was Environment; native SwiftUI in `Swarm/Runtime/`, while the browser shell keeps `pages.html`): three real-time observability sections in a native segmented control — `Usage` (opens first), `Plugins`, and `Processes` (`.principal` on iPad and Mac, `.safeAreaInset(edge:.top)` below the title on iPhone). Environment editing (`configs/environment`) now lives in main Settings > `Environment` and `Network & Services`; no Settings tab remains in Runtime. Each section shows signals and numbers as they are; nothing is picked out, ranked as a problem or colored for crossing a threshold (present raw signals without auto-judging "needs attention"). Old stored tabs `repos` and `settings` fall back cleanly to `Usage`.
  - **Usage**: one tile per account, its lowest key limit large with a bar and reset time, the other key
  limits in a line. Then each agent's share of the metered cost (what the same tokens cost on the API,
  so cache reads do not swamp the rest; runner `agentuse.py`) for Today or 7 Days: one stacked bar by
@@ -946,13 +952,6 @@ How to build it (use these, do not write another):
  several) tiles for memory, swap, load on N cores and disk; memory by kind as a stacked bar and a table
  (runner, each engine's hosts, plugin servers, agent commands, services, Drive, other) with memory,
  CPU and count; a kind opens to its processes (name, folder, memory, CPU, age). Runner `processes.py`.
- - **Settings** stays inside Runtime, not App Settings: swarmd's
- `environment` config file, written whole over the version read (a refused write is taken back and
- the file read again), one line at the top for what the container applied ("Up to date on cloud").
- Groups: General, Accounts, Repositories (clone state, git's own reason for a failed clone, Edit to
- remove, Add Repository in place), Plugins (the switches, two across wide), Git, Runtime, Network,
- Secrets. A plugin the environment lists is switched in the file (`plugins[].enabled`); one it does
- not list stays the machine's own, switched through the runner.
  The `tools`, `environment` and `runtime` specs in `frontend/tests/pages.spec.ts` (in the gate) check all of it.
 - **Subagents are their parent's hollow clones.** A subagent (agy's invoke_subagent, Claude Code's
  Agent) belongs to the tool call that started it, not to the board (the user picked this, 2026-11-30).
@@ -976,8 +975,8 @@ list row, title, command center "Open Wiki", search), with a book symbol; the co
 `/v1/memory/timeline` (the memory Worker's day timeline), `/v1/memory/status`, `/v1/memory/dream` and
 `/v1/instructions`. Timeline defaults to today with drag-range selection; file tree on the left and Markdown source editor on the right.
 
-- **No tabs:** one page, no Activity/Wiki/Instructions split. Under `Changes` and `Sidecar` sits a
- dynamic `Rules` section, followed by `Memory` (`Profile`, `Preferences`, and
+- **No tabs:** one page, no Activity/Wiki/Instructions split. Under `Changes` sits a
+ dynamic `Rules` section (the retired `Sidecar` row has been removed), followed by `Memory` (`Profile`, `Preferences`, and
  folders). Each rule row uses its real filename (adding a concise disambiguating path prefix such as
  `.gemini/AGENTS.md` when filenames collide), engine mark (Agentix blue for dual-engine, Gemini
  gradient, Claude orange), and token count; its detail header stays uncluttered with just the filename
@@ -995,21 +994,16 @@ list row, title, command center "Open Wiki", search), with a book symbol; the co
  Edits auto-save 0.7 s after the last keystroke (`/v1/memory/write` for Wiki files,
  `/v1/instructions?target=<key>` for editable Rules; read-only plugin-bundled rules open read-only);
  an emptied editor never saves, and a failed save keeps the typed text with a red error and Revert.
-- **Sidecar & weekly consolidation view:** the `Sidecar` tree row shows a live green/red status dot
- and compact age or backlog count (`2m ago`, `Offline`, `N stuck`). Opening it shows the 24-hour
- 48-bar heartbeat strip, pending turn count, 24-hour pass totals, weekly consolidation (Dream) state
- with a `Run Dream` button (`POST /v1/memory/dream`), and recent passes, reusing `.tcard`, `.strip`
- and `.kv` from `pages.css`.
 - **Day strip** (a calendar row, the user asked for a prettier timeline than a chart): weekday, date, the
  day's new (green) and changed (orange) bars. Opens on today; tap a day, drag across days for a range,
  shown as one blue capsule with solid ends. Its head: the range, "N new, M changed, ±K tokens", and on
  the right the library's size and file count, so bloat shows.
-- **Tree:** Changes, Sidecar, Rules (dynamic ground-truth dual-engine rules), then Memory (Profile, Preferences, folders). A row shows
+- **Tree:** Changes, Rules (dynamic ground-truth dual-engine rules), then Memory (Profile, Preferences, folders). A row shows
  `+n ~m` for the picked days, else its size in tokens.
 - **Changes view:** groups the range's additions and edits by file (an edit shows the removed words
  struck, the added ones marked).
 - **Layout:** wide windows, three cards on the paper (strip across the top, tree left, content right),
- no line between them. iPhone: strip and tree in one grouped column; a file or Sidecar pushes in.
+ no line between them. iPhone: strip and tree in one grouped column; a file pushes in.
 - Regression gate: the `memory page` spec in `frontend/tests/pages.spec.ts`.
 
 ## File viewer

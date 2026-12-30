@@ -1039,6 +1039,9 @@ extension Nav {
 #if os(macOS)
     @discardableResult
     func handleMacUnfocusedEnter(model: AppModel, window: NSWindow, checkResponder: Bool) -> Bool {
+        guard Prefs.bool(Prefs.unfocusedEnterToSend, default: SettingsDefaults.unfocusedEnterToSend) else {
+            return false
+        }
         let hasModalOrSheet = window.attachedSheet != nil
             || NSApp.modalWindow != nil
             || MacWindows.frontmostModal(for: window) != nil

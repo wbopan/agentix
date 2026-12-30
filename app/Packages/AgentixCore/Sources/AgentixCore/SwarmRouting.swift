@@ -103,7 +103,8 @@ public struct SpaceHoldVoiceMachine: Equatable, Sendable {
         hasEditingModifiers: Bool,
         voiceAlreadyActive: Bool,
         responder: SpaceHoldResponder,
-        target: VoiceShortcutTarget?
+        target: VoiceShortcutTarget?,
+        holdDuration: TimeInterval = SpaceHoldVoiceMachine.holdDuration
     ) -> KeyDownEffect {
         switch phase {
         case .pending, .recording:
@@ -126,8 +127,9 @@ public struct SpaceHoldVoiceMachine: Equatable, Sendable {
             case .passive:
                 replay = .none
             }
+            let clampedDelay = max(0.15, min(0.8, holdDuration))
             phase = .pending(target: target, replay: replay)
-            return .consumeAndArm(target: target, delay: Self.holdDuration)
+            return .consumeAndArm(target: target, delay: clampedDelay)
         }
     }
 

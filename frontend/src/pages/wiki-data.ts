@@ -1,5 +1,5 @@
-// The Wiki's model: the files, the timeline of what changed on which day, the rules (global
-// instructions) and the sidecar's status, read from the runner and written back.
+// The Wiki's model: the files, the timeline of what changed on which day, and the rules (global
+// instructions), read from the runner and written back.
 import { api, get, type HttpError } from "../shared/page-bridge";
 import { editor, focusEditor } from "./editor";
 import { kfmt, todayKey, utf8 } from "./format";
@@ -9,7 +9,6 @@ import { toast } from "./ui";
 import { rangeName } from "./format";
 
 export const CHANGES = "changes"; // the tree's first row: what changed in the picked days
-export const SIDECAR = "sidecar"; // the tree's second row: live sidecar runner and weekly dream status
 const counted = (p: string) => p.endsWith(".md") && p !== "SPEC.md" && p !== "README.md";
 export const isEntry = (l: string) => /^\s*[-*] /.test(l);
 export const entryText = (l: string) => l.replace(/^\s*[-*] /, "").replace(/^\[[^\]]+\]\s*/, "").replace(/\s*\(for=\w+\)\s*$/, "");
@@ -41,49 +40,17 @@ export const fileAt = (path: string | null) => (S.files || []).find((f) => f.pat
 export const libraryBytes = () => (S.files || []).reduce((n, f) => n + utf8(f.content), 0);
 const onlyCounted = (files: Any[]) => (files || []).filter((x) => counted(x.path));
 
-// ---- Sidecar ----------------------------------------------------------------------------------
-let statusTimer: ReturnType<typeof setTimeout> | undefined;
-function setStatus(st: Any, err: string | null) {
-  S.status = st || null;
-  S.statusError = err || null;
-  clearTimeout(statusTimer);
-  const active = st && ((st.runner && st.runner.dream && st.runner.dream.running) || st.dream_requested > 0);
-  if (active && S.page === "memory") statusTimer = setTimeout(refreshStatus, 5000);
-}
-export async function refreshStatus() {
-  try { setStatus(await get("/v1/memory/status"), null); }
-  catch (e) { setStatus(S.status, (e as HttpError).status === 404 ? "Runner update required" : (e as Error).message); }
-  render();
-}
-export async function triggerDream() {
-  if (S.dreamTriggering) return;
-  S.dreamTriggering = true;
-  render();
-  try {
-    await api("POST", "/v1/memory/dream", {});
-    toast("Weekly consolidation requested");
-    await refreshStatus();
-  } catch (e) {
-    toast((e as Error).message);
-  } finally {
-    S.dreamTriggering = false;
-    render();
-  }
-}
-
 // ---- Files and timeline -----------------------------------------------------------------------
 export async function loadMemory() {
   try {
-    const [f, t, g, st] = await Promise.all([
+    const [f, t, g] = await Promise.all([
       get<{ files?: Any[] }>("/v1/memory/files"),
       get<Any>("/v1/memory/timeline?days=60").catch(() => ({ days: [{ day: todayKey(), size: 0, commits: 0, added: 0, changed: 0 }], items: [], born: {}, pending: 0 })),
       get<Any>("/v1/instructions").catch((e) => ({ error: e.message })),
-      get<Any>("/v1/memory/status").catch((e) => ({ __err: e.message })),
     ]);
     S.files = onlyCounted(f.files || []).sort((a, b) => a.path.localeCompare(b.path));
     setInstructions(g);
     setTimeline(t);
-    if (st && st.__err) setStatus(null, st.__err); else setStatus(st, null);
     for (const it of rangeItems()) if (it.path.includes("/")) S.open.add(it.path.split("/")[0]);
     S.memError = null;
   } catch (e) { S.memError = (e as Error).message; }
@@ -397,9 +364,8 @@ export function pick(v: string) {
   if (rule && S.instr[v] && S.instr[v].state === "saved") S.instr[v].state = "";
   if (S.drafts[v] && S.drafts[v].state === "saved") S.drafts[v].state = "";
   render();
-  pushDetail(rule ? rule.title : v === SIDECAR ? "Sidecar" : v === CHANGES ? rangeName(S.range!) : prettyName(v));
+  pushDetail(rule ? rule.title : v === CHANGES ? rangeName(S.range!) : prettyName(v));
   if (rule) refreshInstr(v);
-  else if (v === SIDECAR) refreshStatus();
 }
 export function setRange(a: string, b: string) {
   const r: [string, string] = a <= b ? [a, b] : [b, a];

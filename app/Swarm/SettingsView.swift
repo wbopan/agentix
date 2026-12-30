@@ -1,4 +1,5 @@
 import AgentixCore
+import Observation
 import SwiftUI
 #if os(macOS)
 import AppKit
@@ -6,43 +7,12 @@ import AppKit
 import UIKit
 #endif
 
-// Settings: on the Mac a window of its own (Swarm > Settings…, ⌘,) with a preferences toolbar
-// of panes and "Label: control" rows; on iPhone and iPad a grouped form in a sheet, one page
-// per pane. Both draw the same panes from the same rows (`SettingsSection`, `SettingsRow`).
-
-enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, display, connection, about
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .general: "General"
-        case .display: "Display"
-        case .connection: "Connection"
-        case .about: "About"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .general: "gearshape"
-        case .display: "textformat.size"
-        case .connection: "network"
-        case .about: "info.circle"
-        }
-    }
-
-    /// The tile color of the pane's icon in the iPhone list.
-    var tint: Color {
-        switch self {
-        case .general: .gray
-        case .display: .blue
-        case .connection: .orange
-        case .about: .gray
-        }
-    }
-}
+// Settings (Option A · Classic Apple System Settings):
+// - 4 symmetric groups x 3 = 12 first-class panes (Client, Engines, Mechanisms, Environment & System)
+// - Antigravity, Claude Code, and Codex share an equal 4-section first-class layout
+// - macOS (`MacSettingsWindow`): 846pt NavigationSplitView with live search, colored rounded square
+//   icons, light-gray canvas with white grouped cards, and collapsible Built-in Guards
+// - iOS/iPadOS (`SettingsView`): 4x3 grouped Form with `.searchable` and native push navigation
 
 /// The app's own preferences, kept in UserDefaults (the web views follow them through `ChatWebHost`).
 enum Prefs {
@@ -54,8 +24,19 @@ enum Prefs {
     static let showAgentMessages = "showAgentMessages"
     static let voiceInputDeviceUID = "voiceInputDeviceUID"
     static let sendAudioAttachment = "sendAudioAttachment"
+
+    // Zero-risk local device preferences wired directly to runtime behavior
+    static let holdSpaceToDictate = "holdSpaceToDictate"
+    static let holdSpaceDelayMs = "holdSpaceDelayMs"
+    static let unfocusedEnterToSend = "unfocusedEnterToSend"
+    static let voiceTextFade = "voiceTextFade"
+    static let voiceSpeechGain = "voiceSpeechGain"
+    static let voiceKeepCancelledSeconds = "voiceKeepCancelledSeconds"
+    static let hapticsEnabled = "hapticsEnabled"
+    static let shakeToReportBug = "shakeToReportBug"
+
     /// Kept on the runner and shared by every device (AppModel.syncSharedPrefs), where agents can change them too
-    /// (the board's `settings` tool). The microphone stays on each device.
+    /// (the board's `settings` tool). Local device interaction toggles and microphone stay on each device.
     static let shared = [appearance, textScale, hideThinking, showEvents, hideRevive, showAgentMessages,
                          sendAudioAttachment]
 
@@ -67,6 +48,36 @@ enum Prefs {
         case textScale: return .number(defaults.double(forKey: key))
         default: return .bool(defaults.bool(forKey: key))
         }
+    }
+
+    nonisolated static func bool(_ key: String, default fallback: Bool, in defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.object(forKey: key) != nil else { return fallback }
+        return defaults.bool(forKey: key)
+    }
+
+    nonisolated static func int(_ key: String, default fallback: Int, in defaults: UserDefaults = .standard) -> Int {
+        guard defaults.object(forKey: key) != nil else { return fallback }
+        return defaults.integer(forKey: key)
+    }
+
+    nonisolated static var holdSpaceDelaySeconds: TimeInterval {
+        let ms = int(holdSpaceDelayMs, default: SettingsDefaults.holdSpaceDelayMs)
+        return TimeInterval(max(150, min(800, ms))) / 1000.0
+    }
+
+    nonisolated static var voiceKeepCancelledSecondsValue: Double {
+        Double(max(0, int(voiceKeepCancelledSeconds, default: SettingsDefaults.voiceKeepCancelledSeconds)))
+    }
+
+    @MainActor
+    static func resetLocalDefaults(in defaults: UserDefaults = .standard) {
+        let keys = [
+            appearance, textScale, hideThinking, showEvents, hideRevive, showAgentMessages,
+            sendAudioAttachment, holdSpaceToDictate, holdSpaceDelayMs, unfocusedEnterToSend,
+            voiceTextFade, voiceSpeechGain, voiceKeepCancelledSeconds, hapticsEnabled, shakeToReportBug,
+        ]
+        for key in keys { defaults.removeObject(forKey: key) }
+        VoiceInputDeviceManager.shared.select(uid: "")
     }
 
     /// The text sizes the slider stops at, as a scale of the platform's own body size.
@@ -91,33 +102,105 @@ enum Prefs {
 #endif
 }
 
-/// What the panes read from the runner: agy's settings. The quota lives on Runtime > Usage.
-@MainActor
+/// Unified Settings data coordinator: Antigravity runner config, Hub environment config & plugins,
+/// global/engine instructions, and Phase-2 ready `configs("policies")` snapshot.
+@MainActor @Observable
 final class SettingsData {
     let config = SharedFetch<AgyConfig>()
+    let runtime = RuntimeStore()
 
-    /// What is still missing (first open, or after a failure); joins requests already in flight.
+    var instructions: [InstructionRuleItem] = []
+    var instructionsError: String?
+    var policies: SettingsPolicies = .empty
+    var policiesVersion: Int = 0
+    var policiesBackendAvailable = false
+
+    @ObservationIgnored private var loadedExtras = false
+
     func loadOnce(_ model: AppModel) async {
         await load(model, refresh: false)
     }
 
-    /// Pull to refresh: fetches them again.
     func load(_ model: AppModel, refresh: Bool = true) async {
-        await loadConfig(model, refresh: refresh)?.value
+        async let cfg: Void = loadConfig(model, refresh: refresh)
+        async let env: Void = loadEnvironment(model, refresh: refresh)
+        async let instr: Void = loadInstructions(model, refresh: refresh)
+        async let pol: Void = loadPolicies(model, refresh: refresh)
+        _ = await (cfg, env, instr, pol)
     }
 
-    private func loadConfig(_ model: AppModel, refresh: Bool) -> Task<Void, Never>? {
-        config.load(refresh: refresh) {
+    private func loadConfig(_ model: AppModel, refresh: Bool) async {
+        let task = config.load(refresh: refresh) {
             let config = try await model.api.config()
             if let q = config.settings.first(where: { $0.key == "queuedMessages" })?.choice {
                 model.meta?.steering = (q != "queue")
             }
             return config
         }
+        await task?.value
+    }
+
+    private func loadEnvironment(_ model: AppModel, refresh: Bool) async {
+        if !refresh, runtime.envConfig != nil, runtime.plugins != nil { return }
+        await runtime.loadEnv(api: model.api)
+        if !Task.isCancelled {
+            await runtime.loadPlugins(api: model.api)
+        }
+    }
+
+    private func loadInstructions(_ model: AppModel, refresh: Bool) async {
+        if !refresh, loadedExtras, !instructions.isEmpty { return }
+        do {
+            let resp = try await model.api.instructionsList()
+            instructions = resp.list ?? []
+            instructionsError = nil
+            loadedExtras = true
+        } catch {
+            if !isCancellation(error) {
+                instructionsError = error.localizedDescription
+            }
+        }
+    }
+
+    private func loadPolicies(_ model: AppModel, refresh: Bool) async {
+        if !refresh, policiesBackendAvailable { return }
+        do {
+            let raw = try await model.api.data("/v1/configs/policies", timeout: 15)
+            struct PolicyEnvelope: Decodable {
+                var version: Int?
+                var body: SettingsPolicies?
+            }
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            if let env = try? decoder.decode(PolicyEnvelope.self, from: raw) {
+                policiesVersion = env.version ?? 0
+                policies = env.body ?? .empty
+                policiesBackendAvailable = true
+            }
+        } catch {
+            // Backend policies endpoint not yet enabled or unset; keep clean built-in defaults.
+            policiesBackendAvailable = false
+        }
+    }
+
+    func policyStatusLabel(isModified: Bool) -> String {
+        if policiesBackendAvailable {
+            return isModified ? "Policy v\(policiesVersion)" : "Policy default"
+        }
+        return "Server default"
+    }
+
+    func instructions(forEngine engine: String) -> [InstructionRuleItem] {
+        instructions.filter { $0.matchesEngine(engine) }
+    }
+
+    func applySavedInstruction(_ updated: InstructionRuleItem) {
+        if let idx = instructions.firstIndex(where: { $0.key == updated.key }) {
+            instructions[idx] = updated
+        }
     }
 
     func save(_ model: AppModel, _ key: String, _ value: Any) {
-        // Show the change at once; the server's answer is the truth.
         if let i = config.value?.settings.firstIndex(where: { $0.key == key }) {
             if let b = value as? Bool { config.value?.settings[i].on = b }
             if let s = value as? String { config.value?.settings[i].choice = s }
@@ -138,51 +221,164 @@ final class SettingsData {
             }
         }
     }
+
+    /// Computes live modified mechanism IDs across local prefs, runner config, and Hub policies.
+    func modifiedMechanismIDs(model: AppModel) -> Set<String> {
+        var ids = Set<String>()
+        if Prefs.bool(Prefs.sendAudioAttachment, default: SettingsDefaults.sendAudioAttachment) != SettingsDefaults.sendAudioAttachment {
+            ids.insert("voice-audio-attachment")
+        }
+        if Prefs.int(Prefs.voiceKeepCancelledSeconds, default: SettingsDefaults.voiceKeepCancelledSeconds) != SettingsDefaults.voiceKeepCancelledSeconds {
+            ids.insert("streaming-asr-fallback")
+        }
+        if !Prefs.bool(Prefs.holdSpaceToDictate, default: SettingsDefaults.holdSpaceToDictate)
+            || Prefs.int(Prefs.holdSpaceDelayMs, default: SettingsDefaults.holdSpaceDelayMs) != SettingsDefaults.holdSpaceDelayMs {
+            ids.insert("hold-space-dictate")
+        }
+        if !Prefs.bool(Prefs.unfocusedEnterToSend, default: SettingsDefaults.unfocusedEnterToSend) {
+            ids.insert("unfocused-enter-send")
+        }
+        if !Prefs.bool(Prefs.voiceTextFade, default: SettingsDefaults.voiceTextFade)
+            || !Prefs.bool(Prefs.voiceSpeechGain, default: SettingsDefaults.voiceSpeechGain)
+            || !Prefs.bool(Prefs.hapticsEnabled, default: SettingsDefaults.hapticsEnabled) {
+            ids.insert("haptics-shortcuts")
+        }
+        if !Prefs.bool(Prefs.shakeToReportBug, default: SettingsDefaults.shakeToReportBug) {
+            ids.insert("blackbox-bug-report")
+        }
+        let d = UserDefaults.standard
+        if (d.string(forKey: Prefs.appearance) ?? SettingsDefaults.appearance) != SettingsDefaults.appearance
+            || abs((d.object(forKey: Prefs.textScale) != nil ? d.double(forKey: Prefs.textScale) : SettingsDefaults.textScale) - SettingsDefaults.textScale) > 0.001
+            || Prefs.bool(Prefs.hideThinking, default: SettingsDefaults.hideThinking) != SettingsDefaults.hideThinking
+            || Prefs.bool(Prefs.showEvents, default: SettingsDefaults.showEvents) != SettingsDefaults.showEvents
+            || Prefs.bool(Prefs.showAgentMessages, default: SettingsDefaults.showAgentMessages) != SettingsDefaults.showAgentMessages
+            || Prefs.bool(Prefs.hideRevive, default: SettingsDefaults.hideRevive) != SettingsDefaults.hideRevive {
+            ids.insert("chat-sanitization-folding")
+        }
+        if let steer = config.value?.settings.first(where: { $0.key == "queuedMessages" })?.choice, steer == "queue" {
+            ids.insert("steer-while-working")
+        } else if model.meta?.steering == false {
+            ids.insert("steer-while-working")
+        }
+        if policies.effectiveRecycleIdleMinutes != SettingsDefaults.recycleIdleMinutes
+            || policies.effectiveRecycleTokenThresholdK != SettingsDefaults.recycleTokenThresholdK
+            || !policies.effectiveRecycleEnabled {
+            ids.insert("idle-recycle")
+        }
+        if policies.effectiveAutoCompactThresholdK != SettingsDefaults.autoCompactThresholdK {
+            ids.insert("active-auto-compact")
+        }
+        if policies.effectiveCleanWorktreeDays != SettingsDefaults.cleanWorktreeDays
+            || policies.effectiveBuildCacheIdleHours != SettingsDefaults.buildCacheIdleHours
+            || policies.effectiveDiskHighWaterPercent != SettingsDefaults.diskHighWaterPercent {
+            ids.insert("worktree-disk-cleanup")
+        }
+        return ids
+    }
+
+    /// Returns the live status/value pill shown for each of the 52 mechanisms in `All Mechanisms`.
+    func liveMechanismValue(for item: SettingsMechanism, model: AppModel) -> String {
+        switch item.id {
+        case "idle-recycle":
+            return policies.effectiveRecycleEnabled
+                ? "\(policies.effectiveRecycleIdleMinutes)m / \(policies.effectiveRecycleTokenThresholdK)K"
+                : "Off"
+        case "active-auto-compact":
+            return "\(policies.effectiveAutoCompactThresholdK)K"
+        case "steer-while-working":
+            let queue = config.value?.settings.first(where: { $0.key == "queuedMessages" })?.choice == "queue"
+                || model.meta?.steering == false
+            return queue ? "Queue" : "Steer"
+        case "voice-audio-attachment":
+            return Prefs.bool(Prefs.sendAudioAttachment, default: SettingsDefaults.sendAudioAttachment) ? "On" : "Off"
+        case "streaming-asr-fallback":
+            let secs = Prefs.int(Prefs.voiceKeepCancelledSeconds, default: SettingsDefaults.voiceKeepCancelledSeconds)
+            return secs > 0 ? "\(secs)s keep / 7d" : "No keep / 7d"
+        case "hold-space-dictate":
+            let on = Prefs.bool(Prefs.holdSpaceToDictate, default: SettingsDefaults.holdSpaceToDictate)
+            let ms = Prefs.int(Prefs.holdSpaceDelayMs, default: SettingsDefaults.holdSpaceDelayMs)
+            return on ? "On / \(ms)ms" : "Off"
+        case "unfocused-enter-send":
+            return Prefs.bool(Prefs.unfocusedEnterToSend, default: SettingsDefaults.unfocusedEnterToSend) ? "On" : "Off"
+        case "blackbox-bug-report":
+            return Prefs.bool(Prefs.shakeToReportBug, default: SettingsDefaults.shakeToReportBug) ? "Shake / Cmd" : "Cmd only"
+        case "worktree-disk-cleanup":
+            return "\(policies.effectiveBuildCacheIdleHours)h / \(policies.effectiveCleanWorktreeDays)d / \(policies.effectiveDiskHighWaterPercent)%"
+        default:
+            return item.defaultSummary
+        }
+    }
 }
 
-// MARK: iPhone and iPad
+// MARK: - iPhone & iPad Root Sheet
 
-/// The sheet: one grouped list of panes, each its own page.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var data = SettingsData()
-    @AppStorage(Prefs.appearance) private var appearance = "system"
-    /// Screenshots: `-settingsPane <pane>` opens a pane at launch.
+    @State private var searchQuery = ""
+    @State private var editingRule: InstructionRuleItem?
+    @AppStorage(Prefs.appearance) private var appearance = SettingsDefaults.appearance
+
+    /// Screenshots & deep links: `-settingsPane <pane>` opens a pane at launch.
     @State private var path: [SettingsPane] = (UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["settingsPane"] as? String)
-        .flatMap(SettingsPane.init(rawValue:)).map { [$0] } ?? []
+        .flatMap(SettingsPane.resolve(rawValue:)).map { [$0] } ?? []
+
+    private var searchHits: [SettingsSearchHit] {
+        SettingsCatalog.search(searchQuery)
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
             Form {
-                Section {
-                    ForEach(SettingsPane.allCases) { pane in
-                        NavigationLink(value: pane) {
-                            LabeledContent {
-                                Text(trailing(pane))
-                            } label: {
-                                Label {
-                                    Text(pane.title)
-                                } icon: {
-                                    Image(systemName: pane.symbol)
-                                        .font(.system(size: 15, weight: .medium))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 29, height: 29)
-                                        .background(pane.tint.gradient, in: .rect(cornerRadius: Corner.icon(29)))
+                if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    searchResultsSection
+                } else {
+                    ForEach(SettingsGroup.allCases) { group in
+                        Section(group.title) {
+                            ForEach(group.panes) { pane in
+                                NavigationLink(value: pane) {
+                                    LabeledContent {
+                                        Text(trailing(pane))
+                                            .font(.subheadline.monospacedDigit())
+                                            .foregroundStyle(trailingTint(pane))
+                                    } label: {
+                                        Label {
+                                            Text(pane.title)
+                                        } icon: {
+                                            SettingsIconSquare(symbol: pane.symbol, tint: pane.tint.color, size: 28)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+            .searchable(text: $searchQuery, prompt: "Search 52 mechanisms & settings")
             .navigationTitle("Settings")
             .inlineNavigationTitle()
             .navigationDestination(for: SettingsPane.self) { pane in
-                Form { SettingsPaneContent(pane: pane, data: data) }
-                    .navigationTitle(pane.title)
-                    .inlineNavigationTitle()
-                    .refreshable { await data.load(model) }
-                    .task { await data.loadOnce(model) }
+                Form {
+                    SettingsPaneContent(
+                        pane: pane,
+                        data: data,
+                        onNavigate: { target in
+                            if path.last != target { path = [target] }
+                        },
+                        onEditRule: { rule in editingRule = rule }
+                    )
+                }
+                .navigationTitle(pane.title)
+                .inlineNavigationTitle()
+                .refreshable { await data.load(model) }
+                .task { await data.loadOnce(model) }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -191,316 +387,119 @@ struct SettingsView: View {
                 }
             }
         }
-        // On the sheet, not the list inside the stack: pushing a pane takes the list off screen,
-        // which cancels a `.task` attached to it.
+        .sheet(item: $editingRule) { rule in
+            SettingsInstructionEditorSheet(rule: rule) { updated in
+                data.applySavedInstruction(updated)
+            }
+            .environment(model)
+        }
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
     }
 
+    @ViewBuilder
+    private var searchResultsSection: some View {
+        if searchHits.isEmpty {
+            Section {
+                Text("No matching settings or mechanisms")
+                    .foregroundStyle(Color.ink2)
+            }
+        } else {
+            Section("Results (\(searchHits.count))") {
+                ForEach(searchHits) { hit in
+                    Button {
+                        searchQuery = ""
+                        path = [hit.pane]
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconSquare(symbol: hit.pane.symbol, tint: hit.pane.tint.color, size: 26)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(hit.title)
+                                    .foregroundStyle(.primary)
+                                Text(hit.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(Color.ink2)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color(.tertiaryLabel))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
     private func trailing(_ pane: SettingsPane) -> String {
         switch pane {
-        case .connection: model.connected ? "Connected" : "Not connected"
-        case .display:
-            switch appearance {
-            case "light": "Light"
-            case "dark": "Dark"
-            default: ""
-            }
-        case .about: AboutInfo.version
-        case .general: ""
+        case .mechanismsMap: "52"
+        case .network: model.connected ? "" : "Offline"
+        default: ""
         }
+    }
+
+    private func trailingTint(_ pane: SettingsPane) -> Color {
+        if pane == .network && !model.connected { return .orange }
+        return Color.ink2
     }
 }
 
-// MARK: The panes
+// MARK: - Pane Router
 
-/// One pane's rows. Inside a `Form` on iPhone and iPad, inside `MacSettingsPage` on the Mac.
 struct SettingsPaneContent: View {
     @Environment(AppModel.self) private var model
     let pane: SettingsPane
     let data: SettingsData
+    let onNavigate: (SettingsPane) -> Void
+    let onEditRule: (InstructionRuleItem) -> Void
 
     var body: some View {
         switch pane {
-        case .general: GeneralPane(data: data)
-        case .display: DisplayPane()
-        case .connection: ConnectionPane()
-        case .about: AboutPane(data: data)
+        case .display:
+            DisplayChatPane()
+        case .voice:
+            VoiceInputPane(data: data)
+        case .notifications:
+            NotificationsPane(data: data)
+        case .antigravity:
+            AntigravityEnginePane(data: data, onEditRule: onEditRule)
+        case .claude:
+            ClaudeCodeEnginePane(data: data, onEditRule: onEditRule)
+        case .codex:
+            CodexEnginePane(data: data, onEditRule: onEditRule)
+        case .context:
+            ContextLifecyclePane(data: data)
+        case .coordination:
+            CoordinationPane(data: data)
+        case .memory:
+            MemoryRulesPane(data: data, onEditRule: onEditRule)
+        case .environment:
+            EnvironmentSandboxPane(data: data)
+        case .network:
+            NetworkServicesPane(data: data)
+        case .mechanismsMap:
+            AllMechanismsPane(data: data, onNavigate: onNavigate)
         }
-        if let error {
-            SettingsSection {
-                Text(error).font(.footnote).foregroundStyle(.red)
+
+        if let error = paneError {
+            SettingsCardSection {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, isMac ? 14 : 0)
+                    .padding(.vertical, isMac ? 9 : 4)
             }
             .transition(.opacity)
         }
     }
 
-    /// Only the failure of what this pane shows.
-    private var error: String? {
+    private var paneError: String? {
         switch pane {
-        case .general, .about: data.config.error
-        case .display, .connection: nil
-        }
-    }
-}
-
-private struct GeneralPane: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.scenePhase) private var scenePhase
-    let data: SettingsData
-    private var notifications: NotificationManager { NotificationManager.shared }
-    private var voiceInputs: VoiceInputDeviceManager { VoiceInputDeviceManager.shared }
-
-    @AppStorage(Prefs.sendAudioAttachment) private var sendAudioAttachment = false
-
-    var body: some View {
-        SettingsSection {
-            notificationRow
-            microphoneRow
-            SettingsToggle("Send Audio as Attachment", isOn: $sendAudioAttachment)
-        }
-        .onAppear {
-            notifications.refreshAuthorizationStatus()
-            voiceInputs.refresh()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                notifications.refreshAuthorizationStatus()
-                voiceInputs.refresh()
-            }
-        }
-        Group {
-            if let config = data.config.value {
-                let settings = config.settings
-                let model = settings.filter { $0.key == "defaultModel" }
-                let choices = settings.filter { $0.key != "defaultModel" && $0.options != nil }
-                let switches = settings.filter { $0.options == nil }
-                if !model.isEmpty {
-                    SettingsSection(footer: "Default model for the runner.") {
-                        ForEach(model) { row($0) }
-                    }
-                    .transition(.arrive)
-                }
-                SettingsSection(header: "Agent", macHeader: false) {
-                    ForEach(choices) { row($0) }
-                }
-                .transition(.arrive)
-                SettingsSection(header: "Permissions", macHeader: false) {
-                    ForEach(switches) { row($0, first: $0.key == switches.first?.key) }
-                }
-                .transition(.arrive)
-            } else {
-                SettingsLoading(error: data.config.error)
-            }
-        }
-        .animatedSwap(data.config.value != nil)
-    }
-
-    @ViewBuilder
-    private var notificationRow: some View {
-        let enabled = notifications.isAuthorizedForDisplay
-        let status = enabled ? "Enabled" : "Off"
-        let color: Color = enabled ? .secondary : .orange
-        if isMac {
-            SettingsRow("Notifications") {
-                Button {
-                    notifications.handleSettingsAction()
-                } label: {
-                    Text(status).foregroundStyle(color)
-                }
-                .buttonStyle(.plain)
-            }
-        } else {
-            Button {
-                notifications.handleSettingsAction()
-            } label: {
-                LabeledContent("Notifications") {
-                    Text(status).foregroundStyle(color)
-                }
-                .foregroundStyle(.primary)
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    @ViewBuilder
-    private var microphoneRow: some View {
-        SettingsRow("Microphone") {
-            Picker("Microphone", selection: Binding(
-                get: { voiceInputs.effectiveSelectedUID },
-                set: { voiceInputs.select(uid: $0) }
-            )) {
-                Label(VoiceInputDeviceManager.defaultOptionTitle, systemImage: "mic").tag("")
-                ForEach(voiceInputs.devices) { device in
-                    Label(device.name, systemImage: "mic").tag(device.uid)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func row(_ setting: AgySetting, first: Bool = false) -> some View {
-        if setting.key == "defaultModel", let options = setting.options {
-            modelRows(setting, ModelFamily.group(options.map { ($0.value, $0.label) }))
-        } else if let options = setting.options {
-            SettingsRow(setting.label) {
-                Picker(setting.label, selection: Binding(get: { setting.choice }, set: { data.save(model, setting.key, $0) })) {
-                    ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
-                }
-            }
-        } else {
-            SettingsToggle(setting.label, macLabel: first ? "Permissions" : "",
-                           isOn: Binding(get: { setting.on }, set: { data.save(model, setting.key, $0) }))
-        }
-    }
-
-    /// The default model as two pickers: the model, then its effort.
-    @ViewBuilder
-    private func modelRows(_ setting: AgySetting, _ families: [ModelFamily]) -> some View {
-        let family = families.first { $0.variants.contains { $0.value == setting.choice } }
-        let effort = family?.variants.first { $0.value == setting.choice }?.effort
-        SettingsRow(setting.label) {
-            Picker(setting.label, selection: Binding(
-                get: { family?.name ?? "" },
-                set: { name in
-                    if let f = families.first(where: { $0.name == name }) { data.save(model, setting.key, f.closest(to: effort).value) }
-                }
-            )) {
-                ForEach(families, id: \.name) { Text($0.name).tag($0.name) }
-            }
-        }
-        if let family, family.variants.contains(where: { $0.effort != nil }) {
-            SettingsRow("Default Effort") {
-                Picker("Default Effort", selection: Binding(get: { setting.choice }, set: { data.save(model, setting.key, $0) })) {
-                    ForEach(family.variants, id: \.value) { Text(ModelFamily.effortLabel($0.effort)).tag($0.value) }
-                }
-                .disabled(family.variants.count < 2)
-            }
-        }
-    }
-}
-
-private struct DisplayPane: View {
-    @AppStorage(Prefs.appearance) private var appearance = "system"
-    @AppStorage(Prefs.textScale) private var textScale = 1.0
-    @AppStorage(Prefs.hideThinking) private var hideThinking = true
-    @AppStorage(Prefs.showEvents) private var showEvents = false
-    @AppStorage(Prefs.hideRevive) private var hideRevive = false
-    @AppStorage(Prefs.showAgentMessages) private var showAgentMessages = false
-
-    private var step: Binding<Double> {
-        Binding(
-            get: { Double(Prefs.textScales.enumerated().min { abs($0.element - textScale) < abs($1.element - textScale) }?.offset ?? 2) },
-            set: { textScale = Prefs.textScales[max(0, min(Prefs.textScales.count - 1, Int($0.rounded())))] }
-        )
-    }
-
-    var body: some View {
-        SettingsSection {
-            SettingsRow("Appearance") {
-                Picker("Appearance", selection: $appearance) {
-                    Text("System").tag("system")
-                    Text("Light").tag("light")
-                    Text("Dark").tag("dark")
-                }
-            }
-            SettingsRow("Text Size") {
-                HStack(spacing: 10) {
-                    Image(systemName: "textformat.size.smaller").foregroundStyle(.secondary)
-                    Slider(value: step, in: 0...Double(Prefs.textScales.count - 1), step: 1)
-                        .accessibilityValue("\(Int((textScale * 100).rounded()))%")
-                    Image(systemName: "textformat.size.larger").foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: 260)
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
-            }
-        }
-        SettingsSection(header: "Conversation", footer: "Events are background tasks finishing, timers and agy's notices.",
-                        macHeader: false) {
-            SettingsToggle("Hide finished thinking", macLabel: "Conversation", isOn: $hideThinking)
-            SettingsToggle("Show events", isOn: $showEvents)
-            SettingsToggle("Show agent messages", isOn: $showAgentMessages)
-            SettingsToggle("Hide revive messages", isOn: $hideRevive)
-        }
-    }
-}
-
-private struct ConnectionPane: View {
-    @Environment(AppModel.self) private var model
-    @State private var base = ""
-    @State private var token = ""
-
-    var body: some View {
-        SettingsSection(header: "Server", macHeader: false) {
-            SettingsRow("Address", stacked: true) {
-                TextField("Address", text: $base, axis: .vertical)
-                    .noAutocapitalization()
-                    .autocorrectionDisabled()
-                    .urlKeyboard()
-                    .font(.footnote.monospaced())
-                    .macFieldStyle()
-                    .onSubmit(apply)
-            }
-            SettingsRow("Token", stacked: true) {
-                SecureField("Token", text: $token)
-                    .noAutocapitalization()
-                    .autocorrectionDisabled()
-                    .macFieldStyle()
-                    .onSubmit(apply)
-            }
-            SettingsRow("Status") {
-                Text(model.connected ? "Connected" : (model.reconnecting ? "Connecting" : "Not connected"))
-                    .foregroundStyle(model.connected ? Color.secondary : Color.orange)
-            }
-            if let e = model.lastError, !model.connected {
-                SettingsRow("") { Text(e).font(.footnote).foregroundStyle(.secondary) }
-            }
-            SettingsButtons {
-                Button("Reconnect") {
-                    apply()
-                    model.restart(fresh: true)
-                }
-                Button("Reset to Default") {
-                    base = API.defaultBase
-                    token = API.defaultToken
-                    apply()
-                }
-                .disabled(base == API.defaultBase && token == API.defaultToken)
-            }
-        }
-        .onAppear {
-            base = model.base
-            token = model.token
-        }
-        .onDisappear(perform: apply)
-    }
-
-    private func apply() {
-        let b = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        let t = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !b.isEmpty, b != model.base { model.base = b }
-        if t != model.token { model.token = t }
-    }
-}
-
-private struct AboutPane: View {
-    let data: SettingsData
-
-    var body: some View {
-        SettingsSection {
-            SettingsRow(Telemetry.isBeta ? "Agentix Beta" : "Agentix") { Text(AboutInfo.version).foregroundStyle(.secondary) }
-            if let config = data.config.value {
-                SettingsRow("Antigravity CLI") { Text(config.version).foregroundStyle(.secondary) }
-                if !config.trusted.isEmpty {
-                    SettingsRow("Trusted Folders", stacked: true) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(config.trusted, id: \.self) {
-                                Text($0).font(.footnote.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                            }
-                        }
-                    }
-                }
-            }
+        case .antigravity, .coordination: data.config.error
+        default: nil
         }
     }
 }
@@ -513,240 +512,264 @@ enum AboutInfo {
     }
 }
 
-/// A spinner while the pane's data is on its way; nothing once it failed (the pane shows the error).
-private struct SettingsLoading: View {
-    let error: String?
-    var body: some View {
-        if error == nil {
-            SettingsSection { ProgressView().frame(maxWidth: .infinity) }
-        }
-    }
-}
-
-// MARK: Rows
-
-private extension View {
-    /// A bordered text field on the Mac, where a plain one reads as a label.
-    @ViewBuilder func macFieldStyle() -> some View {
-        if isMac { textFieldStyle(.roundedBorder) } else { self }
-    }
-}
-
 #if os(macOS)
 let isMac = true
 #else
 let isMac = false
 #endif
 
-/// Width of the Mac's label column; labels end at its right edge, controls start after it.
-private let macLabelWidth: CGFloat = 190
-
-/// A group of rows: a form section on iPhone, a block followed by a rule on the Mac.
-struct SettingsSection<Content: View>: View {
-    var header: String?
-    /// A quiet value at the header's end (an account's plan).
-    var headerTrailing: String?
-    var footer: String?
-    /// The Mac shows the header as a bold line of its own; off where the rows carry their own labels.
-    var macHeader = true
-    @ViewBuilder var content: Content
-
-    init(header: String? = nil, headerTrailing: String? = nil, footer: String? = nil, macHeader: Bool = true,
-         @ViewBuilder content: () -> Content) {
-        self.header = header
-        self.headerTrailing = headerTrailing
-        self.footer = footer
-        self.macHeader = macHeader
-        self.content = content()
-    }
-
-    var body: some View {
-        if isMac {
-            VStack(alignment: .leading, spacing: 8) {
-                if let header, macHeader {
-                    MacRow(header) {
-                        if let headerTrailing { Text(headerTrailing).font(.footnote).foregroundStyle(.secondary).fontWeight(.regular) }
-                    }
-                    .fontWeight(.semibold)
-                }
-                content
-                if let footer {
-                    MacRow("") { Text(footer).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 12)
-            .overlay(alignment: .bottom) {
-                Divider().padding(.leading, macLabelWidth + 12)
-            }
-        } else {
-            Section {
-                content
-            } header: {
-                if let header {
-                    HStack {
-                        Text(header)
-                        Spacer()
-                        if let headerTrailing { Text(headerTrailing).fontWeight(.regular) }
-                    }
-                }
-            } footer: {
-                if let footer { Text(footer) }
-            }
-        }
-    }
-}
-
-/// "Label: control" on the Mac; the control with its own label on iPhone.
-struct SettingsRow<Control: View>: View {
-    let label: String
-    /// iPhone: the label above a wide control (a long address) instead of beside it.
-    var stacked = false
-    @ViewBuilder var control: Control
-
-    init(_ label: String, stacked: Bool = false, @ViewBuilder control: () -> Control) {
-        self.label = label
-        self.stacked = stacked
-        self.control = control()
-    }
-
-    var body: some View {
-        if isMac {
-            MacRow(label.isEmpty ? "" : label + ":") { control.labelsHidden() }
-        } else if label.isEmpty {
-            control
-        } else if stacked {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(label).font(.footnote).foregroundStyle(.secondary)
-                control.labelsHidden()
-            }
-        } else {
-            LabeledContent(label) { control.labelsHidden() }
-        }
-    }
-}
-
-/// A switch on iPhone; on the Mac a checkbox in the control column, the way Mac settings show one.
-struct SettingsToggle: View {
-    let title: String
-    var detail: String?
-    /// The Mac's label for a group of checkboxes, on the first of them ("Permissions:").
-    var macLabel = ""
-    @Binding var isOn: Bool
-
-    init(_ title: String, detail: String? = nil, macLabel: String = "", isOn: Binding<Bool>) {
-        self.title = title
-        self.detail = detail
-        self.macLabel = macLabel
-        self._isOn = isOn
-    }
-
-    var body: some View {
-        if isMac {
-            MacRow(macLabel.isEmpty ? "" : macLabel + ":") {
-                VStack(alignment: .leading, spacing: 2) {
-                    Checkbox(title: title, isOn: $isOn).fixedSize()
-                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
-                    if let detail {
-                        Text(detail).font(.footnote).foregroundStyle(.secondary).padding(.leading, 22)
-                    }
-                }
-            }
-        } else {
-            Toggle(isOn: $isOn) {
-                if let detail {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                        Text(detail).font(.footnote).foregroundStyle(.secondary)
-                    }
-                } else {
-                    Text(title)
-                }
-            }
-        }
-    }
-}
-
-/// Buttons side by side under a group: in the control column on the Mac, one row each on iPhone.
-struct SettingsButtons<Content: View>: View {
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        if isMac {
-            MacRow("") { HStack(spacing: 8) { content } }
-        } else {
-            content
-        }
-    }
-}
-
-private struct MacRow<Control: View>: View {
-    let label: String
-    @ViewBuilder var control: Control
-
-    init(_ label: String, @ViewBuilder control: () -> Control) {
-        self.label = label
-        self.control = control()
-    }
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label)
-                .multilineTextAlignment(.trailing)
-                .frame(width: macLabelWidth, alignment: .trailing)
-            control
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
-/// The Mac's own checkbox, which carries its title.
-struct Checkbox: View {
-    let title: String
-    @Binding var isOn: Bool
-
-    var body: some View {
-#if os(macOS)
-        Toggle(title, isOn: $isOn).toggleStyle(.checkbox)
-#else
-        Toggle(title, isOn: $isOn)
-#endif
-    }
-}
-
-// MARK: The Mac window
+// MARK: - macOS Option A Settings Window (846pt NavigationSplitView + Search + White Cards on Gray Canvas)
 
 #if os(macOS)
-/// The Settings window (the app's `Settings` scene): a preferences toolbar of panes, the picked
-/// pane's rows, and a window that fits them.
 struct MacSettingsWindow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.controlActiveState) private var controlActiveState
     @State private var data = SettingsData()
-    @AppStorage("settingsPane") private var paneID = SettingsPane.general.rawValue
-    @AppStorage(Prefs.appearance) private var appearance = "system"
+    @AppStorage("settingsPane") private var storedPaneID = SettingsPane.antigravity.rawValue
+    @AppStorage(Prefs.appearance) private var appearance = SettingsDefaults.appearance
+    @State private var selectedPane: SettingsPane = {
+        if let arg = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["settingsPane"] as? String,
+           let resolved = SettingsPane.resolve(rawValue: arg) {
+            return resolved
+        }
+        if let saved = UserDefaults.standard.string(forKey: "settingsPane"),
+           let resolved = SettingsPane.resolve(rawValue: saved) {
+            return resolved
+        }
+        return .antigravity
+    }()
+    @State private var searchQuery = ""
+    @State private var editingRule: InstructionRuleItem?
+    @State private var hoveredPane: SettingsPane?
+
+    private var activePane: SettingsPane { selectedPane }
+
+    private func selectPane(_ pane: SettingsPane) {
+        selectedPane = pane
+        storedPaneID = pane.rawValue
+    }
+
+    private var searchHits: [SettingsSearchHit] {
+        SettingsCatalog.search(searchQuery)
+    }
+
+    private var isSearching: Bool {
+        !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
-        TabView(selection: $paneID) {
-            ForEach(SettingsPane.allCases) { pane in
-                VStack(alignment: .leading, spacing: 0) {
-                    SettingsPaneContent(pane: pane, data: data)
+        NavigationSplitView {
+            macSidebar
+                .navigationSplitViewColumnWidth(min: 214, ideal: 224, max: 256)
+                .toolbar(removing: .sidebarToggle)
+        } detail: {
+            macDetailPane
+                .navigationTitle("")
+                .toolbar(removing: .title)
+                .toolbar {
+                    ToolbarItem(placement: .navigation) {
+                        HStack(spacing: 8) {
+                            Text(activePane.title)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            SettingsScopePill(
+                                text: activePane.scopeBadge,
+                                tint: activePane.isEngine ? activePane.tint.color : nil
+                            )
+                        }
+                        .fixedSize()
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                    ToolbarSpacer(.flexible)
+                    ToolbarItem(placement: .primaryAction) {
+                        if activePane != .mechanismsMap {
+                            Button("All 52 Mechanisms") {
+                                selectPane(.mechanismsMap)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .sharedBackgroundVisibility(.hidden)
                 }
-                .animatedSwap(data.config.error != nil, animation: Motion.quick)
-                .padding(.horizontal, 28)
-                .padding(.bottom, 16)
-                .frame(width: 640, alignment: .topLeading)
-                .tabItem { Label(pane.title, systemImage: pane.symbol) }
-                .tag(pane.rawValue)
-            }
         }
-        .task { await data.loadOnce(model) }
+        .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: 800, idealWidth: 846, minHeight: 620, idealHeight: 740)
+        .sheet(item: $editingRule) { rule in
+            SettingsInstructionEditorSheet(rule: rule) { updated in
+                data.applySavedInstruction(updated)
+            }
+            .environment(model)
+        }
+        .task {
+            await data.loadOnce(model)
+        }
         .preferredColorScheme(Prefs.colorScheme(appearance))
         .background {
-            // Standard macOS Settings also dismisses on Esc; ⌘W goes through File > Close.
             Button("Close") { NSApp.keyWindow?.performClose(nil) }
                 .keyboardShortcut(.cancelAction)
                 .hidden()
         }
+    }
+
+    private var macSidebar: some View {
+        VStack(spacing: 0) {
+            // Live search box
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(Color(.tertiaryLabel))
+                TextField("Search settings & mechanisms", text: $searchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.caption)
+                if isSearching {
+                    Button {
+                        searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color(.tertiaryLabel))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Corner.row))
+            .padding(.horizontal, 10)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if isSearching {
+                        if searchHits.isEmpty {
+                            Text("No matches")
+                                .font(.caption)
+                                .foregroundStyle(Color(.tertiaryLabel))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 16)
+                        } else {
+                            ForEach(searchHits) { hit in
+                                Button {
+                                    selectPane(hit.pane)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        SettingsIconSquare(symbol: hit.pane.symbol, tint: hit.pane.tint.color, size: 18)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(hit.title)
+                                                .font(.caption.weight(.medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text(hit.subtitle)
+                                                .font(.caption2)
+                                                .foregroundStyle(Color.ink2)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 4)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        activePane == hit.pane ? selectionFill : Color.clear,
+                                        in: .rect(cornerRadius: Corner.row)
+                                    )
+                                    .hitArea(.rect(cornerRadius: Corner.row))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    } else {
+                        ForEach(SettingsGroup.allCases) { group in
+                            Text(group.title)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color(.tertiaryLabel))
+                                .padding(.horizontal, 8)
+                                .padding(.top, group == .client ? 2 : 10)
+                                .padding(.bottom, 3)
+
+                            ForEach(group.panes) { pane in
+                                macSidebarRow(pane)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 12)
+            }
+        }
+        .background(Color.bubble)
+    }
+
+    private var selectionFill: Color {
+        controlActiveState == .inactive ? Color(.tertiarySystemFill) : Color(.systemFill)
+    }
+
+    private func macSidebarRow(_ pane: SettingsPane) -> some View {
+        let selected = activePane == pane
+        let hovered = hoveredPane == pane
+        return Button {
+            selectPane(pane)
+        } label: {
+            HStack(spacing: 8) {
+                SettingsIconSquare(symbol: pane.symbol, tint: pane.tint.color, size: 20)
+                Text(pane.title)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if pane == .mechanismsMap {
+                    Text("52")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(Color(.tertiaryLabel))
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(
+                selected ? selectionFill : (hovered ? Color(.quaternarySystemFill) : Color.clear),
+                in: .rect(cornerRadius: Corner.row)
+            )
+            .hitArea(.rect(cornerRadius: Corner.row))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering in
+            hoveredPane = isHovering ? pane : (hoveredPane == pane ? nil : hoveredPane)
+        }
+    }
+
+    private var macDetailPane: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                SettingsPaneContent(
+                    pane: activePane,
+                    data: data,
+                    onNavigate: { target in
+                        selectPane(target)
+                    },
+                    onEditRule: { rule in
+                        editingRule = rule
+                    }
+                )
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .background(Color.toolsCanvas)
+        .overlay(alignment: .bottom) {
+            if let toast = data.runtime.toastMessage {
+                Text(toast)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassPanel(.capsule)
+                    .padding(.bottom, 16)
+                    .transition(.opacity)
+            }
+        }
+        .animation(Motion.quick, value: data.runtime.toastMessage)
     }
 }
 #endif

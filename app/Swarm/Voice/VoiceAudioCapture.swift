@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import AgentixCore
 import Foundation
 #if os(macOS)
 import AudioToolbox
@@ -428,7 +429,8 @@ final class VoiceAudioCapture: @unchecked Sendable {
             throw NSError(domain: "SwarmVoice", code: 2, userInfo: [NSLocalizedDescriptionKey: "Microphone format unavailable"])
         }
         let sampleRate = asbd.mSampleRate > 0 ? asbd.mSampleRate : CoreAudioInputHAL.nominalSampleRate(for: deviceID)
-        guard let resampler = VoicePCMResampler(sourceSampleRate: sampleRate, enableSpeechGain: true) else {
+        let speechGainEnabled = Prefs.bool(Prefs.voiceSpeechGain, default: SettingsDefaults.voiceSpeechGain)
+        guard let resampler = VoicePCMResampler(sourceSampleRate: sampleRate, enableSpeechGain: speechGainEnabled) else {
             throw NSError(domain: "SwarmVoice", code: 3, userInfo: [NSLocalizedDescriptionKey: "Audio converter unavailable"])
         }
 
