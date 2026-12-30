@@ -5,7 +5,7 @@ import { progress } from "./runner";
 import { watchCI } from "./ci";
 import { CHAT_GRACE } from "./chat";
 import type { Board } from "./board";
-import { PostWidget, RequestDecision, AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
+import { bubbleCountNote, PostWidget, RequestDecision, AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "../badges";
 import { splitMessageBubbles } from "../messages";
 import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
@@ -247,7 +247,7 @@ export function createTools(b: Board) {
     if (me.machine === "external" || (!me.working && lastMessage)) b.finishChat(me.name);
     else if (!me.working) b.link.alarm?.(ts + CHAT_GRACE);
     const idList = ids.join(", ");
-    const countNote = ids.length > 1 ? ` (${ids.length} bubbles)` : "";
+    const countNote = bubbleCountNote(text, ids.length);
     if (lastMessage) {
       return {
         text: `Sent ${idList}${countNote}. This ends your turn—stop now without calling more tools.`,

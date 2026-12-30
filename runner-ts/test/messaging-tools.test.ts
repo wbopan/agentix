@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { bubbleCountNote } from "@agentix/protocol";
+import { splitMessageBubbles as hubSplit } from "../../hub/src/messages";
 import { claudeTool } from "../src/engines/jsonl-session";
 import {
   buildNoReplyPayload,
@@ -99,6 +101,35 @@ describe("explicit messaging", () => {
     expect(bubbles[0]).toBe("First paragraph.");
     expect(bubbles[1]).toContain("Here are the items:\n- one");
     expect(bubbles[2]).toContain("const b = 2;");
+  });
+
+  it.each(["-", "*", "+", "1.", "2)"])("replays Hub list boundaries for %s", marker => {
+    const list = `${marker} item\n  - child`;
+    for (const expected of [
+      [`A\n\n${list}\n\nB`, "C"],
+      [`${list}\n\nA`, "B"],
+      ["A", `B\n\n${list}\n\nC`],
+    ]) {
+      const text = expected.join("\n\n");
+      const bubbles = hubSplit(text);
+      expect(bubbles).toEqual(expected);
+      expect(splitMessageBubbles(text)).toEqual(bubbles);
+      const receipt = `Sent msg_1, msg_2${bubbleCountNote(text, bubbles.length)}.`;
+      expect(claudeTool("mcp__agentix__send_message", { text }, 3, receipt).msg).toMatchObject({
+        ids: ["msg_1", "msg_2"], bubbles,
+      });
+    }
+  });
+
+  it("keeps original edit targets even when old and new caps yield the same ID count", () => {
+    const text = "Intro\n\n- item\n\nSummary\n\nNext\n\nLast";
+    const old = buildUserMessagePayload({ text }, "Sent msg_1, msg_2 (2 bubbles).");
+    expect(old.bubbles).toEqual(["Intro\n\n- item", "Summary\n\nNext\n\nLast"]);
+    const current = buildUserMessagePayload({ text }, `Sent interim msg_3, msg_4${bubbleCountNote(text, 2)}.`);
+    expect(current.bubbles).toEqual(["Intro\n\n- item\n\nSummary", "Next\n\nLast"]);
+    expect(current.bubbles).toEqual(hubSplit(text, false, 2));
+    const uncapped = buildUserMessagePayload({ text }, "Sent msg_1, msg_2, msg_3, msg_4 (4 bubbles).");
+    expect(uncapped.bubbles).toEqual(["Intro\n\n- item", "Summary", "Next", "Last"]);
   });
 
   it("merges beyond MAX_BUBBLES and disables splitting when a card is attached", () => {

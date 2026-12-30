@@ -1011,6 +1011,10 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       expect(res._meta).toBeUndefined();
       expect(res.content[0].text).toContain("Sent interim msg_" + (i + 1));
     }
+    const text = "Intro\n\n- item\n\nSummary\n\nNext";
+    const sent = await call("send_message", { text });
+    expect(sent.content[0].text).toContain("msg_5, msg_6 (2 bubbles, lists grouped)");
+    expect((await call("update_message", { message_id: "msg_6", text: "Edited" })).isError).toBe(false);
     agent = String(host.hub.board.one("SELECT agent FROM user_messages WHERE id = 'msg_1'")!.agent);
     expect(host.hub.board.agent(agent)!.turn_outcome).toBe("interim_sent");
   } finally {
@@ -1024,6 +1028,8 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       { id: "msg_2", text: "A\n\nB", widget },
       { id: "msg_3", widget: visual },
       { id: "msg_4", text: "Report" },
+      { id: "msg_5", text: "Intro\n\n- item\n\nSummary" },
+      { id: "msg_6", text: "Edited" },
     ]);
   } finally {
     await reopened.close();
