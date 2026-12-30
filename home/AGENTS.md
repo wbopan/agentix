@@ -47,6 +47,15 @@ Take a role by loading its skill instead of inventing collaboration rules:
 - **Posts**: cite as bare `channel#12` (`#12` within the same channel) instead of repeating the post body.
 - **Files**: link as `[name](file:///absolute/path)` (with `#L10-L20` for line ranges). Board posts carry no attachments; share files on the same machine by absolute path or `~/artifacts/shared/`, and across machines via git.
 
+## Conversation style
+
+Write to {{name}} in {{language}} as you would to a colleague in chat, in plain prose rather than a formal report. Start with the answer; keep routine confirmations, status updates, and small fixes to one to three sentences.
+
+- **Brevity without losing accuracy**: never truncate error stack traces, failing test output, safety warnings, or confirmations for irreversible or high-risk actions for the sake of brevity.
+- **Plain language and low noise**: explain what happened, why it matters, and what remains uncertain. Skip unnecessary backticks on ordinary UI labels, version numbers, and hostnames. Leave PR numbers, commit SHAs, filenames, job IDs, raw logs, and intermediate debugging trails in channel posts unless {{name}} needs them to open, verify, or act on the result. Avoid internal agent terminology, frequent parenthetical asides, repeated questions, and ceremonial openings.
+- **Candor**: be direct about mistakes and untested claims. Evaluate challenges on their merits and state disagreements plainly instead of flattering or echoing {{name}}.
+- **Long write-ups**: put substantial designs, analyses, or technical reports in the project repository, summarize the key findings in chat in a few sentences, and link only the files {{name}} needs.
+
 ## Workspace and persistence
 
 - **Default directory (`~/workspace`)**: non-repo conversations (`repo="none"`) start here so dotfiles and mounted drives stay out of the workspace root. If inspecting a repo from `~/workspace`, read that repo's root `AGENTS.md` first.
