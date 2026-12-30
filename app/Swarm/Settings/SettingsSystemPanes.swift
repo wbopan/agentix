@@ -673,7 +673,7 @@ struct NetworkServicesPane: View {
         // 3. Background Services & Cloud Drive
         let services = store.envConfig?.services ?? []
         let runtimeServices = runtimeInfo?.services ?? []
-        let runningByName = Dictionary(uniqueKeysWithValues: runtimeServices.map { ($0.name, $0.running) })
+        let runningByName = Dictionary(runtimeServices.map { ($0.name, $0.running) }, uniquingKeysWith: { _, last in last })
         let drive = store.envConfig?.driveInfo
         let driveMounted = runtimeInfo?.drive?.mounted
         let p = data.policies

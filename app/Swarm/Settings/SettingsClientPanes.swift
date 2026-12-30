@@ -258,10 +258,26 @@ struct VoiceInputPane: View {
             SettingsRowDivider()
             SettingsAsrHotwordsRow(
                 words: p.asrHotwords ?? [],
-                editable: data.policiesBackendAvailable
-            ) { words in
-                data.savePolicy(model) { $0.asrHotwords = words }
-            }
+                editable: data.policiesBackendAvailable,
+                onAdd: { added in
+                    data.savePolicy(model) { pol in
+                        var next = pol.asrHotwords ?? []
+                        for item in added where !next.contains(item) && next.count < 100 {
+                            next.append(item)
+                        }
+                        pol.asrHotwords = next.isEmpty ? nil : next
+                    }
+                },
+                onRemove: { word in
+                    data.savePolicy(model) { pol in
+                        let next = (pol.asrHotwords ?? []).filter { $0 != word }
+                        pol.asrHotwords = next.isEmpty ? nil : next
+                    }
+                },
+                onReset: {
+                    data.savePolicy(model) { $0.asrHotwords = nil }
+                }
+            )
             SettingsRowDivider()
             SettingsPolicyDisplayRow(
                 title: "Silence Utterance Window",

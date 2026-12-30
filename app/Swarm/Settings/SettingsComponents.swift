@@ -245,7 +245,9 @@ struct SettingsControlRow<Control: View>: View {
                     }
                 }
                 Spacer(minLength: 8)
-                control.labelsHidden()
+                control
+                    .labelsHidden()
+                    .layoutPriority(1)
             }
         }
     }
@@ -429,6 +431,7 @@ struct SettingsPolicyChoiceRow<Value: Hashable>: View {
                 }
                 .disabled(disabled)
                 .frame(maxWidth: isMac ? pickerWidth : nil)
+                .fixedSize(horizontal: !isMac, vertical: false)
             }
         } else {
             SettingsPolicyDisplayRow(
@@ -482,7 +485,9 @@ struct SettingsPolicyIntRow: View {
 struct SettingsAsrHotwordsRow: View {
     let words: [String]
     let editable: Bool
-    let onSave: ([String]?) -> Void
+    let onAdd: ([String]) -> Void
+    let onRemove: (String) -> Void
+    let onReset: () -> Void
 
     @State private var draft = ""
 
@@ -513,7 +518,7 @@ struct SettingsAsrHotwordsRow: View {
                     }
                     Spacer(minLength: 8)
                     if isModified {
-                        Button("Reset") { onSave(nil) }
+                        Button("Reset", action: onReset)
                             .buttonStyle(.plain)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(Color.accentColor)
@@ -529,8 +534,7 @@ struct SettingsAsrHotwordsRow: View {
                                         .font(.caption)
                                         .foregroundStyle(.primary)
                                     Button {
-                                        let next = words.filter { $0 != word }
-                                        onSave(next.isEmpty ? nil : next)
+                                        onRemove(word)
                                     } label: {
                                         Image(systemName: "xmark.circle.fill")
                                             .font(.caption2)
@@ -577,14 +581,8 @@ struct SettingsAsrHotwordsRow: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && $0.count <= 64 }
         guard !items.isEmpty else { return }
-        var next = words
-        for item in items where !next.contains(item) && next.count < 100 {
-            next.append(item)
-        }
         draft = ""
-        if next != words {
-            onSave(next)
-        }
+        onAdd(items)
     }
 }
 

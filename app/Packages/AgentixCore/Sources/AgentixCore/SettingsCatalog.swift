@@ -702,8 +702,8 @@ public struct SettingsPoliciesEnvelope: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        version = (try? c.decodeIfPresent(Int.self, forKey: .version)) ?? 0
-        body = (try? c.decodeIfPresent(SettingsPolicies.self, forKey: .body)) ?? .empty
+        version = try c.decode(Int.self, forKey: .version)
+        body = try c.decode(SettingsPolicies.self, forKey: .body)
         defaults = try? c.decodeIfPresent(SettingsPolicies.self, forKey: .defaults)
     }
 }
@@ -1051,7 +1051,7 @@ public enum SettingsCatalog {
         SettingsMechanism(
             number: 30, id: "plugin-canary-telemetry", title: "Plugin Canary Health & Call Telemetry",
             summary: "Runs read-only plugin health probes every 30m (6h for heavy tools) and retains 90-day call stats.",
-            domain: .enginesQuota, pane: .environment, kind: .builtInGuard, scope: .runnerHost,
+            domain: .enginesQuota, pane: .network, kind: .configurable, scope: .runnerHost,
             defaultSummary: "30m / 90d",
             keywords: ["plugin", "canary", "health", "telemetry", "mcp", "插件", "巡检"]
         ),
@@ -1189,8 +1189,8 @@ public enum SettingsCatalog {
         ),
         SettingsMechanism(
             number: 49, id: "overview-signal-expiry", title: "Overview Sections & 24h Signal Expiry",
-            summary: "Partitions tracks into Needs Attention, Working, Done, and Earlier with 24h expiry on attention signals.",
-            domain: .notificationsDiagnostics, pane: .display, kind: .builtInGuard, scope: .boardWide,
+            summary: "Partitions tracks into Needs Attention, Working, Done, and Earlier with configurable expiry on attention signals.",
+            domain: .notificationsDiagnostics, pane: .display, kind: .configurable, scope: .boardWide,
             defaultSummary: "24h / 60 tracks",
             keywords: ["overview", "needs attention", "expiry", "24h", "总览", "过期"]
         ),

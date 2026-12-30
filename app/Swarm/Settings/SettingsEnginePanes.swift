@@ -244,11 +244,11 @@ struct ClaudeCodeEnginePane: View {
 
     private var claudeModelOptions: [(String, String)] {
         let baseDefault = officialAccounts.first?.model ?? claudeAccounts.first?.model ?? "opus@medium"
-        var out: [(String, String)] = [("", "Runner default (\(baseDefault))")]
+        var out: [(String, String)] = [("", "Default (\(baseDefault))")]
         let catalog = (model.meta?.resolvedClaudeModelCatalog ?? [])
             .filter { SettingsPolicies.isValidClaudeDefaultModel($0.id) }
         for item in catalog {
-            let label = item.label.isEmpty ? item.id : "\(item.label) (\(item.id))"
+            let label = item.label.isEmpty ? item.id : (isMac ? "\(item.label) (\(item.id))" : item.label)
             out.append((item.id, label))
         }
         if let current = data.policies.claudeDefaultModel, !current.isEmpty,
@@ -294,24 +294,35 @@ struct ClaudeCodeEnginePane: View {
                 value: "\(claudeAccounts.count) active",
                 statusLabel: cliVersion
             )
-            if let gwInfo = data.config.value?.runtime?.claudeGateways, !gwInfo.isEmpty {
-                ForEach(gwInfo) { gw in
-                    SettingsRowDivider()
-                    let ctxText = gw.context.map { "\($0 / 1_000)K" } ?? "Default"
-                    SettingsPolicyDisplayRow(
-                        title: gw.slot,
-                        subtitle: gw.model ?? "Default gateway model",
-                        value: ctxText,
-                        statusLabel: "Gateway"
-                    )
-                }
-            }
+            let gwBySlot = Dictionary(
+                (data.config.value?.runtime?.claudeGateways ?? []).map { ($0.slot, $0) },
+                uniquingKeysWith: { _, last in last }
+            )
+            let accountIDs = Set(claudeAccounts.map(\.id))
             ForEach(claudeAccounts) { acct in
                 SettingsRowDivider()
+                let gw = gwBySlot[acct.id]
+                let extra: String? = gw.map { info in
+                    let parts = [info.model, info.context.map { "\($0 / 1_000)K" }]
+                        .compactMap { $0?.isEmpty == false ? $0 : nil }
+                    return parts.joined(separator: " / ")
+                }
                 EngineAccountRow(
                     account: acct,
                     badge: acct.isGateway ? "Gateway" : "Official",
-                    tint: acct.isGateway ? .purple : .engineClaude
+                    tint: acct.isGateway ? .purple : .engineClaude,
+                    detailOverride: (extra?.isEmpty == false) ? extra : nil
+                )
+            }
+            let orphanGateways = (data.config.value?.runtime?.claudeGateways ?? []).filter { !accountIDs.contains($0.slot) }
+            ForEach(orphanGateways) { gw in
+                SettingsRowDivider()
+                let ctxText = gw.context.map { "\($0 / 1_000)K" } ?? "Default"
+                SettingsPolicyDisplayRow(
+                    title: gw.slot,
+                    subtitle: gw.model ?? "Default gateway model",
+                    value: ctxText,
+                    statusLabel: "Gateway"
                 )
             }
         }
@@ -389,7 +400,7 @@ struct ClaudeCodeEnginePane: View {
             )
             if let gwPlugins = data.config.value?.runtime?.gatewayPlugins, !gwPlugins.isEmpty {
                 let allowedSet = Set(p.gatewayPlugins ?? gwPlugins)
-                let narrowed = p.gatewayPlugins != nil && allowedSet.count < gwPlugins.count
+                let narrowed = p.gatewayPlugins != nil
                 SettingsRowDivider()
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -423,10 +434,10 @@ struct ClaudeCodeEnginePane: View {
                                 Toggle(pluginName, isOn: Binding(
                                     get: { isEnabled },
                                     set: { on in
-                                        var next = Set(p.gatewayPlugins ?? gwPlugins)
-                                        if on { next.insert(pluginName) } else { next.remove(pluginName) }
-                                        let ordered = gwPlugins.filter { next.contains($0) }
                                         data.savePolicy(model) { pol in
+                                            var next = Set(pol.gatewayPlugins ?? gwPlugins)
+                                            if on { next.insert(pluginName) } else { next.remove(pluginName) }
+                                            let ordered = gwPlugins.filter { next.contains($0) }
                                             pol.gatewayPlugins = (ordered.count == gwPlugins.count) ? nil : ordered
                                         }
                                     }
@@ -495,9 +506,9 @@ struct CodexEnginePane: View {
 
     private var codexModelOptions: [(String, String)] {
         let baseDefault = codexAccounts.first?.model ?? "Default"
-        var out: [(String, String)] = [("", "Runner default (\(baseDefault))")]
+        var out: [(String, String)] = [("", "Default (\(baseDefault))")]
         for item in model.meta?.resolvedCodexModelCatalog ?? [] {
-            let label = item.label.isEmpty ? item.id : "\(item.label) (\(item.id))"
+            let label = item.label.isEmpty ? item.id : (isMac ? "\(item.label) (\(item.id))" : item.label)
             out.append((item.id, label))
         }
         if let current = data.policies.codexDefaultModel, !current.isEmpty,
@@ -515,7 +526,6 @@ struct CodexEnginePane: View {
         let modeMod = p.codexMode != nil && mode != (d?.codexMode ?? SettingsDefaults.codexMode)
         let docBytes = p.effectiveCodexProjectDocBytes(defaults: d)
         let docMod = p.codexProjectDocBytes != nil
-            && docBytes != (d?.codexProjectDocBytes ?? SettingsDefaults.codexProjectDocBytes)
         let filterMcp = p.effectiveCodexFilterMcpConflicts(defaults: d)
         let filterMcpMod = p.codexFilterMcpConflicts != nil
             && filterMcp != (d?.codexFilterMcpConflicts ?? SettingsDefaults.codexFilterMcpConflicts)
@@ -691,6 +701,7 @@ private struct EngineAccountRow: View {
     let account: EngineAccount
     let badge: String
     let tint: Color
+    var detailOverride: String? = nil
 
     var body: some View {
         HStack(spacing: 10) {
@@ -698,7 +709,7 @@ private struct EngineAccountRow: View {
                 Text(account.name)
                     .font(isMac ? .subheadline : .body)
                     .foregroundStyle(.primary)
-                let sub = [account.email, account.model].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " / ")
+                let sub = detailOverride ?? [account.email, account.model].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " / ")
                 if !sub.isEmpty {
                     Text(sub)
                         .font(.caption)

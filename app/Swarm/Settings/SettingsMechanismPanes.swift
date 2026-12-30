@@ -258,7 +258,15 @@ struct CoordinationPane: View {
                         if let curQuiet = pol.holdingQuietMinutes, curQuiet > val { pol.holdingQuietMinutes = val }
                     }
                 },
-                onReset: { data.savePolicy(model) { $0.holdingMaxMinutes = nil } }
+                onReset: {
+                    let defaultMax = d?.holdingMaxMinutes ?? SettingsDefaults.holdingMaxMinutes
+                    data.savePolicy(model) { pol in
+                        pol.holdingMaxMinutes = nil
+                        if let curQuiet = pol.holdingQuietMinutes, curQuiet > defaultMax {
+                            pol.holdingQuietMinutes = defaultMax
+                        }
+                    }
+                }
             )
         }
 

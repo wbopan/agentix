@@ -121,6 +121,7 @@ final class SettingsData {
     @ObservationIgnored private var confirmedPolicies: SettingsPolicies = .empty
     @ObservationIgnored private var pendingPolicyMutations: [@Sendable (inout SettingsPolicies) -> Void] = []
     @ObservationIgnored private var isFlushingPolicies = false
+    @ObservationIgnored private var sandboxRequestSeq = 0
 
     var activeToast: String? { toastMessage ?? runtime.toastMessage }
 
@@ -181,20 +182,56 @@ final class SettingsData {
     }
 
     private func loadPolicies(_ model: AppModel, refresh: Bool) async {
+        // Avoid racing a passive/pull-to-refresh load against an in-flight PUT flush.
+        if isFlushingPolicies { return }
         if !refresh, policiesBackendAvailable { return }
+        _ = await reloadPoliciesInternal(model, notifyOnTransientError: refresh && policiesBackendAvailable)
+    }
+
+    @discardableResult
+    private func reloadPoliciesInternal(_ model: AppModel, notifyOnTransientError: Bool) async -> Bool {
         do {
             let env = try await model.api.policies()
             policiesVersion = env.version
-            policies = env.body
             confirmedPolicies = env.body
             policiesDefaults = env.defaults
             policiesBackendAvailable = true
-            model.overviewExpiryHours = policies.effectiveOverviewSignalExpiryHours(defaults: policiesDefaults)
+            if pendingPolicyMutations.isEmpty {
+                policies = env.body
+            } else {
+                var replayed = env.body
+                for pending in pendingPolicyMutations { pending(&replayed) }
+                policies = replayed.normalizedForWire(defaults: env.defaults)
+            }
+            syncOverviewExpiry(model, refreshVisible: false)
+            return true
+        } catch APIError.status(404, _) {
+            // Older Hub without /v1/configs/policies: degrade cleanly to read-only Server defaults.
+            resetPoliciesState()
+            model.overviewExpiryHours = SettingsDefaults.overviewSignalExpiryHours
+            return false
         } catch {
-            // Backend policies endpoint not yet enabled or unset; clear any stale values from another Hub.
-            if !isCancellation(error) {
-                resetPoliciesState()
-                model.overviewExpiryHours = SettingsDefaults.overviewSignalExpiryHours
+            if !Task.isCancelled {
+                // Keep confirmed state intact on transient errors if policies were already active;
+                // stay safely read-only if initial load or strict decode failed.
+                if !policiesBackendAvailable {
+                    resetPoliciesState()
+                    model.overviewExpiryHours = SettingsDefaults.overviewSignalExpiryHours
+                } else if notifyOnTransientError {
+                    showToast(error.localizedDescription)
+                }
+            }
+            return false
+        }
+    }
+
+    private func syncOverviewExpiry(_ model: AppModel, refreshVisible: Bool) {
+        let nextHours = policies.effectiveOverviewSignalExpiryHours(defaults: policiesDefaults)
+        let changed = nextHours != model.overviewExpiryHours
+        model.overviewExpiryHours = nextHours
+        if refreshVisible, changed {
+            for sid in model.visibleSessionIDs {
+                Task { await model.loadOverview(sid) }
             }
         }
     }
@@ -229,6 +266,7 @@ final class SettingsData {
             let batch = pendingPolicyMutations
             pendingPolicyMutations.removeAll()
             let version = policiesVersion
+            let prevExpiry = confirmedPolicies.effectiveOverviewSignalExpiryHours(defaults: policiesDefaults)
             var draft = confirmedPolicies
             for mutate in batch { mutate(&draft) }
             let normalized = draft.normalizedForWire(defaults: policiesDefaults)
@@ -244,15 +282,37 @@ final class SettingsData {
                     for pending in pendingPolicyMutations { pending(&replayed) }
                     policies = replayed.normalizedForWire(defaults: policiesDefaults)
                 }
+                let newExpiry = saved.body.effectiveOverviewSignalExpiryHours(defaults: policiesDefaults)
                 model.overviewExpiryHours = policies.effectiveOverviewSignalExpiryHours(defaults: policiesDefaults)
+                if newExpiry != prevExpiry {
+                    for sid in model.visibleSessionIDs {
+                        Task { await model.loadOverview(sid) }
+                    }
+                }
             } catch APIError.status(409, _) {
+                // Drop pre-409 mutations, reload latest version, and continue looping if the user
+                // enqueued a fresh edit while reload was in flight.
                 pendingPolicyMutations.removeAll()
-                await loadPolicies(model, refresh: true)
-                showToast("Policies changed elsewhere. Reloaded v\(policiesVersion).")
-                return
+                let reloaded = await reloadPoliciesInternal(model, notifyOnTransientError: false)
+                if reloaded {
+                    if pendingPolicyMutations.isEmpty {
+                        showToast("Policies changed elsewhere. Reloaded v\(policiesVersion).")
+                        return
+                    }
+                    showToast("Policies changed elsewhere. Reapplying edit on v\(policiesVersion).")
+                    continue
+                } else {
+                    pendingPolicyMutations.removeAll()
+                    if policiesBackendAvailable {
+                        policies = confirmedPolicies
+                        model.overviewExpiryHours = confirmedPolicies.effectiveOverviewSignalExpiryHours(defaults: policiesDefaults)
+                    }
+                    showToast("Policies changed elsewhere and reload failed.")
+                    return
+                }
             } catch {
                 pendingPolicyMutations.removeAll()
-                if !isCancellation(error) {
+                if !Task.isCancelled {
                     policies = confirmedPolicies
                     model.overviewExpiryHours = confirmedPolicies.effectiveOverviewSignalExpiryHours(defaults: policiesDefaults)
                     showToast(error.localizedDescription)
@@ -269,6 +329,8 @@ final class SettingsData {
 
     /// Updates the host process sandbox choice via `POST /v1/settings { sandbox }` (applied on next runner restart).
     func saveSandbox(_ model: AppModel, choice: String) {
+        sandboxRequestSeq += 1
+        let seq = sandboxRequestSeq
         let previous = config.value?.runtime?.sandbox?.configured
         if var cur = config.value, var rt = cur.runtime, var sb = rt.sandbox {
             sb.configured = choice
@@ -278,11 +340,14 @@ final class SettingsData {
         }
         Task {
             do {
-                config.value = try await model.api.setSandbox(choice)
+                let updated = try await model.api.setSandbox(choice)
+                guard seq == sandboxRequestSeq else { return }
+                config.value = updated
                 config.error = nil
                 showToast("Sandbox set to \(choice). Restart runner to apply.")
             } catch {
-                if !isCancellation(error) {
+                guard seq == sandboxRequestSeq else { return }
+                if !Task.isCancelled {
                     if let previous, var cur = config.value, var rt = cur.runtime, var sb = rt.sandbox {
                         sb.configured = previous
                         rt.sandbox = sb
@@ -618,11 +683,14 @@ struct SettingsView: View {
                 Text(toast)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .glassPanel(.capsule)
+                    .padding(.horizontal, 16)
                     .padding(.bottom, 16)
                     .transition(.opacity)
+                    .allowsHitTesting(false)
             }
         }
         .animation(Motion.quick, value: data.activeToast)
@@ -877,21 +945,19 @@ struct MacSettingsWindow: View {
                                                 .foregroundStyle(.primary)
                                                 .lineLimit(2)
                                                 .fixedSize(horizontal: false, vertical: true)
-                                            HStack(spacing: 6) {
-                                                Text(hit.subtitle)
-                                                    .font(.caption2)
+                                            Text(hit.subtitle)
+                                                .font(.caption2)
+                                                .foregroundStyle(Color.ink2)
+                                                .lineLimit(1)
+                                            if let badge = hit.valueBadge {
+                                                Text(badge)
+                                                    .font(.caption2.monospaced())
                                                     .foregroundStyle(Color.ink2)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1)
+                                                    .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Corner.mark))
                                                     .lineLimit(1)
-                                                if let badge = hit.valueBadge {
-                                                    Spacer(minLength: 4)
-                                                    Text(badge)
-                                                        .font(.caption2.monospaced())
-                                                        .foregroundStyle(Color.ink2)
-                                                        .padding(.horizontal, 5)
-                                                        .padding(.vertical, 1)
-                                                        .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Corner.mark))
-                                                        .lineLimit(1)
-                                                }
+                                                    .fixedSize(horizontal: true, vertical: false)
                                             }
                                         }
                                         Spacer(minLength: 0)
@@ -1031,11 +1097,14 @@ struct MacSettingsWindow: View {
                 Text(toast)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .glassPanel(.capsule)
+                    .padding(.horizontal, 16)
                     .padding(.bottom, 16)
                     .transition(.opacity)
+                    .allowsHitTesting(false)
             }
         }
         .animation(Motion.quick, value: data.activeToast)

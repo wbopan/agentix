@@ -189,12 +189,29 @@ final class SettingsCatalogTests: XCTestCase {
 
         // Envelope decoding handles version + body + defaults cleanly.
         let envelopeJSON = """
-        {"version":7,"body":{"progressNudge":"active"},"defaults":{"worktreeDays":14,"overviewExpiryHours":24}}
+        {"version":7,"body":{"progressNudge":"active","claudeGateways":{"claude-my_gw":{"model":"kimi-k2.5","context":1000000}}},"defaults":{"worktreeDays":14,"overviewExpiryHours":24}}
         """
         let env = try JSONDecoder().decode(SettingsPoliciesEnvelope.self, from: Data(envelopeJSON.utf8))
         XCTAssertEqual(env.version, 7)
         XCTAssertEqual(env.body.progressNudge, "active")
         XCTAssertEqual(env.body.effectiveCleanWorktreeDays(defaults: env.defaults), 14)
+        XCTAssertEqual(env.body.claudeGateways?["claude-my_gw"]?.model, "kimi-k2.5")
+
+        // Malformed body must throw instead of silently decoding as empty (prevents full-PUT wipe).
+        let malformedJSON = #"{"version":3,"body":{"recycleIdleMinutes":"bad"}}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(SettingsPoliciesEnvelope.self, from: Data(malformedJSON.utf8)))
+
+        // Resetting holdingMaxMinutes clamps holdingQuietMinutes down to default maxWait cleanly.
+        var holdPol = SettingsPolicies(holdingQuietMinutes: 15)
+        holdPol = holdPol.normalizedForWire()
+        XCTAssertEqual(holdPol.holdingMaxMinutes, 15)
+        holdPol.holdingMaxMinutes = nil
+        if let q = holdPol.holdingQuietMinutes, q > SettingsDefaults.holdingMaxMinutes {
+            holdPol.holdingQuietMinutes = SettingsDefaults.holdingMaxMinutes
+        }
+        let resetHold = holdPol.normalizedForWire()
+        XCTAssertNil(resetHold.holdingMaxMinutes)
+        XCTAssertEqual(resetHold.holdingQuietMinutes, SettingsDefaults.holdingMaxMinutes)
 
         // Claude default model validator matches protocol/src/policies.ts rules.
         XCTAssertTrue(SettingsPolicies.isValidClaudeDefaultModel("opus@medium"))
@@ -256,16 +273,18 @@ final class SettingsCatalogTests: XCTestCase {
         let legacy = try JSONDecoder().decode(AgyConfig.self, from: Data(legacyJSON.utf8))
         XCTAssertNil(legacy.runtime)
 
-        // Meta decodes curated claudeModels & codexModels catalogs directly.
+        // Meta decodes curated claudeModels & codexModels catalogs directly (wire field is `name`).
         let metaJSON = """
         {
-          "models": [{"id": "gemini-4-neon-high", "label": "Gemini Neon (High)"}],
-          "claudeModels": [{"id": "opus@high", "label": "Opus (High)"}, {"id": "sonnet@medium", "label": "Sonnet (Medium)"}],
-          "codexModels": [{"id": "gpt-6.3-astra@high", "label": "Astra (High)"}]
+          "models": [{"id": "gemini-4-neon-high", "name": "Gemini Neon (High)"}],
+          "claudeModels": [{"id": "opus@high", "name": "Opus (High)"}, {"id": "sonnet@medium", "name": "Sonnet (Medium)"}],
+          "codexModels": [{"id": "gpt-6.3-astra@high", "name": "Astra (High)"}]
         }
         """
         let meta = try JSONDecoder().decode(Meta.self, from: Data(metaJSON.utf8))
         XCTAssertEqual(meta.resolvedClaudeModelCatalog.map(\.id), ["opus@high", "sonnet@medium"])
+        XCTAssertEqual(meta.resolvedClaudeModelCatalog.first?.label, "Opus (High)")
         XCTAssertEqual(meta.resolvedCodexModelCatalog.map(\.id), ["gpt-6.3-astra@high"])
+        XCTAssertEqual(meta.resolvedCodexModelCatalog.first?.label, "Astra (High)")
     }
 }

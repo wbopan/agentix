@@ -173,15 +173,22 @@ extension AppModel {
 
     private func refreshMeta() async {
         async let metaFetch = try? api.meta()
-        async let policiesFetch = try? api.policies()
+        async let policiesFetch: Result<SettingsPoliciesEnvelope, Error> = {
+            do { return .success(try await api.policies()) }
+            catch { return .failure(error) }
+        }()
         if let m = await metaFetch {
             meta = m
             API.mainMachine = m.machine
         }
-        if let env = await policiesFetch {
+        switch await policiesFetch {
+        case .success(let env):
             overviewExpiryHours = env.body.effectiveOverviewSignalExpiryHours(defaults: env.defaults)
-        } else {
+        case .failure(APIError.status(404, _)):
             overviewExpiryHours = SettingsDefaults.overviewSignalExpiryHours
+        case .failure:
+            // Preserve the last confirmed expiry window across transient disconnects or timeouts.
+            break
         }
     }
 
