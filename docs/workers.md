@@ -133,11 +133,14 @@ and `APNS_TOPIC` (app bundle ID). The server needs outbound TLS with HTTP/2 to A
    For those imports, keep the local `host_nul_text` marker table with the board. It enables
    byte reads for embedded NULs in Node 22, even after a scheduled message becomes a post.
 4. Copy artifacts into a temporary Node host with an empty board. Node keeps objects in `state/objects.db` under the data
-   directory. Use the runner bearer key to list `/state/artifacts/`, GET each object from the
+   directory. For an artifacts-only bucket, use the runner bearer key to list `/state/artifacts/`, GET each object from the
    Worker and PUT it to the same path on Node, preserving content type, modification time and
    SHA-256 headers. Verify the downloaded bytes against the originals.
    Compare the source artifact list before and after copying. Stop that host and move
-   only its `state/` directory beside the imported `hub.db`. Back up both databases.
+   only its `state/` directory beside the imported `hub.db`. For legacy `durable/` keys,
+   preserve the raw bucket entries separately. The listing merges both prefixes and PUT
+   always writes under `artifacts/`. Back up both databases and
+   [reconcile a restore](restore-audit.md) against the frozen source before starting Node.
 5. Run `node dist/hub-node.cjs --host 127.0.0.1 --port 41100 --data /var/lib/agentix` with
    matching `--user`, `--name`, `--pronoun` and `--lang` values. Scheduled work resumes on startup.
    Do not run both schedulers against live clients. Use a TLS reverse proxy that supports
