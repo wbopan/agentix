@@ -1,5 +1,6 @@
 // The board's MCP tools, as agents call them.
 
+import { search } from "./search";
 import { conversationMessages, expandedStep } from "./conversation";
 import { progress } from "./runner";
 import { manage } from "./triggers";
@@ -139,6 +140,17 @@ function handoffContext(b: Board, me: Row, args: Row, channel: string, immediate
   const cited = resolveContextMessages(b, me, automatic ? [me.turn_message_id] : args.context_message_ids, channel, automatic, targets);
   const citeNote = cited ? ` (${automatic ? "auto-attached" : "citing"} ${cited.citeRef})` : "";
   return { cited, citeNote };
+}
+
+/** Network entry points can yield between search pages without holding a board transaction. */
+export async function callTool(b: Board, me: Row, name: string, args: Row, signal: AbortSignal): Promise<ToolResult> {
+  if (name !== "search_conversations") return b.call(me, name, args);
+  try {
+    return { text: JSON.stringify(await search(b, args, signal, me)), isError: false };
+  } catch (error) {
+    if (error instanceof Refusal) return { text: error.message, isError: true };
+    throw error;
+  }
 }
 
 export function call(b: Board, me: Row, tool: string, args: Row): ToolResult {

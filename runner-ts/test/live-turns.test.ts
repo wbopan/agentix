@@ -129,6 +129,9 @@ describe("live ACP engine, Wiki injection, Gate, and mismatch enforcement", () =
     // Edit recent.md AFTER session/new; session/load must still inject the pinned pre-edit snapshot!
     writeAtomic(join(fakeHome, "personal-wiki", "recent.md"), "---\ntrigger: always_on\n---\n\nMUTATED AFTER NEW\n");
     await claude.call("session/load", { sessionId: cs.sessionId, cwd: fakeHome, mcpServers: [] });
+    for (const text of ["wake", "again"]) {
+      await claude.call("session/prompt", { sessionId: cs.sessionId, prompt: [{ type: "text", text }] });
+    }
     claude.detach();
 
     const claudeCalls = readFakeLog(claudeLog);
@@ -141,6 +144,11 @@ describe("live ACP engine, Wiki injection, Gate, and mismatch enforcement", () =
 
     const cLoad = claudeCalls.find((c) => c.method === "session/load")!;
     const cLoadText = (cLoad.params.systemPrompt.content as Array<{ text: string }>).map((b) => b.text).join("\n");
+    expect(cLoad.params.systemPrompt).toEqual(cNew.params.systemPrompt);
+    const wakes = claudeCalls.filter(c => c.method === "session/prompt");
+    expect(wakes[0].params.prompt.at(-1).text.trim()).toMatch(/^<memory_updates>.*recent.md.*<\/memory_updates>$/);
+    expect(JSON.stringify(wakes)).not.toContain("MUTATED AFTER NEW");
+    expect(wakes[1].params.prompt).toEqual([{ type: "text", text: "again" }]);
     expect(cLoadText).toContain("profile.md");
     expect(cLoadText).not.toContain("MUTATED AFTER NEW");
 
@@ -233,6 +241,7 @@ describe("live ACP engine, Wiki injection, Gate, and mismatch enforcement", () =
     mkdirSync(stateDir, { recursive: true });
     mkdirSync(agyDir, { recursive: true });
 
+    seedWiki(join(dir, "personal-wiki"), {});
     const rpcLog = join(dir, "store-rpc.jsonl");
     const sock = join(dir, "claude-live.sock");
 
@@ -269,6 +278,19 @@ describe("live ACP engine, Wiki injection, Gate, and mismatch enforcement", () =
     const firstPromptText = JSON.stringify(readFakeLog(rpcLog).find((c) => c.method === "session/prompt")?.params?.prompt ?? "");
     expect(firstPromptText).toContain("<sent-at>");
     expect(firstPromptText).not.toContain("<agentix-reminder>");
+
+    writeAtomic(join(dir, "personal-wiki", "recent.md"), "new resident");
+    store.send(s, { text: "RELOAD_ONCE" });
+    await waitFor(() => !s.turn && s.inflight === 0, 10_000);
+    const attempts = readFakeLog(rpcLog).filter(c => c.method === "session/prompt" && JSON.stringify(c.params.prompt).includes("RELOAD_ONCE"));
+    expect(attempts).toHaveLength(2);
+    for (const attempt of attempts) expect(JSON.stringify(attempt.params.prompt)).toContain("<memory_updates>");
+
+    store.send(s, { text: "after retry" });
+    await waitFor(() => !s.turn && s.inflight === 0, 10_000);
+    const after = readFakeLog(rpcLog).filter(c => c.method === "session/prompt").at(-1)!;
+    expect(JSON.stringify(after.params.prompt)).toContain("after retry");
+    expect(JSON.stringify(after.params.prompt)).not.toContain("<memory_updates>");
 
     // 2. Live setModel
     await store.setModel(s, "sonnet@high");

@@ -46,7 +46,7 @@ export function checkedPath(root: string, name: unknown): string {
 /** What Claude Code conversations may not see of the resident files: the deployment's filter, if it has one. A
  * deployment that still ships the policy as a Python script next to the Core (plugins/memory/.../claude_filter.py) is
  * run through python3 until its overlay provides the filter. */
-function claudeFilter(): (name: string, text: string) => string {
+export function claudeFilter(): (name: string, text: string) => string {
   if (overlay.filterClaudeWiki) return overlay.filterClaudeWiki;
   const script = findUp("plugins/memory/skills/memory/scripts/claude_filter.py");
   if (!script) return (_n, t) => t;
@@ -193,7 +193,7 @@ async function git(root: string, ...args: string[]): Promise<string> {
 const blobSha = (data: Buffer) => createHash("sha1").update(Buffer.concat([Buffer.from(`blob ${data.length}\0`), data])).digest("hex");
 const fileInfo = (path: string, data: Buffer) => ({ path, sha: blobSha(data), content: data.toString("utf8") });
 
-async function files(root: string) {
+export async function files(root: string) {
   const names = (await git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")).split("\0");
   const out = [];
   for (const name of [...new Set(names)].sort()) {

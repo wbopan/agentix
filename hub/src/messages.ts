@@ -12,14 +12,14 @@ export function wrapHandoff(text: string): string {
 /** Strips hidden runner/system wrapper blocks (leading `<agentix-handoff>`, plus `<sent-at>`, `<voice-recording>`,
  *  `<agentix-reminder>`). Generic `<system-reminder>` text pasted by the user is intentionally preserved. */
 const LEADING_HANDOFF_RE = /^\s*<agentix-handoff>[\s\S]*?<\/agentix-handoff>\s*/;
-const HIDDEN_TAG_RE = /\s*<(voice-recording|sent-at|agentix-reminder)>[\s\S]*?<\/\1>\s*/g;
+const HIDDEN_TAG_RE = /\s*<(voice-recording|sent-at|agentix-reminder|memory_updates)>[\s\S]*?<\/\1>\s*/g;
 export function stripHiddenBlocks(text: string): string {
   if (!text) return "";
   let out = text;
   if (out.includes("<agentix-handoff>")) {
     out = out.replace(LEADING_HANDOFF_RE, "");
   }
-  if (!out.includes("<sent-at>") && !out.includes("<voice-recording>") && !out.includes("<agentix-reminder>")) {
+  if (!out.includes("<sent-at>") && !out.includes("<voice-recording>") && !out.includes("<memory_updates>") && !out.includes("<agentix-reminder>")) {
     return out.trim();
   }
   return out.replace(HIDDEN_TAG_RE, "\n\n").trim();

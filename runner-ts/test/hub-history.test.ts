@@ -142,4 +142,35 @@ it("searches current and archived history and reads the workspace without sync",
   expect.soft(await fresh.json()).toEqual(outcome);
   expect.soft((await post("chat/read", { device_id: "test" })).status).toBe(200);
   expect((await get("sessions/chat") as { session: { read_at: number } }).session.read_at).toBeGreaterThan(0);
+
+  db.exec(`UPDATE agents SET archived_at=1000,created=1000 WHERE name='other';
+    UPDATE sessions SET summary='{"title":"Release","preview":"Earlier version","updated":1234}' WHERE id='other';
+    INSERT INTO items VALUES ('other','archive',2,'{"kind":"user","text":"跨会话搜索 Release notes","ts":1234}');
+    INSERT INTO posts(channel,n,sender,title,text,ts) VALUES ('ops',7,'other','Record','跨会话搜索 history',1234000);
+    INSERT INTO steps(agent,step,text,role,ts) VALUES('chat',1,'before compaction','assistant',1200000)`);
+  const call = async (args: object) => {
+    const r = await fetch("http://127.0.0.1:" + n + "/mcp/tok", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Agentix-Session": "chat" },
+      body: JSON.stringify({ jsonrpc:"2.0", id:1, method:"tools/call", params:{ name:"search_conversations", arguments:args } }),
+    });
+    const { result } = await r.json() as { result: { isError:boolean; content: {text:string}[] } };
+    expect(result.isError,result.content[0].text).toBe(false);
+    return JSON.parse(result.content[0].text);
+  };
+  for (const q of ["跨", "会话", "跨会话搜索", "NOtes", "NO", "会话 notes"]) {
+    expect(await get("search?source=transcript&q="+encodeURIComponent(q))).toMatchObject({ hits: expect.arrayContaining([
+      expect.objectContaining({ id:"other", snippet:"跨会话搜索 Release notes" }),
+    ]) });
+  }
+  expect(await get("search?q=跨会话&source=body")).toMatchObject({ hits:[{ id:"other" }] });
+  const filters = { query:"跨会话", channel:"ops", sender:"other", source:"post", after:1234, before:1235 };
+  expect(await call(filters)).toMatchObject([{ source_id:"ops#7", agent:"other" }]);
+  expect(await call({ ...filters, before:1234 })).toEqual([]);
+  expect(await call({ query:"compaction" })).toEqual([]);
+  expect(await call({ query:"compaction", include_current:true })).toMatchObject([{ source:"step", id:"chat" }]);
+  expect(await call({ mode:"recent", agent:"other" })).toMatchObject([{ title:"Release", summary:"Earlier version", updated:1234 }]);
+  db.exec("UPDATE posts SET text='changed' WHERE channel='ops'");
+  expect(await call(filters)).toEqual([]);
+  db.exec("DELETE FROM posts WHERE channel='ops'");
+  expect(await call({ ...filters, query:"changed" })).toEqual([]);
 });

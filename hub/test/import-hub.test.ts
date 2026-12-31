@@ -41,7 +41,7 @@ it("copies a real SQLite DO through the Worker, verifies pages and sequences and
               INSERT INTO decision_projections VALUES ('msg_2','msg_1',0);
               INSERT INTO routines(id,agent,text,at,timezone) VALUES ('once','a','Report',123,'UTC');
               INSERT INTO webhooks(id,agent) VALUES ('hook','a');
-              INSERT INTO conversation_fts(body,source,source_id) VALUES ('测试中文搜索','post','7');
+              INSERT INTO conversation_fts(rowid,body,source,source_id) VALUES (-1,'测试中文搜索','post','7');
               UPDATE steps SET text='x'||char(0)||'y' WHERE step=1001;
               INSERT INTO shared VALUES('a','hash','text',0,1);
             \`);
@@ -170,6 +170,9 @@ it("copies a real SQLite DO through the Worker, verifies pages and sequences and
         body: JSON.stringify({ get: ["file"] }) })).json()).toEqual({ files: { file: shared } });
       expect(await (await fetch(base + "/api/agents/a/steps?from=1001", { headers: auth })).json())
         .toMatchObject([{ text: "x\0y" }, { text: "🌅1002" }]);
+      const search = async (q: string) => (await fetch(base + "/v1/search?q=" + q, { headers: auth })).json();
+      expect(await search("choose")).toMatchObject({ hits: [{ source: "message", snippet: "Choose" }] });
+      expect(await search("中文搜")).toEqual({ hits: [] });
       const sockets = ["/exec/m", "/v1/events"].map(path => new WebSocket(base.replace("http", "ws") + path, { headers: auth }));
       await Promise.all(sockets.map(s => once(s, "open")));
       const closed = sockets.map(s => once(s, "close"));

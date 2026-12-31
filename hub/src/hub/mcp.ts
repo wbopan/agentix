@@ -11,9 +11,10 @@ import { ClientInfo, JsonRpcRequest, ToolsCallParams, issueText, type WhoseAnswe
 import type { Hub } from "./hub";
 import { closedTurnError, Refusal, type Row, type Sql, type UserRecyclePlan } from "../board";
 import { instructions, tools } from "../prompts";
-import { person, retried, say } from "../text";
+import { engineFamily, person, retried, say } from "../text";
 import { json, objectOf, type Whose } from "./base";
 import { agentStatuses } from "./overview";
+import { callTool } from "../board/tools";
 import * as machines from "./machines";
 import * as sessions from "./sessions";
 
@@ -82,13 +83,24 @@ export async function plugin(h: Hub, request: Request): Promise<Response> {
       const name = call.data.name;
       const callArgs = call.data.arguments ?? {};
       if (name === "agents") callArgs.statuses = await agentStatuses(h, me);
+      if (name === "search_wiki") {
+        try {
+          if (!h.local?.searchWiki) throw new Error("Wiki search requires a local Hub");
+          const limit = Math.min(20, Math.max(1, Math.floor(Number(callArgs.limit) || 8)));
+          const hits = await h.local.searchWiki(String(callArgs.query ?? ""), limit, me.session_id || "",
+            engineFamily(me.engine) === "claude-code");
+          return reply({ content: [{ type: "text", text: JSON.stringify(hits) }], isError: false });
+        } catch {
+          return reply({ content: [{ type: "text", text: "Check the query and local Git Wiki availability." }], isError: true });
+        }
+      }
       const result = name === "settings"
         ? await settings(h, callArgs)
         : name === "configs"
           ? configsTool(h, String(me.name ?? "agent"), callArgs)
           : name === "update" && (callArgs.recycle === true || callArgs.recycle === "true")
             ? await updateWithRecycle(h, me, callArgs)
-            : h.board.call(me, name, callArgs);
+            : await callTool(h.board, me, name, callArgs, request.signal);
       const payload: Record<string, unknown> = { content: [{ type: "text", text: result.text }], isError: result.isError };
       if ("_meta" in result && result._meta && !result.isError) payload._meta = result._meta;
       return reply(payload);

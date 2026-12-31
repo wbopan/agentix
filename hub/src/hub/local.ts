@@ -35,5 +35,6 @@ export function attach(hub: Hub, local: LocalEngine): void {
   const policies = hub.configs.get("policies");
   if (policies) local.dispatch({ type: "config", name: "policies", version: policies.version, body: policies.body });
   hub.receive(machine, local.hello);
+  hub.board.link.syncSearch?.();
   hub.ctx.waitUntil(giveShared(hub, local));
 }
