@@ -1,4 +1,4 @@
-description: Read before changing ACP engine hosts, lock FD adoption, Antigravity/Claude/Codex turn queues, progress nudges, gateway model catalogs, transcript parsing, or worktree sandboxing.
+description: Read before changing ACP engine hosts, lock FD adoption, Antigravity/Claude/Codex turn queues, Wiki update cursors, progress nudges, gateway model catalogs, transcript parsing, or worktree sandboxing.
 updated: 2026-12-31
 
 # ACP engines, turn queues, and sandboxing
@@ -15,6 +15,7 @@ updated: 2026-12-31
 - **Errored planner step during retries emits false `turn_end` (PR #78)**: Failed AGY generation attempts leave an errored planner step at the transcript tail past the 10s quiet window; closing the turn lets new board input stall inside the retrying prompt. Keep the turn open while the trailing planner step is failed and its prompt is active; hold immediate inputs durably across restarts and release them sequentially after completion (`store/turns-send.ts`, `store/turns.ts`).
 - **Adopted prompt + immediate-send vs queue race (PR #46, #71)**: Let `immediateAgyMessage()` bypass `s.queue` on active adopted turns unless the trailing step is a failed retry; keep `invert: true` and non-steer inputs queued. Reserve distinct sequential `item.base` positions when `s.inflight > 1 || store.hasAdoptedPrompt(s)` and serialize submission until each receipt is accepted (`store/turns-send.ts`).
 - **Reverse completion & `>60s` compaction double-counts (PR #46, #54, #184)**: Reconcile inherited prompts against the same host after both-direction RPCs drain, and recheck parent/descendant SQLite DBs (deferring on contention) before canceling a stalled AGY prompt (`acp/engine.ts`). In `usage/info.ts`, filter checkpoints to `STEP_STATUS_DONE` / `STEP_STATUS_CLEARED`, prefer `step.items[0]?.ts` (`createdAt`) in `stepCompactions`, and use `trajCompacts` directly when `agyTrajectorySteps` is present so `>60s` compactions are not double-counted.
+- **Wiki `<memory_updates>` cursor vs ACP resume retry (PR #240)**: Verified on live `--local` Hub+Runner+`agyhost` with a simulated `Session not found` resume retry: advancing the Wiki notice cursor when the host accepts the RPC (before engine write succeeds) permanently drops `<memory_updates>` on the automatic `session/resume` retry and subsequent turns. Commit the cursor only after logical delivery succeeds and preserve it across rejected retries (`runner-ts/src/acp/engine.ts`, `runner-ts/src/home/wiki-updates.ts`).
 
 ## Codex transcript parsing, `@persistent`, and cross-engine nudges
 
