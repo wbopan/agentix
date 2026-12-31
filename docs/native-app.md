@@ -125,4 +125,11 @@ stream before the marker. Let the fourth attempt through unchanged. Without a
 manual refresh, verify that the sidebar and mention directory match a fresh
 session list, even when the last replay is empty.
 
+For the foreground priority check, keep a cached chat visible and trigger a
+replay reset. Drop the stream immediately after the reset, then repeat with
+the stream open but the caught-up marker held back. Delay the chat response
+by half a second. In each fallback, verify that the chat response arrives
+before the first sidebar request and that the app fetches the list only once
+before reconnecting.
+
 Design rules for the app's UI are in [`app/DESIGN.md`](../app/DESIGN.md).

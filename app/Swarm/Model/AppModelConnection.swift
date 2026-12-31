@@ -83,16 +83,13 @@ extension AppModel {
         var refreshedDuringRetries = false
         while !Task.isCancelled {
             let fast = needBootstrap && loadedOnce && !boot.isEmpty && lastSidebar?.directoryVersion != nil
+            let gate = fast ? ReplayGate() : nil
             var replayCompletedAt: Date?
             do {
                 // A versioned sidebar comes from a Hub that can signal the end of SSE replay.
                 // Keep applying events without waiting for another sidebar or detail snapshot.
-                let gate = fast ? ReplayGate() : nil
                 var fallback: Task<Void, Never>?
-                defer {
-                    fallback?.cancel()
-                    gate?.release()
-                }
+                defer { fallback?.cancel() }
                 if let gate {
                     connected = false
                     reconnecting = true
@@ -102,8 +99,7 @@ extension AppModel {
                             try? await Task.sleep(for: .seconds(3))
                             guard !Task.isCancelled else { return }
                             triedFallback = true
-                            gate.release()
-                            self.recoverWithoutStream()
+                            self.recoverWithoutStream(gate: gate)
                         }
                     } else {
                         gate.release()
@@ -203,9 +199,9 @@ extension AppModel {
                     delay = 1
                     refreshedDuringRetries = false
                 }
-                if fast && !triedFallback && replayCompletedAt == nil {
+                if let gate, !triedFallback, replayCompletedAt == nil {
                     triedFallback = true
-                    recoverWithoutStream()
+                    recoverWithoutStream(gate: gate)
                 }
                 let firstDrop = connected || (loadedOnce && lastError == nil)
                 needBootstrap = true
@@ -220,15 +216,18 @@ extension AppModel {
     }
 
     // One REST fallback per outage, independently of how long SSE retries take.
-    private func recoverWithoutStream() {
+    private func recoverWithoutStream(gate: ReplayGate) {
+        // A partial replay may already have queued the sidebar. Keep its gate
+        // closed across the handoff to REST, even if the stream has ended.
+        if sidebarSync == nil { syncSidebar() }
         resumeRefresh?.cancel()
         resumeRefresh = Task {
+            defer { gate.release() }
             await withTaskGroup(of: Void.self) { group in
                 for id in visibleSessionIDs where !Task.isCancelled {
                     group.addTask { await self.load(id, force: true) }
                 }
             }
-            if !Task.isCancelled && sidebarSync == nil { syncSidebar() }
         }
     }
 
