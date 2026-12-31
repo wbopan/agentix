@@ -52,7 +52,7 @@ export function setup() {
     });
     return child;
   };
-  async function local(extra: NodeJS.ProcessEnv = {}) {
+  async function local(extra: NodeJS.ProcessEnv = {}, onListening?: (url: string) => Promise<void>) {
     writeFileSync(join(config, "machine"), "m1");
     writeFileSync(join(config, "runner.key"), "tok");
     const n = await port();
@@ -76,11 +76,14 @@ export function setup() {
       child.once("close", closed);
       child.stdout.on("data", listening);
     });
-    await vi.waitFor(async () => {
-      expect(child.exitCode, output).toBeNull();
-      expect((await fetch(url + "/health")).ok).toBe(true);
-      expect((await fetch(base + "/v1/sessions")).status).toBe(200);
-    }, wait);
+    await Promise.all([
+      onListening?.(url),
+      vi.waitFor(async () => {
+        expect(child.exitCode, output).toBeNull();
+        expect((await fetch(url + "/health")).ok).toBe(true);
+        expect((await fetch(base + "/v1/sessions")).status).toBe(200);
+      }, wait),
+    ]);
     return { child, url, base };
   }
   async function runner(hub = "", extra: NodeJS.ProcessEnv = {}) {

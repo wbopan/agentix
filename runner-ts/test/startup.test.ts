@@ -57,7 +57,7 @@ function titleHistory() {
 }
 
 async function checkTitles(url: string, db: DatabaseSync) {
-  const timings = await Promise.all(["meta", "processes"].map(async path => {
+  const requests = Promise.all(["meta", "processes"].map(async path => {
     const start = performance.now();
     const res = await fetch(url + "/v1/" + path, { headers: { Authorization: "Bearer tok" }, signal: AbortSignal.timeout(5000) });
     expect(res.status).toBe(200);
@@ -66,16 +66,23 @@ async function checkTitles(url: string, db: DatabaseSync) {
     else expect(body).toMatchObject({ machines: [{ machine: "m1", groups: expect.any(Array) }] });
     return performance.now() - start;
   }));
-  await vi.waitFor(() => expect(db.prepare("SELECT count(*) AS n FROM agents WHERE brief_title = 'Title ' || session_id").get()?.n).toBe(834), wait);
+  const written = () => db.prepare("SELECT count(*) AS n FROM agents WHERE brief_title = 'Title ' || session_id").get()?.n;
+  // Sample after starting both fetches, before waiting for either response.
+  const atDispatch = written();
+  const timings = await requests;
+  await vi.waitFor(() => expect(written()).toBe(834), wait);
   expect(db.prepare("SELECT brief_title FROM agents WHERE session_id = 'thread'").get()?.brief_title).toBe("Original");
   for (const ms of timings) expect(ms).toBeLessThan(1500);
-  return timings;
+  return { atDispatch, timings };
 }
 
 it("keeps the local Hub responsive while loading 835 titles", async () => {
   const { f, db } = titleHistory();
-  const { url } = await f.local();
-  await checkTitles(url, db);
+  await f.local({}, async url => {
+    const { atDispatch, timings } = await checkTitles(url, db);
+    console.log({ atDispatch, timings });
+    expect(atDispatch).toBeLessThan(834);
+  });
 });
 
 it("keeps Hub requests responsive while syncing 835 titles over a compression-capable socket", async () => {
@@ -124,7 +131,7 @@ it("keeps Hub requests responsive while syncing 835 titles over a compression-ca
   });
   await routed;
   const afterHello = performance.now() - hello;
-  const timings = await checkTitles(url, db);
+  const { timings } = await checkTitles(url, db);
   console.log({ afterHello, timings, extensions, frames: frames.length });
   expect(frames).toContain("http_body");
   expect(extensions).toBe("");
