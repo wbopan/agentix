@@ -155,12 +155,14 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
   const [attempt, retry] = useState(0);
   const container = useRef<HTMLDivElement>(null);
   const id = block.msgId!;
+  // Re-read revised projections without remounting sibling reply editors.
+  const sources = block.decisionIds!.join(",");
   useEffect(() => {
     let disposed = false;
     let visible = false;
     let request: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>;
-    let current: LiveDecision[] | undefined;
+    let current = cards;
     const changes = new Set<string | undefined>();
     const active = () => !current || current.some(d => d.status === "open" || d.status === "withdrawn");
     const read = async () => {
@@ -172,18 +174,18 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
         const res = await fetch(path(id), { cache: "no-store", signal: controller.signal });
         if (!res.ok) throw new Error();
         const next: LiveDecision[] = await res.json();
-        if (disposed) return;
+        if (disposed || request !== controller) return;
         if (!Array.isArray(next)) throw new Error();
         current = next;
         setCards(next);
         fail(!next.length && !block.card);
       } catch {
-        if (disposed) return;
+        if (disposed || request !== controller) return;
         current = undefined;
         fail(true);
       } finally {
         clearTimeout(timeout);
-        request = undefined;
+        if (request === controller) request = undefined;
       }
       // A projection can be revised during a read. Match against the IDs
       // actually returned, and reconcile at most once for this batch of events.
@@ -201,8 +203,14 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
     const resume = () => { if (visible && !document.hidden && active()) enqueue(); };
     const changed = (event: Event) => {
       const source = (event as CustomEvent).detail || undefined;
-      if (request) changes.add(source);
-      else if (current && (source ? current.some(d => d.message_id === source) : active())) enqueue();
+      // A receipt or revision supersedes an older snapshot. Do not queue
+      // it behind slow historical reads, even during the initial lookup.
+      if (source && (current?.some(d => d.message_id === source) || (request && block.decisionIds?.includes(source)))) {
+        historyReads.delete(read);
+        request?.abort();
+        void read();
+      } else if (request) changes.add(source);
+      else if (!source && current && active()) enqueue();
     };
     // A new projection can arrive before the host reveals the transcript.
     // It must not wait for an intersection or sit behind historical reads.
@@ -229,7 +237,7 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
       window.removeEventListener("decisionChanged", changed);
       unsubscribe?.();
     };
-  }, [id, attempt]);
+  }, [id, sources, attempt]);
   return <>
     {daySep && <div className="time-sep">{daySep}</div>}
     <div className="decision-stack" ref={container}>

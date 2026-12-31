@@ -655,7 +655,7 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
       return block.item ? <AgentBlock block={block} ctx={ctx} env={env} /> : null;
     case "card": {
       const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since, appState.lang) : "";
-      if (block.decisionIds) return <DecisionStack key={block.msgId + ":" + block.decisionIds.join(",")} block={block} ctx={env.cardCtx()} daySep={day} />;
+      if (block.decisionIds) return <DecisionStack key={block.msgId} block={block} ctx={env.cardCtx()} daySep={day} />;
       return <InteractiveCard block={block} ctx={env.cardCtx()} daySep={day} />;
     }
     case "widget": {

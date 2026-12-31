@@ -157,11 +157,21 @@ try {
   await first.locator("summary").click();
   await expect(first.locator("details a")).toBeVisible();
   await expect(card(source, ids[0]).locator(".icard-radio")).toHaveCount(2);
+  // Hold a background refresh with the old options until the receipt is visible.
+  let heldRead;
+  await lead.page().route(lookup, async route => {
+    const response = await route.fetch();
+    heldRead = () => route.fulfill({ response });
+  }, { times: 1 });
+  await lead.evaluate(() => window.SwarmChat.receive({ type: "decisionChanged" }));
+  await expect.poll(() => Boolean(heldRead)).toBe(true);
   const tapped = Date.now();
   await first.locator(".icard-radio").last().click();
   await expect(card(source, ids[0]).locator("a")).toContainText("B", { timeout: 1500 });
   console.log("PASS independent origin folded in", Date.now() - tapped, "ms");
   await expect(first.locator("a")).toContainText("B");
+  await heldRead();
+  await expect(first.locator(".icard-radio")).toHaveCount(0);
   await expect.poll(() => turns.length).toBe(1);
   assert.equal(turns[0].agent, "child");
   assert.equal(turns[0].person_turn, true);
@@ -183,12 +193,21 @@ try {
   const stack = await call("lead", "send_message", { text: "Review", decision_ids: ["msg_6", "msg_4"] });
   const copy = await show("lead", [stack]);
   await expect(card(copy, "msg_6")).toContainText("Old?");
+  const draft = card(copy, "msg_4").locator("textarea");
+  await draft.fill("Keep this reply");
   more.push(await ask("New?", { revises_message_id: "msg_6" }));
   const stale = await fetch(base + "/v1/decisions/msg_6", { method: "POST", headers, body: JSON.stringify({ chose: 0 }) });
   assert.equal(stale.status, 400);
   await expect(card(copy, "msg_8")).toContainText("New?", { timeout: 8000 });
   await expect(card(copy, "msg_6")).toHaveCount(0);
   assert.deepEqual(board.userMessages("lead").at(-1).decision_ids, ["msg_8", "msg_4"]);
+  const updated = { ...stack, msg: { ...stack.msg, bubbles: ["Updated choices"], decision_ids: ["msg_8", "msg_4"] } };
+  await copy.evaluate(tool => window.SwarmChat.receive({
+    type: "patch", sessionId: "lead",
+    upsert: [{ id: "t0", ord: 1, ts: Date.now()/1000, kind: "tool", tool }],
+  }), updated);
+  await expect(copy.getByText("Updated choices")).toBeVisible();
+  await expect(draft).toHaveValue("Keep this reply");
   const page = await show("child", more);
   await expect(card(page, "msg_6")).toContainText("Superseded");
   await startTurn("child", "Use a different time");
