@@ -442,6 +442,27 @@ final class OverviewTests: XCTestCase {
         ), 16)
     }
 
+    func testOverviewToolbarRoundsTheTwoViewersTogether() {
+        // A cold start with Scheduled 9 reports 8.5 pt despite an 8 pt system margin.
+        let margin = OverviewToolbarLayout.measuredRightOverhead(
+            windowWidth: 1120, pickerMaxX: 957, trailingWidth: 154.5, previous: 8
+        )
+        XCTAssertEqual(margin, 8)
+        for (count, width) in [(9, 298.5), (10, 315.0), (99, 322.5), (100, 339.0)] {
+            let plan = OverviewToolbarLayout.resolve(
+                paneWidth: 477.25, isFullWidthOverlay: false, filters: [.all, .files, .scheduled],
+                filesCount: 9, scheduledCount: count, measuredWithCountsWidth: width, rightOverhead: 8
+            )
+            XCTAssertTrue(plan.showCounts)
+            XCTAssertEqual(plan.pickerWidth, width)
+            // AppKit reserves whole points independently for each viewer. The platter
+            // must also fill its viewer to avoid a half-point leading gap.
+            let platter = width + plan.pickerTrailingInset
+            XCTAssertEqual(platter, ceil(width))
+            XCTAssertEqual(1120 - 8 - ceil(plan.trailingItemWidth) - ceil(platter), 659)
+        }
+    }
+
     func testOverviewToolbarLayoutResponsiveTiersAndWidthInvariants() {
         let threeTabs: [OverviewFilter] = [.all, .files, .scheduled]
         let twoTabs: [OverviewFilter] = [.all, .files]

@@ -955,8 +955,13 @@ public enum OverviewToolbarLayout {
         public let showCounts: Bool
         /// Width budgeted for the Picker's glass platter (`0` when `showInToolbar == false`; never forced via `.frame(width:)`).
         public let pickerWidth: CGFloat
-        /// Exact width of the trailing `[ + | ⊞ ]` ToolbarItem so the Picker stays anchored cleanly inside the right pane.
+        /// Space remaining for the trailing `[ + | ⊞ ]` ToolbarItem so the Picker stays anchored cleanly inside the right pane.
         public let trailingWidth: CGFloat
+
+        // AppKit rounds each toolbar viewer up to a whole point. Assign the spare
+        // pixel to the picker's trailing edge instead of rounding both viewers up.
+        public var pickerTrailingInset: CGFloat { ceil(pickerWidth) - pickerWidth }
+        public var trailingItemWidth: CGFloat { trailingWidth - pickerTrailingInset }
 
         public init(showInToolbar: Bool, showCounts: Bool, pickerWidth: CGFloat, trailingWidth: CGFloat) {
             self.showInToolbar = showInToolbar

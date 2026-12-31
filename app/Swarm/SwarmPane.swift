@@ -908,15 +908,15 @@ struct SwarmPane: View {
                             PaneOverviewTrailingCluster(scopeID: scopeID)
                         }
                         .padding(.trailing, PaneSafariBar.horizontalPad)
-                        .frame(width: toolbarFilter.plan.trailingWidth)
+                        .frame(width: toolbarFilter.plan.trailingItemWidth)
                         .background(
                             ToolbarWindowFrameObserver(
-                                reportKey: "trailing|\(Int((toolbarFilter.plan.trailingWidth * 2).rounded()))"
+                                reportKey: "trailing|\(Int((toolbarFilter.plan.trailingItemWidth * 2).rounded()))"
                             ) { frame, windowWidth in
                                 recordTrailingToolbarFrame(
                                     frame,
                                     windowWidth: windowWidth,
-                                    expectedTrailingWidth: toolbarFilter.plan.trailingWidth
+                                    expectedTrailingWidth: toolbarFilter.plan.trailingItemWidth
                                 )
                             }
                         )
@@ -1121,7 +1121,7 @@ struct SwarmPane: View {
                   windowWidth: lastPickerWindowWidth,
                   pickerMaxX: lastPickerFrame.maxX,
                   trailingWidth: lastTrailingFrame.width,
-                  previous: measuredRightOverhead
+                  previous: measuredRightOverhead ?? OverviewToolbarLayout.initialRightOverhead
               ) else {
             return
         }
@@ -1175,16 +1175,17 @@ struct SwarmPane: View {
         .id(overviewFilterSyncNonce)
         .background(
             ToolbarWindowFrameObserver(
-                reportKey: "\(labelsKey)|\(Int((state.plan.trailingWidth * 2).rounded()))"
+                reportKey: "\(labelsKey)|\(Int((state.plan.trailingItemWidth * 2).rounded()))"
             ) { frame, windowWidth in
                 recordPickerToolbarFrame(
                     frame,
                     windowWidth: windowWidth,
                     labelsKey: labelsKey,
-                    expectedTrailingWidth: state.plan.trailingWidth
+                    expectedTrailingWidth: state.plan.trailingItemWidth
                 )
             }
         )
+        .padding(.trailing, state.plan.pickerTrailingInset)
     }
 
     private var toolbarWidth: CGFloat {
