@@ -6,6 +6,15 @@ import { Hub } from "../src/hub";
 import * as overview from "../src/hub/overview";
 import { person } from "../src/text";
 
+// Seed historical cards via the supported legacy edit path.
+function legacyCard(hub: Hub, agent: string, { card, ...args }: Record<string, unknown>) {
+  const me = hub.board.agent(agent)!;
+  const sent = hub.board.call(me, "send_message", args);
+  expect(sent.isError).toBe(false);
+  const message_id = sent.text.match(/msg_\d+/)![0];
+  expect(hub.board.call(me, "update_message", { message_id, card }).isError).toBe(false);
+}
+
 function makeSql() {
   const db = new DatabaseSync(":memory:");
   const sql = {
@@ -125,8 +134,7 @@ describe("GET /v1/sessions/:id/overview", () => {
     hub.board.post("proj-a", "proj-a", "FYI", "hello @proj-b", ["proj-b"]);
 
     // track-card sends an interactive card with buttons + attached mockup screenshot & PR link.
-    const cardAgent = hub.board.agent("track-card")!;
-    hub.board.call(cardAgent, "send_message", {
+    legacyCard(hub, "track-card", {
       text: "Three options ready for review",
       last_message: true,
       card: {
@@ -447,7 +455,7 @@ describe("GET /v1/sessions/:id/overview", () => {
     );
 
     // a2 sends an interactive action card, then follows up with a plain text note.
-    hub.board.call(hub.board.agent("a2")!, "send_message", {
+    legacyCard(hub, "a2", {
       text: "Approve deploy?",
       last_message: false,
       card: {
@@ -490,7 +498,7 @@ describe("GET /v1/sessions/:id/overview", () => {
     }
 
     // Oldest track a2 has an unanswered button card.
-    hub.board.call(hub.board.agent("a2")!, "send_message", {
+    legacyCard(hub, "a2", {
       text: "Need decision on a2",
       last_message: true,
       card: {
@@ -505,7 +513,7 @@ describe("GET /v1/sessions/:id/overview", () => {
     // answered historical cards must NOT crowd out a2's genuinely unanswered card.
     for (let i = 20; i < 80; i += 1) {
       const name = `a${i}`;
-      hub.board.call(hub.board.agent(name)!, "send_message", {
+      legacyCard(hub, name, {
         text: `Old card on ${name}`,
         last_message: true,
         card: {
@@ -561,7 +569,7 @@ describe("GET /v1/sessions/:id/overview", () => {
     seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead" });
     seedAgent(hub, { name: "worker", displayName: "Worker", sessionId: "sess-w", spawnedBy: "lead" });
 
-    hub.board.call(hub.board.agent("worker")!, "send_message", {
+    legacyCard(hub, "worker", {
       text: "Approve deploy?",
       last_message: true,
       card: {
@@ -630,7 +638,7 @@ describe("GET /v1/sessions/:id/overview", () => {
     });
 
     // 2) Stale 26h unanswered action card must expire out of needs_input.
-    hub.board.call(hub.board.agent("stale-card")!, "send_message", {
+    legacyCard(hub, "stale-card", {
       text: "Old decision",
       last_message: true,
       card: { blocks: [{ type: "actions", elements: [{ type: "button", id: "ok", label: "OK" }] }] },
@@ -780,7 +788,7 @@ describe("GET /v1/sessions/:id/overview", () => {
     }
 
     // Give oldest t0 a 48h-old unanswered card and t1 a 48h-old unread mirror summary.
-    hub.board.call(hub.board.agent("t0")!, "send_message", {
+    legacyCard(hub, "t0", {
       text: "Old expired card",
       last_message: true,
       card: { blocks: [{ type: "actions", elements: [{ type: "button", id: "ok", label: "OK" }] }] },

@@ -113,7 +113,10 @@ export const Widget = z.strictObject({
   "Expected one balanced <ui-card> with supported ui-* elements and quoted data attributes.");
 export type Widget = z.infer<typeof Widget>;
 
+export const LastMessage = z.boolean().optional().describe("Set true on the final reply to close the turn after parallel calls finish.");
+
 export const PostWidget = z.strictObject({
+  last_message: LastMessage,
   text: byteText(1024),
   widget: Widget,
   notify: z.boolean().optional(),

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a portable board plugin or install the optional engine hooks."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -79,7 +80,9 @@ def install_progress():
     if group not in hooks:
         hooks.append(group)
     source = (HERE / "progress_hook.py").read_text()
-    if script.exists() and script.read_text() != source:
+    # Upgrade only the exact previous bundled hook. Preserve local customizations.
+    previous = "fee67f03224171af4462e66cf1f874ef58b21bb444d351e0bfcc36b5c9b8bdb8"
+    if script.exists() and script.read_text() != source and hashlib.sha256(script.read_bytes()).hexdigest() != previous:
         raise SystemExit("Existing agentix-progress script differs")
     atomic_text(script, source)
     atomic_text(agy, json.dumps(config, indent=2) + "\n")

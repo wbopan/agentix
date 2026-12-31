@@ -35,10 +35,18 @@ it("copies a real SQLite DO through the Worker, verifies pages and sequences and
               INSERT INTO mirror_versioned_writers VALUES('m');
               INSERT INTO agents(name,token,channel,machine,cwd,engine,model,delivered,created)
                 VALUES ('a','test','a','m','.','codex','test',1,1);
+              INSERT INTO user_messages(id,seq,agent,channel,text,created_at,updated_at)
+                VALUES ('msg_1',1,'a','a','Choose',1,1),('msg_2',2,'a','a','See below',2,2);
+              INSERT INTO decisions(message_id,owner) VALUES ('msg_1','a');
+              INSERT INTO decision_projections VALUES ('msg_2','msg_1',0);
+              INSERT INTO routines(id,agent,text,at,timezone) VALUES ('once','a','Report',123,'UTC');
+              INSERT INTO webhooks(id,agent) VALUES ('hook','a');
+              INSERT INTO conversation_fts(body,source,source_id) VALUES ('测试中文搜索','post','7');
               UPDATE steps SET text='x'||char(0)||'y' WHERE step=1001;
               INSERT INTO shared VALUES('a','hash','text',0,1);
             \`);
-            return new Response("ok");
+            const hits = this.ctx.storage.sql.exec("SELECT body FROM conversation_fts WHERE conversation_fts MATCH '中文搜'").toArray();
+            return new Response(hits.length === 1 ? "ok" : "missing search result");
           }
           if (new URL(req.url).pathname === "/api/legacy") {
             this.ctx.storage.sql.exec(\`

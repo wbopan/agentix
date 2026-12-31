@@ -18,6 +18,45 @@ CREATE TABLE IF NOT EXISTS ci_receipts (digest TEXT PRIMARY KEY, expires INTEGER
 CREATE INDEX IF NOT EXISTS ci_receipts_expiry ON ci_receipts (expires);
 `;
 
+// Imports replay tables in name order. Defer references to messages until commit.
+const FEATURE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS decisions (
+  message_id TEXT NOT NULL PRIMARY KEY REFERENCES user_messages(id) DEFERRABLE INITIALLY DEFERRED,
+  owner TEXT NOT NULL REFERENCES agents(name),
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','answered_tap','answered_text','closed_by_agent','withdrawn','revised')),
+  chose INTEGER CHECK(chose IS NULL OR (typeof(chose)='integer' AND chose BETWEEN 0 AND 3)),
+  see_more TEXT, allow_custom_reply INTEGER CHECK(allow_custom_reply IN (0,1)),
+  answer_message_id TEXT, revised_by TEXT REFERENCES user_messages(id) DEFERRABLE INITIALLY DEFERRED);
+CREATE INDEX IF NOT EXISTS decisions_owner ON decisions(owner,status);
+CREATE TABLE IF NOT EXISTS decision_projections (
+  message_id TEXT NOT NULL REFERENCES user_messages(id) DEFERRABLE INITIALLY DEFERRED,
+  decision_id TEXT NOT NULL REFERENCES decisions(message_id) DEFERRABLE INITIALLY DEFERRED,
+  position INTEGER NOT NULL, PRIMARY KEY(message_id,decision_id), UNIQUE(message_id,position)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS projections_source ON decision_projections(decision_id);
+CREATE TABLE IF NOT EXISTS routines (
+  id TEXT NOT NULL PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(name), text TEXT NOT NULL,
+  cron TEXT, at INTEGER, timezone TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+  consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_failures >= 0),
+  last_run_at INTEGER, last_status TEXT, next_run_at INTEGER,
+  CHECK((cron IS NULL) <> (at IS NULL)), CHECK(length(trim(cron)) > 0));
+CREATE INDEX IF NOT EXISTS routines_agent ON routines(agent);
+CREATE INDEX IF NOT EXISTS routines_due ON routines(next_run_at) WHERE enabled=1;
+CREATE TABLE IF NOT EXISTS webhooks (
+  id TEXT NOT NULL PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(name),
+  token TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(32)))),
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+  last_event_id TEXT, last_received_at INTEGER, window_start INTEGER,
+  window_count INTEGER NOT NULL DEFAULT 0 CHECK(window_count >= 0));
+CREATE INDEX IF NOT EXISTS webhooks_agent ON webhooks(agent);
+`;
+
+// Derived from messages, posts and conversation history, including archived sessions.
+// Queries shorter than three code points need a separate lookup in the search handler.
+const SEARCH_SCHEMA = `CREATE VIRTUAL TABLE IF NOT EXISTS conversation_fts USING fts5(
+  body, source UNINDEXED, source_id UNINDEXED, session UNINDEXED, agent UNINDEXED,
+  channel UNINDEXED, sender UNINDEXED, ts UNINDEXED, tokenize='trigram')`;
+
 // The Node host restores the same deadlines the board uses. Receipts are
 // passively pruned, and must never schedule a wake of their own.
 export const ALARM_TIMES = `SELECT at FROM later UNION ALL SELECT expires FROM ci_watches
@@ -118,6 +157,7 @@ CREATE TABLE IF NOT EXISTS client_sends (
 CREATE INDEX IF NOT EXISTS client_sends_ts ON client_sends (ts);
 ${CI_SCHEMA}
 ${CITATION_SCHEMA}
+${FEATURE_SCHEMA}
 `;
 
 
@@ -125,6 +165,8 @@ ${CITATION_SCHEMA}
  *  Uses direct ALTER TABLE with duplicate-column swallow (never pragma_table_info, which Cloudflare DO restricts). */
 export function migrate(sql: Sql, now = Date.now()): void {
   sql.exec(CI_SCHEMA);
+  sql.exec(FEATURE_SCHEMA);
+  sql.exec(SEARCH_SCHEMA);
   const addCol = (table: string, col: string, def: string) => {
     try {
       sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);

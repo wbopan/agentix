@@ -195,7 +195,9 @@ turn, subject to the same tool requirement.
 
 Codex uses active-turn ACP steering. For Antigravity and Claude Code, run
 `python3 runtime/plugin.py --install-progress-hooks` in the runner account and restart the
-engine hosts when idle. This registers `PreInvocation` in `~/.gemini/config/hooks.json`
+engine hosts when idle. Rerun the installer to upgrade the previous unmodified hook so
+Claude Code also skips reminders on decision and widget calls.
+This registers `PreInvocation` in `~/.gemini/config/hooks.json`
 and `PostToolUse` in `~/.claude/settings.json`. Remove the `agentix-progress` entry and the
 corresponding Claude command group to disable these hooks. Delivery waits for the next hook
 boundary, so a blocking tool can delay it. Questions, compaction and native child agents are

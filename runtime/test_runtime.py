@@ -84,6 +84,17 @@ class RuntimeTest(unittest.TestCase):
         self.cli("python3", "runtime/plugin.py", "--install-progress-hooks", ok=False)
         self.assertEqual(claude.read_text(), saved)
 
+    def test_progress_upgrade(self):
+        script = self.home / ".gemini/bin/agentix-progress"
+        script.parent.mkdir(parents=True)
+        source = (ROOT / "runtime/progress_hook.py").read_text()
+        script.write_text(source.replace("request_decision|post_widget|", ""))
+        self.cli("python3", "runtime/plugin.py", "--install-progress-hooks")
+        self.assertEqual(script.read_text(), source)
+        script.write_text("# Local hook")
+        self.cli("python3", "runtime/plugin.py", "--install-progress-hooks", ok=False)
+        self.assertEqual(script.read_text(), "# Local hook")
+
     def test_progress_invalid_settings(self):
         claude = self.home / ".claude/settings.json"
         claude.parent.mkdir(parents=True)

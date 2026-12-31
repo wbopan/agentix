@@ -339,3 +339,17 @@ it("matches hub newline normalization for widget previews and shows questions in
   expect.soft(tool.msg.bubbles).toEqual(["A\n\nB\nC"]);
   expect(row("user_message", "", "", { question: "Which?" }).detail).toBe("Which?");
 });
+
+it("recognizes final widget and decision receipts as terminal messages", () => {
+  for (const [name, args] of [
+    ["post_widget", { text: "Ready", widget: { type: "ui-card", widget_code: "<ui-card>Data</ui-card>" } }],
+    ["request_decision", { question: "Choose", options: [{ label: "A" }, { label: "B" }], recommended: 0, reason: "Cost" }],
+  ] as const) {
+    for (const last_message of [false, true]) {
+      const tool = claudeTool("mcp__agentix__" + name, { ...args, last_message }, 3,
+        last_message ? "Sent msg_1. This ends your turn." : "Sent interim msg_1.");
+      expect(tool.msg).toMatchObject({ last_message, head_id: "msg_1" });
+      expect(isTerminalMessagingItem({ kind: "tool", tool })).toBe(last_message);
+    }
+  }
+});

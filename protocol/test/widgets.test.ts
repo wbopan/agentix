@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { CardDesign, PostWidget, RequestDecision, UI_CARD_TAG_ATTRS } from "../src";
+import { CardDesign, CloseDecision, LiveRequestDecision, PostWidget, RequestDecision, SendMessage, UI_CARD_TAG_ATTRS } from "../src";
 
 const options = [{ label: "Draft" }, { label: "Publish", id: "publish", consequence: "Visible immediately" }];
 const decision = { question: "Next step?", options, recommended: 0, reason: "Review first." };
@@ -10,7 +10,7 @@ it("checks indices and generated ids, even when the caller supplies some ids", (
     options: [{ id: "opt_1", label: "Draft" }, { id: "publish", label: "Publish", line: "Visible immediately" }],
   });
   for (const patch of [{ recommended: 2 }, { options: [options[0]] }, { options: [options[0], { id: "opt_1", label: "Other" }] },
-    { reason: " " }, { question: "日".repeat(101) }, { last_message: true }]) {
+    { reason: " " }, { question: "日".repeat(101) }, { last_message: "true" }]) {
     expect(RequestDecision.safeParse({ ...decision, ...patch }).success).toBe(false);
   }
 });
@@ -55,3 +55,16 @@ it.each(["press: pick_1", "copy: 4417#", "prompt: Choose a time ($slot)", "promp
   "accepts local actions %j", action => {
     expect(valid(`<ui-card><ui-button action="${action}">Go</ui-button></ui-card>`)).toBe(true);
   });
+
+it("retains decision details without advertising draft fields to live callers", () => {
+  const notes = { pro: "Fast", con: "Cost", warn: "Final" };
+  const details = { see_more: "**More**", allow_custom_reply: true, revises_message_id: "msg_1" };
+  const input = { ...decision, ...details, options: [{ ...options[0], ...notes }, options[1]], last_message: true };
+  const result = RequestDecision.parse(input);
+  expect(result).toMatchObject({ ...details, last_message: true });
+  expect(CardDesign.parse(result.card_design).options?.[0]).toMatchObject(notes);
+  expect(LiveRequestDecision.safeParse(input).success).toBe(false);
+  expect(LiveRequestDecision.parse({ ...decision, last_message: true }).last_message).toBe(true);
+  expect(SendMessage.parse({ text: "Choose", decision_ids: ["msg_1"] }).decision_ids).toEqual(["msg_1"]);
+  expect(CloseDecision.safeParse({ message_id: "msg_1", withdraw: true, chose: 0 }).success).toBe(false);
+});

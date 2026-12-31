@@ -20,6 +20,7 @@ export interface UserMessagePayload {
   ids: string[];
   widget?: Widget;
   head_id: string;
+  decision_ids?: string[];
   bubbles: string[];
   referenced_agent_ids: string[];
   suggested_replies: string[];

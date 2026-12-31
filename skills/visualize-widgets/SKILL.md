@@ -9,7 +9,7 @@ description: >-
 Use `post_widget` with `widget: { type: "visualize", widget_code: "..." }` and a plain one-line `text` fallback when a custom diagram, chart, or interactive control communicates faster than prose or a declarative `<ui-card>`.
 
 Choose the right layer first:
-- **Choices / approvals** → `request_decision` (or `send_message` with `card` + `card_design`).
+- **Choices / approvals** → `request_decision`.
 - **Standard figures, goals, timelines, routes, schedules, lists** → `post_widget` with `type: "ui-card"` (load `{{prefix}}ui-cards`).
 - **Custom SVG diagrams, interactive explorers, Chart.js/D3 plots, Mermaid schemas** → `post_widget` with `type: "visualize"`.
 

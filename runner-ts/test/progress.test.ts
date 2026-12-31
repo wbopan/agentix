@@ -63,7 +63,7 @@ it.each(["cli", "claude"])("delivers the %s hook once at three minutes and measu
   if (source === "cli") expect(hook(source, { invocationNum: 0 })).toEqual({});
   if (source === "claude") {
     for (const prefix of ["agentix", "claude_ai_agentix", "plugin_agentix_agentix"]) {
-      for (const tool of ["send_message", "no_reply_needed"]) {
+      for (const tool of ["send_message", "request_decision", "post_widget", "no_reply_needed"]) {
         expect(hook(source, { tool_name: `mcp__${prefix}__${tool}` })).toEqual({});
       }
     }
