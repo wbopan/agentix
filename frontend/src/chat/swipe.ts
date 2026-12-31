@@ -1,6 +1,6 @@
 // Swipe-to-quote gesture controller for touch and trackpad horizontal wheel swipes.
+import { extractUnitText, resolveAgentUnit } from "./hover";
 import { motionMs } from "./motion";
-import { plainText, trimSelectionText } from "./selection";
 
 interface SwipeHit {
   el: HTMLElement;
@@ -51,43 +51,17 @@ export function createSwipeController(deps: SwipeControllerDeps) {
     if (el.closest("a, button, input, textarea, [contenteditable], .member-ref, [data-open-member], .user-quote-toggle, details > summary")) return null;
     const bubble = el.closest<HTMLElement>(".block-user .user-bubble, .inbox-card");
     if (bubble) return { el: bubble, kind: bubble.classList.contains("user-bubble") ? "user" : "inbox" };
-    const body = el.closest(".agent-body");
+    const body = el.closest<HTMLElement>(".agent-body");
     if (!body || el === body || !body.contains(el)) return null;
-    const unit = el.closest<HTMLElement>(".md-code, .md-mermaid, .md-math, .katex-display, tr, li, h1, h2, h3, h4, h5, h6, p, .md-alert, blockquote");
-    if (!unit || unit === body || !body.contains(unit)) return null;
-    if (unit.classList.contains("katex-display")) {
-      const math = unit.closest<HTMLElement>(".md-math");
-      return { el: math && body.contains(math) ? math : unit, kind: "block" };
-    }
+    const unit = resolveAgentUnit(el, body);
+    if (!unit) return null;
     return { el: unit, kind: unit.tagName === "TR" ? "row" : "block" };
   }
 
   function swipeQuoteText(hit: SwipeHit): string {
     const el = hit.el;
     if (hit.kind === "user" || hit.kind === "inbox") return deps.extractMessageText(el.closest(".block-user") || el);
-    if (el.classList.contains("md-code")) {
-      const code = (el.querySelector("pre code")?.textContent || "").replace(/\n+$/, "");
-      const lang = (el.querySelector(".md-code-lang")?.textContent || "").trim();
-      return code ? "```" + (lang && lang !== "code" ? lang : "") + "\n" + code + "\n```" : "";
-    }
-    if (el.classList.contains("md-mermaid")) {
-      const src = el.dataset.mermaidSrc || "";
-      return src ? "```mermaid\n" + src.trim() + "\n```" : "";
-    }
-    if (hit.kind === "row") {
-      const table = el.closest("table");
-      const heads = el.parentElement && el.parentElement.tagName === "TBODY"
-        ? [...(table?.querySelectorAll("thead th") || [])].map((th) => trimSelectionText(plainText(th.cloneNode(true))))
-        : [];
-      return [...el.children].map((cell, i) => {
-        const value = trimSelectionText(plainText(cell.cloneNode(true))).replace(/\s*\n\s*/g, " ");
-        return heads[i] ? `${heads[i]}: ${value}` : value;
-      }).filter(Boolean).join("\n");
-    }
-    const clone = el.cloneNode(true) as HTMLElement;
-    if (el.tagName === "LI") clone.querySelectorAll("ul, ol").forEach((n) => n.remove());
-    clone.querySelectorAll(".md-code-head, .md-carousel-nav, .embed-expand-btn").forEach((n) => n.remove());
-    return trimSelectionText(plainText(clone));
+    return extractUnitText(el);
   }
 
   const swipeTargets = (hit: SwipeHit): HTMLElement[] =>

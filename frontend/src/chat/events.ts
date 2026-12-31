@@ -1,8 +1,11 @@
 // Delegated DOM event handlers for the chat transcript, cards, quick replies, and pending tray.
 import { boardMessagePayload } from "./agents";
+import { splitLeadingQuote } from "./format";
+import { countAgentUnits, extractUnitText } from "./hover";
 import type { LiveAreaController } from "./live";
 import { motionMs, type createMotionController } from "./motion";
 import type { ScrollController } from "./scroll";
+import { trimSelectionText } from "./selection";
 import { HOVER_CHECK_SVG, HOVER_COPY_SVG } from "./TranscriptBlocks";
 import type { AppState, BoardPost, CardReceipt, ChatBlock } from "./types";
 
@@ -27,6 +30,7 @@ export interface EventsDeps {
   postToSwift: (msg: Record<string, unknown>) => void;
   openLiveAvatarMenu: (el: HTMLElement, tab: string) => void;
   extractMessageText: (el: HTMLElement) => string;
+  getHoverUnit: (bubble: HTMLElement) => HTMLElement | null;
   turnOfMessage: (el: HTMLElement) => ChatBlock | null;
   applyQuoteReply: (text?: string) => void;
   showContextMenu: (x: number, y: number, text: string, sel: string, turn: ChatBlock | null) => void;
@@ -235,29 +239,57 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     if (hoverBtn) {
       e.preventDefault();
       e.stopPropagation();
-      const slot = hoverBtn.closest<HTMLElement>('[data-block-type="agent"]');
-      const body = slot && slot.querySelector<HTMLElement>(".agent-body");
       const act = hoverBtn.dataset.hoverAction;
-      if (body) {
-        const text = deps.extractMessageText(body);
+      const flashCopied = () => {
+        hoverBtn.classList.add("copied");
+        hoverBtn.innerHTML = HOVER_CHECK_SVG;
+        window.setTimeout(() => {
+          hoverBtn.classList.remove("copied");
+          hoverBtn.innerHTML = HOVER_COPY_SVG;
+        }, 1200);
+      };
+
+      const userBubble = hoverBtn.closest<HTMLElement>(".user-bubble");
+      if (userBubble) {
+        const textEl = userBubble.querySelector<HTMLElement>(".user-text");
+        const raw = textEl ? textEl.innerText || textEl.textContent || "" : "";
+        const parsed = splitLeadingQuote(raw);
+        const text = trimSelectionText(parsed.body.trim() ? parsed.body : raw);
+        if (act === "copy" && text) {
+          postToSwift({ action: "copyText", text });
+          if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
+          flashCopied();
+        } else if (act === "reply" && text) {
+          deps.applyQuoteReply(text);
+        }
+        return;
+      }
+
+      const bubble = hoverBtn.closest<HTMLElement>(".agent-bubble");
+      const body = bubble && bubble.querySelector<HTMLElement>(".agent-body");
+      if (bubble && body) {
+        const activeUnit = deps.getHoverUnit(bubble);
+        const isMultiUnit = Boolean(activeUnit && countAgentUnits(body) > 1);
+        const unitText = isMultiUnit && activeUnit ? extractUnitText(activeUnit) : "";
+        const fullText = deps.extractMessageText(body);
         const turn = deps.turnOfMessage(body);
+        const bubbleCount = Number(bubble.dataset.bubbleCount || "1");
         if (act === "copy") {
-          const toCopy = (turn && turn.md) ? turn.md : text;
+          const toCopy = unitText || (bubbleCount <= 1 && turn && turn.md ? turn.md : fullText);
           if (toCopy) {
             postToSwift({ action: "copyText", text: toCopy });
             if (navigator.clipboard?.writeText) navigator.clipboard.writeText(toCopy).catch(() => {});
-            hoverBtn.classList.add("copied");
-            hoverBtn.innerHTML = HOVER_CHECK_SVG;
-            window.setTimeout(() => {
-              hoverBtn.classList.remove("copied");
-              hoverBtn.innerHTML = HOVER_COPY_SVG;
-            }, 1200);
+            flashCopied();
           }
         } else if (act === "reply") {
-          if (text) deps.applyQuoteReply(text);
+          const toQuote = unitText || fullText;
+          if (toQuote) deps.applyQuoteReply(toQuote);
         } else if (act === "more") {
           const r = hoverBtn.getBoundingClientRect();
-          deps.showContextMenu(r.left, r.bottom + 4, text, "", turn);
+          const codeText = activeUnit?.classList.contains("md-code")
+            ? (activeUnit.querySelector("pre code")?.textContent || "").replace(/\n+$/, "")
+            : "";
+          deps.showContextMenu(r.left, r.bottom + 4, fullText, codeText, turn);
         }
       }
       return;

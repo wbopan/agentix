@@ -1,6 +1,6 @@
 // Item partitioning, block identity/signature helpers, and transcript tail/failure queries.
 import {
-  formatClock, isPendingUserItem, pendingContentKey, pendingKind, squash, timeSepLabel,
+  formatClock, formatHoverTimestamp, isPendingUserItem, pendingContentKey, pendingKind, squash, timeSepLabel,
 } from "./format";
 import type { AppState, ChatBlock, ChatItem, RenderCtx } from "./types";
 
@@ -124,7 +124,8 @@ export function blockSignature(
     const sep = daySep(it.ts, ctx.since);
     const isRelayed = hasCite(it);
     const clock = isRelayed ? formatClock(it.ts) : "";
-    return `u:${isRelayed ? `${it.sender}|${membersKey()}` : ""}|${sep}|${clock}|${openFolds.has(block.id) ? 1 : 0}|${it.cite || ""}|${it.text || ""}|${JSON.stringify(it.media || [])}|${JSON.stringify(it.attachments || [])}`;
+    const hoverTs = formatHoverTimestamp(it.ts, lang);
+    return `u:${isRelayed ? `${it.sender}|${membersKey()}` : ""}|${sep}|${clock}|${hoverTs}|${openFolds.has(block.id) ? 1 : 0}|${it.cite || ""}|${it.text || ""}|${JSON.stringify(it.media || [])}|${JSON.stringify(it.attachments || [])}`;
   }
   if (block.type === "event") {
     const sep = block.item ? daySep(block.item.ts, ctx.since) : "";
@@ -132,7 +133,8 @@ export function blockSignature(
   }
   if (block.type === "agent" && block.item) {
     const day = ctx.afterSource ? "" : daySep(block.item.ts, ctx.since);
-    return `a:${day}||${block.explicit ? 1 : 0}|${block.item.text || ""}|${relevantMembersKey(block.item.text, true)}`;
+    const hoverTs = formatHoverTimestamp(block.item.ts, lang);
+    return `a:${day}|${hoverTs}|${block.explicit ? 1 : 0}|${block.item.text || ""}|${relevantMembersKey(block.item.text, true)}`;
   }
   if (block.type === "inbox" && block.item) {
     return `i:${daySep(block.item.ts, ctx.since)}|${block.item.text || ""}|${block.item.sender || ""}|${openFolds.has(block.id) ? 1 : 0}|${membersKey()}`;

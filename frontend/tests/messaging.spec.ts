@@ -492,7 +492,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       aiLeft: Math.round(agentBody.left),
       aiRight: Math.round(agentBody.right),
       stagger: Math.round(blocks.right - agentBody.right),
-      hoverRightDiff: Math.round(Math.abs(hoverBar.right - (agentBubble.right - 8))),
+      hoverLeftDiff: Math.round(Math.abs(hoverBar.left - (agentBubble.right + 10))),
       sepCenterDiff: sep ? Math.round(Math.abs((sep.left + sep.right) / 2 - (blocks.left + blocks.right) / 2)) : -1,
     };
   });
@@ -503,7 +503,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     Math.abs(wideStagger.stagger - 320) <= 2 &&
     Math.abs(wideStagger.aiLeft - wideStagger.stageLeft) <= 2 &&
     Math.abs(wideStagger.userRight - wideStagger.stageRight) <= 2 &&
-    wideStagger.hoverRightDiff <= 2 &&
+    wideStagger.hoverLeftDiff <= 2 &&
     wideStagger.sepCenterDiff >= 0 && wideStagger.sepCenterDiff <= 2,
     `Wide desktop 960/640/540 staggered layout mismatch: ${JSON.stringify(wideStagger)}`,
   );
@@ -600,6 +600,154 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
         `Short reply Copy click failed at ${w}px (${blockId}): ${JSON.stringify(copied)}`);
     }
   }
+
+  // Claude Duet hover actions & built-in timestamp pill (Option A):
+  // per-block right-side action bar in multi-block bubbles, inset vs outside anti-overlap
+  // timestamp pill, symmetric left-side user bubble hover bar, narrow-pane tuck fallback,
+  // and iOS touch suppression.
+  await page.setViewportSize({ width: 1120, height: 860 });
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.__posted = [];
+    document.documentElement.dataset.platform = "mac";
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-hover", state: "idle", working: false, hasOlder: false, look, members,
+      items: [
+        { id: "dh-u1", ord: 1, kind: "user", ts: nowSec - 120, text: "Check both rollout options and report back." },
+        {
+          id: "dh-a1", ord: 2, kind: "agent", ts: nowSec - 60,
+          text: [
+            "1. **Ship hotfix**: patch one line and restart in four minutes. Tested in isolation.",
+            "2. **Roll back**: revert the four files and keep the older build running.",
+            "",
+            "The restart step is waiting on your confirmation. Reply to pick one.",
+          ].join("\n"),
+        },
+        { id: "dh-a2", ord: 3, kind: "agent", ts: nowSec - 30, text: "OK" },
+        {
+          id: "dh-a3", ord: 4, kind: "agent", ts: nowSec - 20,
+          text: "Closing with a fenced snippet:\n\n```ts\nexport const ready = true;\n```",
+        },
+      ],
+    });
+  }, { look, members, nowSec });
+  await flush();
+
+  // Hover list item 1 -> right-side bar aligns with li#1, highlights li#1, Reply quotes ONLY li#1
+  const li1 = page.locator('[data-block-id="dh-a1"] .agent-body li').nth(0);
+  const p3 = page.locator('[data-block-id="dh-a1"] .agent-body p').last();
+  await li1.hover();
+  const hoverLi1 = await page.evaluate(() => {
+    const bubble = document.querySelector('[data-block-id="dh-a1"] .agent-bubble')!;
+    const li = bubble.querySelectorAll("li")[0];
+    const bar = bubble.querySelector<HTMLElement>(".msg-hover-bar")!;
+    const ts = bubble.querySelector<HTMLElement>(".msg-hover-ts")!;
+    const br = bubble.getBoundingClientRect();
+    const lr = li.getBoundingClientRect();
+    const barR = bar.getBoundingClientRect();
+    return {
+      liActive: li.classList.contains("hover-unit-active"),
+      barLeftDiff: Math.round(barR.left - (br.right + 10)),
+      barCenterDiff: Math.round(Math.abs((barR.top + barR.bottom) / 2 - (lr.top + lr.bottom) / 2)),
+      tucked: bar.classList.contains("is-tucked"),
+      tsText: ts.dataset.tsLabel || "",
+      tsDomText: ts.textContent || "",
+      tsOutside: ts.dataset.tsOutside || "",
+    };
+  });
+  assert(
+    hoverLi1.liActive && !hoverLi1.tucked && Math.abs(hoverLi1.barLeftDiff) <= 2 &&
+    hoverLi1.barCenterDiff <= 6 && /^Today \d{2}:\d{2}$/.test(hoverLi1.tsText) &&
+    hoverLi1.tsDomText === "" && hoverLi1.tsOutside === "",
+    `Duet hover li#1 geometry/timestamp mismatch: ${JSON.stringify(hoverLi1)}`,
+  );
+  await page.evaluate(() => { window.__posted = []; });
+  await page.locator('[data-block-id="dh-a1"] .msg-hover-btn[data-hover-action="reply"]').click();
+  const li1Quote = await page.evaluate(() => window.__posted.find((m) => m.action === "composerQuote"));
+  assert(
+    li1Quote && li1Quote.text.includes("Ship hotfix") && !li1Quote.text.includes("Roll back") && !li1Quote.text.includes("waiting on your confirmation"),
+    `Per-block hover Reply should quote ONLY li#1, got ${JSON.stringify(li1Quote)}`,
+  );
+
+  // Hover paragraph 3 -> bar moves down beside p3, li#1 unhighlights, Copy copies ONLY p3
+  await p3.hover();
+  const hoverP3 = await page.evaluate(() => {
+    const bubble = document.querySelector('[data-block-id="dh-a1"] .agent-bubble')!;
+    const li = bubble.querySelectorAll("li")[0];
+    const p = bubble.querySelector<HTMLElement>(".agent-body > p:last-of-type")!;
+    const barR = bubble.querySelector<HTMLElement>(".msg-hover-bar")!.getBoundingClientRect();
+    const pr = p.getBoundingClientRect();
+    return {
+      liActive: li.classList.contains("hover-unit-active"),
+      pActive: p.classList.contains("hover-unit-active"),
+      barTop: Math.round(barR.top),
+      pCenterDiff: Math.round(Math.abs((barR.top + barR.bottom) / 2 - (pr.top + pr.bottom) / 2)),
+    };
+  });
+  assert(!hoverP3.liActive && hoverP3.pActive && hoverP3.pCenterDiff <= 6,
+    `Duet hover p3 transition mismatch: ${JSON.stringify(hoverP3)}`);
+  await page.evaluate(() => { window.__posted = []; });
+  await page.locator('[data-block-id="dh-a1"] .msg-hover-btn[data-hover-action="copy"]').click();
+  const p3Copy = await page.evaluate(() => window.__posted.find((m) => m.action === "copyText"));
+  assert(
+    p3Copy && p3Copy.text.includes("waiting on your confirmation") && !p3Copy.text.includes("Ship hotfix"),
+    `Per-block hover Copy should copy ONLY p3, got ${JSON.stringify(p3Copy)}`,
+  );
+
+  // Short bubble & code-ending bubble force timestamp outside below (anti-overlap)
+  await page.locator('[data-block-id="dh-a2"] .agent-bubble').hover();
+  const shortTs = await page.evaluate(() => {
+    const ts = document.querySelector<HTMLElement>('[data-block-id="dh-a2"] .msg-hover-ts')!;
+    return { outside: ts.dataset.tsOutside || "", align: ts.dataset.tsAlign || "" };
+  });
+  assert(shortTs.outside === "1" && shortTs.align === "left",
+    `Short bubble timestamp must move outside & left-align: ${JSON.stringify(shortTs)}`);
+
+  await page.locator('[data-block-id="dh-a3"] .md-code').hover();
+  const codeHover = await page.evaluate(() => {
+    const ts = document.querySelector<HTMLElement>('[data-block-id="dh-a3"] .msg-hover-ts')!;
+    return { outside: ts.dataset.tsOutside || "" };
+  });
+  assert(codeHover.outside === "1", `Bubble ending with code band must shift timestamp outside: ${JSON.stringify(codeHover)}`);
+
+  // User blue bubble hover: left-side Reply/Copy bar + outside timestamp
+  await page.locator('[data-block-id="dh-u1"] .user-bubble').hover();
+  const userHover = await page.evaluate(() => {
+    const ub = document.querySelector<HTMLElement>('[data-block-id="dh-u1"] .user-bubble')!;
+    const bar = ub.querySelector<HTMLElement>(".user-hover-bar")!;
+    const ts = ub.querySelector<HTMLElement>(".msg-hover-ts")!;
+    const ubr = ub.getBoundingClientRect();
+    const br = bar.getBoundingClientRect();
+    return {
+      barRightDiff: Math.round(br.right - (ubr.left - 10)),
+      btnCount: bar.querySelectorAll(".msg-hover-btn").length,
+      tsOutside: ts.dataset.tsOutside || "",
+    };
+  });
+  assert(Math.abs(userHover.barRightDiff) <= 2 && userHover.btnCount === 2 && userHover.tsOutside === "1",
+    `User bubble left-side hover bar mismatch: ${JSON.stringify(userHover)}`);
+  await page.evaluate(() => { window.__posted = []; });
+  await page.locator('[data-block-id="dh-u1"] .user-hover-bar [data-hover-action="reply"]').click();
+  const userQuote = await page.evaluate(() => window.__posted.find((m) => m.action === "composerQuote"));
+  assert(userQuote && userQuote.text === "Check both rollout options and report back.",
+    `User hover Reply failed: ${JSON.stringify(userQuote)}`);
+
+  // Narrow Mac pane (440px): right-side bar tucks cleanly inside viewport without horizontal overflow
+  await page.setViewportSize({ width: 440, height: 844 });
+  await flush();
+  await page.locator('[data-block-id="dh-a1"] .agent-body p').last().hover();
+  const narrowHover = await page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>('[data-block-id="dh-a1"] .msg-hover-bar')!;
+    const br = bar.getBoundingClientRect();
+    return {
+      tucked: bar.classList.contains("is-tucked"),
+      left: Math.round(br.left),
+      right: Math.round(br.right),
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  });
+  assert(narrowHover.tucked && narrowHover.left >= 0 && narrowHover.right <= 440 && narrowHover.overflow <= 0,
+    `Narrow Mac pane hover tuck failed: ${JSON.stringify(narrowHover)}`);
+  await page.setViewportSize({ width: 1120, height: 860 });
 
   // iPad independent centered reading column (640px stage, 100% AI bubbles with zero horizontal
   // stagger, right-aligned user bubbles inside the same 640px column, full-column question card,

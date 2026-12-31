@@ -11,6 +11,7 @@ import type { WidgetRenderCtx } from "./WidgetCard";
 import { attachTranscriptEvents } from "./events";
 import { lookSig, normalizeItem } from "./format";
 import { createGestureController } from "./gestures";
+import { createHoverController } from "./hover";
 import { RootSurface } from "./RootSurface";
 import { createLiveArea, type LiveAreaController } from "./live";
 import { CHAT_MOTION_SPEED, createMotionController, syncAnimStart } from "./motion";
@@ -312,6 +313,12 @@ import "../fileview/main";
     openLiveAvatarMenu, extractMessageText, turnOfMessage, showContextMenu,
   } = gestures;
 
+  const hoverCtrl = createHoverController({
+    root,
+    getPlatform: () => appState.platform,
+    getScreen: () => appState.screen,
+  });
+
   attachTranscriptEvents({
     root,
     pendingTray,
@@ -333,6 +340,7 @@ import "../fileview/main";
     postToSwift,
     openLiveAvatarMenu,
     extractMessageText,
+    getHoverUnit: hoverCtrl.getActiveUnit,
     turnOfMessage,
     applyQuoteReply,
     showContextMenu,
@@ -350,6 +358,7 @@ import "../fileview/main";
     if (pendingTray) pendingTray.hidden = true;
     hideSelectionPill();
     hideContextMenu();
+    hoverCtrl.clear();
     syncNativeSelectionState(false);
     resetReplyGestures();
   }
@@ -602,6 +611,7 @@ import "../fileview/main";
           scroll.setStickToBottom(true);
           hideSelectionPill();
           hideContextMenu();
+          hoverCtrl.clear();
           syncNativeSelectionState(false);
         }
 
