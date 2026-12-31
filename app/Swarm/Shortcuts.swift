@@ -1791,9 +1791,6 @@ struct KeyboardHost: ViewModifier {
                     keys.openPalette(prefix == "all" ? "" : prefix)
                 }
             }
-            .onChange(of: nav.current) { _, _ in
-                keys.paneFocused = false
-            }
             .onChange(of: nav.showPane) { _, shown in
                 if !shown { keys.paneFocused = false }
             }

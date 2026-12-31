@@ -499,11 +499,12 @@ if (bad) process.exit(1);
     CommandCenter: ["nav.open(row.id)"],
     PagesWeb: ["nav.open(c)"],
     SwarmPane: ["onOpenPeer: { nav.open($0) }"],
-    SwarmApp: ["SwarmRouting.agentDestination(", "nav.open(conv)", "nav.open(targetID)", "nav.open(id)"],
+    SwarmApp: ["SwarmRouting.agentDestination(", "nav.open(conv)", "nav.open(targetID)", "nav.open(id)",
+      "if let current { lastMainChat = current }", "lastMainChat.map(resolvedSessionID)"],
     Shortcuts: ["nav.open(entry.id)", "nav.open(conv)", "open(crew[n])", "open(crew[next])"],
     AgentMenu: ["nav.open(parent)"],
-    AgentScanCard: ["nav.open(conv)"],
-    "AgentDetail/UnifiedTraceStudioView": ["nav.open(parent)", "nav.open(conv)"],
+    "AgentDetail/ContextAndTriggersPanel": ["dismissAndRun { [nav] in nav.open(conv) }"],
+    "AgentDetail/UnifiedTraceStudioView": ["nav.open(parent)"],
   };
   for (const [file, calls] of Object.entries(selections)) {
     const swift = source(file);
@@ -514,8 +515,16 @@ if (bad) process.exit(1);
       problems.push(file + " bypasses agent selection");
     }
   }
-  const mention = source("ChatView").split("case .openSession(let sid), .openMember(let sid):")[1]?.split("case .")[0] || "";
-  if (mention.trim() !== "nav.open(sid)") problems.push("Both transcripts must route links through Nav.open");
+  for (const file of ["ChatView", "ArtifactPaneView", "FileViewer"]) {
+    const mention = source(file).split("case .openSession(let sid), .openMember(let sid):")[1]?.split("case .")[0] || "";
+    if (mention.trim() !== "nav.open(sid)") problems.push(file + " must route links through Nav.open");
+  }
+  if (!source("ChatView").includes("if handlesCommands, HardwareKeyboard.isConnected")
+      || !source("SwarmApp").includes("transferChatFocus(toPane: true)")
+      || !source("SwarmApp").includes("transferChatFocus(toPane: false)")
+      || /onChange\(of: nav.current\)[^{]*\{[^}]*keys.paneFocused = false/.test(source("Shortcuts"))) {
+    problems.push("Only the selected chat may claim keyboard focus after navigation");
+  }
   if (problems.length) throw Error(problems.join("\n"));
   console.log("agent navigation lint: PASSED");
 }

@@ -102,11 +102,6 @@ struct UnifiedTraceStudioView: View {
                 }
             )
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openConversationFromDetail)) { note in
-            if let conv = note.object as? String {
-                nav.open(conv)
-            }
-        }
     }
 
     private var studioHeader: some View {

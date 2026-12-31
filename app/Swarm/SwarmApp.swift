@@ -127,6 +127,8 @@ final class Nav {
     }
 
     var mainHistory = NavigationHistory<MainDestination>()
+    /// Back to a page leaves its most recent chat in the forward branch.
+    @ObservationIgnored private var lastMainChat: String?
     var paneHistories: [String: NavigationHistory<Pane>] = [:]
     @ObservationIgnored private var isNavigatingMainHistory = false
     @ObservationIgnored private var isNavigatingPaneHistory = false
@@ -138,6 +140,7 @@ final class Nav {
     var current: String? {
         didSet {
             if current != oldValue {
+                if let current { lastMainChat = current }
                 Telemetry.log("nav", session: current, ["what": "current"])
                 syncPaneHostVisibility()
             }
@@ -1636,17 +1639,10 @@ final class Nav {
         guard !target.isEmpty else { return }
         let model = appModel
         let activeMain = current.map(resolvedSessionID)
-        var previous: String?
-        if activeMain == nil, case .chat(let last)? = mainHistory.peekBack(where: {
-            guard case .chat(let sid) = $0 else { return false }
-            let resolved = resolvedSessionID(sid)
-            return resolved != target && model?.archivedSessions.contains(resolved) != true
-        }) {
-            previous = resolvedSessionID(last)
-        }
+        let previous = activeMain == nil ? lastMainChat.map(resolvedSessionID) : nil
         let destination = SwarmRouting.agentDestination(
             target: target, sidebarRow: model?.listed.peek(target),
-            archived: model?.archivedSessions.contains(target) == true,
+            archivedSessions: model?.archivedSessions ?? [],
             current: activeMain, previous: previous, home: model?.homeSessionID, split: split
         )
         applyAgentDestination(destination, target: target)
@@ -1659,7 +1655,6 @@ final class Nav {
         case .pane(let main), .drawer(let main):
             if current == nil { openInMain(main) }
             keys.memberCycle = nil
-            keys.paneFocused = true
             RecentUse.note(target)
             recordPaneTab(.member(target), in: current)
             if case .drawer = destination {
@@ -1667,6 +1662,29 @@ final class Nav {
             } else {
                 showAgent(.member(target))
             }
+            transferChatFocus(toPane: true)
+        }
+    }
+
+    /// Shortcuts honor the live first responder before the column preference. Release the
+    /// previous chat synchronously, even when the destination is read-only or still mounting.
+    private func transferChatFocus(toPane: Bool) {
+        let old = toPane ? rootHost : loadedPaneHost
+        if let old, old.webView.containsFirstResponder {
+#if os(macOS)
+            old.webView.window?.makeFirstResponder(nil)
+#else
+            old.webView.window?.endEditing(true)
+#endif
+        }
+        keys.paneFocused = toPane
+        // A new ChatView focuses in its session task. Re-selecting an existing chat
+        // does not restart that task, so hand the keyboard to its mounted composer here.
+        let selected = toPane ? loadedPaneHost : rootHost
+        if let selected, let id = toPane ? paneMember : current,
+           selected.presentedSession == id, !selected.webView.containsFirstResponder,
+           HardwareKeyboard.isConnected, keys.palette == nil {
+            selected.sendCommand("focus")
         }
     }
 
@@ -1774,6 +1792,7 @@ final class Nav {
         if split, case .member(let openID) = pane, resolvedSessionID(openID) == resolvedSessionID(id) {
             pane = .members
         }
+        transferChatFocus(toPane: false)
     }
 
     /// The drawers' slide (open, close, follow a finger's release).
@@ -1879,6 +1898,7 @@ final class Nav {
     }
 
     func pruneArchivedSession(_ id: String) {
+        if lastMainChat == id { lastMainChat = nil }
         mainHistory.removeAll { $0 == .chat(id) }
         for scope in Array(paneHistories.keys) {
             if scope == id {

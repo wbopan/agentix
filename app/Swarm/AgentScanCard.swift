@@ -230,11 +230,6 @@ struct AgentCardSheet: View {
                 }
             )
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openConversationFromDetail)) { note in
-            if let conv = note.object as? String {
-                nav.open(conv)
-            }
-        }
     }
 
     private var compactPhoneHeader: some View {
@@ -394,8 +389,4 @@ private struct AgentDetailSheetSizing: ViewModifier {
         }
 #endif
     }
-}
-
-extension Notification.Name {
-    static let openConversationFromDetail = Notification.Name("openConversationFromDetail")
 }

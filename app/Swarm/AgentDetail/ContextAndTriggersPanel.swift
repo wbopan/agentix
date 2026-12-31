@@ -350,6 +350,7 @@ struct ContextUsagePanel: View {
 // MARK: - Decoupled Triggers Panel (Active & Upcoming Only)
 
 struct TriggersPanel: View {
+    @Environment(Nav.self) private var nav
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -620,7 +621,7 @@ struct TriggersPanel: View {
         if let conv = task.conversation, !conv.isEmpty {
             Button {
                 if let dismissAndRun {
-                    dismissAndRun { NotificationCenter.default.post(name: .openConversationFromDetail, object: conv) }
+                    dismissAndRun { [nav] in nav.open(conv) }
                 }
             } label: { row }
             .buttonStyle(.plain)

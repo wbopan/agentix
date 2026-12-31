@@ -245,13 +245,14 @@ public enum SwarmRouting {
     /// All agent selections use canonical IDs and the live sidebar row, including folded children.
     /// A top-level page has no chat to host the pane. Prefer the previous chat, then home.
     public static func agentDestination(
-        target: String, sidebarRow: SessionSummary?, archived: Bool,
+        target: String, sidebarRow: SessionSummary?, archivedSessions: Set<String>,
         current: String?, previous: String?, home: String?, split: Bool
     ) -> AgentDestination {
-        if target == current || target == home || (!archived && sidebarRow?.isPinned == true) {
+        if target == current || target == home || (!archivedSessions.contains(target) && sidebarRow?.isPinned == true) {
             return .main
         }
-        guard let main = current ?? previous ?? home, main != target else { return .main }
+        let prior = previous.flatMap { $0 == target || archivedSessions.contains($0) ? nil : $0 }
+        guard let main = current ?? prior ?? home else { return .main }
         return split ? .pane(main: main) : .drawer(main: main)
     }
 

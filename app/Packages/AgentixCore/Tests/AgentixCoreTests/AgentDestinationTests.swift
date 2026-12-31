@@ -12,7 +12,7 @@ struct AgentDestinationTests {
                            pin: $0, updated: 1, preview: "")
         }
         return SwarmRouting.agentDestination(
-            target: "b", sidebarRow: row, archived: archived, current: current,
+            target: "b", sidebarRow: row, archivedSessions: archived ? ["b"] : [], current: current,
             previous: previous, home: home, split: split
         )
     }
@@ -45,6 +45,29 @@ struct AgentDestinationTests {
         let home: SwarmRouting.AgentDestination = split ? .pane(main: "home") : .drawer(main: "home")
         #expect(route(current: nil, previous: "a", split: split) == prior)
         #expect(route(archived: true, current: nil, split: split) == home)
+        #expect(route(current: nil, previous: "b", split: split) == home)
         #expect(route(current: nil, home: nil, split: split) == .main)
+    }
+
+    @Test("Returning to Channels preserves the last main chat even on the forward branch")
+    func backToPage() {
+        var history = NavigationHistory<String>()
+        history.visit("a")
+        history.visit("channels")
+        history.visit("b")
+        let page = history.goBack()
+        #expect(page == "channels")
+        #expect(history.peekBack() == "a")
+        let previous = SwarmRouting.resolvedSession("b", replacements: ["b": "live"])
+        let destination = SwarmRouting.agentDestination(
+            target: "c", sidebarRow: nil, archivedSessions: [], current: nil,
+            previous: previous, home: "home", split: true
+        )
+        #expect(destination == .pane(main: "live"))
+        let archived = SwarmRouting.agentDestination(
+            target: "c", sidebarRow: nil, archivedSessions: ["live"], current: nil,
+            previous: previous, home: "home", split: true
+        )
+        #expect(archived == .pane(main: "home"))
     }
 }
