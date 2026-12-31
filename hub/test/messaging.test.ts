@@ -177,11 +177,15 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(splitMessageBubbles("A\n***\nB", false, 1)).toEqual(["A\n\nB"]);
     expect(splitMessageBubbles("---\n\n* * *\n\n<hr>")).toEqual([]);
     expect(splitMessageBubbles("A\n\n> ---\n>\n> ***\n\nB")).toEqual(["A", "B"]);
+    expect(splitMessageBubbles("A\n\n>\n> ---\n>\n\nB")).toEqual(["A", "B"]);
+    expect(splitMessageBubbles("---\nStatus: OK\n\n- ~~~yaml\n  key: a\n  ---\n  key: b\n  ~~~\n\n---"))
+      .toEqual(["Status: OK\n\n- ~~~yaml\n  key: a\n  ---\n  key: b\n  ~~~"]);
     expect(splitMessageBubbles("1. ---\n- ***\n- <hr>")).toEqual([]);
     expect(splitMessageBubbles("---\nStatus: OK\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n---\n\nDone"))
       .toEqual(["Status: OK", "| A | B |\n|---|---|\n| 1 | 2 |", "Done"]);
     expect(splitMessageBubbles("---\nResult: OK\n\nTitle\n---\nBody")).toEqual(["Result: OK", "Title\n---\nBody"]);
     for (const block of [
+      "---\ntitle: Example\ntags:\n  - alpha\n  - beta\nauthor:\n  name: Example\n---",
       "~~~text\n    ~~~\n---\nrest\n~~~", "• ~~~yaml\n  # comment\n  ---\n  key: value\n  ~~~",
       "- Title\n  ---", "> Title\n> ---", "- - ~~~yaml\n    ---\n    key: value\n    ~~~",
       "Title\n---", "| A | B |\n|---|---|\n| x | y |",

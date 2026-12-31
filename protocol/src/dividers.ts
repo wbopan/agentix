@@ -35,13 +35,23 @@ export function onlyDividers(text: string): boolean {
 export function frontMatterLength(lines: string[]): number {
   if (lines[0]?.trimEnd() !== "---" || !lines[1]?.trim()) return 0;
   let hasKey = false;
+  let nested = false;
+  let literal = false;
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i];
     if (/^(?:---|\.\.\.)[ \t]*$/.test(line)) return hasKey ? i + 1 : 0;
     if (!line.trim() || /^\s*#/.test(line)) continue;
-    if (hasKey && /^(?:\s|-\s)/.test(line)) continue;
-    if (!/^[\w.-]+:(?:\s|$)/u.test(line)) return 0;
+    // Indentation alone is ambiguous after prose like "Status: OK".
+    // Only accept a nested collection or literal after a key that opens it.
+    if (/`{3,}|~{3,}/.test(line) || dividerLine(line)) return 0;
+    if (literal && /^\s/.test(line)) continue;
+    if (nested && /^(?:\s*-\s|\s+[\w.-]+:(?:\s|$))/.test(line)) continue;
+    const key = /^[\w.-]+:(?:\s+(.*))?$/u.exec(line);
+    if (!key) return 0;
     hasKey = true;
+    const value = key[1]?.trim() ?? "";
+    nested = !value || value.startsWith("#");
+    literal = /^[|>][-+]?$/u.test(value);
   }
   return 0;
 }

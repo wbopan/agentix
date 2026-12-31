@@ -90,6 +90,7 @@ export function splitMessageBubbles(
       // A blank quote line between two rules has no content of its own.
       if (boundary && !cur.length && /^[ \t>]+$/.test(line)) continue;
       if (layout.rules.has(i)) {
+        if (cur.every(part => /^[ \t>]+$/.test(part))) cur = [];
         flush();
         boundary = removed = true;
         endsInList = false;

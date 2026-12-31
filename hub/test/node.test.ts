@@ -734,6 +734,10 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       const row = host.hub.board.one("SELECT text FROM user_messages ORDER BY seq DESC LIMIT 1");
       expect(row!.text).toBe(body);
     }
+    const code = "  ~~~yaml\n  key: value\n---\n***\n---\n  ~~~";
+    const withStatus = await call("send_message", { text: "---\nStatus: OK\n\n" + code });
+    expect(withStatus.isError).toBe(false);
+    expect(host.hub.board.one("SELECT text FROM user_messages ORDER BY seq DESC LIMIT 1")!.text).toBe(code.trim());
     agent = String(host.hub.board.one("SELECT agent FROM user_messages WHERE id = 'msg_1'")!.agent);
     expect(host.hub.board.agent(agent)!.turn_outcome).toBe("interim_sent");
   } finally {
@@ -754,6 +758,8 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       { id: "msg_9" },
       { id: "msg_10" },
       { id: "msg_11" },
+      { id: "msg_12", text: "Status: OK" },
+      { id: "msg_13" },
     ]);
   } finally {
     await reopened.close();

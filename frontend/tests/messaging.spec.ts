@@ -1982,3 +1982,27 @@ test("chat omits thematic breaks without shifting historical edits @gate", async
     !result.rules && result.code?.includes("---") && result.outputs === 1 && result.documentHtml.includes("<hr"),
     "unexpected chat divider rendering " + JSON.stringify(result));
 });
+
+test("status prose before indented Markdown stays outside code and metadata @gate", async ({ page }) => {
+  await page.goto("/index.html?platform=mac");
+  const code = "  ~~~yaml\n  key: value\n---\n***\n---\n  ~~~";
+  const prefix = "---\nStatus: OK\n\n";
+  await page.evaluate(({ prefix, code }) => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "setSession", sessionId: "metadata", state: "idle", working: false, items: [
+      { id: "u", kind: "user", ts: 1000, ord: 1, text: "History" },
+      { id: "m", kind: "agent", ts: 1001, ord: 2, text: prefix + code },
+    ] });
+  }, { prefix, code });
+  const pre = page.locator(".agent-body pre code");
+  await pre.first().waitFor();
+  assert(await pre.count() === 1 && await pre.textContent() === "key: value\n---\n***\n---", "fenced source was split or modified");
+  await page.locator('[data-hover-action="copy"]').evaluate(button => button.click());
+  const copied = await page.evaluate(() => window.__swarmSent.find(m => m.action === "copyText")?.text);
+  assert(copied === prefix + code, JSON.stringify(copied));
+  const html = await page.evaluate(prefix => [
+    window.SwarmMarkdown.renderBubble(prefix + "  Title\n---\nBody"),
+    window.SwarmMarkdown.renderBubble(prefix + "  | A | B |\n  |---|---|\n  | 1 | 2 |\n\n---"),
+  ], prefix);
+  assert(html[0].includes("<h2>Title</h2>") && html[1].includes("<table>"), JSON.stringify(html));
+});
