@@ -236,6 +236,26 @@ public enum TextScalePolicy {
 /// In the flat agent architecture every board agent is a peer: there are no coordinator/worker
 /// ownership trees or top-level vs worker sidebar filters.
 public enum SwarmRouting {
+    public enum AgentDestination: Equatable, Sendable {
+        case main
+        case pane(main: String)
+        case drawer(main: String)
+    }
+
+    /// All agent selections use canonical IDs and the live sidebar row, including folded children.
+    /// A top-level page has no chat to host the pane. Prefer the previous chat, then home.
+    public static func agentDestination(
+        target: String, sidebarRow: SessionSummary?, archivedSessions: Set<String>,
+        current: String?, previous: String?, home: String?, split: Bool
+    ) -> AgentDestination {
+        if target == current || target == home || (!archivedSessions.contains(target) && sidebarRow?.isPinned == true) {
+            return .main
+        }
+        let prior = previous.flatMap { $0 == target || archivedSessions.contains($0) ? nil : $0 }
+        guard let main = current ?? prior ?? home else { return .main }
+        return split ? .pane(main: main) : .drawer(main: main)
+    }
+
     /// Whether the pane keeps showing agent `id` (`Pane.member`) when the chat's layout is
     /// re-validated. Any agent can be opened in any chat's pane; the page only falls back to the
     /// Overview once the chat list has loaded and the conversation is known nowhere (deleted).

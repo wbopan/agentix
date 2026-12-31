@@ -11,6 +11,12 @@ On Mac, the window toolbar holds the conversation list toggle on the left and th
 controls on the right. Click the four dots at the upper right or press ⌘I to toggle the pane.
 In a narrow web pane, use the ellipsis menu for Back and Forward.
 
+Selecting a pinned agent opens its main chat and restores its own right pane on wide screens.
+This also works for agents under a folded sidebar group. Other agents, including archived ones,
+open beside your current chat or in the right drawer on iPhone. From Channels, Wiki or Runtime,
+the app returns to your most recent chat or Everything before opening the agent.
+Choose **Open in Main** to move a conversation to the main column without pinning it.
+
 Drag an empty part of the toolbar above the sidebar or chat to move the window.
 With title bar double-click set to Zoom, double-click there to resize or restore the window.
 
