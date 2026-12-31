@@ -1,7 +1,7 @@
 // Agent Markdown to HTML: CommonMark + GFM through markdown-it, with the rules agents' writing needs
 // (CJK text around emphasis, bare URLs next to Chinese punctuation, @id mentions, TeX, the app's
 // links, alerts, task lists, carousels and <agent-embed>). Raw HTML is always escaped.
-import { frontMatterLength, HTML_RULE } from "@agentix/protocol/dividers";
+import { chatRules, frontMatterLength } from "@agentix/protocol/dividers";
 import MarkdownIt from "markdown-it";
 import type { StateBlock, StateCore, StateInline, Token } from "markdown-it";
 import cjkFriendly from "markdown-it-cjk-friendly";
@@ -254,12 +254,7 @@ rules.blockquote_close = (tokens, idx, options, _env, self) => {
 const chat = parser();
 Object.assign(chat.renderer.rules, rules);
 chat.renderer.rules.hr = () => "";
-chat.block.ruler.before("hr", "chat_rule", (state, start, _end, silent) => {
-  const line = state.src.slice(state.bMarks[start] + state.tShift[start], state.eMarks[start]);
-  if (!HTML_RULE.test(line)) return false;
-  if (!silent) state.line = start + 1;
-  return true;
-}, { alt: ["paragraph", "reference", "blockquote", "list"] });
+chat.use(chatRules);
 
 function renderChat(text: string): string {
   const lines = text.split("\n");

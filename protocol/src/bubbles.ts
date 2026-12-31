@@ -1,4 +1,5 @@
-import { dividerLine, frontMatterLength, isDivider, onlyDividers } from "./dividers";
+import MarkdownIt, { type Token } from "markdown-it";
+import { chatRules, dividerLine, frontMatterLength, onlyDividers } from "./dividers";
 import { MAX_BUBBLES } from "./messaging";
 
 const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
@@ -28,6 +29,26 @@ function isStructured(block: string): boolean {
   return FENCE_RE.test(block) || TABLE_LINE_RE.test(block.split("\n", 1)[0]) || QUOTE_LINE_RE.test(block);
 }
 
+// Let the same block grammar as the chat renderer decide which lines are
+// rules, including inside lists. A dash underline may be a setext heading,
+// and a fence-like line can itself be part of an indented code sample.
+const chat = new MarkdownIt().disable("code").use(chatRules);
+function ruleLayout(lines: string[]) {
+  const metadata = frontMatterLength(lines);
+  const tokens: Token[] = [];
+  const body = lines.slice(metadata).join("\n").replace(/^([ \t]*)•([ \t])/gm, "$1-$2");
+  chat.block.parse(body, chat, {}, tokens);
+  const rules = new Set<number>();
+  const fences = new Map<number, number>();
+  for (const token of tokens) {
+    if (!token.map) continue;
+    const [start, end] = token.map;
+    if (token.type === "hr") rules.add(metadata + start);
+    if (token.type === "fence") fences.set(metadata + start, metadata + end);
+  }
+  return { metadata, rules, fences };
+}
+
 /** A receipt fixes both the original cap and the list rule for a completed send. */
 export function splitMessageBubbles(
   rawText: string, hasCard = false, limit = MAX_BUBBLES, receipt?: string,
@@ -38,8 +59,8 @@ export function splitMessageBubbles(
   const omitRules = receipt === undefined || receipt.includes(RULE_NOTE);
   if (hasCard || (!omitRules && limit === 1)) return [text];
   const lines = text.split("\n");
-  const linesHaveRules = omitRules && lines.some(dividerLine);
-  const metadata = linesHaveRules ? frontMatterLength(lines) : 0;
+  if (omitRules && onlyDividers(text)) return [];
+  const layout = omitRules && lines.some(dividerLine) ? ruleLayout(lines) : null;
 
   // Split on blank lines outside fenced code blocks. Keep indentation for nested lists.
   const rawBlocks: { raw: string; endsInList: boolean; boundary: boolean }[] = [];
@@ -50,55 +71,44 @@ export function splitMessageBubbles(
   let fence: string | null = null;
   function flush() {
     if (!cur.length) return;
-    // A quote containing only a rule leaves an empty blockquote in the renderer.
-    // Check the whole block so quoted setext headings and code remain intact.
-    if (linesHaveRules && QUOTE_LINE_RE.test(cur[0]) && onlyDividers(cur.join("\n"))) {
-      cur = [];
-      boundary = removed = true;
-      endsInList = false;
-      return;
-    }
     rawBlocks.push({ raw: cur.join("\n").trimEnd(), endsInList, boundary });
     cur = [];
     boundary = false;
   }
+  let protectedUntil = layout?.metadata ?? 0;
   for (const [i, line] of lines.entries()) {
-    if (i < metadata) {
-      cur.push(line);
-      continue;
-    }
-    let opener = line;
-    if (linesHaveRules && !fence && /(?:`{3,}|~{3,})/.test(line)) {
-      while (LIST_LINE_RE.test(opener)) opener = opener.replace(LIST_LINE_RE, "");
-    }
-    const fm = FENCE_RE.exec(opener);
-    if (fm) {
-      if (!fence) endsInList = opener !== line;
-      const mark = fm[1];
-      if (fence === null) {
-        fence = mark;
-      } else if (mark.startsWith(fence) && line.trim() === (linesHaveRules ? mark : fence)) {
-        fence = null;
+    if (layout) {
+      const end = layout.fences.get(i);
+      if (end !== undefined) {
+        protectedUntil = end;
+        endsInList = LIST_LINE_RE.test(line);
       }
-      cur.push(line);
-      continue;
-    }
-    if (fence === null && !line.trim()) {
-      flush();
-      continue;
-    }
-    if (linesHaveRules && fence === null && isDivider(line)) {
-      // An unspaced dash underline immediately after prose is a setext heading.
-      const prev = cur.at(-1);
-      const underline = /^-{3,}$/.test(line.trim()) && prev &&
-        (!endsInList || /^[ \t]+/.test(line)) &&
-        !isStructured(prev) && !HEADING_RE.test(prev) && !isDivider(prev);
-      if (!underline) {
+      if (i < protectedUntil) {
+        cur.push(line);
+        continue;
+      }
+      // A blank quote line between two rules has no content of its own.
+      if (boundary && !cur.length && /^[ \t>]+$/.test(line)) continue;
+      if (layout.rules.has(i)) {
         flush();
         boundary = removed = true;
         endsInList = false;
         continue;
       }
+    } else {
+      // Keep the original fence handling for old receipts and ordinary prose.
+      const fm = FENCE_RE.exec(line);
+      if (fm) {
+        endsInList = false;
+        if (!fence) fence = fm[1];
+        else if (line.trim() === fence) fence = null;
+        cur.push(line);
+        continue;
+      }
+    }
+    if (fence === null && !line.trim()) {
+      flush();
+      continue;
     }
     // A lead-in and the first list item may share a block. Indented paragraphs
     // after a blank line continue the list, but a top-level paragraph ends it.

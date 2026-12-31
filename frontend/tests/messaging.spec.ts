@@ -1941,7 +1941,7 @@ async function runUnifiedMotionTest(browser, baseUrl) {
 test("chat omits thematic breaks without shifting historical edits @gate", async ({ page }) => {
   await page.goto("/index.html?platform=ios");
   const result = await page.evaluate(async () => {
-    const bubbles = ["***", "First", "---", "Second", "___\n\n<hr>", "> ---"];
+    const bubbles = ["***", "First", "---", "Second", "___\n\n<hr>", "> ---", "1. ---", "- ***", "- <hr>"];
     const ids = bubbles.map((_, i) => "msg_" + (i + 1));
     const items = [
       { id: "u", kind: "user", text: "History" },
@@ -1950,7 +1950,7 @@ test("chat omits thematic breaks without shifting historical edits @gate", async
         message_id: "msg_4", text: "Edited\n\n---\n\nMore\n<hr />\nEnd\n\n```\n---\n```",
       } } },
       { id: "a", kind: "tool", tool: { name: "user_message", status: "done", msg: {
-        ids: ["msg_7"], bubbles: ["---"], attached_outputs: [{ kind: "link", ref: "https://example.org" }],
+        ids: ["msg_10"], bubbles: ["---"], attached_outputs: [{ kind: "link", ref: "https://example.org" }],
       } } },
     ].map((item, ord) => ({ ...item, ord: ord + 1, ts: (item.id === "a" ? 87400 : 1000) + ord }));
     window.SwarmChat.receive({ type: "setSession", sessionId: "rules", state: "idle", working: false, items });
@@ -1966,11 +1966,14 @@ test("chat omits thematic breaks without shifting historical edits @gate", async
       fenced: window.SwarmMarkdown.renderBubble("---\n~~~yaml\nkey: value\n---\nkey: next\n~~~"),
       documentHtml: window.SwarmMarkdown.render("Edited\n\n---\n\nMore"),
       chatHtml: window.SwarmMarkdown.renderBubble("Edited\n\n---\n\nMore"),
+      status: window.SwarmMarkdown.renderBubble("---\nStatus: OK\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n---\n\nDone"),
+      title: window.SwarmMarkdown.renderBubble("---\nResult: OK\n\nTitle\n---\nBody"),
       heading: window.SwarmMarkdown.renderBubble("Title\n---"),
       yaml: window.SwarmMarkdown.renderBubble("---\ntitle: Title\n---\nBody"),
       table: window.SwarmMarkdown.renderBubble("| A | B |\n|---|---|\n| 1 | 2 |"),
     };
   });
+  assert(result.status.includes("<table>") && result.title.includes("<h2>Title</h2>"), result.status + result.title);
   assert(result.outputTime && !result.carousel.includes("<hr") && result.carousel.includes("<p>A</p><p>B</p>") &&
     result.fenced.split("<pre>").length === 2 && result.fenced.includes("---"), JSON.stringify(result));
   assert(result.chatHtml === "<p>Edited</p><p>More</p>" && result.heading === "<h2>Title</h2>" &&

@@ -1,29 +1,47 @@
-// Only whole lines count. In particular, leave table rows and inline code alone.
-export const HTML_RULE = /^[ \t]*<hr[ \t]*\/?>[ \t]*$/i;
-export function isDivider(line: string): boolean {
-  return HTML_RULE.test(line) || /^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line);
+import type { MarkdownIt } from "markdown-it";
+
+// Consume literal <hr> lines as block boundaries without enabling raw HTML.
+export function chatRules(md: MarkdownIt): void {
+  md.block.ruler.before("hr", "chat_rule", (state, start, _end, silent) => {
+    const line = state.src.slice(state.bMarks[start] + state.tShift[start], state.eMarks[start]);
+    if (!/^<hr[ \t]*\/?>[ \t]*$/i.test(line)) return false;
+    if (!silent) {
+      state.push("hr", "hr", 0).map = [start, start + 1];
+      state.line = start + 1;
+    }
+    return true;
+  }, { alt: ["paragraph", "reference", "blockquote", "list"] });
 }
 
+// Fast path for receipts and previously stored rule-only bubbles, including
+// containers such as "> ---" and "1. ***". Never strip prefixes from content.
 export function dividerLine(line: string): boolean {
-  return isDivider(line.replace(/^(?:[ \t]*>)+/, ""));
+  let rest = line.trim();
+  for (;;) {
+    if (/^<hr[ \t]*\/?>$/i.test(rest) || /^([-*_])(?:[ \t]*\1){2,}$/.test(rest)) return true;
+    const prefix = /^(?:>[ \t]*|(?:[-*+•]|\d{1,9}[.)])[ \t]+)/.exec(rest);
+    if (!prefix) return false;
+    rest = rest.slice(prefix[0].length);
+  }
 }
 
 export function onlyDividers(text: string): boolean {
   const lines = text.split(/[\r\n]/);
-  return lines.some(dividerLine) && lines.every(line => /^[ \t>]*$/.test(line) || dividerLine(line));
+  return lines.every(line => /^[ \t>]*$/.test(line) || dividerLine(line)) && lines.some(dividerLine);
 }
 
-// A leading pair of --- markers enclosing YAML metadata is literal content.
+// Only treat a leading pair of --- markers as metadata if the entire body
+// consists of mapping entries, their continuations, comments and blank lines.
 export function frontMatterLength(lines: string[]): number {
   if (lines[0]?.trimEnd() !== "---" || !lines[1]?.trim()) return 0;
   let hasKey = false;
   for (let i = 1; i < lines.length; i++) {
-    if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[i])) return hasKey ? i + 1 : 0;
-    // A fence after an opening rule can itself contain YAML document markers.
-    if (/^(?:`{3,}|~{3,})/.test(lines[i].trimStart())) return 0;
-    if (!hasKey && /^(?:\s|#|$)/.test(lines[i])) continue;
-    if (/^[^\s:#][^:]*:(?:\s|$)/.test(lines[i])) hasKey = true;
-    else if (!hasKey) return 0;
+    const line = lines[i];
+    if (/^(?:---|\.\.\.)[ \t]*$/.test(line)) return hasKey ? i + 1 : 0;
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    if (hasKey && /^(?:\s|-\s)/.test(line)) continue;
+    if (!/^[\w.-]+:(?:\s|$)/u.test(line)) return 0;
+    hasKey = true;
   }
   return 0;
 }
