@@ -8,6 +8,24 @@ The iOS and macOS apps embed `NotificationService.appex`. It uses the app's badg
 
 For a signed Release build, set your team and unique app identifier in `Config/Local.xcconfig` as described in `Config/Defaults.xcconfig`. The extension identifier appends `.NotificationService`. Provision the app for push, communication and time-sensitive notifications. Configure APNs on the server. The unsigned CI builds only check embedding and library resolution. To check an existing bundle on a Mac, run `python3 scripts/verify-rpath.py /path/to/Agentix.app`.
 
+## Mac inline reply regression check
+
+This dispatches clicks through an offscreen AppKit window and checks the resulting composer
+annotations. It feeds transcription events directly to the inline voice session.
+
+```sh
+work=$(mktemp -d)
+xcodegen
+xcodebuild -scheme Swarm -configuration Debug -destination 'platform=macOS' \
+  -derivedDataPath "$work" CODE_SIGNING_ALLOWED=NO build
+products="$work/Build/Products/Debug"
+lib="$products/Agentix.app/Contents/MacOS"
+xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macos27.0" -I "$products" \
+  -Xlinker -rpath -Xlinker "$lib" "$lib/Agentix.debug.dylib" \
+  scripts/mac-inline-reply.swift -o "$work/check-reply"
+"$work/check-reply"
+```
+
 ## Mac title bar regression check
 
 Open a chat with both sidebars visible. With double-click set to Fill or Zoom,
