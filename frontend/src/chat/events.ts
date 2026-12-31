@@ -545,7 +545,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
         if (grid) {
           try {
             const urls = JSON.parse(grid.dataset.mediaUrls || "[]") as string[];
-            postToSwift({ action: "previewImage", urls, index: Number(mediaBtn.dataset.mediaIdx) || 0 });
+            postToSwift({ action: "previewImage", urls, index: Number(mediaBtn.dataset.mediaIdx) || 0, rect: previewRectOf(mediaBtn) });
           } catch { /* ignore */ }
         }
       }

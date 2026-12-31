@@ -4,6 +4,7 @@ import SwiftUI
 /// stacked bar and expandable process groups.
 struct RuntimeProcessesView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: RuntimeStore
 
     private var compact: Bool { sizeClass == .compact }
@@ -142,7 +143,7 @@ struct RuntimeProcessesView: View {
                     let meta = RuntimeFormat.procKindDisplay(g.kind)
 
                     Button {
-                        withAnimation(Motion.fold) {
+                        withAnimation(reduceMotion ? nil : Motion.fold) {
                             if open { store.expandedProcessKinds.remove(g.kind) }
                             else { store.expandedProcessKinds.insert(g.kind) }
                         }
@@ -150,6 +151,10 @@ struct RuntimeProcessesView: View {
                         if compact {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 8) {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(Color(.tertiaryLabel))
+                                        .rotationEffect(.degrees(open ? 90 : 0))
                                     Circle().fill(meta.color).frame(width: 7, height: 7)
                                     Text(meta.label).font(.subheadline).foregroundStyle(.primary)
                                     Text("×\(g.count)").font(.caption.monospacedDigit()).foregroundStyle(Color.ink2)
@@ -167,6 +172,10 @@ struct RuntimeProcessesView: View {
                         } else {
                             HStack(spacing: 12) {
                                 HStack(spacing: 8) {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(Color(.tertiaryLabel))
+                                        .rotationEffect(.degrees(open ? 90 : 0))
                                     Circle().fill(meta.color).frame(width: 8, height: 8)
                                     Text(meta.label).font(.subheadline).foregroundStyle(.primary)
                                 }

@@ -141,6 +141,9 @@ struct MembersView: View {
                         if committed {
                             popCommitSeq &+= 1
                             let seq = popCommitSeq
+                            let expectedPane = shown
+                            let expectedScope = scopeID
+                            let expectedStack = nav.phoneStack
                             if reduceMotion {
                                 var quiet = Transaction()
                                 quiet.disablesAnimations = true
@@ -152,7 +155,11 @@ struct MembersView: View {
                                 withAnimation(Nav.slide) {
                                     popDragOffset = width
                                 } completion: {
-                                    guard popCommitSeq == seq else { return }
+                                    guard popCommitSeq == seq,
+                                          nav.drawer == .swarm,
+                                          scopeID == expectedScope,
+                                          nav.pane == expectedPane,
+                                          nav.phoneStack == expectedStack else { return }
                                     var quiet = Transaction()
                                     quiet.disablesAnimations = true
                                     withTransaction(quiet) {
@@ -186,22 +193,33 @@ struct MembersView: View {
         }
         .onChange(of: nav.pane, initial: true) { _, next in
             if case .web(let id) = next { nav.touch(id) }
-            if !isDraggingPop && popDragOffset != 0 { popDragOffset = 0 }
+            popCommitSeq &+= 1
+            if !isDraggingPop && popDragOffset != 0 {
+                var quiet = Transaction()
+                quiet.disablesAnimations = true
+                withTransaction(quiet) { popDragOffset = 0 }
+            }
         }
         .onChange(of: nav.drawer) { _, drawer in
             if drawer != .swarm {
+                popCommitSeq &+= 1
                 isDraggingPop = false
                 popDetentArmed = false
-                popDragOffset = 0
+                var quiet = Transaction()
+                quiet.disablesAnimations = true
+                withTransaction(quiet) { popDragOffset = 0 }
             }
         }
         .onChange(of: scopeID) { oldScope, newScope in
             if SwarmRouting.resolvedSession(oldScope, replacements: model.createdNew) == newScope {
                 return
             }
+            popCommitSeq &+= 1
             isDraggingPop = false
             popDetentArmed = false
-            popDragOffset = 0
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) { popDragOffset = 0 }
             if nav.pane != .members { nav.resetPhonePane(afterSlide: true) }
         }
         .sheet(item: $agentCard, onDismiss: {

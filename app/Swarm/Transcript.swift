@@ -840,6 +840,7 @@ struct MarkdownSource: Identifiable {
 
 struct MarkdownSourceView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let text: String
     @State private var copied = false
 
@@ -868,7 +869,7 @@ struct MarkdownSourceView: View {
                         symbol: copied ? "checkmark" : "doc.on.doc"
                     ) {
                         Pasteboard.string = text
-                        withAnimation(Motion.standard) { copied = true }
+                        withAnimation(reduceMotion ? nil : Motion.standard) { copied = true }
                     }
                     .animatedSwap(copied, animation: Motion.standard)
 
