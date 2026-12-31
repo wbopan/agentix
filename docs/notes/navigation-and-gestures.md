@@ -1,5 +1,5 @@
-description: Read before changing macOS trackpad swipe navigation, PDFView/scroll edge gating, sheet media previews, FileViewer reuse, pane focus, or iPadOS drag interactions.
-updated: 2026-12-26
+description: Read before changing macOS trackpad swipe navigation, PDFView/scroll edge gating, sheet media previews, FileViewer reuse, pinned/unpinned agent click routing, pane focus, or iPadOS drag interactions.
+updated: 2027-01-01
 
 # Navigation History, Trackpad Swipes, and Pane Focus
 
@@ -24,8 +24,11 @@ updated: 2026-12-26
 - **Inner `viewDidMoveToWindow()` can fire before outer `.macWindow { MacWindows.bind(...) }`**: looking up `MacWindows.swipeController(for: window)` directly in an inner `AnchorView.viewDidMoveToWindow()` silently drops anchor registration on cold launch (and SwiftUI may not re-run `updateNSView` if inputs are constant). Queue weak anchor registrations by `ObjectIdentifier(window)` and attach them in `MacWindows.bind` (clearing on `handleWillClose`, PR #119).
 - **`SwarmPane` mounts `FileViewerView` without `.id(ref)`**: switching directly from a `.zip` archive member to an image/PDF/media/QuickLook tab skips `onDisappear` and `documentBody.wireController()`, leaving stale `activeMember` and `nav.activeFileBack` / `activeFileBackTitle`. Always reset them in `.onChange(of: fileIdentityKey, initial: true)` as well as `onDisappear`, and key `controller?.reset(for:)` on `fileIdentityKey` (`path|machine|forceSource`) so `#L` anchor jumps do not wipe callbacks (`app/Swarm/FileViewer.swift`, PR #96, #119).
 
-## Pane focus and compact (`!split`) navigation history
+## Pane focus, agent click routing, and compact (`!split`) navigation history
 
+- **Pinned vs unpinned agent click routing & column focus handoff (`SwarmApp.swift`, `ChatView.swift`, `Shortcuts.swift`, `FileViewer.swift`, `ArtifactPaneView.swift`, `AgentDetail/ContextAndTriggersPanel.swift`, PR #261)**:
+  - Selecting a pinned agent (including folded children) opens its main chat and restores its saved right pane; unpinned and archived agents open in the right pane or compact drawer (preserving explicit `Open in Main` and history restoration).
+  - Resign the previous chat's first responder on column switch, gate `ChatView.task` auto-focus on `handlesCommands`, and do not let `Shortcuts.swift` unconditionally reset focus on main-chat change (else keyboard shortcuts keep firing in the old column). Capture and call the owning window's `nav` directly when dismissing Agent Detail sheets instead of posting a global notification, track `lastMainChat` independently of Back/Forward history direction, and route both `FileViewer` and `ArtifactPaneView` through `nav.open`.
 - **Do not clear `nav.paneFocused` unconditionally in `ChatView.onDisappear`**: navigating back inside the right pane (member chat -> Overview) destroys the member `ChatView` while the right pane stays open, causing an immediate `Cmd+]` Forward to jump the main column. Only clear `paneFocused` when `!nav.isRightPaneVisible` (PR #119).
 - **Maintain `paneHistories` in `!split` (iPhone / iPad compact) right drawers**: skipping `recordPaneHistory` when `!split` leaves compact right drawers with empty history so `Cmd+]` after `Cmd+[` falls through to `goForwardMain`, silently switching the underlying main chat. Keep `paneHistories` synced in fallback branches of `goBackPane` too (PR #119).
 
