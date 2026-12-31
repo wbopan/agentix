@@ -11,6 +11,12 @@ On Mac, the window toolbar holds the conversation list toggle on the left and th
 controls on the right. Click the four dots at the upper right or press ⌘I to toggle the pane.
 In a narrow web pane, use the ellipsis menu for Back and Forward.
 
+Selecting a pinned agent opens its main chat and restores its own right pane on wide screens.
+This also works for agents under a folded sidebar group. Other agents, including archived ones,
+open beside your current chat or in the right drawer on iPhone. From Channels, Wiki or Runtime,
+the app returns to your most recent chat or Everything before opening the agent.
+Choose **Open in Main** to move a conversation to the main column without pinning it.
+
 Drag an empty part of the toolbar above the sidebar or chat to move the window.
 With title bar double-click set to Zoom, double-click there to resize or restore the window.
 
@@ -29,7 +35,9 @@ Ctrl+B also moves up while the menu is open. The message stays in the current co
 
 Select text in chat, files, webpages, or PDFs to float a native Liquid Glass `Reply` capsule
 directly above the selection. On Mac, double-click a word to reply to it. The capsule follows the
-word as you scroll while it stays in view. You can start typing or dictate with the
+word as you scroll while it stays in view. Longer notes wrap upward, keeping the buttons in place.
+The note scrolls inside the capsule after about six lines or when it reaches the top of the pane.
+On Mac, use Shift-Return for a new line. You can start typing or dictate with the
 microphone button, `⌘D`, or by holding Spacebar (release to finish) right away while `⌘C` still
 copies the selected text; press Return or click the up-arrow submit button to add the quote and
 note as a capsule above the message field without losing your place. During dictation, click Stop

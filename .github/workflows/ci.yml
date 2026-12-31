@@ -95,9 +95,9 @@ jobs:
         run: |
           npm run check
           npm run build -- --check
-      - name: Install Chromium
+      - name: Install Chromium and WebKit
         working-directory: frontend
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps chromium webkit
       - name: Build the local Hub and test the artifact preview CLI
         run: |
           npm run build:node --workspace hub

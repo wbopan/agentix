@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import type { DraftRequest, DraftView } from "@agentix/protocol";
+import { FoldingCard, type TrackCardFold } from "./FoldingCard";
 import { L, type Lang } from "./format";
 import { localRequest } from "./local-request";
 
 const request = (input: DraftRequest) => localRequest<DraftView>("drafts", input);
 
-export function DraftCard({ id, lang, fallback }: { id: string; lang: Lang; fallback?: string }) {
+export function DraftCard({ id, lang, fallback, trackFold }: { trackFold: TrackCardFold; id: string; lang: Lang; fallback?: string }) {
   const [draft, show] = useState<DraftView>();
   const [body, edit] = useState("");
   const [busy, pending] = useState(true);
@@ -39,7 +40,7 @@ export function DraftCard({ id, lang, fallback }: { id: string; lang: Lang; fall
   };
   const open = draft?.status === "open";
   const tooLong = new TextEncoder().encode(body).length > 8192;
-  return <div className="widget-vis widget-draft" data-widget-msg={id}>
+  return <FoldingCard open={open} trackFold={trackFold} className="widget-vis widget-draft" data-widget-msg={id}>
     {draft ? <>
       <strong>{draft.channel} · {draft.recipient}</strong>
       {draft.subject && <div>{draft.subject}</div>}
@@ -58,5 +59,5 @@ export function DraftCard({ id, lang, fallback }: { id: string; lang: Lang; fall
     {failed && <span role="alert">{L(lang, "Could not confirm draft status.", "未能确认草稿状态。")}
       {!draft && <button className="widget-confirm-btn" onClick={() => retry(reload + 1)}>{L(lang, "Retry", "重试")}</button>}
     </span>}
-  </div>;
+  </FoldingCard>;
 }

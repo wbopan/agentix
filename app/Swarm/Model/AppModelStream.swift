@@ -143,7 +143,6 @@ extension AppModel {
                 details[st.id]?.state = st
             }
             report(st.summary, seq: e.seq)
-            recordReadState(st.id, unreadAt: updatedSummary.unreadAt, readAt: updatedSummary.readAt)
             var wasUnreadBefore = false
             var inPinnedList = false
             if freshForList, let i = sessions.firstIndex(where: { $0.id == st.id }) {
@@ -158,6 +157,7 @@ extension AppModel {
                     if prev != updatedSummary { sessions[i] = updatedSummary }
                 }
             }
+            recordReadState(st.id, unreadAt: updatedSummary.unreadAt, readAt: updatedSummary.readAt)
             let isUnreadAfter = isUnread(updatedSummary)
             let hasAnyUnread = hasUnread(st.id)
             let freshForRead = hasDetail ? freshForDetail : freshForList

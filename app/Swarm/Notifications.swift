@@ -172,7 +172,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var configured = false
     @ObservationIgnored private var observersInstalled = false
-    @ObservationIgnored private var lastBadgeCount: Int?
+    @ObservationIgnored private(set) var lastBadgeCount: Int?
     @ObservationIgnored private var didRequestAuth = false
 
     // Presence state

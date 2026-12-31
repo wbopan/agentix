@@ -26,7 +26,7 @@ cd app && node scripts/design-lint.js && node scripts/design-lint-tests.js \
   && node scripts/agent-state-check.js && node scripts/markdown-cases.js
 
 # frontend/ (the web views' TypeScript, built into app/Swarm/Web, and their Playwright specs)
-cd frontend && npm ci && npx playwright install chromium
+cd frontend && npm ci && npx playwright install chromium webkit
 npm run check && npm run build && npx playwright test   # --grep @gate for the pre-ship subset
 
 # every area: the ratchets below

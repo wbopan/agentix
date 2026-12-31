@@ -26,6 +26,18 @@ xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macos27.0" -I "$produc
 "$work/check-reply"
 ```
 
+## Mac sidebar unread regression check
+
+Using the same unsigned Debug build and shell variables as above, replay a read
+acknowledgement followed by a delayed list and state events in the app model.
+
+```sh
+xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macos27.0" -I "$products" \
+  -Xlinker -rpath -Xlinker "$lib" "$lib/Agentix.debug.dylib" \
+  scripts/mac-unread.swift -o "$work/check-unread"
+"$work/check-unread"
+```
+
 ## Mac title bar regression check
 
 Open a chat with both sidebars visible. With double-click set to Fill or Zoom,

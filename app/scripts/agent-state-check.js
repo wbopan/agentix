@@ -491,16 +491,39 @@ if (bad) process.exit(1);
   console.log("agent card sheet lint: PASSED");
 }
 
-// Agent navigation depends on where the user tapped, never on peer membership.
+// Entry points share Nav.open. AgentDestinationTests covers the pin and layout matrix.
 {
   const source = name => fs.readFileSync(swiftPath(name + ".swift"), "utf8");
   const problems = [];
-  for (const file of ["CommandCenter", "Shortcuts", "PagesWeb", "ThreadsView"]) {
-    if (/\b(?:openMember|openBeside)\(/.test(source(file))) problems.push(file + " opens a global result in the pane");
+  const selections = {
+    CommandCenter: ["nav.open(row.id)"],
+    PagesWeb: ["nav.open(c)"],
+    SwarmPane: ["onOpenPeer: { nav.open($0) }"],
+    SwarmApp: ["SwarmRouting.agentDestination(", "nav.open(conv)", "nav.open(targetID)", "nav.open(id)",
+      "if let current { lastMainChat = current }", "lastMainChat.map(resolvedSessionID)"],
+    Shortcuts: ["nav.open(entry.id)", "nav.open(conv)", "open(crew[n])", "open(crew[next])"],
+    AgentMenu: ["nav.open(parent)"],
+    "AgentDetail/ContextAndTriggersPanel": ["dismissAndRun { [nav] in nav.open(conv) }"],
+    "AgentDetail/UnifiedTraceStudioView": ["nav.open(parent)"],
+  };
+  for (const [file, calls] of Object.entries(selections)) {
+    const swift = source(file);
+    for (const call of calls) if (!swift.includes(call)) problems.push(file + " missing " + call);
   }
-  const mention = source("ChatView").split("case .openMember(let sid):")[1]?.split("case .")[0] || "";
-  if (!mention.includes("inPane") || !mention.includes("nav.open(sid)") || !mention.includes("nav.openBeside(sid)")) {
-    problems.push("ChatView must distinguish main and pane mentions");
+  for (const file of ["CommandCenter", "Shortcuts", "PagesWeb", "ThreadsView", "ChatView", "SwarmPane"]) {
+    if (/\b(?:openMember|openBeside)\((?!let )/.test(source(file))) {
+      problems.push(file + " bypasses agent selection");
+    }
+  }
+  for (const file of ["ChatView", "ArtifactPaneView", "FileViewer"]) {
+    const mention = source(file).split("case .openSession(let sid), .openMember(let sid):")[1]?.split("case .")[0] || "";
+    if (mention.trim() !== "nav.open(sid)") problems.push(file + " must route links through Nav.open");
+  }
+  if (!source("ChatView").includes("if handlesCommands, HardwareKeyboard.isConnected")
+      || !source("SwarmApp").includes("transferChatFocus(toPane: true)")
+      || !source("SwarmApp").includes("transferChatFocus(toPane: false)")
+      || /onChange\(of: nav.current\)[^{]*\{[^}]*keys.paneFocused = false/.test(source("Shortcuts"))) {
+    problems.push("Only the selected chat may claim keyboard focus after navigation");
   }
   if (problems.length) throw Error(problems.join("\n"));
   console.log("agent navigation lint: PASSED");
@@ -1678,16 +1701,17 @@ if (bad) process.exit(1);
   const annotatorTsSrc = fs.readFileSync(path.join(dir, "../../frontend/src/chat/annotator.ts"), "utf8");
   const problems = [];
 
-  const barSlice = replySrc.split("struct InlineReplyBar:")[1]?.split("// MARK: - Native Single-Line")[0] || "";
+  const barSlice = replySrc.split("struct InlineReplyBar:")[1]?.split("// MARK: - Native Multiline")[0] || "";
   const themeSrcForReply = fs.readFileSync(swiftPath("Theme.swift"), "utf8");
   if (!barSlice.includes("activeSubmit ? Color.accentColor : Color(platform: ComposerFill.control)")
       || !barSlice.includes("activeSubmit ? Color.white : Color.secondary")
-      || !barSlice.includes(".replyCapsuleChrome()")
+      || !barSlice.includes(".replyCapsuleChrome(isTouch: isTouch)")
       || !themeSrcForReply.includes("static let replyCapsuleSurface")
-      || !themeSrcForReply.includes("func replyCapsuleChrome()")
+      || !themeSrcForReply.includes("func replyCapsuleChrome(isTouch: Bool)")
+      || !themeSrcForReply.includes("InlineReplyLayout.cornerRadius(isTouch: isTouch)")
       || barSlice.includes("Color.paper")
       || barSlice.includes(".glassControl(.capsule)")) {
-    problems.push("InlineReplyCapsule.swift / Theme.swift: InlineReplyBar must use Color.accentColor + Color.white on active submit over .replyCapsuleChrome() (high-opacity surface + shadow, no Color.paper / .glassControl washout)");
+    problems.push("InlineReplyCapsule.swift / Theme.swift: InlineReplyBar must use Color.accentColor + Color.white on active submit over .replyCapsuleChrome(isTouch: isTouch) (high-opacity surface + shadow, no Color.paper / .glassControl washout)");
   }
   if (!replySrc.includes("final class InlineReplyVoiceHandle")
       || !replySrc.includes("enum Surface")
@@ -1946,7 +1970,7 @@ if (bad) process.exit(1);
       || !iosComposerSrc.includes("finishVoiceTextFadeIfNeeded()")) {
     problems.push("Composer.swift: must wire IOSVoiceTextFadeController with voicePreview -> textView handoff, VoiceListeningPlaceholder, and finishVoiceTextFadeIfNeeded()");
   }
-  const replyBarSlice = replySrc.split("struct InlineReplyBar:")[1]?.split("// MARK: - Native Single-Line")[0] || "";
+  const replyBarSlice = replySrc.split("struct InlineReplyBar:")[1]?.split("// MARK: - Native Multiline")[0] || "";
   const txIdx = replyBarSlice.indexOf(".transaction { if !animateBasePlaceholder { $0.animation = nil } }");
   const animIdx = replyBarSlice.indexOf(".animation(\n                        animateBasePlaceholder");
   if (!replySrc.includes("MacVoiceTextFadeController(")
