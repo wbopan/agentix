@@ -143,7 +143,7 @@ it("searches current and archived history and reads the workspace without sync",
   expect.soft((await post("chat/read", { device_id: "test" })).status).toBe(200);
   expect((await get("sessions/chat") as { session: { read_at: number } }).session.read_at).toBeGreaterThan(0);
 
-  db.exec(`UPDATE agents SET archived_at=1000 WHERE name='other';
+  db.exec(`UPDATE agents SET archived_at=1000,created=1000 WHERE name='other';
     UPDATE sessions SET summary='{"title":"Release","preview":"Earlier version","updated":1234}' WHERE id='other';
     INSERT INTO items VALUES ('other','archive',2,'{"kind":"user","text":"跨会话搜索 Release notes","ts":1234}');
     INSERT INTO posts(channel,n,sender,title,text,ts) VALUES ('ops',7,'other','Record','跨会话搜索 history',1234000);

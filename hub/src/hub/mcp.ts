@@ -14,6 +14,7 @@ import { instructions, tools } from "../prompts";
 import { engineFamily, person, retried, say } from "../text";
 import { json, objectOf, type Whose } from "./base";
 import { agentStatuses } from "./overview";
+import { callTool } from "../board/tools";
 import * as machines from "./machines";
 import * as sessions from "./sessions";
 
@@ -99,7 +100,7 @@ export async function plugin(h: Hub, request: Request): Promise<Response> {
           ? configsTool(h, String(me.name ?? "agent"), callArgs)
           : name === "update" && (callArgs.recycle === true || callArgs.recycle === "true")
             ? await updateWithRecycle(h, me, callArgs)
-            : h.board.call(me, name, callArgs);
+            : await callTool(h.board, me, name, callArgs, request.signal);
       const payload: Record<string, unknown> = { content: [{ type: "text", text: result.text }], isError: result.isError };
       if ("_meta" in result && result._meta && !result.isError) payload._meta = result._meta;
       return reply(payload);

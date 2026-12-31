@@ -51,6 +51,11 @@ async function prompt(id, params) {
     } });
     return;
   }
+  if (text.includes("RELOAD_ONCE") && !failedOnce.has(`reload:${sid}`)) {
+    failedOnce.add(`reload:${sid}`);
+    out({ jsonrpc: "2.0", id, error: { code: -32000, message: "Session not found" } });
+    return;
+  }
   const state = { cancelled: false };
   running.set(sid, state);
   if (text.includes("FAIL400_ONCE") && !failedOnce.has(`400:${sid}`)) {

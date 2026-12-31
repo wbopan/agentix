@@ -10,6 +10,7 @@ import { bodyOf, FEED, json, objectOf, offline, showsPerson } from "./base";
 import * as fileserve from "./fileserve";
 import { search } from "../board/search";
 import { withClientSendIdempotency } from "./idempotency";
+import { callTool } from "../board/tools";
 import * as machines from "./machines";
 import * as overview from "./overview";
 import * as relay from "./relay";
@@ -205,7 +206,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   if (request.method === "POST" && parts.length === 1 && parts[0] === "reports") return machines.report(h, request, url, copied);
   if (request.method === "GET" && parts.length === 1 && parts[0] === "events") return feed(h, request, url);
   if (request.method === "GET" && parts.length === 1 && parts[0] === "search") {
-    const hits = search(h.board, Object.fromEntries(url.searchParams));
+    const hits = await search(h.board, Object.fromEntries(url.searchParams), request.signal);
     return json({ hits });
   }
   if (parts[0] === "configs") return machines.configsApi(h, request, parts, url);
@@ -395,8 +396,8 @@ export async function api(h: Hub, request: Request, parts: string[], url: URL): 
       return json(h.board.kill(agent()));
     case "POST agents/*/call": {
       const me = agent();
-      return json(closedTurnError(me, h.board.now()) ?? h.board.call(me, body.tool, body.tool === "agents"
-        ? { ...body.args, statuses: await overview.agentStatuses(h, me) } : body.args ?? {}));
+      return json(closedTurnError(me, h.board.now()) ?? await callTool(h.board, me, body.tool, body.tool === "agents"
+        ? { ...body.args, statuses: await overview.agentStatuses(h, me) } : body.args ?? {}, request.signal));
     }
     case "GET agents/*/steps":
       return json(h.board.conversation(agent().name, Number(url.searchParams.get("from") ?? 0)));

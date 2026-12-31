@@ -139,6 +139,17 @@ function handoffContext(b: Board, me: Row, args: Row, channel: string, immediate
   return { cited, citeNote };
 }
 
+/** Network entry points can yield between search pages without holding a board transaction. */
+export async function callTool(b: Board, me: Row, name: string, args: Row, signal: AbortSignal): Promise<ToolResult> {
+  if (name !== "search_conversations") return b.call(me, name, args);
+  try {
+    return { text: JSON.stringify(await search(b, args, signal, me)), isError: false };
+  } catch (error) {
+    if (error instanceof Refusal) return { text: error.message, isError: true };
+    throw error;
+  }
+}
+
 export function call(b: Board, me: Row, tool: string, args: Row): ToolResult {
   try {
     const handler = (b.tools as Record<string, (me: Row, args: Row) => ToolReturn>)[tool];
@@ -826,7 +837,6 @@ export function createTools(b: Board) {
       return `${changed.length ? `Updated ${a.name}: ${changed.join("; ")}.` : `Nothing to change on ${a.name}.`}\n\n${b.record(b.agent(a.name)!, me)}`;
     },
 
-    search_conversations: (me: Row, args: Row) => JSON.stringify(search(b, args, me)),
     read_conversation: (_me: Row, args: Row) => {
       const a = b.existing(args.agent);
       const steps = integers(args.steps, "steps");

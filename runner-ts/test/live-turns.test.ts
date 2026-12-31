@@ -241,6 +241,7 @@ describe("live ACP engine, Wiki injection, Gate, and mismatch enforcement", () =
     mkdirSync(stateDir, { recursive: true });
     mkdirSync(agyDir, { recursive: true });
 
+    seedWiki(join(dir, "personal-wiki"), {});
     const rpcLog = join(dir, "store-rpc.jsonl");
     const sock = join(dir, "claude-live.sock");
 
@@ -277,6 +278,19 @@ describe("live ACP engine, Wiki injection, Gate, and mismatch enforcement", () =
     const firstPromptText = JSON.stringify(readFakeLog(rpcLog).find((c) => c.method === "session/prompt")?.params?.prompt ?? "");
     expect(firstPromptText).toContain("<sent-at>");
     expect(firstPromptText).not.toContain("<agentix-reminder>");
+
+    writeAtomic(join(dir, "personal-wiki", "recent.md"), "new resident");
+    store.send(s, { text: "RELOAD_ONCE" });
+    await waitFor(() => !s.turn && s.inflight === 0, 10_000);
+    const attempts = readFakeLog(rpcLog).filter(c => c.method === "session/prompt" && JSON.stringify(c.params.prompt).includes("RELOAD_ONCE"));
+    expect(attempts).toHaveLength(2);
+    for (const attempt of attempts) expect(JSON.stringify(attempt.params.prompt)).toContain("<memory_updates>");
+
+    store.send(s, { text: "after retry" });
+    await waitFor(() => !s.turn && s.inflight === 0, 10_000);
+    const after = readFakeLog(rpcLog).filter(c => c.method === "session/prompt").at(-1)!;
+    expect(JSON.stringify(after.params.prompt)).toContain("after retry");
+    expect(JSON.stringify(after.params.prompt)).not.toContain("<memory_updates>");
 
     // 2. Live setModel
     await store.setModel(s, "sonnet@high");
