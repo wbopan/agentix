@@ -1019,17 +1019,7 @@ final class Nav {
         let canonical = canonicalTab(tab)
         switch canonical {
         case .member(let id):
-            let activeMain = current.map(resolvedSessionID)
-            guard !id.isEmpty, id != activeMain else {
-                pane = .members
-                return
-            }
-            recordPaneTab(.member(id), in: scope)
-            if split {
-                showAgent(.member(id))
-            } else {
-                phoneOpen(.member(id))
-            }
+            open(id)
         case .web(let id):
             recordPaneTab(.web(id), in: scope)
             show(id)
@@ -1639,33 +1629,52 @@ final class Nav {
         }
     }
 
-    /// Only the main transcript and Overview open an agent alongside the current chat.
-    func openBeside(_ conversation: String) {
-        let target = resolvedSessionID(conversation)
+    /// Select an agent from any surface. History and explicit Open in Main restore a
+    /// specific column and bypass selection. Only switching main chats swaps saved layouts.
+    func open(_ id: String) {
+        let target = resolvedSessionID(id)
         guard !target.isEmpty else { return }
+        let model = appModel
         let activeMain = current.map(resolvedSessionID)
-        guard target != activeMain else {
-            if split { showAgent(.members) } else { slideClosed() }
-            return
+        var previous: String?
+        if activeMain == nil, case .chat(let last)? = mainHistory.peekBack(where: {
+            guard case .chat(let sid) = $0 else { return false }
+            let resolved = resolvedSessionID(sid)
+            return resolved != target && model?.archivedSessions.contains(resolved) != true
+        }) {
+            previous = resolvedSessionID(last)
         }
-        RecentUse.note(target)
-        recordPaneTab(.member(target), in: current)
-        if split {
-            showAgent(.member(target))
-        } else {
-            phoneOpen(.member(target))
+        let destination = SwarmRouting.agentDestination(
+            target: target, sidebarRow: model?.listed.peek(target),
+            archived: model?.archivedSessions.contains(target) == true,
+            current: activeMain, previous: previous, home: model?.homeSessionID, split: split
+        )
+        applyAgentDestination(destination, target: target)
+    }
+
+    private func applyAgentDestination(_ destination: SwarmRouting.AgentDestination, target: String) {
+        switch destination {
+        case .main:
+            openInMain(target)
+        case .pane(let main), .drawer(let main):
+            if current == nil { openInMain(main) }
+            keys.memberCycle = nil
+            keys.paneFocused = true
+            RecentUse.note(target)
+            recordPaneTab(.member(target), in: current)
+            if case .drawer = destination {
+                phoneOpen(.member(target))
+            } else {
+                showAgent(.member(target))
+            }
         }
     }
 
-    /// Opens a member beside the conversation; the conversation itself goes back to Overview.
-    func showMember(_ conversation: String) {
-        let target = resolvedSessionID(conversation)
-        guard !target.isEmpty else { return }
-        let activeMain = current.map(resolvedSessionID)
-        if target != activeMain {
-            recordPaneTab(.member(target), in: current)
-        }
-        showAgent(target == activeMain ? .members : .member(target))
+    /// Screenshot arguments explicitly name the pane, independent of pin state.
+    func openBeside(_ id: String) {
+        let target = resolvedSessionID(id)
+        guard let current, !target.isEmpty, target != resolvedSessionID(current) else { return }
+        applyAgentDestination(split ? .pane(main: current) : .drawer(main: current), target: target)
     }
 
     /// Shows an agent page in the right pane.
@@ -1760,7 +1769,7 @@ final class Nav {
     /// a full-screen slide, popped back to the coordinator when the pane opened another worker, and
     /// left the second of two pushed workers unable to scroll in the shared worker web view.)
     func openInMain(_ id: String) {
-        open(id)
+        selectMain(id)
         // iPhone: the drawer resets itself once it has slid away (`resetPhonePane`).
         if split, case .member(let openID) = pane, resolvedSessionID(openID) == resolvedSessionID(id) {
             pane = .members
@@ -1786,9 +1795,9 @@ final class Nav {
     /// iPhone drawer slides closed over it. Callers do not wrap this in `withAnimation`: before
     /// build 182 only the agent rows did, so a pinned worker row (and the right drawer) dropped the
     /// drawer in one frame instead of sliding it back.
-    func open(_ id: String) {
+    private func selectMain(_ id: String) {
         let target = resolvedSessionID(id)
-        keys.memberCycle = []
+        keys.memberCycle = nil
         keys.paneFocused = false
         if split && paneCoversMain && showPane && target == current {
             setShowPane(false, animated: true)
@@ -1825,7 +1834,7 @@ final class Nav {
     }
 
     func openPage(_ p: Page) {
-        keys.memberCycle = []
+        keys.memberCycle = nil
         paneTransitionAnimated = false
         withoutAnimation {
             if current != nil { activatePaneLayout(for: nil) }
@@ -1920,7 +1929,7 @@ final class Nav {
         defer { isNavigatingMainHistory = false }
         switch destination {
         case .chat(let id):
-            open(id)
+            openInMain(id)
             let focused = focusedSessionID ?? active ?? current
             NotificationManager.shared.recordInteraction(
                 activeSession: focused,
@@ -2093,7 +2102,7 @@ final class Nav {
     }
 
     func home() {
-        keys.memberCycle = []
+        keys.memberCycle = nil
         paneTransitionAnimated = false
         withoutAnimation {
             page = nil
@@ -2398,7 +2407,7 @@ struct RootView: View {
                             NavigationStack {
                                 MembersView(scopeID: scopeID, current: nav.active ?? "") { conv in
                                     guard !nav.isIgnoringDrawerTap else { return }
-                                    nav.openBeside(conv)
+                                    nav.open(conv)
                                 }
                                 .navigationBarHiddenOnPhone()
                             }
@@ -2570,7 +2579,7 @@ struct RootView: View {
                     if let page = restored.page {
                         nav.openPage(page)
                     } else if let sid = restored.sessionID {
-                        nav.open(sid)
+                        nav.openInMain(sid)
                     }
                 }
 #endif
@@ -2611,7 +2620,7 @@ struct RootView: View {
             }
             if let id = d.string(forKey: "open") {
                 try? await Task.sleep(for: .seconds(1))
-                if let page = Page.named(id) { nav.openPage(page) } else { nav.open(id) }
+                if let page = Page.named(id) { nav.openPage(page) } else { nav.openInMain(id) }
                 if let text = d.string(forKey: "send") {
                     try? await Task.sleep(for: .seconds(3))
                     await model.send(id, text: text, attachments: [])
@@ -2699,7 +2708,7 @@ struct RootView: View {
                         MotionProbe.shared.capture("\(i)-\(id)")
                     }
                     if let page = Page.named(id) { nav.openPage(page) }
-                    else { nav.open(id) }
+                    else { nav.openInMain(id) }
                     // A busy main thread (as on the user's Mac) holds back WebKit's viewport update.
                     let stall = d.double(forKey: "motionStall")
                     if stall > 0 {
@@ -2725,7 +2734,7 @@ struct RootView: View {
                                               set: { if !$0 { nav.dismissPhoneCover(in: nav.active) } })) {
             PhoneCoverHost(scopeID: nav.active).environment(nav).environment(model)
         }
-        .onChange(of: NotificationManager.shared.pendingRoute, initial: true) { _, route in
+        .onChange(of: model.loadedOnce ? NotificationManager.shared.pendingRoute : nil, initial: true) { _, route in
             if let route {
                 handleNotificationRoute(route)
             }
@@ -2816,14 +2825,14 @@ struct RootView: View {
 
     private func openFromSidebar(_ id: String) {
         nav.open(id)
-        let focused = nav.focusedSessionID ?? nav.active ?? nav.current
+        let focused = nav.resolvedSessionID(id)
         NotificationManager.shared.recordInteraction(
             activeSession: focused,
             visibleSessions: nav.windowVisibleSessionIDs,
             windowID: nav.presenceWindowID
         )
-        if let current = nav.current, NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
-            model.markRead(current)
+        if NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
+            model.markRead(focused)
         }
     }
 
@@ -2833,8 +2842,7 @@ struct RootView: View {
             nav.dismissPhoneCover(in: nav.active)
         }
         model.showSettings = false
-        // Flat model: always open the notifying session directly in the main column.
-        let targetID = route.sessionID
+        let targetID = nav.resolvedSessionID(route.sessionID)
         nav.open(targetID)
         model.consumePendingNotificationDrafts()
         model.markRead(targetID, force: true)

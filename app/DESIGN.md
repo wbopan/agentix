@@ -944,11 +944,13 @@ How to build it (use these, do not write another):
  A link can name its machine itself: `file://cloud-vm/abs/path` or `cloud-vm:/abs/path`. A
  localhost or file tab shows the machine's short name first ("gce / Channels", `WebTab.shortMachine`),
  so the same `localhost:8979` on two machines never looks alike.
-- **Agent navigation (2026-12-15)**. Only main conversation links and Overview peer or subagent
- rows open beside the current chat. A link inside the auxiliary chat opens in the main column,
- even when it names the auxiliary chat itself. Command Center, member shortcuts, sidebar, search,
- Channels and notifications all select the main chat. Keep each chat's own saved layout on wide
- screens. Never restore a pane over the selected chat in a narrow window.
+- **Agent navigation**. Select a pinned agent in the main column, including children of folded
+ hosts. Restore that agent's own saved right pane on wide screens. Never show the same conversation
+ twice or restore a pane over the main chat in a narrow window. Open other agents, including
+ archived ones, in the current chat's pane (the right drawer on iPhone). From a top-level page
+ use the most recent available chat, then Everything. If neither exists, open the target directly.
+ Apply this to both transcripts, Overview, sidebar, search, Channels, notifications, shortcuts
+ and agent details. Explicit Open in Main and history restoration preserve the requested column.
 - **Any agent opens in any chat's pane**: a
  worker of another group opened from a chip stays in the pane beside the current chat; the pane's
  Overview and Board stay the current group's. It falls back to the Overview only when the

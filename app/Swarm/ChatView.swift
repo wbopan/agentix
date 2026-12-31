@@ -908,8 +908,8 @@ struct ChatView: View {
         case .setMode:
             break
 
-        case .openSession(let sid):
-            if sid != sessionID { nav.open(sid) }
+        case .openSession(let sid), .openMember(let sid):
+            nav.open(sid)
 
         case .answer(let questionId, let payload):
             Task { await model.answer(questionId, payload: payload, in: sessionID) }
@@ -940,14 +940,6 @@ struct ChatView: View {
 #else
             selectedBoard = message
 #endif
-
-        case .openMember(let sid):
-            guard !sid.isEmpty else { return }
-            if inPane {
-                nav.open(sid)
-            } else if sid != sessionID {
-                nav.openBeside(sid)
-            }
 
         case .pickPhotos:
             photoDraftID = host.composer?.draftID

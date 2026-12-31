@@ -104,7 +104,7 @@ struct UnifiedTraceStudioView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .openConversationFromDetail)) { note in
             if let conv = note.object as? String {
-                nav.openInMain(conv)
+                nav.open(conv)
             }
         }
     }
@@ -315,7 +315,7 @@ struct AgentDetailMoreMenu: View {
                 if let parent = agent.parentConversation {
                     let parentTitle = model.summary(parent).map { plain($0.title) }.flatMap { $0.isEmpty ? nil : $0 } ?? "Parent"
                     Button {
-                        runAfterDismiss { nav.openInMain(parent) }
+                        runAfterDismiss { nav.open(parent) }
                     } label: {
                         Label("Open \(parentTitle)", systemImage: "arrow.up.left")
                     }

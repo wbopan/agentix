@@ -232,7 +232,7 @@ struct AgentCardSheet: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .openConversationFromDetail)) { note in
             if let conv = note.object as? String {
-                nav.openInMain(conv)
+                nav.open(conv)
             }
         }
     }

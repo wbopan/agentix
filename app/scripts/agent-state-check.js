@@ -491,17 +491,31 @@ if (bad) process.exit(1);
   console.log("agent card sheet lint: PASSED");
 }
 
-// Agent navigation depends on where the user tapped, never on peer membership.
+// Entry points share Nav.open. AgentDestinationTests covers the pin and layout matrix.
 {
   const source = name => fs.readFileSync(swiftPath(name + ".swift"), "utf8");
   const problems = [];
-  for (const file of ["CommandCenter", "Shortcuts", "PagesWeb", "ThreadsView"]) {
-    if (/\b(?:openMember|openBeside)\(/.test(source(file))) problems.push(file + " opens a global result in the pane");
+  const selections = {
+    CommandCenter: ["nav.open(row.id)"],
+    PagesWeb: ["nav.open(c)"],
+    SwarmPane: ["onOpenPeer: { nav.open($0) }"],
+    SwarmApp: ["SwarmRouting.agentDestination(", "nav.open(conv)", "nav.open(targetID)", "nav.open(id)"],
+    Shortcuts: ["nav.open(entry.id)", "nav.open(conv)", "open(crew[n])", "open(crew[next])"],
+    AgentMenu: ["nav.open(parent)"],
+    AgentScanCard: ["nav.open(conv)"],
+    "AgentDetail/UnifiedTraceStudioView": ["nav.open(parent)", "nav.open(conv)"],
+  };
+  for (const [file, calls] of Object.entries(selections)) {
+    const swift = source(file);
+    for (const call of calls) if (!swift.includes(call)) problems.push(file + " missing " + call);
   }
-  const mention = source("ChatView").split("case .openMember(let sid):")[1]?.split("case .")[0] || "";
-  if (!mention.includes("inPane") || !mention.includes("nav.open(sid)") || !mention.includes("nav.openBeside(sid)")) {
-    problems.push("ChatView must distinguish main and pane mentions");
+  for (const file of ["CommandCenter", "Shortcuts", "PagesWeb", "ThreadsView", "ChatView", "SwarmPane"]) {
+    if (/\b(?:openMember|openBeside)\((?!let )/.test(source(file))) {
+      problems.push(file + " bypasses agent selection");
+    }
   }
+  const mention = source("ChatView").split("case .openSession(let sid), .openMember(let sid):")[1]?.split("case .")[0] || "";
+  if (mention.trim() !== "nav.open(sid)") problems.push("Both transcripts must route links through Nav.open");
   if (problems.length) throw Error(problems.join("\n"));
   console.log("agent navigation lint: PASSED");
 }
