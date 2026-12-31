@@ -298,6 +298,8 @@ Use these; do not draw another version. Names are where the one implementation l
   composer buttons, loading placeholders, Wiki and Runtime pages) shares one `.spinner` in `tokens.css`
   matched 1:1 to macOS/iOS's 8-spoke `UIActivityIndicatorView` (`0.8s`, `steps(8)`). Never add a custom
   ring or 12-spoke spinner. The one exception is a working badge, whose state is its rim arc (Avatars).
+  Use a 32 px spinner for an empty chat while it loads and a large native indicator on the main
+  chat's split-view cover. Keep earlier-message loading at 16 px.
 - **Agent marks: one per agent.** An agent's glyph and color come only from
  `AppModel.look(of: conversationID)` (or `looks(of: swarm)` for a whole swarm). The hub picks every
  agent's glyph from its id, name and brief (`autoGlyph` / `rankGlyphs`: 93 glyphs with 92 weighted

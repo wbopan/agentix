@@ -2798,7 +2798,7 @@ private struct Detail: View {
             }
         }
 #if os(iOS)
-        .splitCover(nav.pendingSplit)
+        .splitCover(nav.pendingSplit, spinnerSize: .large)
 #endif
         .fadeSwap(nav.page)
         .onChange(of: model.homeSessionID, initial: true) { previous, home in
