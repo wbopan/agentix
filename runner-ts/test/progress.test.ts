@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { buildSync } from "esbuild";
+import { SCHEMA } from "../../hub/src/board/schema";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { acquireRunnerLock } from "../src/env/lock";
 import { CodexSession } from "../src/engines/codex-session";
@@ -10,7 +10,7 @@ import { Progress } from "../src/link/progress";
 import { Store } from "../src/store/index";
 import { boardInput } from "../src/transcript/board";
 import { Session } from "../src/transcript/session";
-import { port, setup, wait } from "./cli-fixture";
+import { setup, wait } from "./cli-fixture";
 
 const minute = 60_000;
 
@@ -175,26 +175,22 @@ it.each([
   } else expect(f.events()).toMatchObject([{ kind: "progress_nudge_failed" }]);
 });
 
-it("runs a user turn through the HTTP hub, runner CLI, installed hook, MCP receipt and telemetry DB", async () => {
+it("runs a user turn through the local Hub, embedded runner, installed hook, MCP receipt and telemetry DB", async () => {
   const f = setup();
   const hook = install(f.home);
-  const hub = join(f.home, "hub.cjs");
-  buildSync({ entryPoints: [resolve(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true, outfile: hub });
-  const n = await port();
-  const url = "http://127.0.0.1:" + n;
-  f.launch([hub, "--port", String(n)], { AGENTIX_TOKEN: "tok" });
-  await vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
+  mkdirSync(join(f.home, ".agentix/hub"), { recursive: true });
   const { e, sessionId } = await f.engine({ FAKE_SLOW_MS: "15000" });
   e.detach();
   const db = new DatabaseSync(join(f.home, ".agentix/hub/hub.db"));
   onTestFinished(() => db.close());
+  db.exec(SCHEMA);
   db.prepare(`INSERT INTO agents(name,token,channel,machine,cwd,engine,model,session_id,delivered,created)
     VALUES ('demo','fixture','demo','m1',?,'claude-code','m1',?,0,?)`).run(f.home, sessionId, Date.now());
   writeFileSync(join(f.state, "claude-models.json"), JSON.stringify({ models: [{ id: "m1", name: "Test" }], default: "m1" }));
-  // Advance only the runner's wall clock, after its real prompt has started.
+  // Advance only the local process clock, after its real prompt has started.
   const preload = join(f.home, "clock.cjs");
   writeFileSync(preload, 'const now = Date.now, fs = require("node:fs"); Date.now = () => now() + (fs.existsSync("advance") ? 181000 : 0);');
-  const runner = await f.runner(url, { NODE_OPTIONS: "--require=" + preload });
+  const { child, url } = await f.local({ NODE_OPTIONS: "--require=" + preload });
   await vi.waitFor(() => expect(f.output()).toContain("claude acp taken over"), wait);
   await vi.waitFor(() => expect(db.prepare("SELECT name FROM machines WHERE name='m1'").get()).toBeTruthy(), wait);
   const headers = { Authorization: "Bearer tok", "Content-Type": "application/json", "X-Agentix-Session": sessionId };
@@ -213,8 +209,8 @@ it("runs a user turn through the HTTP hub, runner CLI, installed hook, MCP recei
   expect(await reply.json()).toMatchObject({ result: { isError: false } });
   expect(db.prepare("SELECT notify, last_message FROM user_messages WHERE agent='demo'").get()).toMatchObject({ notify: 0, last_message: 0 });
   await vi.waitFor(() => expect(existsSync(token + ".sent")).toBe(false), wait);
-  runner.child.kill("SIGTERM");
-  await vi.waitFor(() => expect(runner.child.exitCode, f.output()).toBe(0), wait);
+  child.kill("SIGTERM");
+  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
   const telemetry = new DatabaseSync(join(f.state, "telemetry.db"), { readOnly: true });
   onTestFinished(() => telemetry.close());
   const events = telemetry.prepare("SELECT kind, data FROM events WHERE session=? AND kind LIKE 'progress_%' ORDER BY id").all(sessionId);

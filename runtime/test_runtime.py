@@ -1,5 +1,6 @@
-"""Start the actual local hub and Node runner with no credentials or external engines."""
+"""Start the actual Hub with the embedded Node runner with no credentials or external engines."""
 from contextlib import closing
+import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -243,7 +244,13 @@ class RuntimeTest(unittest.TestCase):
         (cfg / "runner.key").write_text("k" * 32 + "\n")
         (cfg / "hub").write_text(f"http://127.0.0.1:{self.port}\n")
         (cfg / "sandbox").write_text(bad_backend + "\n")
-        self.cli("python3", "runtime/bootstrap.py", "runner", ok=False)
+        token = self.home / ".agentix/hub/token"
+        token.parent.mkdir(parents=True, exist_ok=True)
+        token.write_text((cfg / "runner.key").read_text())
+        result = subprocess.run(["python3", "runtime/bootstrap.py", "local"], env=self.env, cwd=ROOT,
+                                capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(bad_backend, result.stderr.lower())
 
         # ./agentix status --show-token prints a QR code via runtime/qr.py when an address is exposed.
         data = self.home / ".agentix"
@@ -334,38 +341,19 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(real_state.is_dir())
         self.assertEqual(sentinel.read_text(), '{"keep": true}\n')
 
-    def test_bootstrap_accepts_legacy_runner_python_flag(self):
-        # Existing systemd/launchd service files generated before this PR pass `--runner python`
-        # for hub, runner, and watch; bootstrap.py must warn and continue on the Node runner.
-        cfg = self.home / ".config/agentix"
-        cfg.mkdir(parents=True, exist_ok=True)
-        (cfg / "machine").write_text("legacy-box\n")
-        (cfg / "runner.key").write_text("k" * 32 + "\n")
-        (cfg / "hub").write_text(f"http://127.0.0.1:{self.port}\n")
-        (self.home / ".agentix/hub").mkdir(parents=True, exist_ok=True)
-        (self.home / ".agentix/hub/token").write_text("k" * 32 + "\n")
-        self.cli("runtime/install.sh", "--commands-only")
-        for component in ("hub", "runner", "watch"):
-            res = subprocess.run(
-                [
-                    "python3", "-c",
-                    "import json, sys; sys.path.insert(0, 'runtime'); import bootstrap; "
-                    f"print(json.dumps(bootstrap.command({component!r}, 'python')))",
-                ],
-                cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=30, check=True,
-            )
-            cmd = json.loads(res.stdout)
-            if component == "runner":
-                self.assertEqual(cmd[0], "node")
-                self.assertTrue(cmd[1].endswith("runner-ts/dist/runner.mjs"))
-        # Also verify CLI arg parsing does not exit 2 with `--runner python` when the launcher lock is held.
+    def test_bootstrap_refuses_split_services(self):
+        for args in (("hub",), ("runner",), ("local", "--runner", "node"), ("watch", "--runner", "python"),
+                     ("--refresh",), ("watch", "--refresh")):
+            with self.subTest(args=args):
+                res = subprocess.run(["python3", "runtime/bootstrap.py", *args], cwd=ROOT, env=self.env,
+                                     capture_output=True, text=True, timeout=10)
+                self.assertEqual(res.returncode, 2, res.stderr)
+        self.cli("runtime/keep.sh", "runner", ok=False)
+        (self.home / ".agentix").mkdir(exist_ok=True)
         (self.home / ".agentix/watch.pid").write_text(f"{os.getpid()}\n")
-        res = subprocess.run(
-            ["python3", "runtime/bootstrap.py", "watch", "--runner", "python"],
-            cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=30,
-        )
+        res = subprocess.run(["python3", "runtime/bootstrap.py", "watch"], cwd=ROOT, env=self.env,
+                             capture_output=True, text=True, timeout=10)
         self.assertIn("launcher already running", res.stderr)
-        self.assertNotIn("invalid choice", res.stderr)
 
     def start(self, *cmd):
         proc = subprocess.Popen(cmd, cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -434,11 +422,14 @@ class RuntimeTest(unittest.TestCase):
             self.assertIn("engines", json.load(reply))
         lock = self.home / ".local/share/agentix/runner.lock"
         self.assertEqual(int(lock.read_text()), hub.pid)
-        self.cli("python3", "runtime/bootstrap.py", "hub", ok=False)
-        legacy = subprocess.run(["python3", "runtime/bootstrap.py", "runner"], env=self.env, cwd=ROOT,
-                                capture_output=True, text=True, timeout=15)
-        self.assertNotEqual(legacy.returncode, 0)
-        self.assertIn("another launcher owns this installation", legacy.stderr)
+        for name in ("hub", "runner"):
+            with (self.home / ".agentix" / (name + ".lock")).open("r+") as held:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        duplicate = subprocess.run(["python3", "runtime/bootstrap.py", "local"], env=self.env, cwd=ROOT,
+                                   capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(duplicate.returncode, 0)
+        self.assertIn("another launcher owns this installation", duplicate.stderr)
         self.assertIn("you", json.loads(self.cli("agentix-board", "--session", "test", "-o", "json", "agents"))["text"])
         repo, origin = self.home / "projects/sample", self.home / "sample.git"
         self.cli("git", "init", "--bare", origin)
@@ -472,43 +463,28 @@ class RuntimeTest(unittest.TestCase):
                 before = {p.name: p.read_bytes() for p in units.iterdir()}
                 self.cli("runtime/install.sh", "--manager", manager, "--runner-only", ok=False)
                 self.assertEqual({p.name: p.read_bytes() for p in units.iterdir()}, before)
-                self.cli("runtime/install.sh", "--manager", manager, "--runner", "node")
-                self.cli("runtime/install.sh", "--manager", manager, "--runner-only")
-                self.assertEqual(len(list(units.iterdir())), 2)
+                self.cli("runtime/install.sh", "--manager", manager, "--runner", "node", ok=False)
+                self.assertEqual({p.name: p.read_bytes() for p in units.iterdir()}, before)
 
-    def test_split_service_refresh_with_separate_keys(self):
+    def test_local_refresh_requires_matching_hub_and_key(self):
         try:
             self.cli("./agentix", "up", "--port", self.port)
+            cfg = self.home / ".config/agentix"
+            self.cli("python3", "runtime/local_refresh.py", "--refresh")
+            for name, value in (("hub", "https://hub.test"), ("runner.key", "other-key")):
+                with self.subTest(name=name):
+                    path = cfg / name
+                    original = path.read_text()
+                    path.write_text(value)
+                    try:
+                        result = subprocess.run(["python3", "runtime/local_refresh.py", "--refresh"],
+                                                env=self.env, cwd=ROOT, text=True, capture_output=True, timeout=10)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("Refresh requires the configured local Hub", result.stderr)
+                    finally:
+                        path.write_text(original)
         finally:
             self.cli("./agentix", "down")
-        self.cli("runtime/install.sh", "--manager", "launchd", "--runner", "node")
-        agents = self.home / "Library/LaunchAgents"
-        hub_args = plistlib.loads((agents / "org.agentix.hub.plist").read_bytes())["ProgramArguments"]
-        runner_args = plistlib.loads((agents / "org.agentix.runner.plist").read_bytes())["ProgramArguments"]
-        url = f"http://127.0.0.1:{self.port}"
-        self.env.update(HUB_KEY="hub-test", APP_KEY="app-test", PLUGIN_KEY="plugin-test")
-        hub = self.start(*hub_args)
-        headers = {"Authorization": "Bearer hub-test", "Content-Type": "application/json"}
-
-        def online():
-            with urllib.request.urlopen(urllib.request.Request(url + "/v1/processes", headers=headers), timeout=3) as r:
-                return [row["machine"] for row in json.load(r)["machines"]]
-
-        self.wait(hub, lambda: online() is not None)
-        for key in ("HUB_KEY", "APP_KEY", "PLUGIN_KEY"):
-            del self.env[key]
-        runner = self.start(*runner_args)
-        self.wait(runner, lambda: (self.home / ".config/agentix/machine").read_text().strip() in online())
-        repo, origin = self.home / "projects/sample", self.home / "sample.git"
-        self.cli("git", "init", "--bare", origin)
-        self.cli("git", "clone", origin, repo)
-        body = {"body": {"repos": [{"name": "sample", "url": str(origin)}]}}
-        req = urllib.request.Request(url + "/v1/configs/environment", method="PUT", headers=headers,
-                                     data=json.dumps(body).encode())
-        with urllib.request.urlopen(req, timeout=3) as response:
-            self.assertEqual(response.status, 200)
-        self.wait(runner, lambda: (repo / ".git/FETCH_HEAD").exists())
-        self.assertIn("refreshed", self.cli("python3", "runtime/bootstrap.py", "--refresh"))
 
     def test_local_service_preserves_split_installation(self):
         try:
@@ -516,8 +492,10 @@ class RuntimeTest(unittest.TestCase):
         finally:
             self.cli("./agentix", "down")
         for manager, directory in (("systemd", ".config/systemd/user"), ("launchd", "Library/LaunchAgents")):
-            self.cli("runtime/install.sh", "--manager", manager, "--runner", "node")
+            self.cli("runtime/install.sh", "--manager", manager)
             units = self.home / directory
+            legacy = units / ("agentix-runner.service" if manager == "systemd" else "org.agentix.runner.plist")
+            legacy.write_text("Generated by Agentix runtime/install.sh")
             before = {p.name: p.read_bytes() for p in units.iterdir()}
             self.assertEqual(len(before), 2)
             self.cli("runtime/install.sh", "--manager", manager, ok=False)
@@ -541,7 +519,7 @@ class RuntimeTest(unittest.TestCase):
             with urllib.request.urlopen(request, timeout=3) as response:
                 return json.load(response)
 
-        self.cli("runtime/install.sh", "--manager", "systemd", "--runner", "node", "--watch-memory")
+        self.cli("runtime/install.sh", "--manager", "systemd", "--watch-memory")
         units = self.home / ".config/systemd/user"
         if shutil.which("systemd-analyze"):
             subprocess.run(["systemd-analyze", "verify", *units.glob("*.service")], check=True, timeout=15,
@@ -565,28 +543,27 @@ class RuntimeTest(unittest.TestCase):
         def online():
             return any(row["machine"] == machine for row in api("/v1/processes")["machines"])
 
-        self.cli("runtime/install.sh", "--manager", "launchd", "--runner", "node")
-        plist = self.home / "Library/LaunchAgents/org.agentix.runner.plist"
+        self.cli("runtime/install.sh", "--manager", "launchd", "--watch-memory")
+        plist = self.home / "Library/LaunchAgents/org.agentix.hub.plist"
         args = plistlib.loads(plist.read_bytes())["ProgramArguments"]
-        self.assertEqual(args[-1], "node")
+        self.assertEqual(args[-1], "local")
         self.assertIn("list", self.cli("agentix-acct", "-h"))
         self.cli("agentix-headless", "-h")
-        runner = self.start(*args)
-        try:
-            self.wait(runner, online)
-            self.cli("python3", "runtime/bootstrap.py", "runner", ok=False)
-            self.assertIn("sessions", api("/v1/sessions"))
-            self.cli("python3", "runtime/watch_memory.py", "--preview", ok=False)
-            self.assertFalse((self.home / ".local/state/memory-maintainer/watch.json").exists())
-            repo = self.home / "projects" / "node"
-            origin = self.home / "node.git"
-            self.cli("git", "init", "--bare", origin)
-            self.cli("git", "clone", origin, repo)
-            api("/v1/configs/environment", {"body": {"repos": [{"name": "node", "url": str(origin)}]}})
-            self.wait(runner, lambda: (repo / ".git/FETCH_HEAD").exists())
-        finally:
-            self.stop(runner)
-        self.wait(hub, lambda: not online())
+        self.wait(hub, online)
+        self.cli("python3", "runtime/bootstrap.py", "local", ok=False)
+        self.assertIn("sessions", api("/v1/sessions"))
+        self.cli("python3", "runtime/watch_memory.py", "--preview", ok=False)
+        self.assertFalse((self.home / ".local/state/memory-maintainer/watch.json").exists())
+        repo = self.home / "projects" / "node"
+        origin = self.home / "node.git"
+        self.cli("git", "init", "--bare", origin)
+        self.cli("git", "clone", origin, repo)
+        api("/v1/configs/environment", {"body": {"repos": [{"name": "node", "url": str(origin)}]}})
+        self.wait(hub, lambda: (repo / ".git/FETCH_HEAD").exists())
+        self.stop(hub)
+        self.assertEqual(hub.returncode, 0)
+        with self.assertRaises(OSError):
+            online()
 
         # Seed a registered conversation and a batch awaiting delivery. The real
         # runner receives the names update, and the real board must record the post.
@@ -602,7 +579,7 @@ class RuntimeTest(unittest.TestCase):
                         'test','test','maintainer-session',0,?)""", (machine, int(time.time() * 1000)))
             db.execute("""INSERT INTO posts (channel,n,sender,text,ts)
                 VALUES ('memory-maintainer',1,'memory-maintainer','Ready',?)""", (int(time.time() * 1000),))
-        keep = self.start("runtime/keep.sh", "runner")
+        keep = self.start("runtime/keep.sh", "local")
         self.wait(keep, online)
         state = self.home / ".local/state/memory-maintainer/watch.json"
         state.parent.mkdir(parents=True, exist_ok=True)
@@ -618,7 +595,8 @@ class RuntimeTest(unittest.TestCase):
         history = self.cli("agentix-board", "--session", "test", "read", "--json", '{"channel":"memory-maintainer"}')
         self.assertIn("Memory catch-up for 10 messages", history)
         self.stop(keep)
-        self.wait(hub, lambda: not online())
+        with self.assertRaises(OSError):
+            online()
 
 
 if __name__ == "__main__":

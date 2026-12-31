@@ -1,11 +1,10 @@
-// A real hub (hub/dist/hub-node.cjs, serving hub/public as production does) with one stand-in runner, for
-// the shell's specs. The shell, the hub and the app pages all run their real code; only the runner (the
-// Python process that owns conversations and engines) is replaced, at its WebSocket protocol (/exec/<machine>,
-// `http` requests tunneled by the hub, answered with `http_head`/`http_body`/`http_end`).
+// Exercise the built Node Hub over HTTP and its real browser event feed.
+// Only engine-owned state and turn outcomes are provided by the test.
+import { TestEngine } from "../../../hub/test/local-engine";
+import { once } from "node:events";
 import { stripHiddenBlocks } from "../../../runner-ts/src/transcript/text";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -23,7 +22,7 @@ export interface Session { id: string; title: string; engine?: string; model?: s
 export interface TestHub {
   url: string;
   token: string;
-  // Every request the hub tunneled to the runner.
+  // Every request the Hub sent to the embedded engine.
   seen: Seen[];
   sessions: Map<string, Session>;
   // A change on the runner's event stream, as the runner writes it.
@@ -32,12 +31,6 @@ export interface TestHub {
   makeRecycleEligible(sessionId: string): void;
   close(): Promise<void>;
 }
-
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const s = net.createServer();
-  s.once("error", reject);
-  s.listen(0, "127.0.0.1", () => { const p = (s.address() as net.AddressInfo).port; s.close(() => resolve(p)); });
-});
 
 // hub/public as production builds it (hub/scripts/web.mjs: the shell at the root, the app's pages under
 // /app/ with bridge.js injected), and the Node host. Built once per run.
@@ -54,36 +47,11 @@ export const ENGINES = [
 ];
 
 export async function startHub(): Promise<TestHub> {
-  const port = await freePort();
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "agentix-shell-hub-"));
-  const proc: ChildProcess = spawn(process.execPath, [path.join(hubDir, "dist", "hub-node.cjs"), "--port", String(port), "--data", data, "--web", path.join(hubDir, "public")], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let log = "";
-  proc.stdout!.on("data", (b) => { log += b; });
-  proc.stderr!.on("data", (b) => { log += b; });
-  const url = `http://127.0.0.1:${port}`;
-  for (let i = 0; ; i++) {
-    try { if ((await fetch(`${url}/health`)).ok) break; } catch (_) { /* starting */ }
-    if (i > 100) { proc.kill(); throw new Error(`hub did not start:\n${log}`); }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  const token = fs.readFileSync(path.join(data, "token"), "utf8").trim();
-
   const seen: Seen[] = [];
   const sessions = new Map<string, Session>();
-  let events: number | null = null;
   let seq = 0;
   let nextId = 1;
-  const WS = requireHub("ws");
-  const ws = new WS(`ws://127.0.0.1:${port}/exec/test-machine`, { headers: { Authorization: `Bearer ${token}` } });
-  await new Promise((resolve, reject) => { ws.once("open", resolve); ws.once("error", reject); });
-  const send = (m: unknown) => ws.send(JSON.stringify(m));
-  const answer = (id: number, status: number, body: unknown) => {
-    send({ type: "http_head", id, status, headers: { "Content-Type": "application/json" } });
-    if (body !== undefined) send({ type: "http_body", id, data: Buffer.from(JSON.stringify(body)).toString("base64") });
-    send({ type: "http_end", id });
-  };
   const summary = (s: Session) => ({ id: s.id, title: s.title, preview: s.items.at(-1)?.text || "", working: !!s.working, engine: s.engine, model: s.model, updated: 1 });
 
   const route = (method: string, p: string, body: any): [number, unknown] => {
@@ -124,57 +92,48 @@ export async function startHub(): Promise<TestHub> {
     return [404, { error: "not here" }];
   };
 
-  const bodies = new Map<number, { method: string; path: string; chunks: number; data: Buffer[] }>();
-  const handle = (id: number) => {
-    const r = bodies.get(id)!;
-    bodies.delete(id);
-    const text = Buffer.concat(r.data).toString("utf8");
-    let body: any = null;
-    try { body = text ? JSON.parse(text) : null; } catch (_) { body = text; }
-    const u = new URL(r.path, "http://runner");
-    if (r.method === "GET" && u.pathname === "/v1/events") {
-      // The runner's stream of changes: open, answered as events come (emit).
-      events = id;
-      send({ type: "http_head", id, status: 200, headers: { "Content-Type": "text/event-stream" } });
-      send({ type: "http_body", id, data: Buffer.from(`data: ${JSON.stringify({ type: "reset", seq: 0, boot: "test-boot" })}\n\n`).toString("base64") });
-      return;
-    }
-    seen.push({ method: r.method, path: r.path, body });
-    const [status, out] = route(r.method, r.path, body);
-    answer(id, status, out);
+  const engine = new TestEngine("test-machine", {
+    engines: Object.fromEntries(ENGINES.map(e => [e.id, { models: e.models.map(m => m.id), default: e.model }])),
+    always_on: true, recycle: 2,
+  });
+  engine.hasTranscript = id => sessions.has(id);
+  engine.summary = id => sessions.has(id) ? summary(sessions.get(id)!) : undefined;
+  engine.items = id => sessions.get(id)?.items;
+  engine.request = async (method, path, _headers, bytes) => {
+    const text = Buffer.from(bytes).toString("utf8");
+    let body: unknown = null;
+    try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+    seen.push({ method, path, body });
+    const [status, out] = route(method, path, body);
+    return Response.json(out, { status });
   };
-  ws.on("message", (raw: Buffer) => {
-    const m = JSON.parse(raw.toString());
-    if (m.type === "send" && !m.session_id) {
-      const id = `conv-${nextId++}`;
-      sessions.set(id, { id, title: m.title, engine: m.engine, model: m.model, items: [] });
-      send({ type: "session", agent: m.agent, session_id: id });
-      void fetch(`${url}/api/agents/${encodeURIComponent(m.agent)}/call`, {
+  engine.dispatch = m => {
+    if (m.type !== "send" || m.session_id) return;
+    const id = `conv-${nextId++}`;
+    sessions.set(id, { id, title: m.title ?? "", engine: m.engine, model: m.model, items: [] });
+    queueMicrotask(async () => {
+      engine.receive({ type: "session", agent: m.agent, session_id: id });
+      const reply = await fetch(`${url}/api/agents/${encodeURIComponent(m.agent)}/call`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ tool: "no_reply_needed", args: { reason: "nothing_to_add" } }),
-      }).finally(() => {
-        if (ws.readyState === ws.OPEN) send({ type: "turn_end", agent: m.agent, turn: m.turn, stop: "end_turn" });
       });
-    } else if (m.type === "http") {
-      bodies.set(m.id, { method: m.method, path: m.path, chunks: m.chunks || 0, data: [] });
-      if (!m.chunks) handle(m.id);
-    } else if (m.type === "http_data") {
-      const r = bodies.get(m.id);
-      if (!r) return;
-      r.data.push(Buffer.from(m.data, "base64"));
-      if (r.data.length >= r.chunks) handle(m.id);
-    }
-  });
-  send({ type: "hello", engines: Object.fromEntries(ENGINES.map(e => [e.id, { models: e.models.map(m => m.id), default: e.model }])), busy: [], default: false, always_on: true, recycle: 2 });
-
+      if (!reply.ok) throw new Error(await reply.text());
+      await reply.text();
+      engine.receive({ type: "turn_end", agent: m.agent, turn: m.turn, stop: "end_turn" });
+    });
+  };
+  const { start } = requireHub("./dist/hub-node.cjs") as typeof import("../../../hub/src/node");
+  const host = start({ host: "127.0.0.1", port: 0, data, credentials: {}, local: engine, web: path.join(hubDir, "public") });
+  await once(host.server, "listening");
+  // The embedded runner supplies the initial cursor before any changes.
+  engine.callbacks.change({ type: "reset", boot: "test-boot", seq });
+  const { token } = host;
+  const url = `http://127.0.0.1:${(host.server.address() as { port: number }).port}`;
   return {
     url, token, seen, sessions,
     emit(event) {
-      if (events === null) throw new Error("the hub is not following the runner's events yet");
-      seq += 1;
-      const text = `data: ${JSON.stringify({ seq, ...event })}\n\n`;
-      send({ type: "http_body", id: events, data: Buffer.from(text).toString("base64") });
+      engine.callbacks.change({ seq: ++seq, ...event });
     },
     makeRecycleEligible(sessionId: string) {
       const db = new DatabaseSync(path.join(data, "hub.db"));
@@ -189,9 +148,7 @@ export async function startHub(): Promise<TestHub> {
       if (s) s.working = false;
     },
     async close() {
-      try { ws.close(); } catch (_) { /* gone */ }
-      proc.kill();
-      await new Promise((r) => proc.once("exit", r));
+      await host.close();
       fs.rmSync(data, { recursive: true, force: true });
     },
   };

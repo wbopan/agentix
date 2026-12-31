@@ -4,25 +4,17 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as httpsServer } from "node:https";
 import { connect, createServer as tcpServer } from "node:net";
-import { join, resolve } from "node:path";
-import { buildSync } from "esbuild";
+import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { connectViaProxy } from "../src/env/proxy";
-import { dist, listen, port, setup, wait } from "./cli-fixture";
+import { dist, listen, setup, wait } from "./cli-fixture";
 
 it("rejects invalid session input at both the Hub and runner before creating anything", async () => {
   const f = setup();
-  const hub = join(f.home, "hub.cjs");
-  buildSync({ entryPoints: [resolve(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true, outfile: hub });
-  const n = await port();
-  const url = "http://127.0.0.1:" + n;
-  f.launch([hub, "--port", String(n)], { AGENTIX_TOKEN: "tok" });
-  await vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
   const { e, sessionId } = await f.engine();
   e.detach();
-  const { base } = await f.runner(url);
-  await vi.waitFor(() => expect(f.output()).toContain("connected to ws"), wait);
+  const { url, base } = await f.local();
   for (const server of [url, base]) {
     const res = await fetch(server + "/v1/sessions", {
       method: "POST", headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },

@@ -1,3 +1,5 @@
+import { TestEngine } from "./local-engine";
+import { attach } from "../src/hub/local";
 import { seedHistory } from "./history-fixtures";
 import { shouldRecycle } from "../src/board/recycle";
 import { startAgent } from "./fixtures";
@@ -1115,248 +1117,168 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
 
   it("auto-recycles cold direct POST /v1/sessions/<id>/messages with capability gates, 409 fallback, concurrent queuing, and retired redirect", async () => {
     const { hub } = makeHub();
-    const savedPair = (globalThis as any).WebSocketPair;
-    const savedResp = globalThis.Response;
-    let serverWs: any = null;
+    const engine = new TestEngine("cloud", {
+      home: "~", engines: { "claude-code": { models: ["opus@high"], default: "opus@high" } },
+      own: [], held: [], always_on: true, default: true, recycle: 1,
+    });
     const httpCalls: { method: string; path: string; body: any }[] = [];
     let nextCreateMode: "ok" | "busy" | "defer" = "ok";
-    let releaseDeferredCreate: (() => void) | null = null;
+    let releaseDeferredCreate: (() => void) | undefined;
     let createdSeq = 0;
-    (globalThis as any).WebSocketPair = class {
-      0: any;
-      1: any;
-      constructor() {
-        let attachment: unknown = null;
-        const pending = new Map<number, { method: string; path: string; chunks: number; parts: string[] }>();
-        this[0] = {};
-        this[1] = {
-          readyState: 1,
-          serializeAttachment(v: unknown) { attachment = v; },
-          deserializeAttachment() { return attachment; },
-          send(raw: string) {
-            const msg = JSON.parse(raw);
-            const wsSelf = this;
-            const respond = (id: number, status: number, payload: unknown) => {
-              queueMicrotask(() => {
-                hub.webSocketMessage(wsSelf as any, JSON.stringify({
-                  type: "http_head", id, status, headers: { "Content-Type": "application/json" },
-                }));
-                hub.webSocketMessage(wsSelf as any, JSON.stringify({
-                  type: "http_body", id, data: Buffer.from(JSON.stringify(payload)).toString("base64"),
-                }));
-                hub.webSocketMessage(wsSelf as any, JSON.stringify({ type: "http_end", id }));
-              });
-            };
-            const finish = (id: number, req: { method: string; path: string; parts: string[] }) => {
-              const rawBody = Buffer.concat(req.parts.map((p) => Buffer.from(p, "base64"))).toString("utf8");
-              const decoded = rawBody ? JSON.parse(rawBody) : null;
-              httpCalls.push({ method: req.method, path: req.path, body: decoded });
-              if (req.method === "POST" && req.path === "/v1/sessions") {
-                if (nextCreateMode === "busy") {
-                  respond(id, 409, { error: "recycle_busy", working: false, held: true });
-                } else {
-                  createdSeq += 1;
-                  const newId = createdSeq === 1 ? "S-NEW" : `S-NEW-${createdSeq}`;
-                  const reply = () => respond(id, 200, {
-                    session: { id: newId, title: "Lead", working: true, waiting_on_you: false, updated: Date.now() / 1000, preview: "继续推进" },
-                    item: { id: `live${createdSeq}`, kind: "user", text: "继续推进" },
-                  });
-                  if (nextCreateMode === "defer") {
-                    releaseDeferredCreate = reply;
-                  } else {
-                    reply();
-                  }
-                }
-              } else if (req.method === "POST" && req.path.endsWith("/messages")) {
-                respond(id, 202, { ok: true, item: { id: "live-msg", kind: "user", text: decoded?.text ?? "" } });
-              }
-            };
-            if (msg.type === "http") {
-              const req = { method: msg.method, path: msg.path, chunks: Number(msg.chunks || 0), parts: [] as string[] };
-              if (req.chunks === 0) finish(msg.id, req);
-              else pending.set(msg.id, req);
-            } else if (msg.type === "http_data") {
-              const req = pending.get(msg.id);
-              if (req) {
-                req.parts.push(msg.data);
-                if (req.parts.length >= req.chunks) {
-                  pending.delete(msg.id);
-                  finish(msg.id, req);
-                }
-              }
-            }
-          },
-          close() { this.readyState = 3; },
-        };
-        serverWs = this[1];
+    engine.request = async (method, path, _headers, bytes) => {
+      const body = bytes.length ? JSON.parse(Buffer.from(bytes).toString()) : null;
+      httpCalls.push({ method, path, body });
+      if (method === "POST" && path === "/v1/sessions") {
+        if (nextCreateMode === "busy") {
+          return Response.json({ error: "recycle_busy", working: false, held: true }, { status: 409 });
+        }
+        createdSeq++;
+        const id = createdSeq === 1 ? "S-NEW" : `S-NEW-${createdSeq}`;
+        if (nextCreateMode === "defer") await new Promise<void>(resolve => { releaseDeferredCreate = resolve; });
+        return Response.json({
+          session: { id, title: "Lead", working: true, waiting_on_you: false, updated: Date.now() / 1000, preview: "Continue" },
+          item: { id: `live${createdSeq}`, kind: "user", text: "Continue" },
+        });
       }
-    };
-    (globalThis as any).Response = class extends savedResp {
-      constructor(body: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
-        super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+      if (method === "POST" && path.endsWith("/messages")) {
+        return Response.json({ ok: true, item: { id: "live-msg", kind: "user", text: body?.text ?? "" } }, { status: 202 });
       }
+      return new Response(null, { status: 404 });
     };
-    try {
-      await hub.fetch(new Request("https://hub.test/exec/cloud", { headers: { Upgrade: "websocket" } }));
-      // First connect with legacy runner capability recycle=1 (P1-1).
-      hub.webSocketMessage(serverWs, JSON.stringify({
-        type: "hello",
-        home: "~",
-        engines: { "claude-code": { models: ["opus@high"], default: "opus@high" } },
-        busy: [],
-        own: [],
-        held: [],
-        always_on: true,
-        default: true,
-        recycle: 1,
-      }));
-      const board = (hub as any).board;
-      const sql = (hub as any).ctx.storage.sql;
-      board.adopt("cloud", {
-        session_id: "S-OLD",
-        cwd: "~/workspace",
-        engine: "claude-code",
-        model: "opus@high",
-      });
-      const ag = board.bySession("S-OLD");
-      board.setPin(ag.name, "toplevel");
-      const oldIdleAt = Date.now() - 150 * 60_000;
-      sql.exec(
-        "UPDATE agents SET last_idle_at = ?, context_used = 210000, look = ? WHERE name = ?",
-        oldIdleAt,
-        JSON.stringify({ color: "#3b82f6", shape: "rocket" }),
-        ag.name,
-      );
+    attach(hub, engine);
+    const board = (hub as any).board;
+    const sql = (hub as any).ctx.storage.sql;
+    board.adopt("cloud", {
+      session_id: "S-OLD",
+      cwd: "~/workspace",
+      engine: "claude-code",
+      model: "opus@high",
+    });
+    const ag = board.bySession("S-OLD");
+    board.setPin(ag.name, "toplevel");
+    const oldIdleAt = Date.now() - 150 * 60_000;
+    sql.exec(
+      "UPDATE agents SET last_idle_at = ?, context_used = 210000, look = ? WHERE name = ?",
+      oldIdleAt,
+      JSON.stringify({ color: "#3b82f6", shape: "rocket" }),
+      ag.name,
+    );
 
-      // 0a) P1-1: Legacy runner (recycle=1) MUST NOT trigger direct-message recycle even with X-Agentix-Recycle: 1.
-      const legRunnerRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
-        body: JSON.stringify({ text: "旧 runner", device: "Mac" }),
-      }));
-      expect(legRunnerRes.status).toBe(202);
-      expect(httpCalls.some((c) => c.path === "/v1/sessions")).toBe(false);
+    // 0a) P1-1: Legacy runner (recycle=1) MUST NOT trigger direct-message recycle even with X-Agentix-Recycle: 1.
+    const legRunnerRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "Old runner", device: "Mac" }),
+    }));
+    expect(legRunnerRes.status).toBe(202);
+    expect(httpCalls.some((c) => c.path === "/v1/sessions")).toBe(false);
 
-      // Upgrade runner capability to recycle=2.
-      hub.webSocketMessage(serverWs, JSON.stringify({
-        type: "hello",
-        home: "~",
-        engines: { "claude-code": { models: ["opus@high"], default: "opus@high" } },
-        busy: [],
-        own: [],
-        held: [],
-        always_on: true,
-        default: true,
-        recycle: 2,
-      }));
+    // Upgrade runner capability to recycle=2.
+    hub.receive("cloud", { ...engine.hello, recycle: 2 });
 
-      // 0b) P0-3: Legacy client WITHOUT X-Agentix-Recycle: 1 MUST NOT trigger direct-message recycle.
-      const legClientRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: "旧 App", device: "iPhone" }),
-      }));
-      expect(legClientRes.status).toBe(202);
-      expect(httpCalls.some((c) => c.path === "/v1/sessions")).toBe(false);
+    // 0b) P0-3: Legacy client WITHOUT X-Agentix-Recycle: 1 MUST NOT trigger direct-message recycle.
+    const legClientRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "Old app", device: "iPhone" }),
+    }));
+    expect(legClientRes.status).toBe(202);
+    expect(httpCalls.some((c) => c.path === "/v1/sessions")).toBe(false);
 
-      // 1) Slash command must NOT trigger user recycle.
-      const slashRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
-        body: JSON.stringify({ text: "/compact", device: "Mac" }),
-      }));
-      expect(slashRes.status).toBe(202);
-      expect(httpCalls.some((c) => c.path === "/v1/sessions")).toBe(false);
+    // 1) Slash command must NOT trigger user recycle.
+    const slashRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "/compact", device: "Mac" }),
+    }));
+    expect(slashRes.status).toBe(202);
+    expect(httpCalls.some((c) => c.path === "/v1/sessions")).toBe(false);
 
-      // 2) 409 recycle_busy (held) sets local_busy and transparently falls back to /v1/sessions/S-OLD/messages.
-      nextCreateMode = "busy";
-      const busyRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
-        body: JSON.stringify({ text: "看看进展", device: "Mac" }),
-      }));
-      expect(busyRes.status).toBe(202);
-      expect(board.agent(ag.name).local_busy).toBe(1);
-      expect(board.agent(ag.name).session_id).toBe("S-OLD");
-      expect(httpCalls.some((c) => c.path === "/v1/sessions/S-OLD/messages" && c.body?.text === "看看进展")).toBe(true);
+    // 2) 409 recycle_busy (held) sets local_busy and transparently falls back to /v1/sessions/S-OLD/messages.
+    nextCreateMode = "busy";
+    const busyRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "Check progress", device: "Mac" }),
+    }));
+    expect(busyRes.status).toBe(202);
+    expect(board.agent(ag.name).local_busy).toBe(1);
+    expect(board.agent(ag.name).session_id).toBe("S-OLD");
+    expect(httpCalls.some((c) => c.path === "/v1/sessions/S-OLD/messages" && c.body?.text === "Check progress")).toBe(true);
 
-      // 3) P0-1 + P0-2 + P2-1: Concurrent double-send during in-flight recycle queues msg2 and redirects it to S-NEW!
-      board.markLocalBusy(ag.name, false);
-      nextCreateMode = "defer";
-      const msg1Promise = hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
-        body: JSON.stringify({ text: "继续推进", device: "Mac" }),
-      }));
-      for (let i = 0; i < 10 && !releaseDeferredCreate; i++) await Promise.resolve();
-      expect(typeof releaseDeferredCreate).toBe("function");
-      const msg2Promise = hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
-        body: JSON.stringify({ text: "顺便看下日志", device: "Mac" }),
-      }));
-      for (let i = 0; i < 5; i++) await Promise.resolve();
-      // Neither msg2 nor anything else should have hit S-OLD while msg1 is recycling.
-      expect(httpCalls.some((c) => c.path === "/v1/sessions/S-OLD/messages" && c.body?.text === "顺便看下日志")).toBe(false);
-      releaseDeferredCreate!();
-      const [recRes, msg2Res] = await Promise.all([msg1Promise, msg2Promise]);
+    // 3) P0-1 + P0-2 + P2-1: Concurrent double-send during in-flight recycle queues msg2 and redirects it to S-NEW!
+    board.markLocalBusy(ag.name, false);
+    nextCreateMode = "defer";
+    const msg1Promise = hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "Continue", device: "Mac" }),
+    }));
+    for (let i = 0; i < 10 && !releaseDeferredCreate; i++) await Promise.resolve();
+    expect(typeof releaseDeferredCreate).toBe("function");
+    const msg2Promise = hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "Read the logs", device: "Mac" }),
+    }));
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    // Neither msg2 nor anything else should have hit S-OLD while msg1 is recycling.
+    expect(httpCalls.some((c) => c.path === "/v1/sessions/S-OLD/messages" && c.body?.text === "Read the logs")).toBe(false);
+    releaseDeferredCreate!();
+    const [recRes, msg2Res] = await Promise.all([msg1Promise, msg2Promise]);
 
-      expect(recRes.status).toBe(200);
-      const recBody: any = await recRes.json();
-      expect(recBody.recycled_to).toBe("S-NEW");
-      expect(recBody.agent).toBe(ag.name);
-      expect(recBody.session.id).toBe("S-NEW");
-      expect(recBody.session.pin).toBe("toplevel");
-      expect(recBody.session.color).toBe("#3b82f6");
-      expect(recBody.session.shape).toBe("rocket");
-      expect(recBody.item.text).toBe("继续推进");
-      const createReq = httpCalls.filter((c) => c.path === "/v1/sessions").at(-1)!;
-      expect(createReq.body.recycle_from).toBe("S-OLD");
-      expect(createReq.body.engine).toBe("claude");
-      expect(createReq.body.device).toBe("Mac");
-      expect(createReq.body.text).toMatch(/^<agentix-handoff>\n[\s\S]*<\/agentix-handoff>\n\n继续推进$/);
-      expect(board.agent(ag.name).session_id).toBe("S-NEW");
-      expect(board.agent(ag.name).context_used).toBe(0);
-      expect(board.agent(ag.name).working).toBe(2);
+    expect(recRes.status).toBe(200);
+    const recBody: any = await recRes.json();
+    expect(recBody.recycled_to).toBe("S-NEW");
+    expect(recBody.agent).toBe(ag.name);
+    expect(recBody.session.id).toBe("S-NEW");
+    expect(recBody.session.pin).toBe("toplevel");
+    expect(recBody.session.color).toBe("#3b82f6");
+    expect(recBody.session.shape).toBe("rocket");
+    expect(recBody.item.text).toBe("Continue");
+    const createReq = httpCalls.filter((c) => c.path === "/v1/sessions").at(-1)!;
+    expect(createReq.body.recycle_from).toBe("S-OLD");
+    expect(createReq.body.engine).toBe("claude");
+    expect(createReq.body.device).toBe("Mac");
+    expect(createReq.body.text).toMatch(/^<agentix-handoff>\n[\s\S]*<\/agentix-handoff>\n\nContinue$/);
+    expect(board.agent(ag.name).session_id).toBe("S-NEW");
+    expect(board.agent(ag.name).context_used).toBe(0);
+    expect(board.agent(ag.name).working).toBe(2);
 
-      // msg2 was redirected to S-NEW (never S-OLD) and returns recycled_to: S-NEW!
-      expect(msg2Res.status).toBe(202);
-      const msg2Body: any = await msg2Res.json();
-      expect(msg2Body.recycled_to).toBe("S-NEW");
-      expect(msg2Body.agent).toBe(ag.name);
-      expect(httpCalls.some((c) => c.path === "/v1/sessions/S-NEW/messages" && c.body?.text === "顺便看下日志")).toBe(true);
-      expect(httpCalls.some((c) => c.path === "/v1/sessions/S-OLD/messages" && c.body?.text === "顺便看下日志")).toBe(false);
+    // msg2 was redirected to S-NEW (never S-OLD) and returns recycled_to: S-NEW!
+    expect(msg2Res.status).toBe(202);
+    const msg2Body: any = await msg2Res.json();
+    expect(msg2Body.recycled_to).toBe("S-NEW");
+    expect(msg2Body.agent).toBe(ag.name);
+    expect(httpCalls.some((c) => c.path === "/v1/sessions/S-NEW/messages" && c.body?.text === "Read the logs")).toBe(true);
+    expect(httpCalls.some((c) => c.path === "/v1/sessions/S-OLD/messages" && c.body?.text === "Read the logs")).toBe(false);
 
-      // 4) P0-1: Post-retire message sent to S-OLD from another stale device redirects to S-NEW!
-      const msg3Res = await hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: "旧设备补发", device: "iPhone" }),
-      }));
-      expect(msg3Res.status).toBe(202);
-      const msg3Body: any = await msg3Res.json();
-      expect(msg3Body.recycled_to).toBe("S-NEW");
-      expect(httpCalls.some((c) => c.path === "/v1/sessions/S-NEW/messages" && c.body?.text === "旧设备补发")).toBe(true);
-      expect(httpCalls.some((c) => c.path === "/v1/sessions/S-OLD/messages" && c.body?.text === "旧设备补发")).toBe(false);
+    // 4) P0-1: Post-retire message sent to S-OLD from another stale device redirects to S-NEW!
+    const msg3Res = await hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "Retry from old device", device: "iPhone" }),
+    }));
+    expect(msg3Res.status).toBe(202);
+    const msg3Body: any = await msg3Res.json();
+    expect(msg3Body.recycled_to).toBe("S-NEW");
+    expect(httpCalls.some((c) => c.path === "/v1/sessions/S-NEW/messages" && c.body?.text === "Retry from old device")).toBe(true);
+    expect(httpCalls.some((c) => c.path === "/v1/sessions/S-OLD/messages" && c.body?.text === "Retry from old device")).toBe(false);
 
-      // 5) Attachment-only (empty text) cold message also recycles cleanly.
-      sql.exec("UPDATE agents SET working = 0, last_idle_at = ?, context_used = 220000 WHERE name = ?", oldIdleAt, ag.name);
-      nextCreateMode = "ok";
-      const attRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-NEW/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
-        body: JSON.stringify({ text: "", attachments: [{ name: "shot.png", mime: "image/png", data: "AA==" }], device: "iPhone" }),
-      }));
-      expect(attRes.status).toBe(200);
-      const attBody: any = await attRes.json();
-      expect(attBody.recycled_to).toBe("S-NEW-2");
-      const attCreate = httpCalls.filter((c) => c.path === "/v1/sessions").at(-1)!;
-      expect(attCreate.body.attachments).toHaveLength(1);
-      expect(attCreate.body.text).toMatch(/^<agentix-handoff>\n[\s\S]*<\/agentix-handoff>$/);
-    } finally {
-      (globalThis as any).WebSocketPair = savedPair;
-      (globalThis as any).Response = savedResp;
-    }
+    // 5) Attachment-only (empty text) cold message also recycles cleanly.
+    sql.exec("UPDATE agents SET working = 0, last_idle_at = ?, context_used = 220000 WHERE name = ?", oldIdleAt, ag.name);
+    nextCreateMode = "ok";
+    const attRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-NEW/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "", attachments: [{ name: "shot.png", mime: "image/png", data: "AA==" }], device: "iPhone" }),
+    }));
+    expect(attRes.status).toBe(200);
+    const attBody: any = await attRes.json();
+    expect(attBody.recycled_to).toBe("S-NEW-2");
+    const attCreate = httpCalls.filter((c) => c.path === "/v1/sessions").at(-1)!;
+    expect(attCreate.body.attachments).toHaveLength(1);
+    expect(attCreate.body.text).toMatch(/^<agentix-handoff>\n[\s\S]*<\/agentix-handoff>$/);
   });
 });
 

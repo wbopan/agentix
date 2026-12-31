@@ -2,6 +2,10 @@
 # Foreground fallback on hosts without a service manager. Send TERM to stop.
 set -eu
 cd "$(dirname "$0")"
+case "$*" in
+    local|watch) ;;
+    *) echo "usage: runtime/keep.sh local|watch" >&2; exit 2 ;;
+esac
 child=
 stop() {
     if [ -n "$child" ]; then

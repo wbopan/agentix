@@ -2,7 +2,8 @@ import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import WebSocket from "ws";
+import { attach } from "../src/hub/local";
+import { TestEngine } from "./local-engine";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { start } from "../src/node";
 
@@ -110,16 +111,9 @@ it("binds hook secrets to one path, never exposes them to MCP, and honors lifecy
 });
 
 async function runner() {
-  const ws = new WebSocket(origin.replace("http:", "ws:") + "/exec/local", {
-    headers: { Authorization: "Bearer management" },
-  });
-  const wakes: { turn: number; text: string; session_id: string }[] = [];
-  ws.on("message", raw => {
-    const frame = JSON.parse(String(raw));
-    if (frame.type === "send") wakes.push(frame);
-  });
-  await once(ws, "open");
-  ws.send(JSON.stringify({ type: "hello", engines: {}, busy: [] }));
+  const engine = new TestEngine("local");
+  attach(host.hub, engine);
+  const wakes = engine.turns;
   await vi.waitFor(() => expect(host.hub.board.link.connected("local")).toBe(true));
   return {
     wakes,
@@ -128,7 +122,7 @@ async function runner() {
       return wakes[index];
     },
     async end(turn: number, undelivered = false) {
-      ws.send(JSON.stringify({ type: "turn_end", agent, turn, stop: "error", undelivered, error: "Runner is handing off" }));
+      engine.receive({ type: "turn_end", agent, turn, stop: "error", undelivered, error: "Runner is handing off" });
       await vi.waitFor(() => {
         const current = host.hub.board.agent(agent)!;
         expect(!current.working || current.turn > turn).toBe(true);

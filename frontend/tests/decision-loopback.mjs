@@ -9,37 +9,34 @@ import { join } from "node:path";
 import { createRequire } from "node:module";
 import { chromium, expect } from "@playwright/test";
 import { build } from "esbuild";
-import WebSocket from "ws";
 
 const require = createRequire(import.meta.url);
 const { start } = require("../../hub/dist/hub-node.cjs");
 const data = mkdtempSync(join(tmpdir(), "decision-smoke-"));
-const transcript = join(data, "transcript.cjs");
-await build({ entryPoints: ["runner-ts/src/engines/jsonl-session.ts"], bundle: true, platform: "node", outfile: transcript });
-const { claudeTool } = require(transcript);
-const host = start({ port: 0, host: "127.0.0.1", data, credentials: {} });
+await build({
+  entryPoints: { transcript: "runner-ts/src/engines/jsonl-session.ts", engine: "hub/test/local-engine.ts" },
+  bundle: true, platform: "node", outdir: data, outExtension: { ".js": ".cjs" },
+});
+const { claudeTool } = require(join(data, "transcript.cjs"));
+const { TestEngine } = require(join(data, "engine.cjs"));
+const local = new TestEngine("local", { home: "~" });
+const { turns } = local;
+const transcripts = new Map();
+local.hasTranscript = id => transcripts.has(id);
+local.items = id => transcripts.get(id);
+local.summary = id => transcripts.has(id) ? { id } : undefined;
+local.request = async (_method, path) => {
+  if (!path.startsWith("/v1/sessions")) return new Response(null, { status: 404 });
+  const id = path.split("?")[0].split("/")[3];
+  return Response.json(id ? { session: { id, items: transcripts.get(id) } } : { sessions: [...transcripts.keys()].map(id => ({ id })) });
+};
+const host = start({ port: 0, host: "127.0.0.1", data, credentials: {}, local });
 await once(host.server, "listening");
+local.callbacks.change({ type: "reset", boot: "test-boot", seq: 0 });
 const base = "http://127.0.0.1:" + host.server.address().port;
 const headers = { Authorization: "Bearer " + host.token, "Content-Type": "application/json" };
-const runner = new WebSocket(base.replace("http", "ws") + "/exec/local", { headers });
-const turns = [];
-const transcripts = new Map();
-runner.on("message", data => {
-  const m = JSON.parse(String(data));
-  if (m.type === "send") turns.push(m);
-  if (m.type === "http" && m.path.startsWith("/v1/sessions")) {
-    const id = m.path.split("?")[0].split("/")[3];
-    const body = id ? { session: { id, items: transcripts.get(id) } } : { sessions: [...transcripts.keys()].map(id => ({ id })) };
-    runner.send(JSON.stringify({ type: "http_head", id: m.id, status: 200 }));
-    const data = Buffer.from(JSON.stringify(body)).toString("base64");
-    runner.send(JSON.stringify({ type: "http_body", id: m.id, data }));
-    runner.send(JSON.stringify({ type: "http_end", id: m.id }));
-  }
-});
 let browser;
 try {
-  await once(runner, "open");
-  runner.send(JSON.stringify({ type: "hello", home: "~", engines: {}, busy: [] }));
   const board = host.hub.board;
   for (const name of ["child", "lead"]) {
     board.create(name, { machine: "local", path: "~" }, { engine: "codex", model: "test" }, null);
@@ -69,7 +66,7 @@ try {
     assert.equal(res.status, 200);
   };
   const finish = async agent => {
-    runner.send(JSON.stringify({ type: "turn_end", agent, turn: board.agent(agent).turn, stop: "end_turn" }));
+    local.receive({ type: "turn_end", agent, turn: board.agent(agent).turn, stop: "end_turn" });
     await expect.poll(() => board.agent(agent).working).toBe(0);
     assert.equal(board.agent(agent).turn_nudge_count, 0);
   };
@@ -209,7 +206,6 @@ try {
   await checkLocalCards({ board, startTurn, finish, turns, call, show, headers, base });
 } finally {
   await browser?.close();
-  runner.close();
   await host.close();
   rmSync(data, { recursive: true, force: true });
 }

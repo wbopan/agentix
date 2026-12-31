@@ -1,4 +1,5 @@
-// Exercise the two hosts together without mixing the Worker's and runner's ambient TS types.
+// Keep transport-specific tests separate from end-to-end file and preview coverage.
+import { setup } from "./cli-fixture";
 import { once } from "node:events";
 import { ChildProcess, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -95,7 +96,7 @@ it("shares conversions, bounds cold starts and skips canceled previews", async (
   }
 });
 
-it("serves files through the real Node Hub and Link", async () => {
+it("handles tunnel credit, heartbeat and late frames on a real socket", async () => {
   const root = mkdtempSync(join(process.env.HOME, "media-"));
   const state = join(root, "state"), agyDir = join(root, "agy");
   mkdirSync(state);
@@ -165,80 +166,11 @@ it("serves files through the real Node Hub and Link", async () => {
     const bulk = bodies.filter(frame => frame.ack);
     expect(bulk.length).toBe(Math.ceil(raw.length / 65536));
     expect(bulk.reduce((n, frame) => n + frame.bytes.length, 0)).toBe(raw.length);
-    const tag = res.headers.get("etag");
-    expect(tag).toBeTruthy();
-    const cached = await get("test.png", { "If-None-Match": "W/" + tag });
-    expect.soft(cached.status).toBe(304);
-    expect(cached.headers.get("etag")).toBe(tag);
-    expect.soft((await cached.arrayBuffer()).byteLength).toBe(0);
-    const preview = "/__fs/test-box" + root + "/small.txt";
-    const encoding = { "Accept-Encoding": "gzip" };
-    const page = await request(preview, encoding);
-    expect(page.headers.get("content-encoding")).toBe("gzip");
-    expect(page.headers.get("etag")).toMatch(/^W\//);
-    expect(await page.text()).toBe(text);
-    const head = await request(preview, encoding, "HEAD");
-    expect(head.status).toBe(200);
-    expect(head.headers.get("etag")).toBe(page.headers.get("etag"));
-    expect(head.headers.get("content-encoding")).toBeNull();
-    expect((await head.arrayBuffer()).byteLength).toBe(0);
-    const [thumb, duplicate] = await Promise.all([
-      get("test.png?thumb=1", { "If-None-Match": tag }),
-      get("test.png?thumb=1"),
-    ]);
-    expect(thumb.status).toBe(200);
-    expect.soft(thumb.headers.get("etag")).not.toBe(tag);
-    const small = Buffer.from(await thumb.arrayBuffer());
-    expect(Buffer.from(await duplicate.arrayBuffer()).equals(small)).toBe(true);
-    if (process.platform === "darwin" || spawnSync("/usr/bin/python3", ["-I", "-c", "from PIL import Image"]).status === 0) {
-      expect.soft(thumb.headers.get("content-type")).toBe("image/jpeg");
-      expect.soft(small.length).toBeLessThan(raw.length);
-      expect.soft(small.readUInt16BE()).toBe(0xffd8);
-    } else {
-      expect(small.equals(raw)).toBe(true);
-    }
     const heads = frames.mock.calls.map(([, data]) => typeof data === "string" && data.startsWith("{") && JSON.parse(data))
       .filter(m => m.type === "http_head" && m.headers?.["Content-Type"] === "image/png");
     expect(heads.length).toBeGreaterThan(0);
     expect(heads[0].z).toBeUndefined();
-    const svg = "<svg>" + " ".repeat(200000) + "</svg>";
-    writeFileSync(join(root, "test.svg"), svg);
-    expect(await (await get("test.svg")).text()).toBe(svg);
-    const invalid = Buffer.alloc(80000, 1);
-    writeFileSync(join(root, "bad.png"), invalid);
-    const fallback = await get("bad.png?thumb=1");
-    expect(fallback.headers.get("content-type")).toBe("image/png");
-    expect(Buffer.from(await fallback.arrayBuffer()).equals(invalid)).toBe(true);
-    const again = await get("test.png?thumb=1", { "If-None-Match": thumb.headers.get("etag") });
-    expect(again.status).toBe(304);
-
-    const sid = "00000000-0000-4000-8000-000000000777";
-    const brain = join(agyDir, "brain", sid);
-    mkdirSync(brain, { recursive: true });
-    writeFileSync(join(brain, "test.png"), raw);
-    const path = "/v1/sessions/" + sid + "/brain/test.png";
-    const original = await request(path);
-    expect(original.status).toBe(200);
-    expect(Buffer.from(await original.arrayBuffer()).equals(raw)).toBe(true);
-    const validator = original.headers.get("etag");
-    expect(validator).toBeTruthy();
-    const unchanged = await request(path, { "If-None-Match": validator });
-    expect.soft(unchanged.status).toBe(304);
-    expect.soft((await unchanged.arrayBuffer()).byteLength).toBe(0);
-    const range = await request(path, { Range: "bytes=0-7" });
-    expect.soft(range.status).toBe(206);
-    expect.soft(Buffer.from(await range.arrayBuffer()).equals(raw.subarray(0, 8))).toBe(true);
-
-    const iconDir = join(pluginPlaces().pluginsDir, "demo");
-    mkdirSync(iconDir, { recursive: true });
-    writeFileSync(join(iconDir, "icon.png"), raw);
-    const icon = await request("/v1/plugins/demo/icon");
-    expect(icon.status).toBe(200);
-    await icon.arrayBuffer();
-    const iconCheck = await request("/v1/plugins/demo/icon", { "If-None-Match": icon.headers.get("etag") });
-    expect.soft(iconCheck.status).toBe(304);
-    await iconCheck.arrayBuffer();
-
+    const path = "/v1/fs" + root + "/test.png";
     // A late message can race a closed stream or a closing WebSocket.
     const pending = carry(host.hub, socket, "GET", path, null, new Uint8Array(), () => new Response());
     const id = host.hub.tunnelId;
@@ -260,4 +192,95 @@ it("serves files through the real Node Hub and Link", async () => {
     agentUse.stop();
     store.telemetry.close();
   }
+});
+
+it("serves files, previews and validators through the local Hub CLI", async () => {
+  const f = setup();
+  const root = f.home;
+  const agyDir = join(root, ".gemini/antigravity-cli");
+  const { url } = await f.local();
+  const request = (path, headers = {}, method = "GET") => fetch(url + path, {
+    method,
+    headers: { Authorization: "Bearer tok", ...headers }, signal: AbortSignal.timeout(5000),
+  });
+  const get = (name, headers) => request("/v1/fs" + root + "/" + name, headers);
+  const raw = png();
+  writeFileSync(join(root, "test.png"), raw);
+  const text = "x".repeat(17000);
+  writeFileSync(join(root, "small.txt"), text);
+  const res = await get("test.png");
+  expect(res.status).toBe(200);
+  expect(Buffer.from(await res.arrayBuffer()).equals(raw)).toBe(true);
+  const partial = await get("test.png", { Range: "bytes=0-7" });
+  expect(partial.status).toBe(206);
+  expect(Buffer.from(await partial.arrayBuffer())).toEqual(raw.subarray(0, 8));
+  const tag = res.headers.get("etag");
+  expect(tag).toBeTruthy();
+  const cached = await get("test.png", { "If-None-Match": "W/" + tag });
+  expect.soft(cached.status).toBe(304);
+  expect(cached.headers.get("etag")).toBe(tag);
+  expect.soft((await cached.arrayBuffer()).byteLength).toBe(0);
+  const preview = "/__fs/m1" + root + "/small.txt";
+  const encoding = { "Accept-Encoding": "gzip" };
+  const page = await request(preview, encoding);
+  expect(page.headers.get("content-encoding")).toBe("gzip");
+  expect(page.headers.get("etag")).toMatch(/^W\//);
+  expect(await page.text()).toBe(text);
+  const head = await request(preview, encoding, "HEAD");
+  expect(head.status).toBe(200);
+  expect(head.headers.get("etag")).toBe(page.headers.get("etag"));
+  expect(head.headers.get("content-encoding")).toBeNull();
+  expect((await head.arrayBuffer()).byteLength).toBe(0);
+  const [thumb, duplicate] = await Promise.all([
+    get("test.png?thumb=1", { "If-None-Match": tag }),
+    get("test.png?thumb=1"),
+  ]);
+  expect(thumb.status).toBe(200);
+  expect.soft(thumb.headers.get("etag")).not.toBe(tag);
+  const small = Buffer.from(await thumb.arrayBuffer());
+  expect(Buffer.from(await duplicate.arrayBuffer()).equals(small)).toBe(true);
+  if (process.platform === "darwin" || spawnSync("/usr/bin/python3", ["-I", "-c", "from PIL import Image"]).status === 0) {
+    expect.soft(thumb.headers.get("content-type")).toBe("image/jpeg");
+    expect.soft(small.length).toBeLessThan(raw.length);
+    expect.soft(small.readUInt16BE()).toBe(0xffd8);
+  } else {
+    expect(small.equals(raw)).toBe(true);
+  }
+  const svg = "<svg>" + " ".repeat(200000) + "</svg>";
+  writeFileSync(join(root, "test.svg"), svg);
+  expect(await (await get("test.svg")).text()).toBe(svg);
+  const invalid = Buffer.alloc(80000, 1);
+  writeFileSync(join(root, "bad.png"), invalid);
+  const fallback = await get("bad.png?thumb=1");
+  expect(fallback.headers.get("content-type")).toBe("image/png");
+  expect(Buffer.from(await fallback.arrayBuffer()).equals(invalid)).toBe(true);
+  const again = await get("test.png?thumb=1", { "If-None-Match": thumb.headers.get("etag") });
+  expect(again.status).toBe(304);
+
+  const sid = "00000000-0000-4000-8000-000000000777";
+  const brain = join(agyDir, "brain", sid);
+  mkdirSync(brain, { recursive: true });
+  writeFileSync(join(brain, "test.png"), raw);
+  const path = "/v1/sessions/" + sid + "/brain/test.png";
+  const original = await request(path);
+  expect(original.status).toBe(200);
+  expect(Buffer.from(await original.arrayBuffer()).equals(raw)).toBe(true);
+  const validator = original.headers.get("etag");
+  expect(validator).toBeTruthy();
+  const unchanged = await request(path, { "If-None-Match": validator });
+  expect.soft(unchanged.status).toBe(304);
+  expect.soft((await unchanged.arrayBuffer()).byteLength).toBe(0);
+  const range = await request(path, { Range: "bytes=0-7" });
+  expect.soft(range.status).toBe(206);
+  expect.soft(Buffer.from(await range.arrayBuffer()).equals(raw.subarray(0, 8))).toBe(true);
+
+  const iconDir = join(pluginPlaces(f.home).pluginsDir, "demo");
+  mkdirSync(iconDir, { recursive: true });
+  writeFileSync(join(iconDir, "icon.png"), raw);
+  const icon = await request("/v1/plugins/demo/icon");
+  expect(icon.status).toBe(200);
+  await icon.arrayBuffer();
+  const iconCheck = await request("/v1/plugins/demo/icon", { "If-None-Match": icon.headers.get("etag") });
+  expect.soft(iconCheck.status).toBe(304);
+  await iconCheck.arrayBuffer();
 });

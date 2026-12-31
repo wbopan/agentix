@@ -3,10 +3,14 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildSync } from "esbuild";
 
 export default function setup({ provide }: { provide: (k: string, v: string) => void }) {
-  const out = mkdtempSync(join(tmpdir(), "runner-dist-"));
+  const root = mkdtempSync(join(tmpdir(), "runner-dist-"));
+  const out = join(root, "runner-ts/dist");
+  buildSync({ entryPoints: [join(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true,
+    outfile: join(root, "hub/dist/hub-node.cjs") });
   execFileSync(process.execPath, [join(__dirname, "..", "scripts", "build.mjs"), out], { stdio: "inherit" });
   provide("dist", out);
-  return () => rmSync(out, { recursive: true, force: true });
+  return () => rmSync(root, { recursive: true, force: true });
 }
