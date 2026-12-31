@@ -143,6 +143,7 @@ extension ChatWebHost {
             "status": status,
         ]
         if let ts = item.ts { out["ts"] = ts }
+        if let ref = item.messageId { out["messageId"] = ref }
         if let start = item.turnStart { out["turnStart"] = start }
         if let local = item.local { out["local"] = local }
         out.merge(item.sendPhaseFields) { _, new in new }

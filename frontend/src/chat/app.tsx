@@ -186,7 +186,7 @@ import "../fileview/main";
     resolveMediaUrl,
     cachedImgDims,
     attSingleBox,
-    localCardChoices,
+    localCardChoices, postToSwift,
   });
 
   const widgetCtx = (): WidgetRenderCtx => ({

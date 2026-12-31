@@ -47,7 +47,7 @@ function setup(messaging = 2, progress = 0) {
 }
 
 describe("explicit messaging protocol (send_message / no_reply_needed / update_message)", () => {
-  it("always exposes explicit messaging tools and excludes voice_offer, decision_ids, react, status_nudge", () => {
+  it("always exposes explicit messaging tools and excludes voice_offer, react, status_nudge", () => {
     const byName = Object.fromEntries(tools().map((t) => [t.name, t]));
     expect(byName).toHaveProperty("send_message");
     expect(byName).toHaveProperty("no_reply_needed");
@@ -56,10 +56,10 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(byName).not.toHaveProperty("react");
     expect(byName).not.toHaveProperty("unreact");
     const smProps = byName.send_message.inputSchema.properties;
-    for (const kept of ["text", "last_message", "referenced_agent_ids", "suggested_replies", "attached_outputs", "notify"]) {
+    for (const kept of ["decision_ids", "text", "last_message", "referenced_agent_ids", "suggested_replies", "attached_outputs", "notify"]) {
       expect(smProps).toHaveProperty(kept);
     }
-    for (const excluded of ["voice_offer", "decision_ids", "react", "status_nudge", "card", "card_design", "card_as_is"]) {
+    for (const excluded of ["voice_offer", "react", "status_nudge", "card", "card_design", "card_as_is"]) {
       expect(smProps).not.toHaveProperty(excluded);
     }
     expect(instructions(null)).toContain("send_message(last_message=true)");
@@ -671,4 +671,41 @@ it("authorizes progress on real inputs and emits only successful send receipts",
   t.board.receive("mac", { ...user, text: "another request" });
   t.call("lead", "no_reply_needed");
   expect(events()).toEqual(["held", "resume", "interim", "answered", "person", "no_reply"]);
+});
+
+it("publishes open IDs at turn end, protects ownership and records closures silently", () => {
+  const t = setup();
+  for (const name of ["lead", "child"]) {
+    startAgent(t.board, { name, text: "Choose", model: "claude-code/opus" });
+  }
+  t.call("lead", "subscribe", { channel: "child", from: "child" });
+  t.call("lead", "no_reply_needed");
+  t.end("lead");
+  const card = { question: "Which?", options: [{ label: "A", pro: "Fast" }, { label: "B" }], recommended: 0, reason: "Time" };
+  expect(t.call("child", "post_widget").text).toContain("<ui-card>");
+  expect(t.board.userMessages("child")).toEqual([]);
+  expect(t.call("child", "request_decision", card).isError).toBe(false);
+  expect(t.call("lead", "request_decision", { ...card, revises_message_id: "msg_1" }).isError).toBe(true);
+  expect(t.call("child", "request_decision", { ...card, revises_message_id: "msg_1", last_message: true }).isError).toBe(false);
+  expect(t.sent.at(-1).text).not.toContain("Open decision");
+  t.end("child");
+  expect(t.board.agent("child")?.working).toBe(0);
+  expect(t.sent.at(-1)).toMatchObject({ agent: "lead", text: expect.stringContaining("Open decision: msg_2") });
+  expect(t.sent.at(-1).text).not.toContain("msg_1");
+  for (const ids of [["msg_1"], ["msg_2", "msg_2"], ["msg_2", "msg_999"]]) {
+    expect(t.call("lead", "send_message", { text: "Review", decision_ids: ids }).isError).toBe(true);
+  }
+  expect(t.board.userMessages("lead")).toEqual([]);
+  expect(t.call("lead", "send_message", { text: "Review", decision_ids: ["msg_2"] }).isError).toBe(false);
+  expect(t.board.userMessages("lead")[0].decision_ids).toEqual(["msg_2"]);
+  expect(t.board.userMessages("child")[0].decision).toMatchObject({ status: "revised", revised_by: "msg_2" });
+  expect(t.call("lead", "close_decision", { message_id: "msg_2" }).isError).toBe(true);
+  const before = t.sent.length;
+  const n = t.board.head("child");
+  for (const patch of [{ chose: 0 }, { answer_message_id: "#2" }, { answer_message_id: "lead#1" }, { chose: 3, answer_message_id: "#1" }]) {
+    expect(t.call("child", "close_decision", { message_id: "msg_2", ...patch }).isError).toBe(true);
+  }
+  expect(t.call("child", "close_decision", { message_id: "msg_2" }).isError).toBe(false);
+  expect(t.board.head("child")).toBe(n);
+  expect(t.sent).toHaveLength(before);
 });

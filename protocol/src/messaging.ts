@@ -276,17 +276,12 @@ const decisionOption = z.strictObject({
   label: choiceLabel.refine(v => utf8Bytes(v) <= 40, "Option label exceeds 40 bytes"),
   consequence: byteText(200).optional(),
 });
-const decisionInput = z.strictObject({
+export const RequestDecision = z.strictObject({
   last_message: LastMessage,
   question: byteText(300),
   context: byteText(1200).optional(),
-  options: z.array(decisionOption).min(2).max(4),
   recommended: z.int().min(0).max(3).describe("Zero-based index into options."),
   reason: byteText(200),
-});
-
-// Keep draft fields off the live MCP surface until the hub can honor them.
-export const RequestDecision = decisionInput.extend({
   see_more: byteText(8192).optional(),
   allow_custom_reply: z.boolean().optional(),
   revises_message_id: decisionId.optional(),
@@ -307,7 +302,7 @@ export const RequestDecision = decisionInput.extend({
     };
   });
 export type RequestDecision = z.input<typeof RequestDecision>;
-export const LiveRequestDecision = decisionInput.pipe(RequestDecision);
+export const LiveRequestDecision = RequestDecision;
 
 export const DecisionStatus = z.enum(["open", "answered_tap", "answered_text", "closed_by_agent", "withdrawn", "revised"]);
 export type DecisionStatus = z.infer<typeof DecisionStatus>;
@@ -324,12 +319,24 @@ export type DecisionState = z.infer<typeof DecisionState>;
 
 export const CloseDecision = z.strictObject({
   message_id: decisionId,
-  answer_message_id: z.string().trim().min(1).optional(),
-  chose: choiceIndex.optional(),
+  answer_message_id: z.string().trim().min(1).optional().describe("Post ref (channel#n or #n) of the chat message answering this decision."),
+  chose: choiceIndex.optional().describe("Optional zero-based option index matching the prose choice. Requires answer_message_id."),
   withdraw: z.boolean().optional(),
 }).refine(d => !d.withdraw || (d.chose === undefined && d.answer_message_id === undefined),
-  "A withdrawal cannot record an answer");
+  "A withdrawal cannot record an answer")
+  .refine(d => d.chose === undefined || !!d.answer_message_id, "chose requires answer_message_id");
 export type CloseDecision = z.infer<typeof CloseDecision>;
+
+export const DecisionAnswer = z.strictObject({
+  chose: choiceIndex.optional(), text: byteText(8192).optional(),
+}).refine(a => (a.chose == null) !== (a.text == null), "Provide either chose or text");
+export type DecisionAnswer = z.infer<typeof DecisionAnswer>;
+
+export const LiveDecision = DecisionState.extend({
+  question: z.string(), card: Card, card_design: CardDesign,
+  see_more: z.string().optional(), allow_custom_reply: z.boolean(), answer_text: z.string().optional(),
+});
+export type LiveDecision = z.infer<typeof LiveDecision>;
 
 const decisionIds = z.array(decisionId).optional();
 export const SendMessage = z.strictObject({

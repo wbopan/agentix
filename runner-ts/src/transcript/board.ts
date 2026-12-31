@@ -189,8 +189,8 @@ export function boardCall(name: string, rawArgs: unknown): [string, string, Reco
       return [tool, "swarm", title ? { action: "title", title: str(title) } : { action: "update" }];
     }
     case "read_conversation": return [tool, "read_conversation", { agent: str(args.agent || "") }];
+    case "post_widget": return Object.keys(args).length ? [tool, "user_message", { ...args }] : null;
     case "request_decision":
-    case "post_widget":
     case "send_message": return [tool, "user_message", { ...args }];
     case "update_message": return [tool, "update_message", { ...args }];
     case "no_reply_needed": return [tool, "no_reply_needed", { ...args }];
@@ -221,6 +221,7 @@ export function boardResult(tool: string, shown: Record<string, unknown>, args: 
       return;
     }
     const msg = messaging.buildUserMessagePayload(parsed.data, output);
+    if (tool === "request_decision") msg.decision_ids = ids;
     if ("widget" in parsed.data) {
       msg.widget = parsed.data.widget;
       msg.bubbles = messaging.splitMessageBubbles(parsed.data.text, true);

@@ -24,6 +24,7 @@ export const SwarmAction = z.discriminatedUnion("action", [
   act("arrived", { sessionId: z.string(), loading: z.boolean() }),
   /** `mode`: the page sends `steer`; native also takes `queue`. Attachments: `{id?, name?, mime?, dataBase64?|data?}`. */
   act("send", { sessionId: z.string().nullable(), text: z.string(), mode: z.enum(["steer", "queue"]), attachments: z.array(loose) }),
+  act("decisionAnswer", { id: z.string(), payload: z.string(), requestId: z.string() }),
   act("stop", { sessionId: z.string().nullable().optional() }),
   act("retry", { itemId: z.string() }),
   act("discard", { itemId: z.string() }),

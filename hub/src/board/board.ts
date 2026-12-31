@@ -38,7 +38,7 @@ export class Board {
     this.atomic(() => migrate(sql, now()));
   }
 
-  private atomic<T>(run: () => T): T { return this.link.transaction ? this.link.transaction(run) : run(); }
+  atomic<T>(run: () => T): T { return this.link.transaction ? this.link.transaction(run) : run(); }
 
   /** The agent's badge look, chosen from its id, name, brief and pinned siblings the first time it needs one. */
   private glyphOf(name: string): Row {
@@ -264,13 +264,13 @@ export class Board {
 
   /** Records a user <-> agent dialogue turn in the agent's channel. The user's direct messages never wake the target
    *  agent again (it already received the message natively), but do wake matching subscribers. Returns `channel#n`. */
-  recordChat(sender: string, channel: string, text: string, to: string[], skipWake?: string): string {
+  recordChat(sender: string, channel: string, text: string, to: string[], skipWake?: string, title = ""): string {
     const trimmed = text.trim();
     if (!trimmed || !channel) return "";
     const n = this.head(channel) + 1;
     const seq: number = this.one(
-      "INSERT INTO posts (channel, n, sender, title, text, ts, chat_batch) VALUES (?, ?, ?, '', ?, ?, ?) RETURNING seq",
-      channel, n, sender, trimmed, this.now(), sender === person.id ? 0 : -1,
+      "INSERT INTO posts (channel, n, sender, title, text, ts, chat_batch) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING seq",
+      channel, n, sender, title, trimmed, this.now(), sender === person.id ? 0 : -1,
     )!.seq;
     if (sender !== person.id) this.sql.exec("UPDATE agents SET last_post = ? WHERE name = ?", seq, sender);
     this.touch(sender, channel);
@@ -295,8 +295,7 @@ export class Board {
 
   /** Pre-records an incoming direct user message in `posts` so Hub can pass its `channel#n` message ID into the
    *  runner prompt before the agent turn starts. Call `commitUserChat` once accepted or `rollbackUserChat` on failure. */
-  reserveUserChat(sessionId: string, rawText: string): ReservedUserChat | null {
-    const a = this.bySession(sessionId);
+  reserveUserChat(sessionId: string, rawText: string, a = this.bySession(sessionId)): ReservedUserChat | null {
     if (!a) return null;
     const text = stripHiddenBlocks(rawText).trim();
     if (this.isSystemInput(text) || text.startsWith("/")) return null;

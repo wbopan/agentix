@@ -6,6 +6,7 @@ import {
   singleMediaBox, sym, type AgentHelpers,
 } from "./agents";
 import { splitAnnotationSegments, splitLeadingAnnotations, type AnnotationSegment, type DraftAnnotation } from "./annotations";
+import { DecisionStack } from "./DecisionStack";
 import { AnsweredCard, ArtifactCard, AttachedOutputs, InteractiveCard, QuickReplies, type CardRenderCtx } from "./Cards";
 import { WidgetBlock, type WidgetRenderCtx } from "./WidgetCard";
 import {
@@ -272,7 +273,7 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
   return (
     <>
       {sep ? <div className="time-sep">{sep}</div> : null}
-      <div className={cls}>
+      <div className={cls} data-message-ref={item.messageId ?? item.message_id}>
         {hasHeader ? (
           <div className="user-from">
             {headerWhoHtml ? <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: headerWhoHtml }} /> : null}
@@ -654,6 +655,7 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
       return block.item ? <AgentBlock block={block} ctx={ctx} env={env} /> : null;
     case "card": {
       const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since, appState.lang) : "";
+      if (block.liveDecision) return <DecisionStack block={block} ctx={env.cardCtx()} daySep={day} />;
       return <InteractiveCard block={block} ctx={env.cardCtx()} daySep={day} />;
     }
     case "widget": {
