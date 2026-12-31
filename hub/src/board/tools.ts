@@ -9,9 +9,8 @@ import { widgetReference } from "../card-schemas";
 import { closeDecision, prepareDecisions } from "./decisions";
 import { CHAT_GRACE } from "./chat";
 import type { Board } from "./board";
-import { bubbleCountNote, PostWidget, LiveRequestDecision, AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign, EditableCardDesign } from "@agentix/protocol";
+import { splitMessageBubbles, bubbleCountNote, PostWidget, LiveRequestDecision, AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign, EditableCardDesign } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "../badges";
-import { splitMessageBubbles } from "../messages";
 import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
 import { AGENTS_DEFAULT_LIMIT, END_TURN_META, LAST_STEP, PAGE, READ_POST_CHARS, READ_TOTAL_CHARS, RECENT_ACTIVE_MS, Refusal, SYSTEM, integer, integers, list, oneLine, refuse, type CitedItem, type ResolvedContext, type Row, type ToolResult, type ToolReturn } from "./base";
 import * as format from "./format";
@@ -217,6 +216,8 @@ export function createTools(b: Board) {
 
     const storeDecisions = prepareDecisions(b, me, args);
     const bubbles = splitMessageBubbles(text, Boolean(card || widget), b.policies.maxBubbles);
+    if (!bubbles.length && attached.length) bubbles.push(text); // Keep the attachment editable.
+    if (!bubbles.length) refuse("Include text beyond horizontal rules or attach an output");
     const baseSeq = nextUserMessageSeq(b);
     const headId = `msg_${baseSeq}`;
     const channel = b.chatChannel(me);

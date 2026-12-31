@@ -411,7 +411,7 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
 function AgentBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env: BlockRenderEnv }) {
   const item = block.item!;
   const day = ctx.afterSource ? "" : timeSepLabel(item.ts, ctx.since, env.appState.lang);
-  const html = window.SwarmMarkdown.render(item.text || "");
+  const html = window.SwarmMarkdown.renderBubble(item.text || "");
   return (
     <>
       {day ? <div className="time-sep">{day}</div> : null}

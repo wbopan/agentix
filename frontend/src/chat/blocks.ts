@@ -1,4 +1,5 @@
 // Pure block builder and turn structuring (Transcript.swift parity).
+import { onlyDividers } from "@agentix/protocol/dividers";
 import { hasCite, hiddenRevive } from "./block-meta";
 import {
   boardPosts, boardToolName, cardHeaderText, findCardButton, inferArtifactKind,
@@ -297,7 +298,9 @@ export function buildBlocks(
           if (widget && !card && bubbles.length <= 1) {
             bubbles = [];
           }
-          if (!bubbles.length && !card && !widget && !msg.attachedOutputs.length) {
+          // Apply edits by original ID first. Only the visible cluster is renumbered.
+          const visible = bubbles.map((text, bi) => ({ text, bi })).filter(b => !onlyDividers(b.text));
+          if (!visible.length && !card && !widget && !msg.attachedOutputs.length && !msg.live) {
             flushBoard();
             run.push(item);
             break;
@@ -315,18 +318,18 @@ export function buildBlocks(
               refs: msg.refs,
             });
           }
-          for (let bi = 0; bi < bubbles.length; bi += 1) {
+          for (const [idx, { text, bi }] of visible.entries()) {
             const bid = targetIds[bi] || msg.headId || item.id;
             flat.push({
               type: "agent",
               id: `${item.id}:b${bi}`,
-              item: { ...item, kind: "agent", text: bubbles[bi], live: false, msgId: bid },
+              item: { ...item, kind: "agent", text, live: false, msgId: bid },
               items: [item],
               explicit: true,
               headId: msg.headId || item.id,
-              bubbleIdx: bi,
-              bubbleCount: bubbles.length,
-              lastMessage: msg.lastMessage && bi === bubbles.length - 1 && !card && !widget && !msg.live,
+              bubbleIdx: idx,
+              bubbleCount: visible.length,
+              lastMessage: msg.lastMessage && idx === visible.length - 1 && !card && !widget && !msg.live,
             });
           }
           if (msg.attachedOutputs.length) {
@@ -552,6 +555,7 @@ export function buildBlocks(
       case "agent": {
         if (item.live) break;
         const cleaned = isNoReply(item.text) ? item.text : stripNoReplyLines(item.text);
+        if (onlyDividers(cleaned || "")) break;
         const normalized = cleaned === item.text ? item : { ...item, text: cleaned };
         flushBoard();
         flushRun();
@@ -682,7 +686,8 @@ export function buildBlocks(
     const from = first ? first.items![0].id : cur[0].id;
     const process = cur.filter((b) => b.type === "steps").flatMap((b) => b.items || []);
     const hasExplicitContent = cur.some((b) => b.explicit);
-    const hasExplicitSilent = process.some(isExplicitSilentTool);
+    // A historical divider-only send is still explicit. Never reveal private prose.
+    const hasExplicitSilent = process.some(it => isExplicitSilentTool(it) || isExplicitUserMsgTool(it));
     const hasExplicitUpdate = process.some(isExplicitUpdateTool);
     const isExplicitTurn = hasExplicitContent || hasExplicitSilent || hasExplicitUpdate;
     const meta = (): ChatBlock => {

@@ -146,7 +146,7 @@ export function WidgetBlock({ block, ctx, daySep }: { block: ChatBlock; ctx: Wid
         <>
           {daySep ? <div className="time-sep">{daySep}</div> : null}
           <div className="agent-bubble">
-            <div className="agent-body md" dangerouslySetInnerHTML={{ __html: window.SwarmMarkdown.render(fallback) }} />
+            <div className="agent-body md" dangerouslySetInnerHTML={{ __html: window.SwarmMarkdown.renderBubble(fallback) }} />
           </div>
         </>
       );

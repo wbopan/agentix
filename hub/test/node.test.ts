@@ -680,6 +680,7 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
     const fields = tools.find(t => t.name === "send_message")!.inputSchema.properties;
     expect(fields).toHaveProperty("decision_ids");
     expect((await call("send_message", { text: "Report", decision_ids: {} })).isError).toBe(true);
+    expect((await call("send_message", { text: "---", last_message: true })).isError).toBe(true);
     for (const key of ["card", "card_design", "card_as_is"]) {
       expect(fields).not.toHaveProperty(key);
       expect((await call("send_message", { text: "Report", [key]: {} })).isError).toBe(true);
