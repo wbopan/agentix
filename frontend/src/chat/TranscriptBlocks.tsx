@@ -377,8 +377,10 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
                       </div>
                       <span className="user-tail" aria-hidden="true" dangerouslySetInnerHTML={{ __html: USER_TAIL_SVG }} />
                       <div className="msg-hover-bar user-hover-bar glass" role="toolbar" aria-label="Message actions">
-                        <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
-                          dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
+                        {!appState.readOnly ? (
+                          <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
+                            dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
+                        ) : null}
                         <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label="Copy" title="Copy"
                           dangerouslySetInnerHTML={{ __html: HOVER_COPY_SVG }} />
                       </div>
@@ -410,8 +412,10 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
             </div>
             <span className="user-tail" aria-hidden="true" dangerouslySetInnerHTML={{ __html: USER_TAIL_SVG }} />
             <div className="msg-hover-bar user-hover-bar glass" role="toolbar" aria-label="Message actions">
-              <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
-                dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
+              {!appState.readOnly ? (
+                <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
+                  dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
+              ) : null}
               <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label="Copy" title="Copy"
                 dangerouslySetInnerHTML={{ __html: HOVER_COPY_SVG }} />
             </div>
@@ -436,8 +440,10 @@ function AgentBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
         {html && hoverTs ? <div className="msg-hover-ts" data-ts-label={hoverTs} aria-hidden="true" /> : null}
         {html ? (
           <div className="msg-hover-bar glass" role="toolbar" aria-label="Message actions">
-            <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
-              dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
+            {!env.appState.readOnly ? (
+              <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
+                dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
+            ) : null}
             <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label="Copy" title="Copy"
               dangerouslySetInnerHTML={{ __html: HOVER_COPY_SVG }} />
             <button className="msg-hover-btn" type="button" data-hover-action="more" aria-label="More" title="More"

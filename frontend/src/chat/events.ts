@@ -31,6 +31,7 @@ export interface EventsDeps {
   openLiveAvatarMenu: (el: HTMLElement, tab: string) => void;
   extractMessageText: (el: HTMLElement) => string;
   getHoverUnit: (bubble: HTMLElement) => HTMLElement | null;
+  getBlockMarkdown: (slot: HTMLElement | null) => string;
   turnOfMessage: (el: HTMLElement) => ChatBlock | null;
   applyQuoteReply: (text?: string) => void;
   showContextMenu: (x: number, y: number, text: string, sel: string, turn: ChatBlock | null) => void;
@@ -239,6 +240,8 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     if (hoverBtn) {
       e.preventDefault();
       e.stopPropagation();
+      // Pointer clicks should not pin focus on the hover button after the cursor leaves.
+      if (e.detail > 0) hoverBtn.blur();
       const act = hoverBtn.dataset.hoverAction;
       const flashCopied = () => {
         hoverBtn.classList.add("copied");
@@ -268,14 +271,15 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       const bubble = hoverBtn.closest<HTMLElement>(".agent-bubble");
       const body = bubble && bubble.querySelector<HTMLElement>(".agent-body");
       if (bubble && body) {
+        const slot = bubble.closest<HTMLElement>("[data-block-id]");
         const activeUnit = deps.getHoverUnit(bubble);
         const isMultiUnit = Boolean(activeUnit && countAgentUnits(body) > 1);
         const unitText = isMultiUnit && activeUnit ? extractUnitText(activeUnit) : "";
         const fullText = deps.extractMessageText(body);
+        const bubbleMd = deps.getBlockMarkdown(slot);
         const turn = deps.turnOfMessage(body);
-        const bubbleCount = Number(bubble.dataset.bubbleCount || "1");
         if (act === "copy") {
-          const toCopy = unitText || (bubbleCount <= 1 && turn && turn.md ? turn.md : fullText);
+          const toCopy = unitText || bubbleMd || fullText;
           if (toCopy) {
             postToSwift({ action: "copyText", text: toCopy });
             if (navigator.clipboard?.writeText) navigator.clipboard.writeText(toCopy).catch(() => {});

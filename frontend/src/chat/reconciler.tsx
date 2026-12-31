@@ -58,6 +58,7 @@ export interface ReconcilerDeps {
   renderPendingTray: (items: ChatItem[], animate: boolean) => boolean;
   clearPendingTray: () => boolean;
   postToSwift: (msg: Record<string, unknown>) => void;
+  onTranscriptUpdated?: () => void;
 }
 
 export function createReconciler(deps: ReconcilerDeps) {
@@ -532,6 +533,7 @@ export function createReconciler(deps: ReconcilerDeps) {
       let prevVisibleType = "";
       const sigDeps = {
         lang: appState.lang,
+        readOnly: appState.readOnly,
         openFolds,
         localCardChoices,
         membersKey: agents.membersKey,
@@ -724,6 +726,7 @@ export function createReconciler(deps: ReconcilerDeps) {
 
       // Single synchronous React 19 commit for all created/updated transcript blocks + question slot.
       portals.flush();
+      deps.onTranscriptUpdated?.();
       for (const [el, prevH] of updatedHeights) {
         if (!el.isConnected) continue;
         const shrink = prevH - el.offsetHeight;

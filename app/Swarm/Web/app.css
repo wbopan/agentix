@@ -1491,9 +1491,9 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
 .msg-hover-ts { display: none; }
 @media (any-hover: hover) {
   html[data-platform="mac"] .transcript-blocks > [data-block-type="agent"]:has(> .agent-bubble:hover),
-  html[data-platform="mac"] .transcript-blocks > [data-block-type="agent"]:has(> .agent-bubble:focus-within),
+  html[data-platform="mac"] .transcript-blocks > [data-block-type="agent"]:has(> .agent-bubble .msg-hover-btn:focus-visible),
   html[data-platform="mac"] .transcript-blocks > [data-block-type="user"]:has(.user-bubble:hover),
-  html[data-platform="mac"] .transcript-blocks > [data-block-type="user"]:has(.user-bubble:focus-within) {
+  html[data-platform="mac"] .transcript-blocks > [data-block-type="user"]:has(.user-bubble .msg-hover-btn:focus-visible) {
     position: relative;
     z-index: 5;
   }
@@ -1517,18 +1517,20 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     transition: opacity var(--t-quick) ease, transform var(--t-quick) var(--ease-out-soft), visibility 0s linear var(--t-quick);
   }
   /* Invisible horizontal hover bridge across the 10 px gap so moving from a hovered paragraph
-     onto the right-side action pill never drops `:hover`. */
+     (including top/bottom lines of a multi-line block) onto the right-side action pill never drops `:hover`. */
   html[data-platform="mac"] .msg-hover-bar::before {
     content: "";
     position: absolute;
-    top: -6px;
-    bottom: -6px;
+    top: -18px;
+    bottom: -18px;
     left: -14px;
-    width: 16px;
+    width: 18px;
   }
-  /* Narrow-pane fallback when right margin < 116 px: tuck cleanly above hovered block's right edge. */
+  /* Narrow-pane fallback when right margin < 116 px: tuck cleanly inside the right edge
+     (vertically aligned with the hovered block on multi-block bubbles so moving straight to a
+     button never crosses a sibling paragraph, or above the bubble on single-block replies). */
   html[data-platform="mac"] .msg-hover-bar.is-tucked {
-    left: max(0px, calc(100% - 102px));
+    left: max(0px, calc(100% - var(--hover-bar-w, 94px) - 8px));
     transform: translateY(3px) scale(.96);
   }
   html[data-platform="mac"] .msg-hover-bar.is-tucked::before {
@@ -1538,6 +1540,13 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     bottom: auto;
     width: auto;
     height: 10px;
+  }
+  html[data-platform="mac"] .msg-hover-bar.is-tucked.is-inline {
+    background: var(--popover-bg);
+    transform: translateX(3px) scale(.96);
+  }
+  html[data-platform="mac"] .msg-hover-bar.is-tucked.is-inline::before {
+    display: none;
   }
   /* User blue bubble: symmetric left-side pill with right-facing hover bridge. */
   html[data-platform="mac"] .msg-hover-bar.user-hover-bar {
@@ -1563,9 +1572,9 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     height: 10px;
   }
   html[data-platform="mac"] .transcript-blocks .agent-bubble:hover > .msg-hover-bar,
-  html[data-platform="mac"] .transcript-blocks .agent-bubble:focus-within > .msg-hover-bar,
+  html[data-platform="mac"] .transcript-blocks .agent-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-bar,
   html[data-platform="mac"] .transcript-blocks .user-bubble:hover > .msg-hover-bar,
-  html[data-platform="mac"] .transcript-blocks .user-bubble:focus-within > .msg-hover-bar {
+  html[data-platform="mac"] .transcript-blocks .user-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-bar {
     visibility: visible;
     opacity: 1;
     transform: translate(0, 0) scale(1);
@@ -1613,10 +1622,52 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     left: 2px;
     right: auto;
   }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="right"] {
+    left: calc(100% + 10px);
+    right: auto;
+    bottom: 7px;
+    top: auto;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="after-bar"] {
+    left: calc(100% + var(--hover-bar-w, 94px) + 18px);
+    right: auto;
+    top: calc(var(--hover-bar-top, 6px) + 6px);
+    bottom: auto;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="right-above-bar"] {
+    left: calc(100% + 10px);
+    right: auto;
+    top: calc(var(--hover-bar-top, 6px) - 26px);
+    bottom: auto;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="before-bar"] {
+    right: calc(100% + var(--hover-bar-w, 64px) + 18px);
+    left: auto;
+    top: calc(var(--hover-bar-top, 6px) + 6px);
+    bottom: auto;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="left"] {
+    right: calc(100% + 10px);
+    left: auto;
+    bottom: 7px;
+    top: auto;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="above"] {
+    bottom: calc(100% + 4px);
+    top: auto;
+    right: 4px;
+    left: auto;
+    z-index: 4;
+  }
   html[data-platform="mac"] .transcript-blocks .agent-bubble:hover > .msg-hover-ts,
-  html[data-platform="mac"] .transcript-blocks .agent-bubble:focus-within > .msg-hover-ts,
+  html[data-platform="mac"] .transcript-blocks .agent-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts,
   html[data-platform="mac"] .transcript-blocks .user-bubble:hover > .msg-hover-ts,
-  html[data-platform="mac"] .transcript-blocks .user-bubble:focus-within > .msg-hover-ts {
+  html[data-platform="mac"] .transcript-blocks .user-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts {
     visibility: visible;
     opacity: 1;
     transition: opacity var(--t-quick) ease var(--t-quick), visibility 0s linear var(--t-quick);

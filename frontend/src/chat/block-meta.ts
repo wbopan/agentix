@@ -110,13 +110,14 @@ export function blockSignature(
   ctx: RenderCtx,
   deps: {
     lang: AppState["lang"];
+    readOnly?: boolean;
     openFolds: Set<string>;
     localCardChoices: Map<string, string>;
     membersKey: () => string;
     relevantMembersKey: (text: string | undefined, requireBacktick: boolean) => string;
   },
 ): string {
-  const { lang, openFolds, localCardChoices, membersKey, relevantMembersKey } = deps;
+  const { lang, readOnly, openFolds, localCardChoices, membersKey, relevantMembersKey } = deps;
   const daySep = (ts: unknown, since: unknown) => timeSepLabel(ts, since, lang);
 
   if (block.type === "user" && block.item) {
@@ -125,7 +126,7 @@ export function blockSignature(
     const isRelayed = hasCite(it);
     const clock = isRelayed ? formatClock(it.ts) : "";
     const hoverTs = formatHoverTimestamp(it.ts, lang);
-    return `u:${isRelayed ? `${it.sender}|${membersKey()}` : ""}|${sep}|${clock}|${hoverTs}|${openFolds.has(block.id) ? 1 : 0}|${it.cite || ""}|${it.text || ""}|${JSON.stringify(it.media || [])}|${JSON.stringify(it.attachments || [])}`;
+    return `u:${readOnly ? 1 : 0}|${isRelayed ? `${it.sender}|${membersKey()}` : ""}|${sep}|${clock}|${hoverTs}|${openFolds.has(block.id) ? 1 : 0}|${it.cite || ""}|${it.text || ""}|${JSON.stringify(it.media || [])}|${JSON.stringify(it.attachments || [])}`;
   }
   if (block.type === "event") {
     const sep = block.item ? daySep(block.item.ts, ctx.since) : "";
@@ -134,7 +135,7 @@ export function blockSignature(
   if (block.type === "agent" && block.item) {
     const day = ctx.afterSource ? "" : daySep(block.item.ts, ctx.since);
     const hoverTs = formatHoverTimestamp(block.item.ts, lang);
-    return `a:${day}|${hoverTs}|${block.explicit ? 1 : 0}|${block.item.text || ""}|${relevantMembersKey(block.item.text, true)}`;
+    return `a:${readOnly ? 1 : 0}|${day}|${hoverTs}|${block.explicit ? 1 : 0}|${block.item.text || ""}|${relevantMembersKey(block.item.text, true)}`;
   }
   if (block.type === "inbox" && block.item) {
     return `i:${daySep(block.item.ts, ctx.since)}|${block.item.text || ""}|${block.item.sender || ""}|${openFolds.has(block.id) ? 1 : 0}|${membersKey()}`;

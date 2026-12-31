@@ -105,6 +105,7 @@ import "../fileview/main";
   let scroll!: ScrollController;
   let liveArea!: LiveAreaController;
   let reconciler!: ReconcilerController;
+  let hoverCtrl!: ReturnType<typeof createHoverController>;
   const clamps = createUserClampController();
 
   const agents = createAgentHelpers({
@@ -279,6 +280,7 @@ import "../fileview/main";
     renderPendingTray,
     clearPendingTray,
     postToSwift,
+    onTranscriptUpdated: () => hoverCtrl?.refresh(),
   });
 
   const gestures = createGestureController({
@@ -313,10 +315,11 @@ import "../fileview/main";
     openLiveAvatarMenu, extractMessageText, turnOfMessage, showContextMenu,
   } = gestures;
 
-  const hoverCtrl = createHoverController({
+  hoverCtrl = createHoverController({
     root,
     getPlatform: () => appState.platform,
     getScreen: () => appState.screen,
+    getSafeTop: scroll.getSafeTop,
   });
 
   attachTranscriptEvents({
@@ -341,6 +344,12 @@ import "../fileview/main";
     openLiveAvatarMenu,
     extractMessageText,
     getHoverUnit: hoverCtrl.getActiveUnit,
+    getBlockMarkdown: (slot) => {
+      const id = slot?.dataset.blockId || "";
+      if (!id) return "";
+      const found = reconciler.getLastBlocks().find((b) => b.id === id);
+      return found?.item?.text || "";
+    },
     turnOfMessage,
     applyQuoteReply,
     showContextMenu,
@@ -583,6 +592,7 @@ import "../fileview/main";
         appState.loading = false;
         if (changed) {
           scroll.setFromPlaceholder(false);
+          appState.readOnly = false;
           appState.refreshing = false;
           appState.closedThrough = null;
           appState.progress = null;
