@@ -1,3 +1,4 @@
+import { seedObject } from "./history-fixtures";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
@@ -97,10 +98,10 @@ describe("Node web security", () => {
   });
 
   it("hardens restored files according to their content type and route", async () => {
-    const { base, hub } = await testHub(credentials);
+    const { base, data } = await testHub(credentials);
     const html = "<html><script>alert(1)</script></html>";
-    await hub.env.STATE!.put("artifacts/s1/x.html", html);
-    await hub.env.STATE!.put("durable/s1/x.svg", "<svg/>");
+    seedObject(path.join(data, "state"), "artifacts/s1/x.html", html);
+    seedObject(path.join(data, "state"), "durable/s1/x.svg", "<svg/>");
     const get = async (route: string, body: string) => {
       const res = await fetch(base + route, { headers: { Authorization: "Bearer " + APP_KEY } });
       expect(res.status).toBe(200);

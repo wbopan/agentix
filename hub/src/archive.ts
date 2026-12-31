@@ -1,0 +1,290 @@
+// Imported transcripts are read-only. Titles, appearance and read receipts remain editable.
+
+import type { Row, Sql } from "./board";
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY, machine TEXT NOT NULL, summary TEXT NOT NULL, detail TEXT NOT NULL,
+  archived INTEGER NOT NULL, worker INTEGER NOT NULL, sort REAL NOT NULL, stamp TEXT NOT NULL,
+  item_count INTEGER NOT NULL DEFAULT -1, item_count_version INTEGER NOT NULL DEFAULT -1);
+CREATE TABLE IF NOT EXISTS items (session TEXT NOT NULL, id TEXT NOT NULL, ord REAL NOT NULL, body TEXT NOT NULL, PRIMARY KEY (session, id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS items_ord ON items (session, ord);
+-- Keep the legacy table layout for snapshot validation and offline reconciliation.
+CREATE TABLE IF NOT EXISTS mirror_versions (
+  machine TEXT NOT NULL, session TEXT NOT NULL, version INTEGER NOT NULL,
+  PRIMARY KEY (machine, session)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mirror_versioned_writers (
+  machine TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mirror_legacy_reset (
+  machine TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (machine, session)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mirror_uploads (
+  session TEXT PRIMARY KEY, machine TEXT NOT NULL, upload TEXT NOT NULL,
+  batch INTEGER NOT NULL, replace_all INTEGER NOT NULL, stamp TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS mirror_stage (
+  session TEXT NOT NULL, id TEXT NOT NULL, ord REAL NOT NULL, body TEXT NOT NULL,
+  PRIMARY KEY (session, id)) WITHOUT ROWID;
+`;
+
+const PAGE_RAW_MIN = 800;
+const PAGE_RAW_MAX = 1600;
+
+function isNoReply(text: unknown): boolean {
+  return typeof text === "string" && text.replace(/^[ \t\r\n`*_]+/, "").startsWith("NO_REPLY");
+}
+
+/** Whether an imported item renders as a visible block in the chat transcript. */
+export function isVisiblePageItem(item: Row): boolean {
+  const kind = item?.kind;
+  if (kind === "user") return true;
+  if (kind === "agent") {
+    const text = item?.text;
+    return typeof text === "string" && text.trim().length > 0 && !isNoReply(text);
+  }
+  if (kind === "inbox") return Boolean(typeof item?.cite === "string" && item.cite.trim());
+  if (kind === "error" || kind === "question" || kind === "event") return true;
+  if (kind === "tool") {
+    const tool = item?.tool;
+    if (!tool || typeof tool !== "object") return false;
+    if (tool.name === "user_message" && tool.status === "done") return true;
+    if (tool.name === "ask_question" && tool.status === "done") return true;
+    const art = tool.artifact;
+    if (
+      art && typeof art === "object" && art.userFacing !== false &&
+      (art.relPath || art.name) && tool.status !== "failed" && tool.status !== "canceled"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPageTurnOpener(item: Row): boolean {
+  const kind = item?.kind;
+  return kind === "user" || kind === "inbox" || kind === "wake" || kind === "turn-break";
+}
+
+function isInternalInbox(item: Row): boolean {
+  return item?.kind === "inbox" && !(typeof item?.cite === "string" && item.cite.trim());
+}
+
+function pageRawCap(limit: number): number {
+  return Math.max(limit, Math.min(Math.max(limit * 10, PAGE_RAW_MIN), PAGE_RAW_MAX));
+}
+
+export function selectPageItems(window: Row[], limit: number | null): { items: Row[]; hasOlder: boolean } {
+  if (limit === null) return { items: window, hasOlder: false };
+  if (limit <= 0 || window.length === 0) return { items: [], hasOlder: false };
+  if (limit === 1) return { items: window.slice(-1), hasOlder: window.length > 1 };
+
+  const rawCap = pageRawCap(limit);
+  const n = window.length;
+  let visible = 0;
+  let start = n;
+
+  for (let i = n - 1; i >= 0; i -= 1) {
+    start = i;
+    if (isVisiblePageItem(window[i])) visible += 1;
+    if (visible >= limit || (n - start) >= rawCap) break;
+  }
+
+  if (start > 0 && (n - start) < rawCap) {
+    if (isInternalInbox(window[start])) {
+      while (start > 0 && (n - start) < rawCap && isInternalInbox(window[start - 1])) {
+        start -= 1;
+      }
+    } else if (!isPageTurnOpener(window[start])) {
+      let j = start - 1;
+      while (j >= 0 && (n - j) <= rawCap) {
+        const it = window[j];
+        if (isPageTurnOpener(it)) {
+          start = j;
+          if (isInternalInbox(it)) {
+            while (start > 0 && (n - start) < rawCap && isInternalInbox(window[start - 1])) {
+              start -= 1;
+            }
+          }
+          break;
+        }
+        if (isVisiblePageItem(it)) break;
+        start = j;
+        j -= 1;
+      }
+    }
+  }
+
+  return { items: window.slice(start), hasOlder: start > 0 };
+}
+
+export function messageText(item: Row): string {
+  let combined = "";
+  if (item.kind === "user" || item.kind === "agent" || item.kind === "inbox") {
+    const rawCite = typeof item.cite === "string" ? item.cite : "";
+    const rawText = typeof item.text === "string" ? item.text : "";
+    combined = rawCite && rawText ? `${rawCite}\n${rawText}` : (rawCite || rawText);
+  } else if (item.kind === "tool" && item.tool?.name === "user_message" && item.tool?.status === "done") {
+    const bubbles = Array.isArray(item.tool?.msg?.bubbles) ? item.tool.msg.bubbles : [];
+    combined = bubbles.map((b: unknown) => String(b ?? "")).filter(Boolean).join("\n\n");
+  } else {
+    return "";
+  }
+  return combined;
+}
+
+export function extractSnippet(text: string, terms: string[], maxLen = 110): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  if (clean.length <= maxLen) return clean;
+  const low = clean.toLowerCase();
+  let first = clean.length;
+  for (const t of terms) {
+    const idx = low.indexOf(t);
+    if (idx >= 0 && idx < first) first = idx;
+  }
+  if (first >= clean.length) first = 0;
+  const start = Math.max(0, first - 28);
+  const end = Math.min(clean.length, start + maxLen);
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < clean.length ? "…" : "";
+  return `${prefix}${clean.slice(start, end).trim()}${suffix}`;
+}
+
+export class ArchivedSessions {
+  constructor(private sql: Sql) {
+    sql.exec(SCHEMA);
+  }
+
+  private all(query: string, ...bindings: unknown[]): Row[] { return this.sql.exec(query, ...bindings).toArray(); }
+
+  /** All imported session summaries for machines not in `except`. */
+  allSummaries(except: string[] = []): Map<string, Row> {
+    const out = new Map<string, Row>();
+    const rows = this.all("SELECT id, summary, machine FROM sessions ORDER BY sort DESC")
+      .filter((r) => !except.includes(r.machine));
+    for (const r of rows) {
+      try { out.set(String(r.id), JSON.parse(r.summary)); } catch { /* Ignore a malformed imported summary. */ }
+    }
+    return out;
+  }
+
+  /** One imported session summary by id, or null if absent. */
+  summary(id: string): Row | null {
+    const row = this.all("SELECT summary FROM sessions WHERE id = ?", id)[0];
+    if (!row?.summary) return null;
+    try {
+      return JSON.parse(String(row.summary)) as Row;
+    } catch {
+      return null;
+    }
+  }
+
+  /** One conversation with the newest `limit` visible items older than `before` (an item id or an ord), as a runner pages them. */
+  page(id: string, limit: number | null, before: string | null): Row | null {
+    const session = this.all("SELECT detail FROM sessions WHERE id = ?", id)[0];
+    if (!session) return null;
+    let cutoff = Infinity;
+    if (before) {
+      const at = this.all("SELECT ord FROM items WHERE session = ? AND id = ?", id, before)[0];
+      cutoff = at ? at.ord : Number.isFinite(Number(before)) ? Number(before) : -Infinity;
+    }
+    const bound = Number.isFinite(cutoff) ? cutoff : cutoff > 0 ? 1e300 : -1e300;
+    let items: Row[] = [];
+    let hasOlder = false;
+    if (limit === null) {
+      const rows = this.all("SELECT body FROM items WHERE session = ? AND ord < ? ORDER BY ord DESC", id, bound);
+      items = rows.reverse().map((r) => JSON.parse(r.body));
+    } else if (limit > 0) {
+      const fetchCap = limit === 1 ? 1 : pageRawCap(limit);
+      const rows = this.all(
+        "SELECT body FROM items WHERE session = ? AND ord < ? ORDER BY ord DESC LIMIT ?",
+        id, bound, fetchCap + 1,
+      );
+      const moreBeyondCap = rows.length > fetchCap;
+      const window = rows.slice(0, fetchCap).reverse().map((r) => JSON.parse(r.body));
+      const paged = selectPageItems(window, limit);
+      items = paged.items;
+      hasOlder = moreBeyondCap || paged.hasOlder;
+    }
+    return {
+      boot: "hub", seq: 0, has_older: hasOlder, oldest_id: items[0]?.id ?? null,
+      // Nothing can be sent while the machine that runs this conversation is off.
+      session: { ...JSON.parse(session.detail), working: false, pose: "idle", question: null, can_send: false, offline: true, items },
+    };
+  }
+
+  /** All slimmed transcript items for a session in ascending order (used for offline heuristic artifact extraction). */
+  sessionItems(id: string): Row[] {
+    return this.all("SELECT body FROM items WHERE session = ? ORDER BY ord ASC", id).map((r) => {
+      try { return JSON.parse(String(r.body)); } catch { return null; }
+    }).filter((x): x is Row => Boolean(x));
+  }
+
+  /** One archived item, for expanding a transcript entry. */
+  item(sessionId: string, itemId: string): Row | null {
+    const row = this.all("SELECT body FROM items WHERE session = ? AND id = ?", sessionId, itemId)[0];
+    return row ? JSON.parse(row.body) : null;
+  }
+
+  /** Updates an imported conversation's visual/title fields in place when its owning machine is offline
+   *  (or retired) and no online runner holds it. Pin state lives authoritatively in `agents` (Board). */
+  organize(id: string, body: Row): boolean {
+    const row = this.all("SELECT summary, detail FROM sessions WHERE id = ?", id)[0];
+    if (!row) return false;
+    const summary: Row = JSON.parse(String(row.summary));
+    const detail: Row = JSON.parse(String(row.detail));
+
+    if ("title" in body) {
+      const val = typeof body.title === "string" ? body.title.trim() : "";
+      if (val) {
+        summary.title = val;
+        detail.title = val;
+      }
+    }
+
+    for (const key of ["shape", "color"] as const) {
+      if (key in body) {
+        const val = typeof body[key] === "string" ? body[key].trim() : "";
+        summary[key] = val || null;
+        detail[key] = val || null;
+      }
+    }
+
+    this.sql.exec(
+      "UPDATE sessions SET summary = ?, detail = ? WHERE id = ?",
+      JSON.stringify(summary),
+      JSON.stringify(detail),
+      id,
+    );
+    return true;
+  }
+
+  /** Marks an imported conversation read when its owning machine is offline so stale unread dots clear. */
+  markRead(id: string, nowSec = Date.now() / 1000): { read_at: number; changed: boolean } | null {
+    const row = this.all("SELECT summary, detail FROM sessions WHERE id = ?", id)[0];
+    if (!row) return null;
+    const summary: Row = JSON.parse(String(row.summary));
+    const detail: Row = JSON.parse(String(row.detail));
+    const prevReadAt = Number(summary.read_at) || 0;
+    const unreadAt = Number(summary.unread_at) || 0;
+    const readAt = Math.max(prevReadAt, unreadAt, Number(summary.sort_at) || 0, nowSec);
+    const changed = unreadAt > prevReadAt;
+    summary.read_at = readAt;
+    detail.read_at = readAt;
+    this.sql.exec(
+      "UPDATE sessions SET summary = ?, detail = ? WHERE id = ?",
+      JSON.stringify(summary),
+      JSON.stringify(detail),
+      id,
+    );
+    return { read_at: readAt, changed };
+  }
+
+  /** The machine a conversation lives on, as far as the copies here know. */
+  owner(id: string): string | undefined {
+    return this.sql.exec("SELECT machine FROM sessions WHERE id = ?", id).toArray()[0]?.machine as string | undefined;
+  }
+
+  /** Machines by how many conversations they have copied here, most first. */
+  machines(): string[] {
+    return this.sql.exec("SELECT machine, count(*) AS n FROM sessions GROUP BY machine ORDER BY n DESC").toArray().map((r: Row) => String(r.machine));
+  }
+}

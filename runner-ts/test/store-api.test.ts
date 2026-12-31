@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +12,6 @@ import { ClaudeSession } from "../src/engines/claude-session";
 import { PluginStats } from "../src/plugins/pluginstats";
 import { Store } from "../src/store/index";
 import { boardInput } from "../src/transcript/board";
-import { tarGzip } from "../src/sync/moving";
 import { AgentUse } from "../src/usage/agentuse";
 
 const temps: string[] = [];
@@ -127,7 +127,8 @@ describe("Store + Router + real HTTP/SSE server", () => {
     const sampleTxt = join(root, "notes.txt");
     writeFileSync(sampleTxt, "line 1\nline 2\nline 3\n");
     const sampleArchive = join(root, "bundle.tar.gz");
-    writeFileSync(sampleArchive, tarGzip([{ name: "inside.txt", data: Buffer.from("archive content") }]));
+    writeFileSync(join(root, "inside.txt"), "archive content");
+    execFileSync("tar", ["-czf", sampleArchive, "-C", root, "inside.txt"]);
 
     const pluginStats = new PluginStats({ state, convDirs: [agyDir], claudeDir: null, codexDir: null, enabled: () => ({}) });
     const agentUse = new AgentUse(join(state, "usage.db"), [agyDir], undefined, "", "");

@@ -17,7 +17,6 @@ import { CODEX_SHARED } from "../src/engines/codex";
 import { findCodexSubagents, findCodexSubagentsStatus } from "../src/engines/codex-rollout";
 import { CodexSession } from "../src/engines/codex-session";
 import { stepFrame } from "../src/link/env-ops";
-import { runUplink } from "../src/link/uplink";
 import { Store } from "../src/store/index";
 import { AgentUse } from "../src/usage/agentuse";
 import { Cost, priceKey, unitCost } from "../src/usage/cost";
@@ -691,7 +690,7 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
     store.telemetry.close();
   });
 
-  it("bypasses the 10s missing-file negative cache on direct reads and runUplink while throttling background polls", async () => {
+  it("bypasses the 10s missing-file negative cache on direct reads while throttling background polls", async () => {
     const root = makeTemp();
     const state = join(root, "state");
     const agyDir = join(root, "agy");
@@ -700,19 +699,14 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
     mkdirSync(join(CODEX_SHARED, "sessions"), { recursive: true });
 
     const sidDirect = "bbbbbbbb-1111-2222-3333-444444444444";
-    const sidUplink = "bbbbbbbb-1111-2222-3333-555555555555";
     const rolloutDirect = join(CODEX_SHARED, "sessions", `rollout-${sidDirect}.jsonl`);
-    const rolloutUplink = join(CODEX_SHARED, "sessions", `rollout-${sidUplink}.jsonl`);
 
     const store = new Store({ agyDir, stateDir: state, readOnly: true });
     const sDirect = new CodexSession(sidDirect, store.sessionBridge(), root, "codex");
-    const sUplink = new CodexSession(sidUplink, store.sessionBridge(), root, "codex");
     store.sessions.set(sidDirect, sDirect);
-    store.sessions.set(sidUplink, sUplink);
 
-    // Prime missingScanAt on both sessions before files exist.
+    // Prime missingScanAt on the session before files exist.
     expect(sDirect.readDb(true)).toBe(false);
-    expect(sUplink.readDb(true)).toBe(false);
     expect(sDirect.dbItems).toEqual([]);
 
     const lines = (sid: string) =>
@@ -729,22 +723,14 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
         .join("\n") + "\n";
 
     writeFileSync(rolloutDirect, lines(sidDirect));
-    writeFileSync(rolloutUplink, lines(sidUplink));
     try {
       // Background poll still throttles within 10s, whereas direct readDb() immediately finds the rollout.
       expect(sDirect.readDb(true)).toBe(false);
       expect(sDirect.readDb()).toBe(true);
       expect(sDirect.dbItems.length).toBe(2);
-
-      // runUplink bypasses the negative cache and immediately discovers + pushes sUplink.
-      const res = await runUplink(store, "box", { dry: true, stateDir: state });
-      expect(res.failed).toBe(0);
-      expect(res.pushed).toBe(2);
-      expect(sUplink.dbItems.length).toBe(2);
     } finally {
       store.telemetry.close();
       rmSync(rolloutDirect, { force: true });
-      rmSync(rolloutUplink, { force: true });
     }
   });
 

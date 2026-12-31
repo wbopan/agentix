@@ -1,3 +1,4 @@
+import { seedHistory, seedItems } from "./history-fixtures";
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
 import { DatabaseSync } from "node:sqlite";
 import { SessionOverview } from "@agentix/protocol";
@@ -151,10 +152,9 @@ describe("GET /v1/sessions/:id/overview", () => {
 
     // track-ready has a fresh (<24h) unread mirrored reply.
     const nowSec = Math.round(Date.now() / 1000);
-    hub.mirror.push({
+    seedHistory(hub.board.sql, {
       machine: "cloud",
       id: "sess-ready",
-      first: true,
       stamp: "s1",
       summary: { id: "sess-ready", title: "Report Track", unread_at: nowSec - 60, read_at: nowSec - 600, updated: nowSec - 60, working: false },
       detail: { id: "sess-ready", title: "Report Track", working: false },
@@ -226,10 +226,9 @@ describe("GET /v1/sessions/:id/overview", () => {
       repo: "agentix",
     });
 
-    hub.mirror.push({
+    seedHistory(hub.board.sql, {
       machine: "cloud",
       id: "sess-ui",
-      first: true,
       stamp: "s1",
       summary: { id: "sess-ui", title: "UI Worker", updated: 3000, working: false },
       detail: { id: "sess-ui", title: "UI Worker", working: false },
@@ -297,10 +296,9 @@ describe("GET /v1/sessions/:id/overview", () => {
     const tsV2 = nowSec - 300;
     const tsApproved = nowSec - 200;
     const tsV3 = nowSec - 60;
-    hub.mirror.push({
+    seedHistory(hub.board.sql, {
       machine: "cloud",
       id: "sess-w7",
-      first: true,
       stamp: "s1",
       summary: { id: "sess-w7", title: "Worker 7", updated: tsV2, working: false },
       detail: { id: "sess-w7", title: "Worker 7", working: false },
@@ -381,49 +379,20 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(parsed.scheduled.map((s) => s.agent)).toEqual(["worker-0", "worker-1"]);
 
     // 4) Writing a newer revision (tsV3 > tsApproved) re-flags needs_review/needs_input while STILL keeping artifact_approvals untouched.
-    hub.mirror.push({
-      machine: "cloud",
-      id: "sess-w7",
-      first: true,
-      stamp: "s2",
-      summary: { id: "sess-w7", title: "Worker 7", updated: tsV3, working: false },
-      detail: { id: "sess-w7", title: "Worker 7", working: false },
-      items: [
-        {
-          id: "w1",
-          ord: 1,
-          ts: tsV1,
-          kind: "tool",
-          tool: {
-            name: "write_file",
-            status: "done",
-            artifact: { name: "Result v1", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
-          },
+    sql.exec("UPDATE sessions SET summary=json_set(summary, '$.updated', ?), sort=? WHERE id='sess-w7'", tsV3, tsV3);
+    seedItems(sql, "sess-w7", [
+      {
+        id: "w3",
+        ord: 3,
+        ts: tsV3,
+        kind: "tool",
+        tool: {
+          name: "write_file",
+          status: "done",
+          artifact: { name: "Result v3", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
         },
-        {
-          id: "w2",
-          ord: 2,
-          ts: tsV2,
-          kind: "tool",
-          tool: {
-            name: "write_file",
-            status: "done",
-            artifact: { name: "Result v2", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
-          },
-        },
-        {
-          id: "w3",
-          ord: 3,
-          ts: tsV3,
-          kind: "tool",
-          tool: {
-            name: "write_file",
-            status: "done",
-            artifact: { name: "Result v3", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
-          },
-        },
-      ],
-    });
+      },
+    ]);
     const resAfterRewrite = await hub.fetch(new Request("https://hub.test/v1/sessions/sess-lead/overview", {
       headers: { Authorization: "Bearer app-secret" },
     }));
@@ -627,10 +596,9 @@ describe("GET /v1/sessions/:id/overview", () => {
     }
 
     // 1) Stale 6-day unread must expire to idle (unread=false).
-    hub.mirror.push({
+    seedHistory(hub.board.sql, {
       machine: "cloud",
       id: "sess-stale-unread",
-      first: true,
       stamp: "s1",
       summary: { id: "sess-stale-unread", title: "Stale Unread", unread_at: sixDaysAgoSec, read_at: sixDaysAgoSec - 100, updated: sixDaysAgoSec, working: false },
       detail: { id: "sess-stale-unread", title: "Stale Unread", working: false },
@@ -646,10 +614,9 @@ describe("GET /v1/sessions/:id/overview", () => {
     hub.board.sql.exec("UPDATE user_messages SET created_at = ? WHERE agent = ?", stale26hMs, "stale-card");
 
     // 3) Stale 26h pending approval artifact must expire out of needs_input.
-    hub.mirror.push({
+    seedHistory(hub.board.sql, {
       machine: "cloud",
       id: "sess-stale-approval",
-      first: true,
       stamp: "s1",
       summary: { id: "sess-stale-approval", title: "Stale Approval", updated: stale26hSec, working: false },
       detail: { id: "sess-stale-approval", title: "Stale Approval", working: false },
@@ -669,19 +636,17 @@ describe("GET /v1/sessions/:id/overview", () => {
     });
 
     // 4) Fresh 10h unread stays `ready`, while a 10m-ago idle track sorts ABOVE it chronologically.
-    hub.mirror.push({
+    seedHistory(hub.board.sql, {
       machine: "cloud",
       id: "sess-fresh-unread",
-      first: true,
       stamp: "s1",
       summary: { id: "sess-fresh-unread", title: "Fresh Unread", unread_at: nowSec - 10 * 3600, read_at: nowSec - 12 * 3600, updated: nowSec - 10 * 3600, working: false },
       detail: { id: "sess-fresh-unread", title: "Fresh Unread", working: false },
       items: [],
     });
-    hub.mirror.push({
+    seedHistory(hub.board.sql, {
       machine: "cloud",
       id: "sess-recent-idle",
-      first: true,
       stamp: "s1",
       summary: { id: "sess-recent-idle", title: "Recent Idle", updated: nowSec - 600, working: false },
       detail: { id: "sess-recent-idle", title: "Recent Idle", working: false },
@@ -795,10 +760,9 @@ describe("GET /v1/sessions/:id/overview", () => {
     });
     hub.board.sql.exec("UPDATE user_messages SET created_at = ? WHERE agent = ?", staleMs, "t0");
 
-    hub.mirror.push({
+    seedHistory(hub.board.sql, {
       machine: "cloud",
       id: "sess-t1",
-      first: true,
       stamp: "s1",
       summary: { id: "sess-t1", title: "Track 1", unread_at: staleSec, read_at: staleSec - 60, updated: staleSec, working: false },
       detail: { id: "sess-t1", title: "Track 1", working: false },
@@ -849,10 +813,9 @@ describe("GET /v1/sessions/:id/overview", () => {
       "INSERT INTO steps (agent, step, role, tool, text, ts) VALUES (?, ?, ?, ?, ?, ?)",
       "older-msg", 1, "tool", "read_file", "silent check", nowMs - 10_000,
     );
-    hub.mirror.push({
+    seedHistory(hub.board.sql, {
       machine: "cloud",
       id: "sess-older",
-      first: true,
       stamp: "s1",
       summary: { id: "sess-older", title: "Older Msg", updated: nowSec - 5, working: false },
       detail: { id: "sess-older", title: "Older Msg", working: false },
@@ -915,10 +878,9 @@ describe("GET /v1/sessions/:id/overview", () => {
         { kind: "file", ref: "~/artifacts/t9/spec.html", title: "spec.html" },
       ],
     });
-    hub.mirror.push({
+    seedHistory(hub.board.sql, {
       machine: "cloud",
       id: "sess-t9",
-      first: true,
       stamp: "s1",
       summary: { id: "sess-t9", title: "Track 9", unread_at: nowSec - 30, read_at: nowSec - 600, updated: nowSec - 30, working: false },
       detail: { id: "sess-t9", title: "Track 9", working: false },
@@ -1173,10 +1135,9 @@ describe("GET /v1/sessions/:id/overview", () => {
     // and 5th (`done-mirror`, behind 2 working + 4 newer Done -> artifact index 6) sits in top-12 (Mirror).
     seedAgent(hub, { name: "done-r2", displayName: "Done R2", sessionId: "sess-done-r2", spawnedBy: "lead" });
     hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = 'done-r2'", nowMs - 120_000);
-    hub.mirror.push({
+    seedHistory(hub.board.sql, {
       machine: "cloud",
       id: "sess-done-r2",
-      first: true,
       stamp: "s1",
       summary: { id: "sess-done-r2", title: "Done R2", unread_at: nowSec - 120, read_at: nowSec - 60, updated: nowSec - 120, working: false },
       detail: { id: "sess-done-r2", title: "Done R2", working: false },
@@ -1191,10 +1152,9 @@ describe("GET /v1/sessions/:id/overview", () => {
 
     seedAgent(hub, { name: "done-mirror", displayName: "Done Mirror", sessionId: "sess-done-mirror", spawnedBy: "lead" });
     hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = 'done-mirror'", nowMs - 300_000);
-    hub.mirror.push({
+    seedHistory(hub.board.sql, {
       machine: "cloud",
       id: "sess-done-mirror",
-      first: true,
       stamp: "s1",
       summary: { id: "sess-done-mirror", title: "Done Mirror", unread_at: nowSec - 300, read_at: nowSec - 60, updated: nowSec - 300, working: false },
       detail: { id: "sess-done-mirror", title: "Done Mirror", working: false },

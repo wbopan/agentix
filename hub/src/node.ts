@@ -25,8 +25,7 @@ import { setPerson } from "./text";
 import { setAblation } from "./ablation";
 import { authorizeApi, isApi, matchesKey, web } from "./web";
 import { fsPage, hardenResponse, mimeOf } from "./fspage";
-import { state } from "./state";
-import { DiskBucket, StaleArchive } from "./disk-bucket";
+import { DiskBucket } from "./disk-bucket";
 import { NodeApns } from "./node-apns";
 import type { LocalEngine } from "@agentix/protocol";
 import { attach } from "./hub/local";
@@ -342,7 +341,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
   const runnerKey = credentials.RUNNER_KEY || token;
   const pluginKey = credentials.PLUGIN_KEY || token;
   const env = {
-    STATE: bucket as unknown as R2Bucket,
+    STATE: bucket,
     APP_KEY: credentials.APP_KEY || credentials.HUB_KEY || token,
     HUB_KEY: credentials.HUB_KEY || token,
   };
@@ -378,7 +377,8 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     }
     if (p.startsWith("/__fs/") && !upgrading) return fsPage(request, env, url, (inner) => hub.fetch(asWorkerRequest(inner)));
     if (p.startsWith("/__fs/") || p.startsWith("/mcp/")) return new Response("not available on this host\n", { status: 404 });
-    const runnerPath = p.startsWith("/exec/") || p.startsWith("/sync/") || p.startsWith("/state/");
+    if (p.startsWith("/state/")) return new Response(null, { status: 404 });
+    const runnerPath = p.startsWith("/exec/") || p.startsWith("/sync/");
     if (options.local && runnerPath) return new Response(null, { status: 404 });
     const denied = authorizeApi(request, url, runnerPath ? [runnerKey] : site.keys, { allowCookie: !runnerPath, isUpgrade: upgrading });
     if (denied) return denied;
@@ -396,13 +396,6 @@ export function start(options: HostOptions): { server: http.Server; token: strin
       return end ? feedResponse(end) : answer;
     }
     if (upgrading && !p.startsWith("/exec/")) return new Response("bad request\n", { status: 400 });
-    if (p.startsWith("/state/")) {
-      try { return await state(request, env, p); }
-      catch (e) {
-        if (e instanceof StaleArchive) return Response.json({ error: e.message, version: e.version }, { status: 409 });
-        throw e;
-      }
-    }
     return hardenResponse(p, await hub.fetch(asWorkerRequest(request)));
   };
 

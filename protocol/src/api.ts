@@ -1,4 +1,4 @@
-// Request bodies of the app's API (`/v1/...`, answered by the hub or tunneled to a runner) and of the runners' uplink
+// Request bodies of the app's API (`/v1/...`, answered by the hub or tunneled to a runner) and of the runners' shared files, notifications and configuration
 // (`/sync/...`). Fields the hub does not read stay loose: the runner validates what it owns.
 
 import { z } from "zod";
@@ -111,27 +111,6 @@ export const SyncPush = z.looseObject({
   badge: z.number().nullable().optional(),
 });
 export type SyncPush = z.infer<typeof SyncPush>;
-
-/** `POST /sync/session`: a run of one conversation's items for the hub's mirror (`first` replaces what it had,
- *  `stamp` is set with the last run so a conversation cut short is pushed again). */
-export const SyncSession = z.looseObject({
-  machine: z.string(),
-  id: z.string(),
-  summary: z.record(z.string(), z.unknown()),
-  detail: z.record(z.string(), z.unknown()),
-  stamp: z.string(),
-  first: z.boolean(),
-  upload_id: z.string().min(1).optional(),
-  batch: z.int().nonnegative().optional(),
-  base_version: z.int().nonnegative().optional(),
-  items: z.array(z.looseObject({ id: z.union([z.string().regex(/\S/), z.int()]) })),
-  removed_ids: z.array(z.string().regex(/\S/)).optional(),
-}).refine(p => (p.upload_id === undefined && p.batch === undefined && p.base_version === undefined) ||
-  (p.upload_id !== undefined && p.batch !== undefined && p.base_version !== undefined && (!p.first || p.batch === 0)),
-  "upload_id, base_version and batch must occur together, with first only on batch zero")
-  .refine(p => !p.removed_ids?.length || (Boolean(p.stamp) && !p.first),
-    "removed_ids requires an incremental final batch (first=false with non-empty stamp)");
-export type SyncSession = z.infer<typeof SyncSession>;
 
 /** Trigger management. Public status is projected through Routine and Webhook. */
 export const TriggerCommand = z.strictObject({

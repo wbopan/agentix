@@ -39,8 +39,10 @@ first and install both services together with `--runner node`.
 
 `./agentix up` starts the single-process Hub by default. It reuses the local machine identity, board,
 token and engine state, and stops any separate runner started by an earlier launcher. It rejects
-`AGENTIX_STATE=r2` and `RUNNER_NO_AGY` before stopping anything. Keep an existing distributed deployment
-on its current entry point until its data and remote sessions have been migrated.
+`AGENTIX_STATE=r2` and `RUNNER_NO_AGY` before stopping anything. The separate runner also rejects
+`AGENTIX_STATE=r2`. State uploads and transcript synchronization have been retired. Before upgrading,
+make sure local transcripts and attachments are available and backed up. Existing objects in
+`state/objects.db` and imported conversations in `hub.db` remain readable.
 
 To run manually after setting up the local identity with `./agentix up`, run `./agentix down` first.
 From the checkout, build both workspaces and run the Hub in the foreground:

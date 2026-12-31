@@ -125,8 +125,8 @@ async function collectForAgent(
     channel: string | null;
     machine: string | null;
     imported?: Row[];
-    includeR2: boolean;
-    includeMirror: boolean;
+    includeFiles: boolean;
+    includeTranscript: boolean;
     hasPendingCard?: boolean;
     archived?: boolean;
     nowMs: number;
@@ -289,7 +289,7 @@ async function collectForAgent(
   }
 
   // 2) Local or imported files. Checking approvals must never modify them.
-  if (opts.includeR2 && opts.sessionId && (h.local || h.env.STATE)) {
+  if (opts.includeFiles && opts.sessionId && (h.local || h.env.STATE)) {
     const arts = await overviewArtifacts(h, opts.sessionId, opts.imported);
     for (const a of arts) {
       if (!a.userFacing) continue;
@@ -312,7 +312,7 @@ async function collectForAgent(
         needs_review: needsReview,
       });
     }
-  } else if (opts.includeMirror && opts.sessionId) {
+  } else if (opts.includeTranscript && opts.sessionId) {
     // 3) Read-only extraction from transcript items: walk newest-first so the latest
     //    version of each artifact wins, and never use tool timestamps to invalidate file approvals.
     const items = opts.imported ?? await sessionItems(h, opts.sessionId);
@@ -548,8 +548,8 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
   const hydrateAgentTrack = async (
     row: Row,
     relation: OverviewTrackRelation,
-    includeR2: boolean,
-    includeMirror: boolean,
+    includeFiles: boolean,
+    includeTranscript: boolean,
     hasPendingCard?: boolean,
     batchedTitledPost?: { title: string; ts: number } | null,
     batchedUserStep?: { text: string; ts: number } | null,
@@ -590,8 +590,8 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
       sessionId: sid,
       channel,
       machine,
-      includeR2,
-      includeMirror,
+      includeFiles,
+      includeTranscript,
       hasPendingCard,
       nowMs,
     });
@@ -720,8 +720,8 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     sessionId: mySession,
     channel: me ? String(me.channel || me.name) : null,
     machine: myMachine,
-    includeR2: true,
-    includeMirror: true,
+    includeFiles: true,
+    includeTranscript: true,
     hasPendingCard: false,
     nowMs,
   });
@@ -743,23 +743,23 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
   const cardAgents = findPendingCardAgents(h, allOwnedNamesList, nowMs);
   const unreadSessions = new Set<string>();
   const allOwnedSids = statusRows.filter(r => !r.archived_at).map((r) => (r.session_id ? String(r.session_id) : "")).filter(Boolean);
-  const mirrorBySid = new Map<string, Row>();
+  const importedBySid = new Map<string, Row>();
   if (allOwnedSids.length) {
     for (const r of h.board.all(
       `SELECT id, summary FROM sessions WHERE id IN (SELECT value FROM json_each(?))`,
       JSON.stringify(allOwnedSids),
     )) {
       try {
-        mirrorBySid.set(String(r.id), JSON.parse(String(r.summary || "{}")) as Row);
+        importedBySid.set(String(r.id), JSON.parse(String(r.summary || "{}")) as Row);
       } catch {
-        // Ignore malformed mirrored summary JSON.
+        // Ignore malformed imported summary JSON.
       }
     }
   }
   for (const row of statusRows) {
     const sid = row.session_id ? String(row.session_id) : "";
     const machine = row.machine ? String(row.machine) : null;
-    const [uAt, rAt] = (sid && resolveSessionUnread(sid, machine, liveUnread, h.local?.summary(sid) ?? mirrorBySid.get(sid), h.local)) || [0, 0];
+    const [uAt, rAt] = (sid && resolveSessionUnread(sid, machine, liveUnread, h.local?.summary(sid) ?? importedBySid.get(sid), h.local)) || [0, 0];
     if (uAt > rAt && (nowSec - uAt) <= expirySeconds) {
       unreadSessions.add(sid);
     }
@@ -767,7 +767,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
       h.board.state(row) === "working" || workingSet.has(sid), unreadSessions.has(sid))[0]);
   }
   // Decouple 60-track truncation (`preRank`: scheduled watches beat `<=24h` idle threads so monitors never
-  // vanish from `Working`) from top-6 R2 / top-12 Mirror deliverable & approval hydration
+  // vanish from `Working`) from top-6 file / top-12 transcript deliverable & approval hydration
   // (`artifactRank`: `<=24h` idle work beats idle scheduled watches so monitors never crowd out fresh
   // deliverables or pending approval signals).
   const preRank = (row: Row): number => {
@@ -808,8 +808,8 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     .filter((r) => h.board.state(r) === "working" || (r.session_id && workingSet.has(String(r.session_id))))
     .map((r) => String(r.name));
   const artifactOrdered = sortByRank([...hydratedRows], artifactRank);
-  const r2Agents = new Set(artifactOrdered.slice(0, 6).map((r) => String(r.name)));
-  const mirrorAgents = new Set(artifactOrdered.slice(0, 12).map((r) => String(r.name)));
+  const fileAgents = new Set(artifactOrdered.slice(0, 6).map((r) => String(r.name)));
+  const transcriptAgents = new Set(artifactOrdered.slice(0, 12).map((r) => String(r.name)));
   const titledPostsByAgent = findLatestTitledPosts(h, hydratedNames);
   const userStepsByAgent = findLatestUserSteps(h.board, workingNames);
 
@@ -817,15 +817,15 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     const row = ownedRows[i];
     const name = String(row.name);
     ownedNames.add(name);
-    if (statuses && (row.archived_at || !mirrorAgents.has(name))) continue;
+    if (statuses && (row.archived_at || !transcriptAgents.has(name))) continue;
     if (i >= 60 && !row.archived_at) continue;
     const relation: OverviewTrackRelation =
       String(row.pin || "").trim() === myName && String(row.spawned_by || "").trim() !== myName ? "pinned" : "spawned";
     const { track, collected } = await hydrateAgentTrack(
       row,
       relation,
-      r2Agents.has(name),
-      mirrorAgents.has(name),
+      fileAgents.has(name),
+      transcriptAgents.has(name),
       cardAgents.has(name),
       titledPostsByAgent.get(name) ?? null,
       userStepsByAgent.get(name) ?? null,
@@ -974,7 +974,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     }
   }
 
-  const selfItems = statuses ? [] : imported ?? h.local?.items(mySession, true) ?? h.mirror.sessionItems(mySession);
+  const selfItems = statuses ? [] : imported ?? h.local?.items(mySession, true) ?? h.archive.sessionItems(mySession);
   const workspaceFiles = extractWorkspaceFiles(selfItems, myMachine, mySession, 8);
 
   return {

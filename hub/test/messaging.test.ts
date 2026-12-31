@@ -6,7 +6,10 @@ import { Board, closedTurnError } from "../src/board";
 import { acceptDirectInput } from "../src/board/runner";
 import { normalizeSuggestedReplies as validateSuggestedReplies } from "@agentix/protocol";
 import { extractSentAtMessageId, splitMessageBubbles, stripHiddenBlocks } from "../src/messages";
-import { isVisiblePageItem, Mirror } from "../src/mirror";
+import { isVisiblePageItem } from "../src/archive";
+import { seedHistory } from "./history-fixtures";
+import { testHub } from "./node-host";
+import { search } from "../src/board/search";
 import { instructions, tools } from "../src/prompts";
 
 function setup(messaging = 2, progress = 0) {
@@ -487,7 +490,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(t.sent.length).toBe(sendsAfterKill);
   });
 
-  it("mirror recognizes done user_message as visible and indexes its bubble text in search", () => {
+  it("recognizes an imported user_message as visible and indexes its bubble text in search", async () => {
     const item = {
       id: "t1",
       kind: "tool",
@@ -504,26 +507,15 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(isVisiblePageItem({ id: "t2", kind: "tool", tool: { name: "user_message", status: "failed" } })).toBe(false);
     expect(isVisiblePageItem({ id: "t3", kind: "tool", tool: { name: "no_reply_needed", status: "done" } })).toBe(false);
 
-    const db = new DatabaseSync(":memory:");
-    const sql = {
-      exec(query: string, ...bindings: any[]) {
-        if (!bindings.length && query.includes(";")) { db.exec(query); return { toArray: () => [] }; }
-        const s = db.prepare(query);
-        const rows = /^\s*SELECT/i.test(query) ? s.all(...bindings) : (s.run(...bindings), []);
-        return { toArray: () => rows as any[] };
-      },
-    };
-    const mirror = new Mirror(sql);
-    mirror.push({
+    const { hub } = await testHub();
+    seedHistory(hub.board.sql, {
       machine: "cloud",
       id: "s1",
       summary: { id: "s1", title: "排错", updated: 100 },
       detail: { id: "s1", title: "排错" },
-      stamp: "1",
-      first: true,
       items: [item],
     });
-    const hits = mirror.search("token 过期");
+    const hits = await search(hub.board, { q: "token 过期" }, new AbortController().signal);
     expect(hits).toHaveLength(1);
     expect(hits[0].snippet).toContain("token 过期");
   });

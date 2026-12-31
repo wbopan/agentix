@@ -4,7 +4,7 @@ import { api as wire, parseJsonOr } from "@agentix/protocol";
 import type { Hub } from "./hub";
 import { refuse, ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
 import { sessionOwner, sessionSummary, sessionTargets } from "./history";
-import { isVisiblePageItem } from "../mirror";
+import { isVisiblePageItem } from "../archive";
 import { homeRole, reservationID } from "../board/home";
 import { acceptDirectInput } from "../board/runner";
 import { runnerPostEngine } from "../board/recycle";
@@ -51,7 +51,7 @@ export const BOARD_LIVE_FRESH_MS = 1_500;
 export const BOARD_LIVE_WAIT_MS = 1_500;
 export const BOARD_LIVE_STALE_MAX_MS = 30_000;
 
-/** Builds the sidebar session list from Board's authoritative pin tree, enriched with live runner summaries and Mirror fallback. */
+/** Builds the sidebar session list from Board's authoritative pin tree, enriched with live runner summaries and imported history. */
 export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[], head: number): Row {
   const summaryById = new Map<string, Row>();
   for (const list of runnerLists) {
@@ -61,7 +61,7 @@ export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[],
       if (id && !summaryById.has(id)) summaryById.set(id, row);
     }
   }
-  for (const [id, sum] of h.mirror.allSummaries(h.local ? [] : answered)) {
+  for (const [id, sum] of h.archive.allSummaries(h.local ? [] : answered)) {
     if (h.local ? !h.local.hasTranscript(id) : !summaryById.has(id)) summaryById.set(id, sum);
   }
 
@@ -406,8 +406,8 @@ export async function executeSessionRecycle(
   }
 }
 
-/** Fetches a single retired predecessor session page via `one()` (online runner or offline Mirror).
- *  Uses an isolated offline fallback so a missing predecessor NEVER falls back to the parent session's Mirror page. */
+/** Fetches a single retired predecessor session page via `one()` (online runner or imported history).
+ *  Uses an isolated offline fallback so a missing predecessor NEVER falls back to the parent session's archived page. */
 export async function fetchLineagePage(
   h: Hub,
   prevSid: string,
@@ -418,7 +418,7 @@ export async function fetchLineagePage(
   const subUrl = new URL(baseUrl.toString());
   subUrl.pathname = `/v1/sessions/${encodeURIComponent(prevSid)}`;
   subUrl.search = "";
-  // Never pass limit=1 to a predecessor: runner/mirror treat limit=1 as a raw 1-item tail probe instead of visible turns.
+  // Never pass limit=1 to a predecessor: runner and archive treat limit=1 as a raw 1-item tail probe instead of visible turns.
   subUrl.searchParams.set("limit", String(Math.max(2, limit)));
   if (before) subUrl.searchParams.set("before", before);
   const subReq = new Request(subUrl.toString(), { method: "GET" });
@@ -433,7 +433,7 @@ export async function fetchLineagePage(
 
 /** Walks retired predecessor sessions backward from `startIdx`, namespacing item IDs (`sh~<prevSid>~<origId>`)
  *  and mapping `ord` into strictly-ordered negative bands so transcripts remain continuous across recycles.
- *  Deleted or unmirrored offline predecessors are skipped cleanly so a missing generation never breaks loading. */
+ *  Deleted or unavailable predecessors are skipped cleanly so a missing generation never breaks loading. */
 export async function walkRetiredLineage(
   h: Hub,
   sid: string,
@@ -544,7 +544,7 @@ export async function sessionDetail(h: Hub, request: Request, sid: string, url: 
 
   const machineHdr = response.headers.get("X-Agentix-Machine");
   if (!machineHdr && !before) {
-    const owner = h.board.machineOf(sid) ?? h.found.get(sid) ?? h.mirror.owner(sid);
+    const owner = h.board.machineOf(sid) ?? h.found.get(sid) ?? h.archive.owner(sid);
     if (owner && !h.live(owner)) h.events.noteOfflineRead(owner);
   }
   const needsOfflineArtifacts = !machineHdr && Boolean(h.env.STATE);
@@ -622,7 +622,7 @@ export async function historySessionItem(
 /** A request about one conversation, to the machine that has it. The board, the copies and the last answer say which
  *  one that is; when none knows (a conversation just started on another machine) or that machine says 404, the
  *  others are asked in turn. When no online machine has it (either all are offline or every online runner answers
- *  404), mirrored sessions fall back to Mirror (read-only transcript/item reads, plus local organize/read updates). */
+ *  404), imported sessions fall back to the archive (read-only transcript/item reads, plus local organize/read updates). */
 export async function one(h: Hub, request: Request, id: string, url: URL, copied: () => Response): Promise<Response> {
   const sent = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array();
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -656,7 +656,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
     return response;
   }
 
-  const imported = isSession && h.local && !h.local.hasTranscript(id) && h.mirror.owner(id);
+  const imported = isSession && h.local && !h.local.hasTranscript(id) && h.archive.owner(id);
   if (imported && request.method !== "GET" && !["read", "organize"].includes(parts[3])) return offline();
   const { hint, sockets } = sessionTargets(h, id);
 
@@ -710,24 +710,24 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
     h.board.markStopped(id);
   }
 
-  const mirrorFallback = (fallbackResponse?: Response): Response => {
+  const archiveFallback = (fallbackResponse?: Response): Response => {
     if (isSession && request.method === "GET" && parts.length === 3) {
       const limit = url.searchParams.get("limit");
-      const page = h.mirror.page(id, limit ? Number(limit) : null, url.searchParams.get("before"));
+      const page = h.archive.page(id, limit ? Number(limit) : null, url.searchParams.get("before"));
       if (page) return json(page);
     }
     if (isSession && request.method === "GET" && parts.length === 5 && parts[3] === "items") {
-      const item = h.mirror.item(id, parts[4]);
+      const item = h.archive.item(id, parts[4]);
       if (item) return json({ item });
     }
-    if (isSession && request.method === "POST" && parts.length === 4 && parts[3] === "organize" && h.mirror.owner(id)) {
+    if (isSession && request.method === "POST" && parts.length === 4 && parts[3] === "organize" && h.archive.owner(id)) {
       if (!organizeChange) return json({ error: "invalid json" }, 400);
-      h.mirror.organize(id, organizeChange);
+      h.archive.organize(id, organizeChange);
       h.broadcastEvent({ type: "list" });
       return json({ ok: true });
     }
-    if (isSession && request.method === "POST" && parts.length === 4 && parts[3] === "read" && h.mirror.owner(id)) {
-      const res = h.mirror.markRead(id);
+    if (isSession && request.method === "POST" && parts.length === 4 && parts[3] === "read" && h.archive.owner(id)) {
+      const res = h.archive.markRead(id);
       if (res) {
         if (res.changed) h.broadcastEvent({ type: "list" });
         return json({ ok: true, session_id: id, read_at: res.read_at });
@@ -739,8 +739,8 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
   };
 
   // Skip unrelated machines and local placeholders when only an imported copy is available.
-  if (imported || (isSession && hint && hint !== "external" && !h.live(hint))) return mirrorFallback();
-  if (!sockets.length) return mirrorFallback();
+  if (imported || (isSession && hint && hint !== "external" && !h.live(hint))) return archiveFallback();
+  if (!sockets.length) return archiveFallback();
   const fileHeaders = isSession && request.method === "GET" && parts[3] === "brain" ? request.headers : undefined;
   let response: Response | undefined;
   for (const [i, socket] of sockets.entries()) {
@@ -753,7 +753,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         h.boardLiveInFlight = undefined;
         h.boardLiveCache.delete(machine);
         h.boardLiveAt = 0;
-        if (!h.local && h.mirror.owner(id)) h.mirror.markRead(id);
+        if (!h.local && h.archive.owner(id)) h.archive.markRead(id);
       }
       // A conversation's detail is a snapshot at the runner's number: the app keeps the changes the stream brought
       // while it loaded that are numbered after it, in this object's numbering.
@@ -765,11 +765,11 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
       }
       return withMachine(response, machine);
     }
-    // The last 404 stays readable if mirrorFallback returns it ("Body has already been used", 2026-12-02).
+    // The last 404 stays readable if archiveFallback returns it ("Body has already been used", 2026-12-02).
     if (i < sockets.length - 1) await response.body?.cancel();
   }
   if (response && h.local?.hasTranscript(id)) return response;
-  const fallback = mirrorFallback(response);
+  const fallback = archiveFallback(response);
   if (fallback !== response) await response?.body?.cancel();
   return fallback;
 }
@@ -832,7 +832,7 @@ async function sendSessionMessage(
   const current = home && h.board.agent(home.name);
   if (home && current?.session_id && current.session_id !== id) return redirectToActive(current.session_id, home.name);
   const retiredActive = !home && h.board.activeSessionForRetired(id);
-  if (!retiredActive && h.local && !h.local.hasTranscript(id) && h.mirror.owner(id)) return offline();
+  if (!retiredActive && h.local && !h.local.hasTranscript(id) && h.archive.owner(id)) return offline();
   if (!manualCmd.matched) h.board.clearStopped(id);
   if (home) {
     if (!home.engine) return json({ error: "Configure a runner engine to start Everything." }, 503);
@@ -975,7 +975,7 @@ async function sendSessionMessage(
 
 /** Best-effort background cancel forwarded to the owning runner after `/kill` has updated Board state. */
 export async function forwardKillCancel(h: Hub, a: Row | undefined, targetSid: string, cancelUrl: URL): Promise<void> {
-  const owner = (a?.machine ? String(a.machine) : undefined) ?? h.board.machineOf(targetSid) ?? h.found.get(targetSid) ?? h.mirror.owner(targetSid);
+  const owner = (a?.machine ? String(a.machine) : undefined) ?? h.board.machineOf(targetSid) ?? h.found.get(targetSid) ?? h.archive.owner(targetSid);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 5000); });
   try {

@@ -9,7 +9,7 @@ import { extname, join, basename, dirname } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { expandHome, isMac, UPLOADS } from "../env/paths";
 import { ValidationError } from "../store/errors";
-import { untar, untarGzip } from "../sync/moving";
+import { untar, untarGzip } from "./tar";
 import { cleanFilename, validSid } from "../transcript/text";
 
 const EXTRA_MIME: Record<string, string> = {

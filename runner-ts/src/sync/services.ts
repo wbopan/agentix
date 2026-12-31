@@ -7,11 +7,9 @@ import { basename, dirname, join, normalize, resolve } from "node:path";
 import { readJson, writeJsonAtomic } from "../env/fsx";
 import { log as baseLog } from "../env/log";
 import { CONFIG, expandHome, HOME, isMac, STATE } from "../env/paths";
-import { r2State, type R2State } from "./state";
 
 export const START_AFTER_MS = 30_000;
 export const STOP_AFTER_MS = 120_000;
-export const SAVE_EVERY_MS = 60_000;
 export const TICK_MS = 5_000;
 export const LOG_LIMIT = 5 << 20;
 export const DRIVE_UNMOUNT_TIMEOUT_MS = 25_000;
@@ -20,7 +18,6 @@ export interface ServiceSpec {
   name: string;
   command: string;
   enabled?: boolean;
-  state?: string;
 }
 
 interface ProcRec {
@@ -91,21 +88,16 @@ export class Supervisor {
   readonly procMounts: string;
   readonly startAfterMs: number;
   readonly stopAfterMs: number;
-  readonly saveEveryMs: number;
   readonly tickMs: number;
-  readonly state: R2State;
 
   upSince: number | null = null;
   downSince: number | null = performance.now();
   active = false;
   shutdown = false;
   procs = new Map<string, ProcRec>();
-  lastSave = 0;
 
   private timer: ReturnType<typeof setInterval> | null = null;
   private tickBusy = false;
-  private saveBusy = false;
-  private saveChain: Promise<void> = Promise.resolve();
   private haltShutdownPromise: Promise<void> | null = null;
 
   constructor(opts: {
@@ -115,9 +107,7 @@ export class Supervisor {
     procMounts?: string;
     startAfterMs?: number;
     stopAfterMs?: number;
-    saveEveryMs?: number;
     tickMs?: number;
-    state?: R2State;
   } = {}) {
     this.configPath = opts.configPath ?? join(CONFIG, "environment.json");
     this.dir = opts.dir ?? join(STATE, "services");
@@ -125,9 +115,7 @@ export class Supervisor {
     this.procMounts = opts.procMounts ?? "/proc/mounts";
     this.startAfterMs = opts.startAfterMs ?? START_AFTER_MS;
     this.stopAfterMs = opts.stopAfterMs ?? STOP_AFTER_MS;
-    this.saveEveryMs = opts.saveEveryMs ?? SAVE_EVERY_MS;
     this.tickMs = opts.tickMs ?? TICK_MS;
-    this.state = opts.state ?? r2State;
     mkdirSync(this.dir, { recursive: true });
     this.adopt();
   }
@@ -241,28 +229,6 @@ export class Supervisor {
     try { unlinkSync(join(this.dir, `${name}.pid`)); } catch { /* ignore */ }
   }
 
-  private saveFolders(specs: Record<string, ServiceSpec>, force = false): Promise<void> {
-    if (!force && this.saveBusy) return Promise.resolve();
-    const run = this.saveChain.then(async () => {
-      this.saveBusy = true;
-      try {
-        const folders = [...new Set(Object.values(specs).map((s) => s.state).filter((x): x is string => Boolean(x)))].sort();
-        for (const folder of folders) {
-          try {
-            if (await this.state.saveFolder(folder)) log("kept", folder, "in R2");
-          } catch (e) {
-            log("could not keep", folder, String(e));
-          }
-        }
-        this.lastSave = performance.now();
-      } finally {
-        this.saveBusy = false;
-      }
-    });
-    this.saveChain = run.catch(() => undefined);
-    return run;
-  }
-
   private isDriveMounted(mountDir: string): boolean {
     const target = normalize(resolve(mountDir));
     let realTarget: string | null = null;
@@ -374,7 +340,6 @@ export class Supervisor {
         if (this.timer) { clearInterval(this.timer); this.timer = null; }
       }
       for (const name of [...this.procs.keys()]) await this.stopService(name);
-      await this.saveFolders(this.configured(), true);
       try { await this.unmountDrive(); } catch (e) { log("could not unmount drive:", String(e)); }
     };
     if (shutdown) {
@@ -423,9 +388,6 @@ export class Supervisor {
         if (rec && now < rec.next) continue;
         this.startService(name, spec);
       }
-      if (!this.shutdown && this.active && now - this.lastSave >= this.saveEveryMs) {
-        void this.saveFolders(specs);
-      }
     } finally {
       this.tickBusy = false;
     }
@@ -445,7 +407,6 @@ export let supervisor: Supervisor | null = null;
 export function startServices(): void {
   if (!process.env.AGENTIX_INSTANCE || supervisor) return;
   supervisor = new Supervisor();
-  r2State.beforeExit.push(() => supervisor!.halt(true));
   supervisor.startLoop();
 }
 

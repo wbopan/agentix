@@ -102,21 +102,21 @@ export function collectLiveUnread(liveAnswers: [string, Row][]): {
   return { bySession, capableMachines };
 }
 
-/** Resolves `[unread_at, read_at]` for a session: prefers live runner `/v1/board`, falls back to Mirror when offline. */
+/** Resolves `[unread_at, read_at]` for a session: prefers live runner `/v1/board`, falls back to imported history when offline. */
 export function resolveSessionUnread(
   sid: string,
   owner: string | null | undefined,
   live: { bySession: Map<string, [number, number]>; capableMachines: Set<string> },
-  mirrorSummary: Row | null | undefined,
+  importedSummary: Row | null | undefined,
   local?: { hasTranscript(id: string): boolean } | null,
 ): [number, number] | null {
   // An online local machine can still have imported, read-only conversations.
-  if (local && !local.hasTranscript(sid) && mirrorSummary) {
-    return [Number(mirrorSummary.unread_at) || 0, Number(mirrorSummary.read_at) || 0];
+  if (local && !local.hasTranscript(sid) && importedSummary) {
+    return [Number(importedSummary.unread_at) || 0, Number(importedSummary.read_at) || 0];
   }
   const livePair = live.bySession.get(sid);
   if (livePair) return livePair;
   if (owner && live.capableMachines.has(owner)) return [0, 0];
-  if (mirrorSummary) return [Number(mirrorSummary.unread_at) || 0, Number(mirrorSummary.read_at) || 0];
+  if (importedSummary) return [Number(importedSummary.unread_at) || 0, Number(importedSummary.read_at) || 0];
   return null;
 }

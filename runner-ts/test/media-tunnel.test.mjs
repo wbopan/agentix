@@ -110,7 +110,7 @@ it("serves files through the real Node Hub and Link", async () => {
   const agentUse = new AgentUse(join(state, "usage.db"), [agyDir], undefined, "", "");
   const router = buildRouter({ store, pluginStats, agentUse, startedAt: Date.now() / 1000, readOnly: true });
   const link = new Link(store, router, { machine: "test-box", key: "test", hubUrl,
-    enableServices: false, enableR2: false, enableMirror: false, stateDir: state });
+    enableServices: false, stateDir: state });
   const request = (path, headers = {}, method = "GET") => fetch(hubUrl + path, {
     method,
     headers: { Authorization: "Bearer test", ...headers }, signal: AbortSignal.timeout(5000),

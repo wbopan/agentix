@@ -9,7 +9,6 @@ import { CODEX_DEFAULT_MODEL, codexAccounts, codexCuratedModels } from "../engin
 import { modelId } from "../engines/common";
 import { readJson, writeJsonAtomic } from "../env/fsx";
 import { log } from "../env/log";
-import { r2State } from "../sync/state";
 import { type Store } from "./index";
 
 export interface AgySessionRec {
@@ -155,29 +154,6 @@ export function saveStoreOrg(store: Store): void {
   }
   store.org.sessions = cleaned;
   writeJsonAtomic(store.stateFile("organize.json"), store.org, 1);
-  r2State.saveOrg(buildOrgBlob(store));
-}
-
-export function buildOrgBlob(store: Store): Buffer {
-  const sortedSessions: Record<string, Record<string, unknown>> = {};
-  for (const k of Object.keys(store.org.sessions).sort()) {
-    const inner: Record<string, unknown> = {};
-    const src = store.org.sessions[k] || {};
-    for (const ik of Object.keys(src).sort()) inner[ik] = src[ik];
-    sortedSessions[k] = inner;
-  }
-  return Buffer.from(JSON.stringify({ sessions: sortedSessions }), "utf8");
-}
-
-export function restoreStoreOrg(store: Store, org: unknown): void {
-  if (!org || typeof org !== "object" || Array.isArray(org)) return;
-  const sessions = (org as Record<string, unknown>).sessions;
-  if (!sessions || typeof sessions !== "object" || Array.isArray(sessions)) return;
-  store.org = { sessions: { ...(sessions as Record<string, Record<string, unknown>>) } };
-  writeJsonAtomic(store.stateFile("organize.json"), store.org, 1);
-  for (const s of store.sessions.values()) s.dirty = true;
-  store.resetListSent();
-  store.emitList();
 }
 
 export interface EngineMetaEntry {
