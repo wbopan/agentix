@@ -29,7 +29,9 @@ Ctrl+B also moves up while the menu is open. The message stays in the current co
 
 Select text in chat, files, webpages, or PDFs to float a native Liquid Glass `Reply` capsule
 directly above the selection. On Mac, double-click a word to reply to it. The capsule follows the
-word as you scroll while it stays in view. You can start typing or dictate with the
+word as you scroll while it stays in view. Longer notes wrap upward, keeping the buttons in place.
+The note scrolls inside the capsule after about six lines or when it reaches the top of the pane.
+On Mac, use Shift-Return for a new line. You can start typing or dictate with the
 microphone button, `⌘D`, or by holding Spacebar (release to finish) right away while `⌘C` still
 copies the selected text; press Return or click the up-arrow submit button to add the quote and
 note as a capsule above the message field without losing your place. During dictation, click Stop

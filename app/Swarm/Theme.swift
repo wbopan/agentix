@@ -400,50 +400,28 @@ extension View {
     /// sibling backdrop layer beneath `replyCapsuleSurface` so foreground icons/buttons never suffer
     /// glass-vibrancy washout, blocking underlying prose bleed-through with a crisp hairline border
     /// and two-layer elevation shadow in both Light and Dark Mode.
-    func replyCapsuleChrome() -> some View {
-        replyCapsuleChrome(cornerRadius: nil, absorbTaps: false)
-    }
-
-    @ViewBuilder
-    func replyCapsuleChrome(cornerRadius: CGFloat?, absorbTaps: Bool = false) -> some View {
-        if let cornerRadius {
-            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            background {
-                ZStack {
-                    shape
-                        .fill(Color.clear)
-                        .glassPanel(shape)
-                    shape
-                        .fill(Color.replyCapsuleSurface)
-                    shape
-                        .strokeBorder(Color.replyCapsuleBorder, lineWidth: 0.75)
-                    if absorbTaps {
-                        Color.hitFill
-                            .clipShape(shape)
-                            .contentShape(shape)
-                            .onTapGesture {}
-                    }
-                }
-                .shadow(color: Color.replyCapsuleContactShadow, radius: 2.5, y: 1)
-                .shadow(color: Color.replyCapsuleCastShadow, radius: 16, y: 6)
+    func replyCapsuleChrome(isTouch: Bool) -> some View {
+        // Keep the resting radius as the bar grows so text and controls stay inside the corners.
+        let shape = RoundedRectangle(cornerRadius: InlineReplyLayout.cornerRadius(isTouch: isTouch), style: .continuous)
+        return background {
+            ZStack {
+                shape
+                    .fill(Color.clear)
+                    .glassPanel(shape)
+                shape
+                    .fill(Color.replyCapsuleSurface)
+                shape
+                    .strokeBorder(Color.replyCapsuleBorder, lineWidth: 0.75)
+                // Absorb clicks above the buttons and on disabled controls during finalization.
+                Color.hitFill
+                    .clipShape(shape)
+                    .contentShape(shape)
+                    .onTapGesture {}
             }
-            .contentShape(shape)
-        } else {
-            background {
-                ZStack {
-                    Capsule()
-                        .fill(Color.clear)
-                        .glassPanel(.capsule)
-                    Capsule()
-                        .fill(Color.replyCapsuleSurface)
-                    Capsule()
-                        .strokeBorder(Color.replyCapsuleBorder, lineWidth: 0.75)
-                }
-                .shadow(color: Color.replyCapsuleContactShadow, radius: 2.5, y: 1)
-                .shadow(color: Color.replyCapsuleCastShadow, radius: 16, y: 6)
-            }
-            .contentShape(.capsule)
+            .shadow(color: Color.replyCapsuleContactShadow, radius: 2.5, y: 1)
+            .shadow(color: Color.replyCapsuleCastShadow, radius: 16, y: 6)
         }
+        .contentShape(shape)
     }
 
     /// The whole `shape` takes clicks and taps, also on the Mac where a clear area does not:

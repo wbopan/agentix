@@ -1678,16 +1678,17 @@ if (bad) process.exit(1);
   const annotatorTsSrc = fs.readFileSync(path.join(dir, "../../frontend/src/chat/annotator.ts"), "utf8");
   const problems = [];
 
-  const barSlice = replySrc.split("struct InlineReplyBar:")[1]?.split("// MARK: - Native Single-Line")[0] || "";
+  const barSlice = replySrc.split("struct InlineReplyBar:")[1]?.split("// MARK: - Native Multiline")[0] || "";
   const themeSrcForReply = fs.readFileSync(swiftPath("Theme.swift"), "utf8");
   if (!barSlice.includes("activeSubmit ? Color.accentColor : Color(platform: ComposerFill.control)")
       || !barSlice.includes("activeSubmit ? Color.white : Color.secondary")
-      || !barSlice.includes(".replyCapsuleChrome()")
+      || !barSlice.includes(".replyCapsuleChrome(isTouch: isTouch)")
       || !themeSrcForReply.includes("static let replyCapsuleSurface")
-      || !themeSrcForReply.includes("func replyCapsuleChrome()")
+      || !themeSrcForReply.includes("func replyCapsuleChrome(isTouch: Bool)")
+      || !themeSrcForReply.includes("InlineReplyLayout.cornerRadius(isTouch: isTouch)")
       || barSlice.includes("Color.paper")
       || barSlice.includes(".glassControl(.capsule)")) {
-    problems.push("InlineReplyCapsule.swift / Theme.swift: InlineReplyBar must use Color.accentColor + Color.white on active submit over .replyCapsuleChrome() (high-opacity surface + shadow, no Color.paper / .glassControl washout)");
+    problems.push("InlineReplyCapsule.swift / Theme.swift: InlineReplyBar must use Color.accentColor + Color.white on active submit over .replyCapsuleChrome(isTouch: isTouch) (high-opacity surface + shadow, no Color.paper / .glassControl washout)");
   }
   if (!replySrc.includes("final class InlineReplyVoiceHandle")
       || !replySrc.includes("enum Surface")
@@ -1946,7 +1947,7 @@ if (bad) process.exit(1);
       || !iosComposerSrc.includes("finishVoiceTextFadeIfNeeded()")) {
     problems.push("Composer.swift: must wire IOSVoiceTextFadeController with voicePreview -> textView handoff, VoiceListeningPlaceholder, and finishVoiceTextFadeIfNeeded()");
   }
-  const replyBarSlice = replySrc.split("struct InlineReplyBar:")[1]?.split("// MARK: - Native Single-Line")[0] || "";
+  const replyBarSlice = replySrc.split("struct InlineReplyBar:")[1]?.split("// MARK: - Native Multiline")[0] || "";
   const txIdx = replyBarSlice.indexOf(".transaction { if !animateBasePlaceholder { $0.animation = nil } }");
   const animIdx = replyBarSlice.indexOf(".animation(\n                        animateBasePlaceholder");
   if (!replySrc.includes("MacVoiceTextFadeController(")

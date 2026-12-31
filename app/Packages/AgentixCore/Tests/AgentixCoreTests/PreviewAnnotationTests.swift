@@ -332,6 +332,31 @@ struct PreviewAnnotationTests {
         #expect(InlineReplyLayout.cornerRadius(isTouch: false) == InlineReplyLayout.macHeight / 2)
     }
 
+    @Test("Reply chooses its side once and expands only into available space above its bottom")
+    func replyBottomAnchor() {
+        for touch in [false, true] {
+            // Normal, tight above, below fallback, keyboard-clamped, and no selection.
+            for y: CGFloat? in [300, 132, 64, 540, nil] {
+                func place(_ height: CGFloat?) -> InlineReplyPlacement {
+                    InlineReplyLayout.place(
+                        containerSize: CGSize(width: 390, height: 700),
+                        selectionRect: y.map { CGRect(x: 40, y: $0, width: 120, height: 20) },
+                        topLimit: 64, bottomLimit: 400, isTouch: touch, height: height
+                    )
+                }
+                let initial = place(nil)
+                let bottom = initial.origin.y + initial.size.height
+                for height: CGFloat in [56, 80, 400, 52] {
+                    let grown = place(height)
+                    #expect(grown.placedAbove == initial.placedAbove)
+                    #expect(grown.origin.y >= 64)
+                    #expect(grown.origin.y + grown.size.height == bottom)
+                    #expect(grown.size.height == min(height, bottom - 64, InlineReplyLayout.iosMaxHeight))
+                }
+            }
+        }
+    }
+
     @Test("InlineReplyLayout.shouldIgnoreDismiss honors explicit outside taps even inside focus-transfer grace")
     func inlineReplyDismissGating() {
         // Explicit outside tap/click must always dismiss, even within the 0.45s focus-transfer grace
