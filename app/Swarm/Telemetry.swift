@@ -50,8 +50,15 @@ final class Telemetry {
         HangWatch.start()
     }
 
+    func resetForServerSwitch() {
+        buffer.removeAll()
+        flushing = false
+        backoffSeconds = 0
+        nextAllowedFlush = .distantPast
+    }
+
     /// One event. `ms` is the duration or latency it measures, when it has one.
-    nonisolated static func log(_ kind: String, session: String? = nil, ms: Double? = nil, _ data: [String: Any] = [:]) {
+    nonisolated static func log(_ kind: String, scope: String = API.serverScope, session: String? = nil, ms: Double? = nil, _ data: [String: Any] = [:]) {
         var e = data
         e["t"] = Date().timeIntervalSince1970
         e["kind"] = kind
@@ -60,7 +67,10 @@ final class Telemetry {
         let event = e as [String: Any]
         Trace.log(kind, event)
         let box = Box(event)
-        Task { @MainActor in Telemetry.shared.add([box.value]) }
+        Task { @MainActor in
+            guard scope == API.serverScope else { return }
+            Telemetry.shared.add([box.value])
+        }
     }
 
     /// Events from the web view (already shaped, with `src: "web"`).
@@ -83,9 +93,11 @@ final class Telemetry {
                     try JSONSerialization.data(withJSONObject: payloadBox.value)
                 }.value
                 try await api.postRaw("/v1/telemetry", body: encoded, timeout: 30)
+                guard api.scope == API.serverScope else { return }
                 backoffSeconds = 0
                 nextAllowedFlush = .distantPast
             } catch {
+                guard api.scope == API.serverScope else { return }
                 // Keep them for the next try; newer events win when the buffer is full.
                 buffer.insert(contentsOf: batch, at: 0)
                 if buffer.count > 2000 { buffer.removeFirst(buffer.count - 2000) }

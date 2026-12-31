@@ -38,6 +38,19 @@ xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macos27.0" -I "$produc
 "$work/check-unread"
 ```
 
+## Mac endpoint switching regression check
+
+Use the Debug build above and Node 22 or later. This starts a disposable local Hub and
+connects the app model via two loopback addresses. It checks authenticated REST, SSE
+retirement and reconnect, route labels, saved selection and visible chat state.
+It also delays requests on a local endpoint and changes credentials to check that
+retries, notification replies, sidebar updates, settings and telemetry stay isolated.
+
+```sh
+(cd .. && npm run build:node --workspace hub)
+bash scripts/mac-endpoints.sh "$work"
+```
+
 ## Mac title bar regression check
 
 Open a chat with both sidebars visible. With double-click set to Fill or Zoom,

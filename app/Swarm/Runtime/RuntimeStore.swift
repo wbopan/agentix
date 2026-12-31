@@ -177,18 +177,12 @@ final class RuntimeStore {
         }
     }
 
-    private func runCheck(_ name: String, base: String, token: String) async {
-        await runCheck(name, api: API(base: base, token: token))
-    }
-
     func runAllChecks(api: API) async {
         let targets = (plugins ?? []).filter { $0.enabled && $0.isServer && $0.isCheckable }.map(\.name)
-        let base = api.base
-        let token = api.token
         await withTaskGroup(of: Void.self) { group in
             for name in targets {
                 group.addTask { [weak self] in
-                    await self?.runCheck(name, base: base, token: token)
+                    await self?.runCheck(name, api: api)
                 }
             }
         }
@@ -326,8 +320,6 @@ final class RuntimeStore {
     @discardableResult
     func saveEnv(api: API, mutate: @escaping @MainActor @Sendable (inout [String: JSONValue]) -> Void) async -> Bool {
         let prev = envSaveTail
-        let base = api.base
-        let token = api.token
         let op = Task<Bool, Never> { @MainActor [weak self] in
             if let prev { await prev.value }
             guard let self, let before = self.envConfig else { return false }
@@ -335,13 +327,12 @@ final class RuntimeStore {
             mutate(&next.body)
             self.envConfig = next
 
-            let reqAPI = API(base: base, token: token)
             let payload: [String: Any] = [
                 "version": before.version,
                 "body": JSONValue.object(next.body).anyObject,
             ]
             do {
-                let data = try await reqAPI.put("/v1/configs/environment", payload, timeout: 30)
+                let data = try await api.put("/v1/configs/environment", payload, timeout: 30)
                 if let updated = try? RuntimeEnvConfig(from: data), updated.version > 0 {
                     self.envConfig = updated
                 }
@@ -350,7 +341,7 @@ final class RuntimeStore {
             } catch {
                 self.envConfig = before
                 self.showToast(error.localizedDescription)
-                await self.loadEnv(api: reqAPI)
+                await self.loadEnv(api: api)
                 return false
             }
         }

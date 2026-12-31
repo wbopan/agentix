@@ -756,9 +756,10 @@ struct SettingsInstructionEditorSheet: View {
     private func save() {
         saving = true
         errorMessage = nil
-        Task {
+        Task { [api = model.api] in
             do {
-                let updated = try await model.api.saveInstruction(target: rule.key, text: draft)
+                let updated = try await api.saveInstruction(target: rule.key, text: draft)
+                guard api.scope == API.serverScope else { return }
                 onSaved(updated)
                 dismiss()
             } catch {

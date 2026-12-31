@@ -9,7 +9,12 @@ import Foundation
 /// as `<id>.pcm` plus `<id>.json`; anything older than a week is dropped at launch.
 @MainActor
 final class VoiceDrafts {
-    static let shared = VoiceDrafts()
+    private(set) static var shared = VoiceDrafts()
+
+    static func resetForServerSwitch() {
+        shared.api = nil
+        shared = VoiceDrafts()
+    }
     static let changed = Notification.Name("AgentixVoiceDraftsChanged")
 
     /// A cancelled recording shorter than this is thrown away; a longer one is kept, in case the tap was a slip.
@@ -50,7 +55,7 @@ final class VoiceDrafts {
     private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        dir = base.appendingPathComponent("voice-drafts", isDirectory: true)
+        dir = base.appendingPathComponent(API.localKey("voice-drafts"), isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let cutoff = Date().addingTimeInterval(-7 * 86_400)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []

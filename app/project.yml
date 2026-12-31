@@ -52,6 +52,7 @@ targets:
         NSUserActivityTypes: [INSendMessageIntent]
         UIBackgroundModes: [remote-notification, audio]
         SwarmDefaultBase: $(SWARM_DEFAULT_BASE)
+        SwarmAlternateBase: $(SWARM_ALTERNATE_BASE)
         SwarmDefaultToken: $(SWARM_DEFAULT_TOKEN)
         AgentixUserID: $(AGENTIX_USER_ID)
         AgentixUserName: $(AGENTIX_USER_NAME)

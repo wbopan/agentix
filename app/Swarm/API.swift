@@ -1,5 +1,6 @@
 import AgentixCore
 import Foundation
+import os
 #if os(macOS)
 import AppKit
 #else
@@ -51,18 +52,50 @@ struct API {
         (Bundle.main.object(forInfoDictionaryKey: "SwarmDefaultToken") as? String) ?? ""
     }
 
-    nonisolated static var configuredBase: String {
-        let saved = UserDefaults.standard.string(forKey: "base")?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (saved?.isEmpty == false ? saved! : defaultBase)
+    nonisolated static let defaultEndpoints = HubEndpoints(
+        primary: defaultBase,
+        alternate: Bundle.main.object(forInfoDictionaryKey: "SwarmAlternateBase") as? String ?? ""
+    )
+
+    nonisolated static var configuredEndpoints: HubEndpoints {
+        .load(from: .standard, fallback: defaultEndpoints)
     }
+
+    nonisolated static var configuredBase: String { configuredEndpoints.active }
 
     nonisolated static var configuredToken: String {
         let saved = UserDefaults.standard.string(forKey: "token")?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (saved?.isEmpty == false ? saved! : defaultToken)
+        return saved ?? defaultToken
     }
 
     var base: String
     var token: String
+    let route: HubEndpoints.Route
+    let scope = API.serverScope
+
+    static var configured: API {
+        let endpoints = configuredEndpoints
+        return API(base: endpoints.active, token: configuredToken, route: endpoints.route)
+    }
+
+    /// A local identifier keeps cached paths independent of both credentials and network route.
+    // Detached telemetry producers need the identity at enqueue time, before hopping to the main actor.
+    nonisolated private static let scopeStore = OSAllocatedUnfairLock(
+        initialState: UserDefaults.standard.string(forKey: "hubScope") ?? ""
+    )
+    nonisolated static var serverScope: String { scopeStore.withLock { $0 } }
+
+    static func localKey(_ key: String) -> String {
+        serverScope.isEmpty ? key : "\(serverScope).\(key)"
+    }
+
+    static func switchServer() {
+        scopeStore.withLock { $0 = UUID().uuidString }
+        Telemetry.shared.resetForServerSwitch()
+        UserDefaults.standard.set(serverScope, forKey: "hubScope")
+        UserDefaults.standard.removeObject(forKey: "mainMachine")
+        machines.removeAll()
+    }
 
     /// Dedicated session for stateless background notification actions (Reply / Mark Read / Presence).
     nonisolated private static let backgroundSession: URLSession = {
@@ -199,6 +232,7 @@ struct API {
     /// Every REST call, also into the bug report's ring (`Trace`).
     private func load(_ req: URLRequest, critical: Bool = false) async throws -> (Data, URLResponse) {
         let start = Date()
+        guard scope == Self.serverScope else { throw CancellationError() }
         let startedAt = start.timeIntervalSince1970
         let (session, generation) = Self.currentRestSession()
         let method = req.httpMethod ?? "GET"
@@ -210,9 +244,10 @@ struct API {
             Trace.log("http_wait", ["method": method, "path": path])
         }
         defer { waiting.cancel() }
-        let timing = NetworkTiming(req)
+        let timing = NetworkTiming(req, route: route)
         do {
             let (data, response) = try await session.data(for: req, delegate: timing)
+            guard scope == Self.serverScope else { throw CancellationError() }
             if let timing {
                 Telemetry.log("network", ms: Date().timeIntervalSince(start) * 1000, timing.fields(response: response))
             }
@@ -222,6 +257,7 @@ struct API {
                                "ms": Date().timeIntervalSince(start) * 1000, "bytes": data.count])
             return (data, response)
         } catch {
+            guard scope == Self.serverScope else { throw CancellationError() }
             if let timing {
                 Telemetry.log("network", ms: Date().timeIntervalSince(start) * 1000, timing.fields(response: nil, error: error))
             }
@@ -567,28 +603,19 @@ struct API {
 
     // MARK: Stateless background HTTP (for lock-screen / background notification actions)
 
-    nonisolated private static func backgroundRequest(
-        _ path: String,
-        method: String = "GET",
-        body: Data? = nil,
-        timeout: TimeInterval = 25
-    ) throws -> URLRequest {
-        try makeRequest(base: configuredBase, token: configuredToken, path, method: method, body: body, timeout: timeout)
-    }
-
-    nonisolated private static func postBackground(_ path: String, _ body: [String: Any], timeout: TimeInterval = 25) async throws {
+    private static func postBackground(_ path: String, _ body: [String: Any], timeout: TimeInterval = 25) async throws {
         let payload = try JSONSerialization.data(withJSONObject: body)
-        let req = try backgroundRequest(path, method: "POST", body: payload, timeout: timeout)
+        let req = try configured.request(path, method: "POST", body: payload, timeout: timeout)
         let (data, response) = try await backgroundSession.data(for: req)
         try check(data, response)
     }
 
-    nonisolated static func sendBackgroundMessage(
+    static func sendBackgroundMessage(
         _ sessionID: String,
         text: String,
         clientMsgID: String = UUID().uuidString.lowercased()
     ) async throws {
-        let device = await MainActor.run { Self.currentDeviceLabel }
+        let device = Self.currentDeviceLabel
         try await postBackground(
             "/v1/sessions/\(sessionID)/messages",
             ["text": text, "device": device, "client_msg_id": clientMsgID],
@@ -596,13 +623,13 @@ struct API {
         )
     }
 
-    nonisolated static func markBackgroundRead(_ sessionID: String, deviceID: String? = nil) async throws {
+    static func markBackgroundRead(_ sessionID: String, deviceID: String? = nil) async throws {
         var body: [String: Any] = [:]
         if let deviceID, !deviceID.isEmpty { body["device_id"] = deviceID }
         try await postBackground("/v1/sessions/\(sessionID)/read", body, timeout: 15)
     }
 
-    nonisolated static func updateBackgroundPresence(deviceID: String, activeSession: String?, active: Bool) async throws {
+    static func updateBackgroundPresence(deviceID: String, activeSession: String?, active: Bool) async throws {
         var body: [String: Any] = [
             "device_id": deviceID,
             "active": active,
@@ -611,7 +638,7 @@ struct API {
         try await postBackground("/v1/presence", body, timeout: 12)
     }
 
-    nonisolated static func registerBackgroundPushDevice(deviceID: String, token: String, platform: String, env: String) async throws {
+    static func registerBackgroundPushDevice(deviceID: String, token: String, platform: String, env: String) async throws {
         try await postBackground("/v1/devices/push", [
             "device_id": deviceID,
             "token": token,
@@ -622,12 +649,13 @@ struct API {
 
     /// Submits a free-text notification reply to a pending `ask_question` / elicitation request.
     /// Fetches the current question schema when available to target the exact `other` / `key` field.
-    nonisolated static func answerBackgroundQuestion(
+    static func answerBackgroundQuestion(
         _ requestID: String,
         sessionID: String?,
         text: String,
         answerKey: String? = nil
     ) async throws {
+        let scope = serverScope
         var body: [String: Any]
         if let answerKey, !answerKey.isEmpty {
             body = ["answers": [answerKey: text]]
@@ -638,11 +666,13 @@ struct API {
         } else {
             body = ["answers": ["q1_other": text, "q1": text]]
         }
+        guard scope == serverScope else { throw CancellationError() }
+        try Task.checkCancellation()
         try await postBackground("/v1/requests/\(requestID)", body, timeout: 20)
     }
 
-    nonisolated private static func fetchBackgroundQuestion(sessionID: String) async -> Question? {
-        guard let req = try? backgroundRequest(
+    private static func fetchBackgroundQuestion(sessionID: String) async -> Question? {
+        guard let req = try? configured.request(
             "/v1/sessions/\(sessionID)?slim=1&limit=1",
             method: "GET",
             timeout: 8
@@ -829,6 +859,8 @@ struct API {
             return EventBatchStream(queue: queue)
         }
         let session = Self.sseSession
+        let route = self.route
+        let scope = self.scope
         let task = Task.detached(priority: .utility) { [weak queue] in
             let decoder = Self.makeDecoder()
             let start = Date()
@@ -836,17 +868,17 @@ struct API {
             var maxGap = 0.0
             var events = 0
             var connected = false
-            let timing = NetworkTiming(req)
+            let timing = NetworkTiming(req, route: route)
             var received: URLResponse?
             func finish(_ how: String, _ error: Error?) {
-                var data: [String: Any] = ["ended": how, "events": events, "connected": connected,
+                var data: [String: Any] = ["route": route.rawValue, "ended": how, "events": events, "connected": connected,
                                            "max_gap_ms": (maxGap * 1000).rounded()]
                 data["code"] = (error as? URLError)?.code.rawValue
                 data["status"] = (received as? HTTPURLResponse)?.statusCode
                 if let timing {
-                    Telemetry.log("network", ms: Date().timeIntervalSince(start) * 1000, timing.fields(response: received, error: error))
+                    Telemetry.log("network", scope: scope, ms: Date().timeIntervalSince(start) * 1000, timing.fields(response: received, error: error))
                 }
-                Telemetry.log("sse_end", ms: Date().timeIntervalSince(start) * 1000, data)
+                Telemetry.log("sse_end", scope: scope, ms: Date().timeIntervalSince(start) * 1000, data)
             }
             do {
                 let (bytes, response) = try await session.bytes(for: req, delegate: timing)
@@ -855,7 +887,9 @@ struct API {
                     throw APIError.status(http.statusCode, "")
                 }
                 connected = true
-                Telemetry.log("sse_connect", ms: Date().timeIntervalSince(start) * 1000, NetworkTiming.headers(response))
+                var connection = NetworkTiming.headers(response)
+                connection["route"] = route.rawValue
+                Telemetry.log("sse_connect", scope: scope, ms: Date().timeIntervalSince(start) * 1000, connection)
                 last = Date()
                 // A downgraded Hub still sends keepalives even without the replay marker.
                 var awaitingReplay = resume
@@ -869,7 +903,7 @@ struct API {
                     last = Date()
                     maxGap = max(maxGap, gap)
                     // the runner pings every 15 s: a longer silence means the link held the bytes back.
-                    if gap > 25 { Telemetry.log("sse_stall", ms: gap * 1000) }
+                    if gap > 25 { Telemetry.log("sse_stall", scope: scope, ms: gap * 1000, ["route": route.rawValue]) }
                     if awaitingReplay && (line == ": caught-up" || line == ": ping") {
                         awaitingReplay = false
                         queue.push(ServerEvent(type: "caught_up"))

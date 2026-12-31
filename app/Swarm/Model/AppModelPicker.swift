@@ -89,7 +89,9 @@ extension AppModel {
             peersBySession[newID] = oldPeers
         }
         if let started { awaitingReply[newID] = started }
+        let generation = serverGeneration
         await load(newID, force: true)
+        guard generation == serverGeneration else { return }
         if details.peek(newID) != nil {
             details[newID]?.carryRecycledSend(serverItem: sentItem, localItem: localItem)
         } else if let oldDetail = details.peek(oldID) {
@@ -133,6 +135,7 @@ extension AppModel {
             let localKey = localItem?.id
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(2))
+                guard self?.serverGeneration == generation else { return }
                 if let localKey {
                     self?.details[oldID]?.apply(upsert: [], remove: [localKey])
                 }

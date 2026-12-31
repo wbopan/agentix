@@ -38,12 +38,17 @@ public enum PageRoute {
     public static func shown(_ loaded: URL, port: Int?, base: String,
                       portsHost: String? = PageRoute.portsHost,
                       portsOpenPath: String = PageRoute.portsOpenPath) -> URL? {
-        if loaded.host() == URL(string: base)?.host() {
-            let path = loaded.path(percentEncoded: false)
+        var fileRoute = loaded.path(percentEncoded: false)
+        // Even a late redirect from a previous route must never become a saved tab address.
+        if fileRoute.hasSuffix("/__fs/open"), loaded.query() != nil { return nil }
+        if let origin = URL(string: base), loaded.host() == origin.host() {
+            var prefix = origin.path(percentEncoded: false)
+            if prefix.hasSuffix("/") { prefix.removeLast() }
+            if !prefix.isEmpty, fileRoute.hasPrefix(prefix + "/__fs/") { fileRoute.removeFirst(prefix.count) }
             // `/__fs/open` is the redirect that sets the cookie; nothing to show while it is in flight.
-            if path == "/__fs/open" { return nil }
+            if fileRoute == "/__fs/open" { return nil }
             // `/__fs/<machine>/<absolute path>`: the machine is already in the tab, so only the path shows.
-            if let file = filePath(in: path) { return URL(fileURLWithPath: file) }
+            if let file = filePath(in: fileRoute) { return URL(fileURLWithPath: file) }
             return loaded
         }
         guard let portsHost, !portsHost.isEmpty, loaded.host() == portsHost else { return loaded }

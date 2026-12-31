@@ -31,8 +31,8 @@ extension AppModel {
     // MARK: Connection
 
     func start() {
-        Telemetry.shared.api = { [weak self] in self?.api ?? API(base: API.defaultBase, token: API.defaultToken) }
-        VoiceDrafts.shared.api = { [weak self] in self?.api ?? API(base: API.defaultBase, token: API.defaultToken) }
+        Telemetry.shared.api = { [weak self] in self?.api ?? API.configured }
+        VoiceDrafts.shared.api = { [weak self] in self?.api ?? API.configured }
         API.onRestSessionRotated = { [weak self] _, newGeneration in
             self?.handleRestSessionRotated(to: newGeneration)
         }
@@ -107,6 +107,7 @@ extension AppModel {
                     needBootstrap = false
                 } else if needBootstrap {
                     if loadedOnce && lastError == nil { reconnecting = true }
+                    let generation = serverGeneration
                     let held = (boot: boot, seq: seq, loaded: loadedOnce)
                     let started = Date()
                     // The chats on screen are fetched again at once, beside the list. They used to wait for the
@@ -141,7 +142,7 @@ extension AppModel {
                     }
                     Task { [weak self] in
                         await shown.value
-                        guard let self else { return }
+                        guard let self, self.serverGeneration == generation else { return }
                         if held.loaded {
                             Telemetry.log("resume", ms: Date().timeIntervalSince(started) * 1000,
                                           ["list_ms": (listMs * 10).rounded() / 10, "resumed": resumed, "chats": onScreen.count])
@@ -151,6 +152,7 @@ extension AppModel {
                     }
                     needBootstrap = false
                 }
+                try Task.checkCancellation()
                 if !fast {
                     connected = true
                     reconnecting = false
@@ -373,16 +375,19 @@ extension AppModel {
     }
 
     private func refreshMeta() async {
+        let generation = serverGeneration
         async let metaFetch = try? api.meta()
         async let policiesFetch: Result<SettingsPoliciesEnvelope, Error> = {
             do { return .success(try await api.policies()) }
             catch { return .failure(error) }
         }()
-        if let m = await metaFetch {
+        if let m = await metaFetch, generation == serverGeneration {
             meta = m
             API.mainMachine = m.machine
         }
-        switch await policiesFetch {
+        let policies = await policiesFetch
+        guard generation == serverGeneration else { return }
+        switch policies {
         case .success(let env):
             overviewExpiryHours = env.body.effectiveOverviewSignalExpiryHours(defaults: env.defaults)
         case .failure(APIError.status(404, _)):
@@ -940,14 +945,16 @@ extension AppModel {
     func loadOverview(_ sessionID: String) async {
         guard !sessionID.isEmpty else { return }
         guard overviewRefresh.beginFetch(sessionID) else { return }
+        let generation = serverGeneration
         loadingOverview.insert(sessionID)
         var shouldRerun = false
         repeat {
             let startedAt = Date().timeIntervalSince1970
             await waitForVisibleLoads()
-            let generation = serverGeneration
+            guard generation == serverGeneration else { return }
             let result = try? await api.overview(sessionID, tag: overviewTags[sessionID], cached: overviewBySession.peek(sessionID))
-            let fetched = generation == serverGeneration ? result?.0 : nil
+            guard generation == serverGeneration else { return }
+            let fetched = result?.0
             if let fetched {
                 overviewTags[sessionID] = result?.1
                 overviewFetchedAt[sessionID] = Date().timeIntervalSince1970
@@ -1055,11 +1062,11 @@ extension AppModel {
     func loadPeers(_ sessionID: String) async {
         guard !sessionID.isEmpty else { return }
         guard !loadingPeers.contains(sessionID) else { return }
-        loadingPeers.insert(sessionID)
-        defer { loadingPeers.remove(sessionID) }
-        await waitForVisibleLoads()
-        guard !Task.isCancelled else { return }
         let generation = serverGeneration
+        loadingPeers.insert(sessionID)
+        defer { if generation == serverGeneration { loadingPeers.remove(sessionID) } }
+        await waitForVisibleLoads()
+        guard generation == serverGeneration, !Task.isCancelled else { return }
         if let list = try? await api.peers(sessionID), generation == serverGeneration {
             applyPeers(list, for: sessionID)
         }

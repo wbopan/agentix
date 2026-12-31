@@ -205,7 +205,7 @@ final class AppModel {
 
     /// The mark each conversation last showed, kept on the device so an agent draws the same mark at launch.
     @ObservationIgnored private var savedLooks: [String: [String]] =
-        UserDefaults.standard.dictionary(forKey: "agentBadges") as? [String: [String]] ?? [:]
+        UserDefaults.standard.dictionary(forKey: API.localKey("agentBadges")) as? [String: [String]] ?? [:]
 
     /// An agent's mark by its conversation id. Every native view and every page that draws an agent
     /// gets the mark here (or from `looks(of:)` for peers) and nowhere else, so one agent has
@@ -336,7 +336,7 @@ final class AppModel {
             let saved = [look.shape, look.hex]
             if savedLooks[conv] != saved { savedLooks[conv] = saved; changed = true }
         }
-        if changed { UserDefaults.standard.set(savedLooks, forKey: "agentBadges") }
+        if changed { UserDefaults.standard.set(savedLooks, forKey: API.localKey("agentBadges")) }
     }
 
     // MARK: Unread & Badge (strictly notifiable = pinned && not under folded host)
@@ -589,6 +589,8 @@ final class AppModel {
 
     private func resetForServerSwitch() {
         serverGeneration &+= 1
+        visibleCounts.removeAll()
+        lastReadPostedAt.removeAll()
         openedUnread.removeAll()
         lastSidebar = nil
         overviewTags.removeAll()
@@ -596,18 +598,63 @@ final class AppModel {
         // A restored Hub may reuse session IDs with different read and reply timestamps.
         readStates = Keyed<ReadState>()
         for task in loading.values { task.cancel() }
-        sessions = sessions.map { row in
-            var copy = row
-            copy.readAt = nil
-            copy.unreadAt = nil
-            return copy
-        }
+        for id in loading.keys { loadGeneration[id, default: 0] &+= 1 }
+        loading.removeAll()
+        detailLoads = DetailLoadTracker()
+        for id in loadingOlder { loadGeneration[id, default: 0] &+= 1 }
+        loadingOlder.removeAll()
+        loadingPeers.removeAll()
+        loadingOverview.removeAll()
+        pendingSSEDuringLoad.removeAll()
+        pendingStateDuringLoad.removeAll()
+        pendingProgressDuringLoad.removeAll()
+        detailAccessOrder.removeAll()
+        detailSnapshotVersion.removeAll()
+        itemsSinceState.removeAll()
+        stale.removeAll()
+        failed.removeAll()
+        for task in sendSleepTasks.values { task.cancel() }
+        sendSleepTasks.removeAll()
+        sessionSendTail.removeAll()
+        sendGuard = SendQueueGuard()
+        unsentPayloads.removeAll()
+        awaitingReply.removeAll()
+        removedItems.removeAll()
+        drafts.removeAll()
+        sharedPrefsSynced = false
+        sharedPrefs.removeAll()
+        savedLooks.removeAll()
+        API.switchServer()
+        NotificationManager.shared.resetForServerSwitch()
+        actionError = nil
+        ChatMediaCache.resetForServerSwitch()
+        VoiceDrafts.resetForServerSwitch()
+        sessions = []
         serverSessions = []
-        for id in details.keys {
-            details[id]?.state.readAt = nil
-            details[id]?.state.unreadAt = nil
-        }
-        syncBadge()
+        homeAgent = nil
+        boardIDs = [:]
+        boardLabels = [:]
+        boardRetired = [:]
+        createdNew.removeAll()
+        recentCreatedBoardIDs.removeAll()
+        for id in details.keys { details[id] = nil }
+        for id in peersBySession.keys { peersBySession[id] = nil }
+        for id in overviewBySession.keys { overviewBySession[id] = nil }
+        for id in liveSummaries.keys { liveSummaries[id] = nil }
+        overviewFetchedAt.removeAll()
+        artifactsBySession.removeAll()
+        progressBySession.removeAll()
+        agentStates = AgentStates()
+        agentStatesVersion &+= 1
+        meta = nil
+        pickerUsage = nil
+        pickerUsageAt = nil
+        resetReload?.cancel()
+        sidebarDirty = false
+        NotificationManager.shared.updateBadge(0, force: true)
+        loadedOnce = false
+        lastError = nil
+        seq = 0
         archivedSessions.removeAll()
         localArchivedAt.removeAll()
         archiveTasks.removeAll()
@@ -618,21 +665,26 @@ final class AppModel {
         Mentions.invalidate()
     }
 
-    var base: String {
-        didSet {
-            UserDefaults.standard.set(base, forKey: "base")
-            resetForServerSwitch()
-            restart(fresh: true)
-            NotificationManager.shared.syncPushRegistrationIfNeeded()
+    private(set) var endpoints: HubEndpoints
+    private(set) var token: String
+
+    /// Commit both fields before restarting so no intermediate request sees mismatched credentials.
+    func configureHub(_ next: HubEndpoints, token nextToken: String) {
+        let changedServer = endpoints.primary != next.primary || token != nextToken
+        let changedRoute = endpoints.active != next.active || endpoints.route != next.route
+        if endpoints != next {
+            endpoints = next
+            next.save(to: .standard, fallback: API.defaultEndpoints)
         }
-    }
-    var token: String {
-        didSet {
+        if token != nextToken {
+            token = nextToken
             UserDefaults.standard.set(token, forKey: "token")
-            resetForServerSwitch()
-            restart(fresh: true)
-            NotificationManager.shared.syncPushRegistrationIfNeeded()
         }
+        guard changedServer || changedRoute else { return }
+        if changedServer { resetForServerSwitch() }
+        connected = false
+        restart(fresh: changedServer)
+        if changedServer { NotificationManager.shared.syncPushRegistrationIfNeeded() }
     }
 
     var boot = ""
@@ -685,9 +737,9 @@ final class AppModel {
 
     var api: API {
         #if DEBUG
-        if let deadBase { return API(base: deadBase, token: token) }
+        if let deadBase { return API(base: deadBase, token: token, route: endpoints.route) }
         #endif
-        return API(base: base, token: token)
+        return API(base: endpoints.active, token: token, route: endpoints.route)
     }
     #if DEBUG
     @ObservationIgnored var deadBase: String?
@@ -696,7 +748,7 @@ final class AppModel {
     init() {
         _ = Cellular.now
         Task.detached(priority: .background) { ChatMediaCache.trimDisk() }
-        base = API.configuredBase
+        endpoints = API.configuredEndpoints
         token = API.configuredToken
         Looks.sessionLook = { [weak self] id in self.flatMap { m in m.summary(id).map { Looks.session($0, agent: m.boardIDs[id] ?? m.boardRetired[id]) } } }
         details.onChange = { [weak self] id in self?.refreshSummary(id) }
@@ -840,6 +892,7 @@ final class AppModel {
             await setFolded(id, folded: folded)
             return
         }
+        let generation = serverGeneration
         let titlePatch: FieldPatch<String> = {
             if let t = change["title"] as? String, !t.isEmpty { return .set(t) }
             return .unchanged
@@ -878,8 +931,10 @@ final class AppModel {
         }
         do {
             try await api.organize(id, change)
+            guard generation == serverGeneration else { return }
             optimistic.commit(token, now: Date().timeIntervalSince1970)
         } catch {
+            guard generation == serverGeneration else { return }
             optimistic.fail(token)
             let now = Date().timeIntervalSince1970
             rollbackList(fallback: prevSessions, now: now)

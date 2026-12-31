@@ -17,7 +17,7 @@ enum NotificationConstants {
 
     static let deviceIDKey = "swarm.deviceID"
     static let pushTokenKey = "swarm.pushTokenHex"
-    static let pendingDraftsKey = "swarm.pendingNotificationDrafts"
+    @MainActor static var pendingDraftsKey: String { API.localKey("swarm.pendingNotificationDrafts") }
 
     static let presenceHeartbeatSeconds: TimeInterval = 45
     static let idleTimeoutSeconds: TimeInterval = 180
@@ -482,11 +482,12 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             }
             return s.serverUnread ? nil : s.id
         })
+        let scope = API.serverScope
         let localTargets = expandedClearTargets(for: readIDs)
         Task {
             let center = UNUserNotificationCenter.current()
             let delivered = await center.deliveredNotifications()
-            guard !delivered.isEmpty else { return }
+            guard scope == API.serverScope, !delivered.isEmpty else { return }
 
             var toRemove = Set(matchingDeliveredIdentifiers(in: delivered, targets: localTargets))
             let remaining = delivered.filter { note in
@@ -496,6 +497,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             }
 
             if !remaining.isEmpty, let syncState = await Self.fetchNotificationSyncState() {
+                guard scope == API.serverScope else { return }
                 let activeSet = Set(syncState.activeAlerts)
                 let clearedSet = Set(syncState.cleared).subtracting(activeSet)
                 let extraMatching = matchingDeliveredIdentifiers(in: remaining, targets: clearedSet)
@@ -657,6 +659,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     ) {
         guard let sessionID = payload.sessionID, !sessionID.isEmpty else { return }
         invalidateBadgeCache()
+        let scope = API.serverScope
         let clearIDs: Set<String> = [sessionID]
 
         switch actionID {
@@ -664,6 +667,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             let trimmed = (userText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
             Task {
+                guard API.serverScope == scope else { return }
                 await handleBackgroundReply(text: trimmed, payload: payload, notificationIdentifier: notificationIdentifier)
             }
 
@@ -671,6 +675,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [notificationIdentifier])
             clearDelivered(sessionIDs: clearIDs)
             Task {
+                guard API.serverScope == scope else { return }
                 await handleBackgroundMarkRead(sessionID: sessionID)
             }
 
@@ -678,6 +683,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [notificationIdentifier])
             clearDelivered(sessionIDs: clearIDs)
             Task {
+                guard API.serverScope == scope else { return }
                 await handleBackgroundDismiss(sessionID: sessionID)
             }
 
@@ -692,6 +698,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             activateAppWindowIfNeeded()
             if model == nil || !PlatformApp.isActive {
                 Task {
+                    guard API.serverScope == scope else { return }
                     await handleBackgroundMarkRead(sessionID: sessionID)
                 }
             }
@@ -707,6 +714,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         notificationIdentifier: String
     ) async {
         guard let sessionID = payload.sessionID, !sessionID.isEmpty else { return }
+        let scope = API.serverScope
         let bgID = beginBackgroundTask(name: "swarm-notification-reply")
         defer { endBackgroundTask(bgID) }
 
@@ -721,10 +729,12 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             } else {
                 try await API.sendBackgroundMessage(sessionID, text: text)
             }
+            guard API.serverScope == scope else { return }
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [notificationIdentifier])
             clearDelivered(sessionID: sessionID)
             await markReadAfterBackgroundAction(sessionID: sessionID)
         } catch APIError.status(404, _) where payload.requestID != nil {
+            guard API.serverScope == scope else { return }
             // Question expired: preserve typed answer as draft and open the conversation.
             saveFailedReplyDraft(sessionID: sessionID, text: text)
             pendingRoute = NotificationRoute(sessionID: sessionID, requestID: nil)
@@ -739,6 +749,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 )
             }
         } catch {
+            guard API.serverScope == scope else { return }
             NSLog("SWARM background reply failed: %@", "\(error)")
             saveFailedReplyDraft(sessionID: sessionID, text: text)
             await postLocalReplyFailure(
@@ -772,17 +783,18 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         try? await API.markBackgroundRead(sessionID, deviceID: Self.deviceID)
     }
 
-    nonisolated private static func buildNotificationRequest(
+    private static func buildNotificationRequest(
         path: String,
         method: String = "GET",
         body: [String: Any]? = nil,
         timeout: TimeInterval = 15
     ) throws -> URLRequest {
-        try API.makeRequest(base: API.configuredBase, token: API.configuredToken, path, method: method,
-                            body: try body.map { try JSONSerialization.data(withJSONObject: $0) }, timeout: timeout)
+        let api = API.configured
+        return try API.makeRequest(base: api.base, token: api.token, path, method: method,
+                                   body: try body.map { try JSONSerialization.data(withJSONObject: $0) }, timeout: timeout)
     }
 
-    nonisolated private static func postBackgroundDismiss(sessionID: String, deviceID: String) async throws {
+    private static func postBackgroundDismiss(sessionID: String, deviceID: String) async throws {
         let encoded = sessionID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionID
         var body: [String: Any] = [:]
         if !deviceID.isEmpty {
@@ -800,7 +812,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    nonisolated private static func fetchNotificationSyncState() async -> NotificationSyncState? {
+    private static func fetchNotificationSyncState() async -> NotificationSyncState? {
         guard let req = try? buildNotificationRequest(path: "/v1/notifications/state", method: "GET", timeout: 10) else {
             return nil
         }
@@ -1097,11 +1109,13 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             endPresenceBackgroundTaskIfNeeded()
         }
         guard let initial else { return }
+        let scope = API.serverScope
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, scope == API.serverScope else { return }
             var current: PresencePayload? = initial
             while let next = current {
                 await self.transmitPresence(next)
+                guard scope == API.serverScope else { return }
                 current = self.presenceQueue.finishCurrent()
                 if !self.presenceQueue.needsBackgroundTask {
                     self.endPresenceBackgroundTaskIfNeeded()
@@ -1109,6 +1123,17 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             }
             self.endPresenceBackgroundTaskIfNeeded()
         }
+    }
+
+    func resetForServerSwitch() {
+        pendingRoute = nil
+        activity.focusedSessions.removeAll()
+        activity.visibleSessions.removeAll()
+        activeSessionID = nil
+        lastReportedActive = nil
+        lastReportedSession = nil
+        presenceQueue = PresenceDeliveryQueue()
+        endPresenceBackgroundTaskIfNeeded()
     }
 
     private func ensurePresenceBackgroundTask() {

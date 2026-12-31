@@ -1,0 +1,149 @@
+// Link against the unsigned Debug app and run with a disposable local Hub (app/README.md).
+import Foundation
+@testable import AgentixCore
+@testable import Swarm
+
+@main @MainActor
+struct HubEndpointTest {
+    static func main() async throws {
+        let primary = "http://127.0.0.1:\(CommandLine.arguments[1])"
+        let alternate = "http://localhost:\(CommandLine.arguments[1])"
+        let token = try String(contentsOfFile: CommandLine.arguments[2], encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaults = UserDefaults.standard
+        let keys = ["base", "alternateBase", "useAlternateBase", "token", "hubScope", "mainMachine"]
+        let previous = defaults.dictionaryRepresentation()
+        defer {
+            for key in keys { defaults.set(previous[key], forKey: key) }
+        }
+        HubEndpoints(primary: primary, alternate: alternate).save(to: defaults, fallback: API.defaultEndpoints)
+        defaults.set(token, forKey: "token")
+        let model = AppModel()
+        model.start()
+        defer { model.pauseForBackground() }
+
+        func waitForStream(_ route: String, previous: String? = nil, count: Int = 1) async throws {
+            for _ in 0..<400 {
+                let events = Trace.recent(60)
+                let connected = events.filter { $0["kind"] as? String == "sse_connect" && $0["route"] as? String == route }
+                let retired = previous == nil || events.contains {
+                    $0["kind"] as? String == "sse_end" && $0["route"] as? String == previous
+                }
+                if connected.count >= count && retired && model.loadedOnce { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            fatalError("Missing SSE transition to \(route), error: \(model.lastError ?? "none")")
+        }
+
+        try await waitForStream("primary")
+        let state = SessionState(id: "chat", title: "Chat", working: false, waitingOnYou: false,
+                                 updated: 1, readAt: 1, preview: "Hello")
+        let detail = SessionDetail(state: state, items: [Item(id: "a", ord: 1, kind: "agent", text: "Hello")])
+        model.details[state.id] = detail
+        model.drafts[state.id] = "Draft"
+        let mediaPath = "/v1/fs/demo/example.txt"
+        ChatMediaCache.shared.storeRemote(Data("sample".utf8), mime: "text/plain", for: mediaPath, persistToDisk: false)
+        let tab = WebTab(url: URL(fileURLWithPath: "/demo/page.html"), node: "cloud")
+        let redirect = tab.browserURL!
+        model.retainVisible(state.id, allowMarkRead: false)
+        let generation = model.serverGeneration
+        for route in [HubEndpoints.Route.alternate, .primary] {
+            let previous = model.endpoints.route
+            let pool = API.currentRestSessionGeneration
+            let boot = model.boot
+            let seq = model.seq
+            let next = HubEndpoints(primary: primary, alternate: alternate, route: route)
+            model.configureHub(next, token: model.token)
+            precondition(API.currentRestSessionGeneration == pool + 1)
+            precondition(model.serverGeneration == generation && model.boot == boot && model.seq == seq)
+            precondition(model.api.base == next.active && API.configuredBase == next.active)
+            precondition(API.configured.route == route && tab.shown(redirect) == nil)
+            precondition(model.drafts[state.id] == "Draft" && ChatMediaCache.shared.cachedRemote(for: mediaPath) != nil)
+            precondition(model.api.token == token && API.configuredToken == token)
+            _ = try await model.api.sessions(previous: nil)
+            try await waitForStream(route.rawValue, previous: previous.rawValue, count: route == .primary ? 2 : 1)
+            precondition(model.visibleSessionIDs.contains(state.id) && model.details[state.id] == detail)
+            precondition(Trace.recent(60).contains {
+                $0["kind"] as? String == "network" && $0["endpoint"] as? String == "list"
+                    && $0["route"] as? String == route.rawValue && $0["status"] as? Int == 200
+            })
+        }
+        print("Hub endpoint round trip passed")
+
+        // The disposable Hub has no runner. Hold a real send in backoff, then change credentials.
+        let file = Attachment(name: "sample.txt", mime: "text/plain", data: Data("demo".utf8))
+        let sending = Task { await model.send(state.id, text: "test", attachments: [file]) }
+        for _ in 0..<200 {
+            if !model.sendSleepTasks.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        precondition(!model.sendSleepTasks.isEmpty)
+        let retired = model.api
+        model.configureHub(model.endpoints, token: "different")
+        await sending.value
+        precondition(model.serverGeneration == generation + 1 && retired.scope != API.serverScope)
+        precondition(model.details.count == 0 && model.drafts.isEmpty && model.sessions.isEmpty)
+        precondition(model.visibleSessionIDs.isEmpty)
+        precondition(model.unsentPayloads.isEmpty && model.sendGuard.inFlight.isEmpty && model.sendSleepTasks.isEmpty)
+        precondition(ChatMediaCache.shared.cachedRemote(for: mediaPath) == nil)
+        precondition(Trace.recent(60).filter {
+            $0["kind"] as? String == "http" && $0["path"] as? String == "/v1/sessions/chat/messages"
+        }.count == 1)
+        print("Hub identity isolation passed")
+
+        let endpoints = model.endpoints
+        model.configureHub(endpoints, token: token)
+        let settings = SettingsData()
+        await settings.loadOnce(model)
+        precondition(settings.policiesBackendAvailable)
+        let version = settings.policiesVersion
+        let stallLog = CommandLine.arguments[3]
+        func requests() throws -> [String] {
+            try String(contentsOfFile: stallLog, encoding: .utf8).components(separatedBy: "\n")
+        }
+        let port = try requests()[0]
+        let stalled = HubEndpoints(primary: primary, alternate: "http://127.0.0.1:\(port)", route: .alternate)
+        model.configureHub(stalled, token: token)
+        model.sessions = [state.summary]
+        let edit = Task { await model.setModel(state.id, model: "pending") }
+        let reply = Task { try await API.answerBackgroundQuestion("sample", sessionID: state.id, text: "answer") }
+        for _ in 0..<100 {
+            let seen = try requests()
+            if seen.contains("GET /v1/sessions/chat"), seen.contains("POST /v1/sessions/chat/model") { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let seen = try requests()
+        precondition(seen.contains("GET /v1/sessions/chat") && seen.contains("POST /v1/sessions/chat/model"))
+        precondition(model.sessions.first?.model == "pending")
+        settings.savePolicy(model) { $0.recycleIdleMinutes = 91 }
+        Telemetry.shared.add([["kind": "scope_test", "session": "old-buffer"]])
+        Telemetry.log("scope_test", session: "old-task")
+        model.configureHub(endpoints, token: "invalid")
+        await edit.value
+        precondition(model.sessions.isEmpty && model.actionError == nil)
+        do {
+            try await reply.value
+            fatalError("A notification reply survived a credential change")
+        } catch is CancellationError {}
+        await settings.loadOnce(model)
+        precondition(!settings.policiesBackendAvailable && settings.policiesVersion == 0)
+        model.configureHub(endpoints, token: token)
+        await settings.loadOnce(model)
+        precondition(settings.policiesBackendAvailable && settings.policiesVersion == version)
+
+        Telemetry.shared.add([["kind": "scope_test", "session": "current"]])
+        model.configureHub(HubEndpoints(primary: primary, alternate: alternate, route: .alternate), token: token)
+        var sessions: [String] = []
+        for _ in 0..<100 {
+            Telemetry.shared.flush()
+            try await Task.sleep(for: .milliseconds(25))
+            let bytes = try await model.api.data("/v1/telemetry?kind=scope_test")
+            let response = try JSONSerialization.jsonObject(with: bytes) as? [String: Any]
+            let events = response?["events"] as? [[String: Any]]
+            sessions = events?.compactMap { $0["session"] as? String } ?? []
+            if sessions.contains("current") { break }
+        }
+        precondition(sessions == ["current"])
+        print("Hub action, settings, notification and telemetry isolation passed")
+    }
+}
