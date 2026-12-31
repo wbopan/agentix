@@ -149,6 +149,12 @@ public struct RestConnectionHealth: Equatable, Sendable {
 
 /// Timeout and retry budgets for idempotent `GET /v1/sessions/<id>` transcript fetches.
 public enum DetailLoadPolicy {
+    // A short first page still covers the initial visible window. Keep the larger
+    // overlap when reconciling a stale cache or opening on an unread/decision.
+    public static func pageLimit(cached: Bool, unread: Bool, waiting: Bool) -> Int {
+        cached || unread || waiting ? 80 : 20
+    }
+
     /// Foreground initial/refresh attempt timeouts (seconds). Attempt 1 fails fast (20s, above
     /// normal cold-load latency and well below the hub's 45s GET relay ceiling), then retries once
     /// on a fresh connection with a 35s budget.

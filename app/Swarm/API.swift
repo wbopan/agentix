@@ -210,14 +210,21 @@ struct API {
             Trace.log("http_wait", ["method": method, "path": path])
         }
         defer { waiting.cancel() }
+        let timing = NetworkTiming(req)
         do {
-            let (data, response) = try await session.data(for: req)
+            let (data, response) = try await session.data(for: req, delegate: timing)
+            if let timing {
+                Telemetry.log("network", ms: Date().timeIntervalSince(start) * 1000, timing.fields(response: response))
+            }
             Self.restHealth.recordResponse(generation: generation, at: Date().timeIntervalSince1970)
             Self.noteMachine(response, for: req.url)
             Trace.log("http", ["method": method, "path": path, "status": (response as? HTTPURLResponse)?.statusCode ?? 0,
                                "ms": Date().timeIntervalSince(start) * 1000, "bytes": data.count])
             return (data, response)
         } catch {
+            if let timing {
+                Telemetry.log("network", ms: Date().timeIntervalSince(start) * 1000, timing.fields(response: nil, error: error))
+            }
             Trace.log("http", ["method": method, "path": path, "ms": Date().timeIntervalSince(start) * 1000,
                                "error": String(describing: error).prefix(200).description])
             if let urlError = error as? URLError,
@@ -348,7 +355,23 @@ struct API {
 
     // MARK: Calls
 
-    func sessions() async throws -> SessionList { try await get("/v1/sessions?v=2", timeout: 30, critical: true) }
+    func sessions(previous: SessionList?) async throws -> SessionList {
+        let version = previous?.directoryVersion ?? "new"
+        let known = version.count == 64 && version.allSatisfy(\.isHexDigit) ? version : "new"
+        var list: SessionList = try await get("/v1/sessions?v=2&directory=\(known)", timeout: 30, critical: true)
+        try list.resolveDirectory(from: previous)
+        return list
+    }
+
+    func snapshot<T: Decodable & Sendable>(_ path: String, tag: String?, cached: T?, timeout: TimeInterval) async throws -> (T, String?) {
+        switch try await conditionalData(path, ifNoneMatch: cached == nil ? nil : tag, timeout: timeout) {
+        case .notModified(let newTag):
+            guard let cached else { throw URLError(.badServerResponse) }
+            return (cached, newTag ?? tag)
+        case .data(let data, _, let newTag):
+            return (try await Self.decode(T.self, from: data), newTag)
+        }
+    }
 
     func searchSessions(_ query: String, limit: Int = 20, bodiesOnly: Bool = false) async throws -> [SearchHit] {
         struct R: Decodable, Sendable { var hits: [SearchHit] }
@@ -381,8 +404,8 @@ struct API {
         return try await get("/v1/sessions/\(id)/peers", as: R.self, timeout: 30).peers
     }
 
-    func overview(_ id: String) async throws -> SessionOverview {
-        try await get("/v1/sessions/\(id)/overview", as: SessionOverview.self, timeout: 25)
+    func overview(_ id: String, tag: String?, cached: SessionOverview?) async throws -> (SessionOverview, String?) {
+        try await snapshot("/v1/sessions/\(id)/overview", tag: tag, cached: cached, timeout: 25)
     }
 
     func meta() async throws -> Meta { try await get("/v1/meta") }
@@ -796,11 +819,11 @@ struct API {
     /// The live event stream on its own URLSession and background decoding task.
     /// Yields batches via `EventBatchQueue`: single live events arrive with zero delay while replay
     /// bursts coalesce into one batch per MainActor turn.
-    func events(since: Int, boot: String) -> EventBatchStream<ServerEvent> {
+    func events(since: Int, boot: String, resume: Bool = false) -> EventBatchStream<ServerEvent> {
         let queue = EventBatchQueue<ServerEvent>()
         let req: URLRequest
         do {
-            req = try request("/v1/events?since=\(since)&boot=\(boot)", timeout: 45)
+            req = try request("/v1/events?since=\(since)&boot=\(boot)" + (resume ? "&resume=1" : ""), timeout: 45)
         } catch {
             queue.finish(throwing: error)
             return EventBatchStream(queue: queue)
@@ -813,6 +836,7 @@ struct API {
             var maxGap = 0.0
             var events = 0
             var connected = false
+            let timing = NetworkTiming(req)
             func finish(_ how: String, _ error: Error?) {
                 var data: [String: Any] = ["ended": how, "events": events, "connected": connected,
                                            "max_gap_ms": (maxGap * 1000).rounded()]
@@ -820,16 +844,21 @@ struct API {
                     data["error"] = String(describing: error).prefix(300).description
                     if let u = error as? URLError { data["code"] = u.code.rawValue }
                 }
+                if let timing {
+                    Telemetry.log("network", ms: Date().timeIntervalSince(start) * 1000, timing.fields(response: nil, error: error))
+                }
                 Telemetry.log("sse_end", ms: Date().timeIntervalSince(start) * 1000, data)
             }
             do {
-                let (bytes, response) = try await session.bytes(for: req)
+                let (bytes, response) = try await session.bytes(for: req, delegate: timing)
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                     throw APIError.status(http.statusCode, "")
                 }
                 connected = true
-                Telemetry.log("sse_connect", ms: Date().timeIntervalSince(start) * 1000)
+                Telemetry.log("sse_connect", ms: Date().timeIntervalSince(start) * 1000, NetworkTiming.headers(response))
                 last = Date()
+                // A downgraded Hub still sends keepalives even without the replay marker.
+                var awaitingReplay = resume
                 var eventName: String?
                 for try await line in bytes.lines {
                     guard let queue else {
@@ -841,6 +870,11 @@ struct API {
                     maxGap = max(maxGap, gap)
                     // the runner pings every 15 s: a longer silence means the link held the bytes back.
                     if gap > 25 { Telemetry.log("sse_stall", ms: gap * 1000) }
+                    if awaitingReplay && (line == ": caught-up" || line == ": ping") {
+                        awaitingReplay = false
+                        queue.push(ServerEvent(type: "caught_up"))
+                        continue
+                    }
                     if line.isEmpty {
                         eventName = nil
                         continue

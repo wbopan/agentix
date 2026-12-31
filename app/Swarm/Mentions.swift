@@ -74,6 +74,16 @@ struct AgentRef: Equatable {
 enum Mentions {
     private static var agents: [BoardAgent] = []
     private static var loadedAt = Date.distantPast
+    private static var snapshot: Lossy<BoardAgent>?
+    private static var tag: String?
+    private static var pending: Task<Void, Never>?
+
+    static func reset() {
+        invalidate()
+        agents = []
+        snapshot = nil
+        tag = nil
+    }
 
     /// Cached board agents for instant lookup in Command Center (`⌘P` / `⌘O`).
     static var cachedAgents: [BoardAgent] { agents }
@@ -81,8 +91,23 @@ enum Mentions {
     private(set) static var loads = 0
 
     private static func load(_ model: AppModel) async {
-        guard Date().timeIntervalSince(loadedAt) > 30,
-              let list = try? await model.api.get("/api/agents", as: Lossy<BoardAgent>.self) else { return }
+        guard Date().timeIntervalSince(loadedAt) > 30 else { return }
+        if let pending { return await pending.value }
+        let task = Task {
+            defer { if !Task.isCancelled { pending = nil } }
+            await model.waitForVisibleLoads()
+            guard !Task.isCancelled,
+                  let (list, newTag) = try? await model.api.snapshot("/api/agents?view=mentions", tag: tag, cached: snapshot, timeout: 30),
+                  !Task.isCancelled else { return }
+            snapshot = list
+            tag = newTag
+            install(list, model: model)
+        }
+        pending = task
+        await task.value
+    }
+
+    private static func install(_ list: Lossy<BoardAgent>, model: AppModel) {
         agents = list.items
         loads += 1
         loadedAt = Date()
@@ -93,7 +118,11 @@ enum Mentions {
     }
 
     /// A new board identity or a completed turn can make cached ranking data obsolete.
-    static func invalidate() { loadedAt = .distantPast }
+    static func invalidate() {
+        pending?.cancel()
+        pending = nil
+        loadedAt = .distantPast
+    }
 
     static func refresh(_ model: AppModel) async { await load(model) }
 

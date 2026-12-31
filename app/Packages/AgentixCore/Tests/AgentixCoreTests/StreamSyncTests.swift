@@ -185,3 +185,35 @@ struct StreamSyncTests {
         #expect(count == 1, "onCancel fires exactly once")
     }
 }
+
+@Suite("Mobile snapshots")
+struct MobileSnapshotTests {
+    @Test func directoryIsBoundToTheRequestSnapshot() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func list(_ fields: String) throws -> SessionList {
+            try decoder.decode(SessionList.self, from: Data("{\"sessions\":[],\(fields)}".utf8))
+        }
+        let full = try list(#""directory_version":"a","agents":{"one":"agent"},"archived_sessions":["one"]"#)
+        var delta = try list(#""directory_version":"a","seq":123"#)
+        #expect(throws: URLError.self) { try delta.resolveDirectory(from: nil) }
+        try delta.resolveDirectory(from: full)
+        #expect(delta.seq == 123)
+        #expect(delta.agents == ["one": "agent"])
+        #expect(delta.archivedSessions == ["one"])
+        var mismatch = try list(#""directory_version":"b""#)
+        #expect(throws: URLError.self) { try mismatch.resolveDirectory(from: full) }
+        var partial = try list(#""directory_version":"a","agents":{}"#)
+        #expect(throws: URLError.self) { try partial.resolveDirectory(from: full) }
+        var legacy = try list(#""agents":{}"#)
+        try legacy.resolveDirectory(from: full)
+        #expect(legacy.directoryVersion == nil && legacy.agents == [:])
+    }
+
+    @Test func pageDepth() {
+        #expect(DetailLoadPolicy.pageLimit(cached: false, unread: false, waiting: false) == 20)
+        #expect(DetailLoadPolicy.pageLimit(cached: false, unread: true, waiting: false) == 80)
+        #expect(DetailLoadPolicy.pageLimit(cached: false, unread: false, waiting: true) == 80)
+        #expect(DetailLoadPolicy.pageLimit(cached: true, unread: false, waiting: false) == 80)
+    }
+}

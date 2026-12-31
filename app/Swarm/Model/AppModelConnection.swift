@@ -9,6 +9,24 @@ import AppKit
 import UIKit
 #endif
 
+/// Secondary requests wait until replay and any necessary foreground snapshots finish.
+/// Each connection releases only its own waiters, including on cancellation or error.
+@MainActor
+final class ReplayGate {
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private(set) var open = false
+
+    func wait() async {
+        if !open { await withCheckedContinuation { waiters.append($0) } }
+    }
+
+    func release() {
+        open = true
+        for waiter in waiters { waiter.resume() }
+        waiters.removeAll()
+    }
+}
+
 extension AppModel {
     // MARK: Connection
 
@@ -25,11 +43,17 @@ extension AppModel {
     }
 
     func pauseForBackground() {
+        resumeRefresh?.cancel()
+        replayGate?.release()
+        cancelPrefetch()
         loop?.cancel()
         loop = nil
     }
 
     func restart(fresh: Bool = false) {
+        resumeRefresh?.cancel()
+        replayGate?.release()
+        cancelPrefetch()
         loop?.cancel()
         loop = nil
         API.resetRestSession(reason: "stream_restart", notify: false)
@@ -53,7 +77,16 @@ extension AppModel {
         var needBootstrap = true
         while !Task.isCancelled {
             do {
-                if needBootstrap {
+                // A versioned sidebar comes from a Hub that can signal the end of SSE replay.
+                // Keep applying events without waiting for another sidebar or detail snapshot.
+                let fast = needBootstrap && loadedOnce && !boot.isEmpty && lastSidebar?.directoryVersion != nil
+                let gate = fast ? ReplayGate() : nil
+                defer { gate?.release() }
+                if fast {
+                    resumeRefresh?.cancel()
+                    replayGate = gate
+                    needBootstrap = false
+                } else if needBootstrap {
                     if loadedOnce && lastError == nil { reconnecting = true }
                     let held = (boot: boot, seq: seq, loaded: loadedOnce)
                     let started = Date()
@@ -69,6 +102,7 @@ extension AppModel {
                     }
                     try await refreshList()
                     let listMs = Date().timeIntervalSince(started) * 1000
+                    if let list = lastSidebar, list.boot == boot { seq = max(seq, list.seq) }
                     let resumed = StreamWatermarks.canResume(
                         heldBoot: held.boot,
                         heldSeq: held.seq,
@@ -102,14 +136,22 @@ extension AppModel {
                 reconnecting = false
                 lastError = nil
                 delay = 1
-                handleConnectionRecovered()
+                if !fast { handleConnectionRecovered() }
                 let streamStart = Date()
                 var receivedAny = false
-                for try await batch in api.events(since: seq, boot: boot) {
+                var awaitingReplay = fast
+                var reset = false
+                for try await batch in api.events(since: seq, boot: boot, resume: fast) {
                     if Task.isCancelled { return }
                     receivedAny = true
-                    applyBatch(batch)
+                    if awaitingReplay && batch.contains(where: { $0.type == "reset" }) { reset = true }
+                    applyBatch(batch, replaying: awaitingReplay)
+                    if awaitingReplay, let gate, batch.contains(where: { $0.type == "caught_up" }) {
+                        awaitingReplay = false
+                        finishReplay(started: streamStart, reset: reset, gate: gate)
+                    }
                 }
+                if awaitingReplay { needBootstrap = true }
                 if Date().timeIntervalSince(streamStart) >= 5 || receivedAny {
                     continue
                 }
@@ -132,12 +174,64 @@ extension AppModel {
         }
     }
 
+    private func needsSnapshot(_ id: String) -> Bool {
+        details.peek(id) == nil || details.peek(id)?.state.offline == true || stale.contains(id)
+            || (loading[id] != nil && !detailLoads.canJoin(id: id, currentRestGeneration: API.currentRestSessionGeneration))
+    }
+
+    private func finishReplay(started: Date, reset: Bool, gate: ReplayGate) {
+        resumeRefresh?.cancel()
+        let count = visibleSessionIDs.count
+        resumeRefresh = Task {
+            guard !Task.isCancelled else { gate.release(); return }
+            if !reset { handleConnectionRecovered() }
+            await withTaskGroup(of: Void.self) { group in
+                for id in visibleSessionIDs where reset || needsSnapshot(id) {
+                    group.addTask { await self.load(id, force: true) }
+                }
+            }
+            gate.release()
+            await waitForVisibleLoads()
+            guard !Task.isCancelled else { return }
+            Telemetry.log("resume", ms: Date().timeIntervalSince(started) * 1000,
+                          ["resumed": !reset, "chats": count, "replay": true])
+            do {
+                try await refreshList()
+            } catch {
+                guard !Task.isCancelled else { return }
+                Telemetry.log("resume_list_error", ["code": (error as NSError).code])
+                lastError = error.localizedDescription
+            }
+            guard !Task.isCancelled else { return }
+            await refreshMeta()
+            for id in visibleSessionIDs where !Task.isCancelled { await loadPeers(id) }
+            await warmDetails()
+        }
+    }
+
+    func waitForVisibleLoads() async {
+        await replayGate?.wait()
+        while !Task.isCancelled, let task = visibleSessionIDs.compactMap({ loading[$0] }).first {
+            await task.value
+        }
+    }
+
+    func cancelPrefetch() {
+        for (id, task) in loading where visibleCounts[id] == nil && detailLoads.entry(for: id)?.isWarm == true {
+            task.cancel()
+        }
+    }
+
     func isRefreshing(_ id: String) -> Bool {
         details[id] != nil && (stale.contains(id) || loading[id] != nil)
     }
 
     /// Loads pinned chats in the background in sidebar order so opening one is instant.
     func warmDetails() async {
+        guard !Cellular.now, loop != nil else { return }
+        try? await Task.sleep(for: .milliseconds(500))
+        guard !Task.isCancelled else { return }
+        await waitForVisibleLoads()
         var order: [String] = []
         var seen = Set<String>()
         func add(_ id: String) {
@@ -193,17 +287,10 @@ extension AppModel {
     }
 
     /// The rest of a reconnect, off the stream's path: the chats fetched with the list (`shown`) only again when
-    /// their snapshot is older than where the stream starts, the other visible chats and their peers, and the
-    /// recently opened ones.
+    /// their snapshot is older than where the stream starts, the other visible chats and their peers.
     private func refreshAfterReconnect(everything: Bool, shown: Set<String>, replayFrom: Int) async {
         if everything {
             stale.formUnion(details.keys.filter { !shown.contains($0) })
-        }
-        let recent = detailAccessOrder.reversed().filter { !visibleSessionIDs.contains($0) }.prefix(6)
-        Task {
-            for id in recent where stale.contains(id) && loading[id] == nil {
-                await load(id, force: true)
-            }
         }
         await withTaskGroup(of: Void.self) { group in
             for id in visibleSessionIDs {
@@ -230,12 +317,6 @@ extension AppModel {
                 }
             }
             return
-        }
-        let recent = detailAccessOrder.reversed().filter { !visibleSessionIDs.contains($0) }.prefix(6)
-        Task {
-            for id in recent where stale.contains(id) && loading[id] == nil {
-                await load(id, force: true)
-            }
         }
         let visible = Array(visibleSessionIDs)
         guard !visible.isEmpty else { return }
@@ -292,7 +373,8 @@ extension AppModel {
         let fetchServerGen = serverGeneration
         listFetchGeneration &+= 1
         let fetchGen = listFetchGeneration
-        let list = try await api.sessions()
+        let list = try await api.sessions(previous: lastSidebar)
+        try Task.checkCancellation()
         guard fetchServerGen == serverGeneration, fetchGen >= appliedListFetchGeneration else { return }
         appliedListFetchGeneration = fetchGen
         Perf.begin("refreshList")
@@ -304,6 +386,7 @@ extension AppModel {
             if createdNew[newID] != nil { return } // A late list still points at a replaced session.
             recordReplacement(from: oldID, to: newID)
         }
+        lastSidebar = list
         homeAgent = list.homeAgent
         let now = Date().timeIntervalSince1970
         if let archived = list.archivedSessions {
@@ -352,7 +435,7 @@ extension AppModel {
             seq = list.seq
             watermarks.recordList(seq: list.seq)
         } else {
-            seq = max(seq, list.seq)
+            // A list cannot acknowledge unseen item deltas. Only the stream owns the replay cursor.
             watermarks.recordList(seq: list.seq)
         }
         #if DEBUG
@@ -472,6 +555,12 @@ extension AppModel {
     }
 
     func load(_ id: String, force: Bool = false, warm: Bool = false, startingAttempt: Int = 0) async {
+        if warm {
+            guard !Task.isCancelled, !Cellular.now, !reconnecting, loop != nil, replayGate?.open != false, loading[id] == nil,
+                  !visibleSessionIDs.contains(where: { loading[$0] != nil }) else { return }
+        } else if visibleCounts[id] != nil {
+            cancelPrefetch()
+        }
         let isStale = stale.contains(id)
         // A hidden mirror request can finish after a reset. Revalidate it on return.
         if !force, let cached = details[id], cached.state.offline != true {
@@ -511,9 +600,12 @@ extension AppModel {
         pendingStateDuringLoad[id] = nil
         pendingProgressDuringLoad[id] = nil
         let cached = details[id] != nil
-        // The newest 80 only: a cached transcript keeps its older part when the two overlap (see the prepend below),
-        // and the whole loaded depth (up to 400) made a reconnect's fetch several times slower.
+        #if os(iOS)
+        let fetchLimit = DetailLoadPolicy.pageLimit(cached: cached, unread: hasUnread(id) || openedUnread.contains(id), waiting: summary(id)?.waitingOnYou == true)
+        #else
         let fetchLimit = 80
+        #endif
+        openedUnread.remove(id)
         let task = Task {
             defer {
                 detailLoads.finish(id: id, generation: gen)
@@ -735,8 +827,12 @@ extension AppModel {
         var shouldRerun = false
         repeat {
             let startedAt = Date().timeIntervalSince1970
-            let fetched = try? await api.overview(sessionID)
+            await waitForVisibleLoads()
+            let generation = serverGeneration
+            let result = try? await api.overview(sessionID, tag: overviewTags[sessionID], cached: overviewBySession.peek(sessionID))
+            let fetched = generation == serverGeneration ? result?.0 : nil
             if let fetched {
+                overviewTags[sessionID] = result?.1
                 overviewFetchedAt[sessionID] = Date().timeIntervalSince1970
                 if overviewBySession.peek(sessionID) != fetched {
                     overviewBySession[sessionID] = fetched
@@ -844,6 +940,8 @@ extension AppModel {
         guard !loadingPeers.contains(sessionID) else { return }
         loadingPeers.insert(sessionID)
         defer { loadingPeers.remove(sessionID) }
+        await waitForVisibleLoads()
+        guard !Task.isCancelled else { return }
         let generation = serverGeneration
         if let list = try? await api.peers(sessionID), generation == serverGeneration {
             applyPeers(list, for: sessionID)
@@ -867,6 +965,7 @@ extension AppModel {
 
     /// Prefetches the top 2-3 active/recent peers so opening one in the right pane is instant.
     func prefetchPeers(for sessionID: String, maxCount: Int = 3) async {
+        guard !Cellular.now else { return }
         let list = peersBySession.peek(sessionID) ?? []
         guard !list.isEmpty else { return }
         let priority: (PeerAgent) -> Int = { p in
