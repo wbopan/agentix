@@ -538,7 +538,7 @@ extension AppModel {
                 )
                 do {
                     let r = try await api.detail(id, limit: fetchLimit, before: nil, timeout: attemptTimeout, critical: !warm)
-                    guard loadGeneration[id] == gen else { return }
+                    guard !Task.isCancelled, loadGeneration[id] == gen else { return }
                     Perf.count(cached ? "load.cached" : "load.new")
                     Telemetry.log("load", session: id, ms: Date().timeIntervalSince(started) * 1000,
                                   ["cached": cached, "items": r.detail.items.count, "warm": warm, "attempt": attempt + 1])
@@ -593,9 +593,11 @@ extension AppModel {
                         watermarks.recordDetail(id, seq: appliedSeq)
                     }
                     report(incoming.state.summary, seq: appliedSeq)
-                    recordReadState(id, unreadAt: incoming.state.unreadAt, readAt: incoming.state.readAt)
+                    let badgeChanged = recordReadState(id, unreadAt: incoming.state.unreadAt, readAt: incoming.state.readAt)
                     if visibleSessionIDs.contains(id), NotificationManager.shared.isSessionActivelyVisible(id), hasUnread(id) {
                         markRead(id)
+                    } else if badgeChanged {
+                        syncBadge()
                     }
                     if let had, Self.changedItems(from: had.items, to: incoming.items) > 3 {
                         detailSnapshotVersion[id, default: 0] += 1
@@ -842,18 +844,21 @@ extension AppModel {
         guard !loadingPeers.contains(sessionID) else { return }
         loadingPeers.insert(sessionID)
         defer { loadingPeers.remove(sessionID) }
-        if let list = try? await api.peers(sessionID) {
+        let generation = serverGeneration
+        if let list = try? await api.peers(sessionID), generation == serverGeneration {
             applyPeers(list, for: sessionID)
         }
     }
 
     func applyPeers(_ list: [PeerAgent], for sessionID: String) {
         let projected = optimistic.applyToPeers(list, now: Date().timeIntervalSince1970)
+        var badgeChanged = false
         for p in projected {
             if let sid = p.session, (p.unreadAt != nil || p.readAt != nil) {
-                recordReadState(sid, unreadAt: p.unreadAt, readAt: p.readAt)
+                if recordReadState(sid, unreadAt: p.unreadAt, readAt: p.readAt) { badgeChanged = true }
             }
         }
+        if badgeChanged { syncBadge() }
         if peersBySession.peek(sessionID) != projected {
             peersBySession[sessionID] = projected
         }

@@ -8,6 +8,7 @@ export interface PinAnchor {
 
 export interface PinState {
   anchors: PinAnchor[];
+  readingFold: boolean;
   y: number;
 }
 
@@ -46,8 +47,47 @@ export function gapAbove(el: HTMLElement): number {
   return el.previousElementSibling && parent ? parseFloat(getComputedStyle(parent).rowGap) || 0 : 0;
 }
 
+// Drive the shared height curve on the same frame that compensates the viewport.
+// When rendering stalls, do not skip the steep first part of the spring in one paint.
+export function cardFold(el: HTMLElement, animation: Animation, duration: number) {
+  animation.pause();
+  animation.currentTime = 0;
+  let last = performance.now();
+  let elapsed = 0;
+  return {
+    height: el.offsetHeight,
+    active: true,
+    advance(now: number) {
+      const step = Math.max(0, now - last);
+      // The back half of the curve moves only a few pixels. Let it settle on time.
+      elapsed += elapsed < duration / 2 ? Math.min(50, step) : step;
+      last = Math.max(last, now);
+      if (el.isConnected && elapsed < duration && animation.playState !== "idle") {
+        animation.currentTime = elapsed;
+      } else {
+        // Release the paused effect explicitly. The receipt already has its final layout.
+        animation.cancel();
+        this.active = false;
+      }
+    },
+  };
+}
+
+// One projection block can span several viewports. Track the first visible card
+// inside it, or the following content when the reader sees only a folding tail.
+export function readerFoldAnchor(blocks: HTMLElement[], folds: ReadonlyMap<HTMLElement, unknown>): HTMLElement {
+  const block = blocks[0];
+  const cards = Array.from(block.querySelectorAll<HTMLElement>(".live-decision, .widget-draft"));
+  for (const card of cards) {
+    const rect = card.getBoundingClientRect();
+    if (rect.bottom > 0 && (rect.top >= 0 || !folds.has(card))) return card;
+  }
+  return cards.length && blocks[1] ? blocks[1] : block;
+}
+
 export function layoutDocTop(el: HTMLElement): number {
   const parent = el.offsetParent as HTMLElement | null;
+  if (parent && el.classList.contains("live-decision")) return layoutDocTop(parent) + el.offsetTop;
   if (parent && parent.classList.contains("transcript-blocks")) {
     return parent.getBoundingClientRect().top + window.scrollY + el.offsetTop;
   }

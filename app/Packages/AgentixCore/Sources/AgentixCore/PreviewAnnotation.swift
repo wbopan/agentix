@@ -352,7 +352,7 @@ public enum InlineReplyLayout {
     public static let minWidth: CGFloat = 180
     public static let macHeight: CGFloat = 36
     public static let touchHeight: CGFloat = 40
-    /// Upper vertical bound for auto-growing iOS/iPadOS inline Reply notes before internal scrolling.
+    /// Upper vertical bound for auto-growing inline Reply notes before internal scrolling.
     public static let iosMaxHeight: CGFloat = 116
     /// Grace window after focus transfer during which a passive empty-selection bridge update
     /// (`reason == nil`) from `WKWebView.resignFirstResponder()` is ignored.
@@ -381,12 +381,12 @@ public enum InlineReplyLayout {
     }
 
     /// Corner radius matching a true `Capsule()` at single-line height and staying smooth when a
-    /// multiline iOS/iPadOS Reply box grows vertically up to `iosMaxHeight`.
+    /// multiline Reply box grows vertically up to `iosMaxHeight`.
     public static func cornerRadius(isTouch: Bool) -> CGFloat {
         (isTouch ? touchHeight : macHeight) / 2
     }
 
-    /// Computes the maximum vertical height an iOS/iPadOS inline Reply box may expand to within
+    /// Computes the maximum vertical height an inline Reply box may expand to within
     /// the visible space between `topLimit` and `bottomLimit` (already cleared of soft keyboard).
     public static func resolvedMaxHeight(
         containerHeight: CGFloat,
@@ -434,15 +434,9 @@ public enum InlineReplyLayout {
         isTouch: Bool = false,
         height: CGFloat? = nil
     ) -> InlineReplyPlacement {
-        let curH = height == nil
-            ? (isTouch ? touchHeight : macHeight)
-            : resolvedHeight(
-                measuredHeight: height,
-                containerHeight: containerSize.height,
-                topLimit: topLimit,
-                bottomLimit: bottomLimit,
-                isTouch: isTouch
-            )
+        // Only the resting row chooses the side. Re-evaluating with the growing height
+        // can flip a draft below the selection or push the buttons down on every line.
+        let baseH = isTouch ? touchHeight : macHeight
         let maxFitWidth = max(0, containerSize.width - edgePadding * 2)
         let curW = maxFitWidth < minWidth
             ? maxFitWidth
@@ -452,36 +446,28 @@ public enum InlineReplyLayout {
             containerSize.height - edgePadding,
             bottomLimit ?? (containerSize.height - edgePadding)
         )
-        let safeBottom = max(topLimit + curH, effectiveBottom)
-
-        guard let rect = selectionRect, rect.width > 0 || rect.height > 0 else {
-            let x = max(edgePadding, (containerSize.width - curW) / 2)
-            let y = max(topLimit, safeBottom - curH - 8)
-            return InlineReplyPlacement(
-                origin: CGPoint(x: x.rounded(), y: y.rounded()),
-                size: CGSize(width: curW.rounded(), height: curH),
-                placedAbove: true
-            )
-        }
-
-        let aboveY = rect.minY - curH - gap
-        let belowY = rect.maxY + gap
-        let rawY: CGFloat
+        let safeBottom = max(topLimit + baseH, effectiveBottom)
+        let x: CGFloat
+        let rawBottom: CGFloat
         let placedAbove: Bool
-        if aboveY >= topLimit {
-            rawY = aboveY
-            placedAbove = true
-        } else if belowY + curH <= safeBottom {
-            rawY = belowY
-            placedAbove = false
+        if let rect = selectionRect, rect.width > 0 || rect.height > 0 {
+            x = clamp(rect.minX, lo: edgePadding, hi: containerSize.width - edgePadding - curW)
+            let above = rect.minY - gap
+            let below = rect.maxY + gap + baseH
+            placedAbove = above - baseH >= topLimit || below > safeBottom
+            rawBottom = placedAbove ? above : below
         } else {
-            rawY = aboveY
+            x = max(edgePadding, (containerSize.width - curW) / 2)
             placedAbove = true
+            rawBottom = safeBottom - 8
         }
-        let y = clamp(rawY, lo: topLimit, hi: max(topLimit, safeBottom - curH))
-        let x = clamp(rect.minX, lo: edgePadding, hi: max(edgePadding, containerSize.width - edgePadding - curW))
+        let bottom = clamp(rawBottom.rounded(), lo: topLimit + baseH, hi: safeBottom)
+        let curH = resolvedHeight(
+            measuredHeight: height, containerHeight: containerSize.height,
+            topLimit: topLimit, bottomLimit: bottom, isTouch: isTouch
+        )
         return InlineReplyPlacement(
-            origin: CGPoint(x: x.rounded(), y: y.rounded()),
+            origin: CGPoint(x: x.rounded(), y: bottom - curH),
             size: CGSize(width: curW.rounded(), height: curH),
             placedAbove: placedAbove
         )

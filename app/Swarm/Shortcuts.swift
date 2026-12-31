@@ -115,7 +115,7 @@ enum Cmd {
     private static let movableAgent: @MainActor (CommandContext) -> Bool = { liveAgent($0) && $0.target != $0.model.homeSessionID }
     private static let liveAgent: @MainActor (CommandContext) -> Bool = { $0.agent.map { !$0.isSubagent } ?? false }
     private static let hasPeers: @MainActor (CommandContext) -> Bool = { ctx in
-        !ctx.nav.keys.memberCycle.isEmpty || ctx.activePeers.contains { !$0.isSubagent && $0.session != nil }
+        ctx.nav.keys.memberCycle != nil || ctx.activePeers.contains { !$0.isSubagent && $0.session != nil }
     }
 
     // MARK: General
@@ -679,7 +679,8 @@ final class Keys {
 
     /// True when the user last interacted with (or currently focuses) the right-hand pane.
     var paneFocused = false
-    var memberCycle: [String] = []
+    /// A member may land in either column, so the main chat alone cannot identify the cursor.
+    var memberCycle: (ids: [String], index: Int)?
     @ObservationIgnored var undo: UndoManager?
 
     func send(_ command: ChatCommand) { signal = Signal(value: command) }
@@ -1212,7 +1213,7 @@ extension Nav {
                 guard restored else { return }
                 Haptics.success()
                 if snapshot.wasOpenInMain {
-                    open(id)
+                    openInMain(id)
                 } else if snapshot.wasOpenInPane,
                           current != id,
                           current == snapshot.originScopeID,
@@ -1343,18 +1344,18 @@ extension Nav {
         let crew = crew(model)
         if n < crew.count {
             open(crew[n])
-            keys.memberCycle = crew
+            keys.memberCycle = (crew, n)
         }
     }
 
     func stepMember(_ by: Int, _ model: AppModel) {
         // Keep cycling through the original peer list as the main conversation changes.
-        let crew = keys.memberCycle.isEmpty ? crew(model) : keys.memberCycle
+        let crew = keys.memberCycle?.ids ?? crew(model)
         guard !crew.isEmpty else { return }
-        let i = current.flatMap { crew.firstIndex(of: $0) } ?? -1
+        let i = keys.memberCycle?.index ?? focusedSessionID.flatMap { crew.firstIndex(of: $0) } ?? -1
         let next = i < 0 ? (by > 0 ? 0 : crew.count - 1) : (i + by + crew.count) % crew.count
         open(crew[next])
-        keys.memberCycle = crew
+        keys.memberCycle = (crew, next)
     }
 
     func organize(_ id: String, _ change: [String: Any], undo: [String: Any], name: String, _ model: AppModel) {
@@ -1789,9 +1790,6 @@ struct KeyboardHost: ViewModifier {
                     keys.paletteQuery = UserDefaults.standard.string(forKey: "paletteQuery")
                     keys.openPalette(prefix == "all" ? "" : prefix)
                 }
-            }
-            .onChange(of: nav.current) { _, _ in
-                keys.paneFocused = false
             }
             .onChange(of: nav.showPane) { _, shown in
                 if !shown { keys.paneFocused = false }

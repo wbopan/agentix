@@ -105,7 +105,9 @@ agent replies immediately for `read` and delivers them together when the runner 
 generates no chat notification. Closing with `no_reply_needed` or an interruption preserves replies already sent.
 
 A visible `send_message` marks the conversation unread unless you are viewing it. Setting `notify: false`
-skips the mobile alert. Background wakes leave unread replies and scheduled alerts intact. If a pinned,
+skips the mobile alert. After you switch away, the native sidebar keeps the blue dot
+cleared until a newer reply arrives, even if the agent is still working.
+Background wakes leave unread replies and scheduled alerts intact. If a pinned,
 unfolded agent archives itself in the same turn as its delivery, that reply can still alert once. The
 conversation stays archived and does not count toward the badge.
 
@@ -169,6 +171,10 @@ Subscription summaries include open decision IDs. Any peer can pass an ordered a
 such as `decision_ids: ["msg_12", "msg_18"]` to `send_message`. Selecting an option or
 typing inside the card queues a direct user message for the original author. The same
 choice applies across all conversations.
+
+When a decision closes or you submit or cancel a draft, the card folds into its receipt.
+The chat follows the shrinking card if you are at the bottom and holds your place if you
+have scrolled up. Past receipts appear immediately, as do all receipts with Reduce Motion on.
 
 The author can call `close_decision` with the decision's `message_id` and the user's
 `answer_message_id` (a direct post such as `review#7` or `#7`), optionally adding

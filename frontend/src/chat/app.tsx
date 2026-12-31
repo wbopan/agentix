@@ -182,6 +182,7 @@ import "../fileview/main";
   });
 
   const cardCtx = (): CardRenderCtx => ({
+    trackFold: scroll.trackCardFold,
     lang: appState.lang,
     agentTextHtml: agents.agentTextHtml,
     sym,
@@ -192,6 +193,7 @@ import "../fileview/main";
   });
 
   const widgetCtx = (): WidgetRenderCtx => ({
+    trackFold: scroll.trackCardFold,
     lang: appState.lang,
     platform: appState.platform,
     effectiveTheme,

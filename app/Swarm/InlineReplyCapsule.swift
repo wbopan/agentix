@@ -289,7 +289,7 @@ struct InlineReplyBar: View {
         let rowSpacing: CGFloat = 2
         let placeholderAlignment: Alignment = .topLeading
 #else
-        let rowAlignment: VerticalAlignment = .center
+        let rowAlignment: VerticalAlignment = .bottom
         // Include the old gaps in the labels. Unclaimed mouse-downs on the floating bar
         // can reach WKWebView and dismiss the selection before the button sees mouse-up.
         let rowSpacing: CGFloat = 0
@@ -444,23 +444,13 @@ struct InlineReplyBar: View {
         }
 #if os(iOS)
         .padding(.trailing, isTouch ? 2 : 5)
-        .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: max(barHeight, maxHeight))
-        .replyCapsuleChrome(
-            cornerRadius: InlineReplyLayout.cornerRadius(isTouch: isTouch),
-            absorbTaps: true
-        )
-#else
-        .frame(height: barHeight)
-        .background {
-            // Also consume clicks on the chrome and on disabled controls during finalization.
-            Color.hitFill.clipShape(.capsule).contentShape(.capsule).onTapGesture {}
-        }
-        .replyCapsuleChrome()
 #endif
+        .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: max(barHeight, maxHeight))
+        .replyCapsuleChrome(isTouch: isTouch)
     }
 }
 
-// MARK: - Native Single-Line Reply Text Field (Immediate Focus + IME + `⌘C` Selection Copy)
+// MARK: - Native Multiline Reply Text Field (Immediate Focus + IME + `⌘C` Selection Copy)
 
 #if os(macOS)
 private struct InlineReplyTextField: NSViewRepresentable {
@@ -502,20 +492,23 @@ private struct InlineReplyTextField: NSViewRepresentable {
         tv.writingToolsBehavior = .none
         tv.allowsUndo = true
         tv.drawsBackground = false
-        tv.isHorizontallyResizable = true
-        tv.isVerticallyResizable = false
+        tv.isHorizontallyResizable = false
+        tv.isVerticallyResizable = true
+        tv.autoresizingMask = [.width]
         tv.minSize = NSSize(width: 0, height: controlHeight)
-        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: controlHeight)
-        tv.textContainer?.widthTracksTextView = false
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.widthTracksTextView = true
         tv.textContainer?.heightTracksTextView = false
-        tv.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: controlHeight)
+        tv.textContainer?.containerSize = NSSize(width: tv.bounds.width, height: CGFloat.greatestFiniteMagnitude)
         tv.textContainer?.lineFragmentPadding = 0
-        tv.textContainer?.maximumNumberOfLines = 1
         _ = tv.layoutManager
         tv.setAccessibilityLabel("Reply")
-        tv.applySingleLineStyle(fontSize: fontSize, controlHeight: controlHeight)
+        tv.applyReplyStyle(fontSize: fontSize, controlHeight: controlHeight)
         sync(tv, with: context.coordinator)
         scroll.documentView = tv
+        tv.onHeightChanged = { [weak coordinator = context.coordinator] height in
+            coordinator?.parent.onHeightChanged?(height)
+        }
         return scroll
     }
 
@@ -523,6 +516,7 @@ private struct InlineReplyTextField: NSViewRepresentable {
         context.coordinator.parent = self
         guard let tv = scroll.documentView as? InlineReplyNSTextView else { return }
         sync(tv, with: context.coordinator)
+        defer { tv.reportHeightIfNeeded() }
         if context.coordinator.lastFocusToken != focusToken {
             context.coordinator.lastFocusToken = focusToken
             context.coordinator.wasVoiceActive = voiceActive
@@ -611,6 +605,32 @@ final class InlineReplyNSTextView: NSTextView {
     var onMarkedTextChanged: ((Bool) -> Void)?
     var onTextSynced: ((String) -> Void)?
 
+    var onHeightChanged: ((CGFloat) -> Void)?
+    private var reportedHeight: CGFloat = 0
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        reportHeightIfNeeded()
+    }
+
+    // Measure after AppKit has applied the scroll view width and laid out wrapped lines.
+    // Include the empty fragment after a trailing Shift-Return.
+    func reportHeightIfNeeded() {
+        guard onHeightChanged != nil, !heightPending else { return }
+        heightPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let manager = self.layoutManager, let container = self.textContainer else { return }
+            manager.ensureLayout(for: container)
+            self.heightPending = false
+            let content = max(manager.usedRect(for: container).maxY, manager.extraLineFragmentRect.maxY)
+            let height = max(InlineReplyLayout.macHeight, ceil(content + 2 * self.textContainerInset.height))
+            guard height != self.reportedHeight else { return }
+            self.reportedHeight = height
+            self.onHeightChanged?(height)
+        }
+    }
+
+    private var heightPending = false
     private var pendingFocusToken: String?
     private var lastFocusedToken: String?
     private var applyingProgrammaticText = false
@@ -645,7 +665,7 @@ final class InlineReplyNSTextView: NSTextView {
         }
     }
 
-    func applySingleLineStyle(fontSize: CGFloat, controlHeight: CGFloat) {
+    func applyReplyStyle(fontSize: CGFloat, controlHeight: CGFloat) {
         let font = NSFont.systemFont(ofSize: fontSize)
         self.font = font
         self.textColor = .labelColor
@@ -678,7 +698,7 @@ final class InlineReplyNSTextView: NSTextView {
 
     func setVoiceProgrammaticText(_ value: String, animated: Bool) {
         let previous = string
-        voiceFade.transition(from: previous, to: value, animated: animated, singleLine: true) {
+        voiceFade.transition(from: previous, to: value, animated: animated) {
             self.setProgrammaticText(value, preserveVoiceFade: true)
         }
     }
@@ -895,11 +915,10 @@ final class InlineReplyNSTextView: NSTextView {
 
     override func paste(_ sender: Any?) {
         guard allowUserEdits, let raw = NSPasteboard.general.string(forType: .string) else { return }
-        let singleLine = raw
-            .replacingOccurrences(of: "\r\n", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\r", with: " ")
-        insertText(singleLine, replacementRange: selectedRange())
+        let plainText = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        insertText(plainText, replacementRange: selectedRange())
     }
 
     override func insertNewline(_ sender: Any?) {
@@ -907,7 +926,6 @@ final class InlineReplyNSTextView: NSTextView {
             super.insertNewline(sender)
             return
         }
-        // Only bare Return / Enter submits; Shift/Option/Control/Command modifiers stay ignored on a single-line Reply field.
         let mods = NSApp.currentEvent?.modifierFlags.intersection([.shift, .option, .control, .command]) ?? []
         guard mods.isEmpty else { return }
         onSubmit?()
@@ -930,6 +948,11 @@ final class InlineReplyNSTextView: NSTextView {
                 onCancel?()
                 return
             }
+            return
+        }
+        if (event.keyCode == 36 || event.keyCode == 76), !hasMarkedText(),
+           event.modifierFlags.intersection([.shift, .option, .control, .command]) == .shift {
+            insertText("\n", replacementRange: selectedRange())
             return
         }
         // Let AppKit's input manager handle IME candidate/association windows before dispatching

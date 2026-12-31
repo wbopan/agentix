@@ -450,6 +450,35 @@ struct PinnedRegionsOverlay: View {
     }
 }
 
+/// Interpolate just the height. The WebKit host must receive the visible bounds even
+/// while shrinking from a long partial transcript to a shorter final note.
+private struct ReplyFrame: ViewModifier, Animatable {
+    let placement: InlineReplyPlacement
+    let useOffset: Bool
+    let onHitRectChanged: ((CGRect) -> Void)?
+    var animatableData: CGFloat
+
+    init(_ placement: InlineReplyPlacement, useOffset: Bool = false, onHitRectChanged: ((CGRect) -> Void)? = nil) {
+        self.placement = placement
+        self.useOffset = useOffset
+        self.onHitRectChanged = onHitRectChanged
+        animatableData = placement.size.height
+    }
+
+    func body(content: Content) -> some View {
+        let bottom = placement.origin.y + placement.size.height
+        let rect = CGRect(x: placement.origin.x, y: bottom - animatableData,
+                          width: placement.size.width, height: animatableData)
+        let bar = content.frame(width: rect.width, height: rect.height)
+            .onChange(of: rect, initial: true) { _, next in onHitRectChanged?(next) }
+        if useOffset {
+            bar.offset(x: rect.minX, y: rect.minY)
+        } else {
+            bar.position(x: rect.midX, y: rect.midY)
+        }
+    }
+}
+
 /// Floating Liquid Glass `Reply` capsule anchored directly above a drawn region box,
 /// matching the Claude Duet inline text-selection Reply capsule (immediately typable, mic + submit).
 struct FloatingRegionNoteBar: View {
@@ -471,6 +500,7 @@ struct FloatingRegionNoteBar: View {
     @State private var focusToken = UUID().uuidString
     @State private var registeredInlineReply = false
     @State private var voiceHandle: InlineReplyVoiceHandle?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var measuredHeight: CGFloat = 0
     @State private var observedKeyboardInset: CGFloat = 0
 
@@ -486,12 +516,6 @@ struct FloatingRegionNoteBar: View {
         let effectiveBottom = observedKeyboardInset > 1
             ? max(topLimit + InlineReplyLayout.touchHeight, containerSize.height - observedKeyboardInset - InlineReplyLayout.edgePadding)
             : containerSize.height - InlineReplyLayout.edgePadding
-        let maxBarHeight = InlineReplyLayout.resolvedMaxHeight(
-            containerHeight: containerSize.height,
-            topLimit: topLimit,
-            bottomLimit: effectiveBottom,
-            isTouch: isTouch
-        )
         let placement = InlineReplyLayout.place(
             containerSize: containerSize,
             selectionRect: anchorRect,
@@ -499,6 +523,12 @@ struct FloatingRegionNoteBar: View {
             bottomLimit: effectiveBottom,
             isTouch: isTouch,
             height: measuredHeight > 0 ? measuredHeight : nil
+        )
+        let maxBarHeight = InlineReplyLayout.resolvedMaxHeight(
+            containerHeight: containerSize.height,
+            topLimit: topLimit,
+            bottomLimit: placement.origin.y + placement.size.height,
+            isTouch: isTouch
         )
         ZStack {
             IOSInlineKeyboardOverlapProbe(overlap: $observedKeyboardInset)
@@ -523,15 +553,11 @@ struct FloatingRegionNoteBar: View {
                 },
                 onHeightChanged: { nextHeight in
                     if abs(measuredHeight - nextHeight) > 0.5 {
-                        measuredHeight = nextHeight
+                        withAnimation(reduceMotion ? nil : Motion.quick) { measuredHeight = nextHeight }
                     }
                 }
             )
-            .frame(width: placement.size.width, height: placement.size.height)
-            .position(
-                x: placement.origin.x + placement.size.width / 2,
-                y: placement.origin.y + placement.size.height / 2
-            )
+            .modifier(ReplyFrame(placement))
             .animation(Motion.quick, value: observedKeyboardInset)
         }
         .frame(width: containerSize.width, height: containerSize.height)
@@ -1210,6 +1236,7 @@ struct InlineReplyAnchor: View {
     @State private var isInputFocused = false
     @State private var registeredInlineReply = false
     @State private var voiceHandle: InlineReplyVoiceHandle?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var measuredHeight: CGFloat = 0
     @State private var observedKeyboardInset: CGFloat = 0
 
@@ -1270,12 +1297,6 @@ struct InlineReplyAnchor: View {
             ? max(topLimit + 48, containerSize.height - activeKeyboardInset - InlineReplyLayout.edgePadding)
             : containerSize.height - InlineReplyLayout.edgePadding
         let effectiveBottom = bottomLimit.map { min($0, kbBottomLimit) } ?? kbBottomLimit
-        let maxBarHeight = InlineReplyLayout.resolvedMaxHeight(
-            containerHeight: containerSize.height,
-            topLimit: topLimit,
-            bottomLimit: effectiveBottom,
-            isTouch: isTouch
-        )
         let placement = InlineReplyLayout.place(
             containerSize: containerSize,
             selectionRect: anchorRect,
@@ -1284,7 +1305,12 @@ struct InlineReplyAnchor: View {
             isTouch: isTouch,
             height: measuredHeight > 0 ? measuredHeight : nil
         )
-        let hitRect = CGRect(origin: placement.origin, size: placement.size)
+        let maxBarHeight = InlineReplyLayout.resolvedMaxHeight(
+            containerHeight: containerSize.height,
+            topLimit: topLimit,
+            bottomLimit: placement.origin.y + placement.size.height,
+            isTouch: isTouch
+        )
         let effectiveFocusToken = selectionKey.isEmpty ? selectionText : selectionKey
 
         let capsule = InlineReplyBar(
@@ -1314,20 +1340,15 @@ struct InlineReplyAnchor: View {
             },
             onHeightChanged: { nextHeight in
                 if abs(measuredHeight - nextHeight) > 0.5 {
-                    measuredHeight = nextHeight
+                    withAnimation(reduceMotion ? nil : Motion.quick) { measuredHeight = nextHeight }
                 }
             }
         )
-        .frame(width: placement.size.width, height: placement.size.height)
         .onAppear {
             wireVoice()
             registerVoiceHandle()
-            onHitRectChanged?(hitRect)
             if highlightActive { onHighlightChanged?(true) }
             drainSeedBufferIfNeeded()
-        }
-        .onChange(of: hitRect) { _, nextRect in
-            onHitRectChanged?(nextRect)
         }
         .onChange(of: highlightActive) { _, active in
             onHighlightChanged?(active)
@@ -1351,30 +1372,16 @@ struct InlineReplyAnchor: View {
             resetLocalState()
         }
 
-        if positionedWithOffset {
-            ZStack(alignment: .topLeading) {
-                IOSInlineKeyboardOverlapProbe(overlap: $observedKeyboardInset)
-                    .frame(width: containerSize.width, height: containerSize.height)
-                    .allowsHitTesting(false)
-                capsule
-                    .offset(x: placement.origin.x, y: placement.origin.y)
-                    .animation(Motion.quick, value: activeKeyboardInset)
-            }
-            .frame(width: containerSize.width, height: containerSize.height, alignment: .topLeading)
-        } else {
-            ZStack {
-                IOSInlineKeyboardOverlapProbe(overlap: $observedKeyboardInset)
-                    .frame(width: containerSize.width, height: containerSize.height)
-                    .allowsHitTesting(false)
-                capsule
-                    .position(
-                        x: placement.origin.x + placement.size.width / 2,
-                        y: placement.origin.y + placement.size.height / 2
-                    )
-                    .animation(Motion.quick, value: activeKeyboardInset)
-            }
-            .frame(width: containerSize.width, height: containerSize.height)
+        let alignment: Alignment = positionedWithOffset ? .topLeading : .center
+        ZStack(alignment: alignment) {
+            IOSInlineKeyboardOverlapProbe(overlap: $observedKeyboardInset)
+                .frame(width: containerSize.width, height: containerSize.height)
+                .allowsHitTesting(false)
+            capsule
+                .modifier(ReplyFrame(placement, useOffset: positionedWithOffset, onHitRectChanged: onHitRectChanged))
+                .animation(Motion.quick, value: activeKeyboardInset)
         }
+        .frame(width: containerSize.width, height: containerSize.height, alignment: alignment)
     }
 
     private func wireVoice() {

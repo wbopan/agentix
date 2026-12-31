@@ -44,7 +44,7 @@ struct AgentMenu: View {
             var out: [Action] = []
             if let parent = agent.parentConversation {
                 let parentTitle = model.summary(parent).map { plain($0.title) }.flatMap { $0.isEmpty ? nil : $0 } ?? "Parent"
-                out.append(Action(title: "Open \(parentTitle)", icon: "arrow.up.left") { nav.openInMain(parent) })
+                out.append(Action(title: "Open \(parentTitle)", icon: "arrow.up.left") { nav.open(parent) })
             }
             if let copied = agent.copyableBoardID(model) {
                 out.append(Action(title: "Copy ID", icon: "doc.on.doc") {

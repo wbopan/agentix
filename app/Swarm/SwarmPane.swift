@@ -1303,7 +1303,7 @@ struct SwarmPane: View {
             topScrollEdgeHard: true,
             externalFilter: $overviewFilter,
             showFilterStrip: !inToolbar,
-            onOpenPeer: { nav.openBeside($0) }
+            onOpenPeer: { nav.open($0) }
         )
     }
 

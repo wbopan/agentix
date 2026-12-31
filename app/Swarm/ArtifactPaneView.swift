@@ -215,6 +215,8 @@ struct ArtifactPaneView: View {
         }
         host.onAction = { action in
             switch action {
+            case .openSession(let sid), .openMember(let sid):
+                nav.open(sid)
             case .previewImage(let urls, let index, let sourceRect):
                 previewImages = PreviewRequest(urls: urls, index: index, draftID: nav.previewTargetDraftID(), sourceRect: sourceRect)
             case .openLink(let url):
