@@ -416,6 +416,32 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(decoded.waitingSubtitle, "Waiting on external webhook")
     }
 
+    func testOverviewToolbarDoesNotFeedPixelRoundingBackIntoLayout() throws {
+        // Window-space samples from a 477.25 pt split with Files 9 and Scheduled 1.
+        // The trailing viewer rounded by half a point, moving the picker a full point.
+        var overhead: CGFloat?
+        for (pickerX, trailing) in [(659.0, 162.0), (658.0, 162.5), (659.0, 162.0)] {
+            let margin = try XCTUnwrap(OverviewToolbarLayout.measuredRightOverhead(
+                windowWidth: 1120, pickerMaxX: pickerX + 291, trailingWidth: trailing, previous: overhead
+            ))
+            overhead = margin
+            XCTAssertEqual(margin, 8)
+            for (files, scheduled, width) in [(9, 1, 291.0), (10, 1, 291.0), (99, 10, 315.0)] {
+                let plan = OverviewToolbarLayout.resolve(
+                    paneWidth: 477.25, isFullWidthOverlay: false, filters: [.all, .files, .scheduled],
+                    filesCount: files, scheduledCount: scheduled, measuredWithCountsWidth: width,
+                    rightOverhead: margin
+                )
+                XCTAssertTrue(plan.showCounts)
+                XCTAssertEqual(1120 - margin - plan.trailingWidth - width, 659)
+            }
+        }
+        // A real change to toolbar margins must still be applied.
+        XCTAssertEqual(OverviewToolbarLayout.measuredRightOverhead(
+            windowWidth: 1120, pickerMaxX: 942, trailingWidth: 162, previous: overhead
+        ), 16)
+    }
+
     func testOverviewToolbarLayoutResponsiveTiersAndWidthInvariants() {
         let threeTabs: [OverviewFilter] = [.all, .files, .scheduled]
         let twoTabs: [OverviewFilter] = [.all, .files]

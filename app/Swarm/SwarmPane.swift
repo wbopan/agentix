@@ -1031,27 +1031,23 @@ struct SwarmPane: View {
         let recentCount = OverviewGrouping.partitionDeliverables(merged, now: overviewNow).recent.count
         let filesCount = recentCount + ov.workspace.files.count + ov.references.count
         let scheduledCount = ov.scheduled.count
-        let withCountsKey = OverviewToolbarLayout.labelsKey(
-            filters: filters,
-            filesCount: filesCount,
-            scheduledCount: scheduledCount,
-            showCounts: true
-        )
-        let titleOnlyKey = OverviewToolbarLayout.labelsKey(
-            filters: filters,
-            filesCount: filesCount,
-            scheduledCount: scheduledCount,
-            showCounts: false
-        )
+        func pickerWidth(showCounts: Bool) -> CGFloat {
+            let key = OverviewToolbarLayout.labelsKey(
+                filters: filters, filesCount: filesCount, scheduledCount: scheduledCount, showCounts: showCounts
+            )
+            return measuredPickerWidths[key] ?? OverviewToolbarLayout.toolbarTextWidth(
+                filters: filters, filesCount: filesCount, scheduledCount: scheduledCount, showCounts: showCounts
+            )
+        }
         let plan = OverviewToolbarLayout.resolve(
             paneWidth: isFullWidthOverlay ? toolbarWidth : barWidth,
             isFullWidthOverlay: isFullWidthOverlay,
             filters: filters,
             filesCount: filesCount,
             scheduledCount: scheduledCount,
-            measuredWithCountsWidth: measuredPickerWidths[withCountsKey],
-            measuredTitleOnlyWidth: measuredPickerWidths[titleOnlyKey],
-            rightOverhead: measuredRightOverhead ?? OverviewToolbarLayout.defaultRightOverhead
+            measuredWithCountsWidth: pickerWidth(showCounts: true),
+            measuredTitleOnlyWidth: pickerWidth(showCounts: false),
+            rightOverhead: measuredRightOverhead ?? OverviewToolbarLayout.initialRightOverhead
         )
         let selected = filters.contains(overviewFilter) ? overviewFilter : .all
         return OverviewToolbarState(
@@ -1124,7 +1120,8 @@ struct SwarmPane: View {
               let overhead = OverviewToolbarLayout.measuredRightOverhead(
                   windowWidth: lastPickerWindowWidth,
                   pickerMaxX: lastPickerFrame.maxX,
-                  trailingWidth: lastTrailingFrame.width
+                  trailingWidth: lastTrailingFrame.width,
+                  previous: measuredRightOverhead
               ) else {
             return
         }

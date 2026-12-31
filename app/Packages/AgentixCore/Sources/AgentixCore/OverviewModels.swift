@@ -1046,7 +1046,8 @@ public enum OverviewToolbarLayout {
     public static func measuredRightOverhead(
         windowWidth: CGFloat,
         pickerMaxX: CGFloat,
-        trailingWidth: CGFloat
+        trailingWidth: CGFloat,
+        previous: CGFloat? = nil
     ) -> CGFloat? {
         guard windowWidth.isFinite, pickerMaxX.isFinite, trailingWidth.isFinite,
               windowWidth > 0, pickerMaxX > 0, trailingWidth > 0 else {
@@ -1056,6 +1057,9 @@ public enum OverviewToolbarLayout {
         guard raw >= minRightOverhead - 2, raw <= maxRightOverhead + 2 else {
             return nil
         }
+        // AppKit snaps the two items independently. Feeding a rounding difference back
+        // into the trailing item can alternate the picker origin by a point indefinitely.
+        if let previous, abs(raw - previous) <= 1 { return previous }
         let clamped = min(maxRightOverhead, max(minRightOverhead, raw))
         return (clamped * 2).rounded() / 2
     }
@@ -1077,6 +1081,9 @@ public enum OverviewToolbarLayout {
         guard !filters.isEmpty, paneWidth.isFinite, paneWidth > 0 else {
             return Plan(showInToolbar: false, showCounts: true, pickerWidth: 0, trailingWidth: 0)
         }
+        // Pane ratios produce fractional points. Reserve a whole-point span so the
+        // proposed toolbar width does not straddle AppKit's rounding boundary.
+        let paneWidth = floor(paneWidth)
         let effectiveRightOverhead = min(maxRightOverhead, max(minRightOverhead, rightOverhead))
         let hiddenItemExtra = max(0, effectiveRightOverhead - baseRightOverhead)
         let reservedWidth: CGFloat
