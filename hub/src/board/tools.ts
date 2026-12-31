@@ -238,6 +238,7 @@ export function createTools(b: Board) {
       storeDecisions(ids[ids.length - 1]);
       b.recordChat(String(me.name), channel, text, [person.id], undefined, args.card_design ? headId : "");
     });
+    if (args.revises_message_id) b.link.onDecisionChanged?.(args.revises_message_id);
     const nextOutcome = lastMessage ? "answered" : (me.turn_outcome === "answered" ? "answered" : "interim_sent");
     const closedTurn = lastMessage ? (Number(me.turn) || 0) : (Number(me.closed_turn) || 0);
     const wasLegacy = Number(me.messaging_active) !== 1;

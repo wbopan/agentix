@@ -22,9 +22,18 @@ const base = "http://127.0.0.1:" + host.server.address().port;
 const headers = { Authorization: "Bearer " + host.token, "Content-Type": "application/json" };
 const runner = new WebSocket(base.replace("http", "ws") + "/exec/local", { headers });
 const turns = [];
+const transcripts = new Map();
 runner.on("message", data => {
   const m = JSON.parse(String(data));
   if (m.type === "send") turns.push(m);
+  if (m.type === "http" && m.path.startsWith("/v1/sessions")) {
+    const id = m.path.split("?")[0].split("/")[3];
+    const body = id ? { session: { id, items: transcripts.get(id) } } : { sessions: [...transcripts.keys()].map(id => ({ id })) };
+    runner.send(JSON.stringify({ type: "http_head", id: m.id, status: 200 }));
+    const data = Buffer.from(JSON.stringify(body)).toString("base64");
+    runner.send(JSON.stringify({ type: "http_body", id: m.id, data }));
+    runner.send(JSON.stringify({ type: "http_end", id: m.id }));
+  }
 });
 let browser;
 try {
@@ -78,21 +87,27 @@ try {
   turns.length = 0;
   console.log("PASS subscribed turn-end delivery and terminal decision without bounce");
   browser = await chromium.launch();
-  const context = await browser.newContext();
-  await context.addCookies([{ name: "agentix_web", value: host.token, url: base }]);
-  const show = async (sid, tools) => {
+  const show = async (sid, tools, shell = false) => {
+    const context = await browser.newContext();
+    await context.addCookies([{ name: "agentix_web", value: host.token, url: base }]);
     const page = await context.newPage();
     page.on("pageerror", error => console.error(error));
+    const items = tools.map((tool, i) => ({ id: "t" + i, ord: i + 1, ts: Date.now()/1000, kind: "tool", tool }));
+    if (shell) {
+      transcripts.set(sid, items);
+      await page.goto(base + "/#/chat/" + sid);
+      return (await page.waitForSelector('iframe[title="chat"]', { timeout: 5000 })).contentFrame();
+    }
     await page.goto(base + "/app/index.html?demo=none");
-    await page.evaluate(({ sid, tools }) => {
+    await page.evaluate(({ sid, items }) => {
       window.SwarmChat.receive({ type: "init", platform: "mac", lang: "en", theme: "light" });
       window.SwarmChat.receive({ type: "setSession", sessionId: sid, state: "idle", working: false, hasOlder: false,
-        members: [], items: tools.map((tool, i) => ({ id: "t" + i, ord: i + 1, ts: Date.now()/1000, kind: "tool", tool })) });
-    }, { sid, tools });
+        members: [], items });
+    }, { sid, items });
     return page;
   };
   const source = await show("child", originals);
-  const lead = await show("lead", [projected]);
+  const lead = await show("lead", [projected], true);
   const card = (page, id) => page.locator('[data-card-msg="' + id + '"]');
   await expect(lead.locator(".live-decision")).toHaveCount(2);
   const first = card(lead, ids[0]);
@@ -100,8 +115,11 @@ try {
   await expect(first.locator(".icard-note-tag")).toHaveCount(3);
   await first.locator("summary").click();
   await expect(first.locator("details a")).toBeVisible();
+  await expect(card(source, ids[0]).locator(".icard-radio")).toHaveCount(2);
+  const tapped = Date.now();
   await first.locator(".icard-radio").last().click();
-  await expect(card(source, ids[0]).locator("a")).toContainText("B");
+  await expect(card(source, ids[0]).locator("a")).toContainText("B", { timeout: 1500 });
+  console.log("PASS independent origin folded in", Date.now() - tapped, "ms");
   await expect(first.locator("a")).toContainText("B");
   await expect.poll(() => turns.length).toBe(1);
   assert.equal(turns[0].agent, "child");
@@ -114,8 +132,10 @@ try {
   assert.match(await close(ids[1], {}, "lead", true), /Only @child/);
   console.log("PASS stacked projection, rich details, direct owner wake, both receipts, overwrite and ownership checks");
   await card(source, ids[1]).locator("textarea").fill("A third option");
+  const submitted = Date.now();
   await card(source, ids[1]).getByText("Send", { exact: true }).click();
-  await expect(card(lead, ids[1])).toContainText("Answered in chat");
+  await expect(card(lead, ids[1])).toContainText("Answered in chat", { timeout: 1500 });
+  console.log("PASS independent shell projection folded in", Date.now() - submitted, "ms");
   await card(lead, ids[1]).locator("a").click();
   await expect(card(lead, ids[1]).locator("blockquote")).toContainText("A third option");
   const more = [await ask("Prose?"), await ask("Withdraw?"), await ask("Old?")];
@@ -157,6 +177,19 @@ try {
   await expect(replacement.locator("a")).toContainText("Proceed");
   assert.match(await close(current.msg.head_id, {}, "child", true), /chose=1 \(Proceed\)/);
   console.log("PASS projected choices follow successive revisions and submit against the current ID");
+
+  const interrupted = await ask("While offline?");
+  const offlineId = interrupted.msg.head_id;
+  const remote = card(await show("lead", [await call("lead", "send_message", {
+    text: "Review once connected", decision_ids: [offlineId],
+  })], true), offlineId);
+  await expect(remote.locator(".icard-radio")).toHaveCount(2);
+  const feeds = host.hub.ctx.getWebSockets("feed");
+  assert.ok(feeds.length >= 2);
+  for (const socket of feeds) socket.close(1001, "Going Away");
+  await close(offlineId);
+  await expect(remote).toContainText("Withdrawn", { timeout: 8000 });
+  console.log("PASS shell reconnect reconciles a withdrawal during disconnection");
 
   const latest = await ask("Final?", { allow_custom_reply: false, last_message: true });
   const id = latest.msg.head_id;

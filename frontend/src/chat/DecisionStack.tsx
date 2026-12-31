@@ -5,7 +5,30 @@ import { L, sameOriginFetchUrl } from "./format";
 import type { ChatBlock } from "./types";
 
 const path = (id: string) => sameOriginFetchUrl("/v1/decisions/" + id);
-const updates = location.protocol !== "swarm:" && typeof BroadcastChannel === "function" ? new BroadcastChannel("decision-changes") : null;
+
+// Embedded transcripts share their shell's socket or native SSE stream.
+// Standalone browser transcripts have no host to forward those events.
+let feed: EventSource | undefined;
+let subscribers = 0;
+function subscribeStandalone() {
+  if (window !== window.top || !/^https?:$/.test(location.protocol)) return;
+  if (!feed) {
+    feed = new EventSource("/v1/events");
+    feed.onmessage = event => {
+      const change = JSON.parse(event.data);
+      if (change.type === "decision" || change.type === "reset") {
+        window.dispatchEvent(new CustomEvent("decisionChanged", { detail: change.id }));
+      }
+    };
+  }
+  subscribers++;
+  return () => {
+    if (--subscribers === 0) {
+      feed?.close();
+      feed = undefined;
+    }
+  };
+}
 
 async function answer(ctx: CardRenderCtx, id: string, input: DecisionAnswer) {
   const payload = JSON.stringify(input);
@@ -51,7 +74,6 @@ function Decision({ d, ctx }: { d: LiveDecision; ctx: CardRenderCtx }) {
     fail(false);
     try {
       await answer(ctx, d.message_id, input);
-      updates?.postMessage(d.message_id);
     } catch {
       fail(true);
     } finally {
@@ -118,10 +140,12 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
   useEffect(() => {
     let version = 0;
     let visible = true;
+    let loading = false;
     let timer: ReturnType<typeof setTimeout>;
     let current: LiveDecision[] | undefined;
     const refresh = async () => {
       const request = ++version;
+      loading = true;
       clearTimeout(timer);
       try {
         const res = await fetch(path(id), { cache: "no-store", signal: AbortSignal.timeout(15000) });
@@ -132,15 +156,22 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
         setCards(next);
         fail(false);
       } catch {
-        if (request === version) fail(true);
+        if (request !== version) return;
+        current = undefined;
+        fail(true);
       }
-      if (request === version && (!current || current.some(d => ["open", "withdrawn"].includes(d.status)))) {
-        timer = setTimeout(() => { if (visible && !document.hidden) void refresh(); }, 3000);
+      loading = false;
+      if (!current || current.some(d => ["open", "withdrawn"].includes(d.status))) {
+        // Retry failures quickly and periodically reconcile in case the feed stalled.
+        timer = setTimeout(() => { if (visible && !document.hidden) void refresh(); }, current ? 30000 : 3000);
       }
     };
     const changed = (event: Event) => {
-      const source = event instanceof MessageEvent ? event.data : (event as CustomEvent).detail;
-      if (!current || current.some(d => d.message_id === source)) void refresh();
+      const source = (event as CustomEvent).detail;
+      // During a revision the pending response may already contain a new ID.
+      if (loading || !current || current.some(d => source ? d.message_id === source : ["open", "withdrawn"].includes(d.status))) {
+        void refresh();
+      }
     };
     const observer = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
@@ -150,14 +181,14 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
     const resume = () => { if (visible && !document.hidden) void refresh(); };
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("decisionChanged", changed);
-    updates?.addEventListener("message", changed);
+    const unsubscribe = subscribeStandalone();
     return () => {
       version++;
       clearTimeout(timer);
       observer.disconnect();
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("decisionChanged", changed);
-      updates?.removeEventListener("message", changed);
+      unsubscribe?.();
     };
   }, [id]);
   return <>

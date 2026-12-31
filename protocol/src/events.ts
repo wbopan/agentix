@@ -19,6 +19,8 @@ export const StateEvent = z.looseObject({ type: z.literal("state"), ...base, ses
 export const ProgressEvent = z.looseObject({ type: z.literal("progress"), ...base, session: z.string(), progress: z.unknown() });
 export const LiveSummaryEvent = z.looseObject({ type: z.literal("live_summary"), ...base, session: z.string(), live_summary: z.unknown() });
 export const ArtifactsEvent = z.looseObject({ type: z.literal("artifacts"), ...base, session: z.string(), artifacts: z.array(z.unknown()) });
+/** Invalidate the source and any projection containing this decision. */
+export const DecisionEvent = z.looseObject({ type: z.literal("decision"), ...base, id: z.string() });
 /** The pin tree changed (from the hub). */
 export const PinsEvent = z.looseObject({ type: z.literal("pins"), ...base });
 /** A config file changed (from the hub), and a machine reported applying one. */
@@ -26,7 +28,7 @@ export const ConfigEvent = z.looseObject({ type: z.literal("config"), ...base, n
 export const ConfigStatusEvent = z.looseObject({ type: z.literal("config_status"), ...base, name: z.string(), machine: z.string() });
 
 export const FeedEvent = z.discriminatedUnion("type", [
-  ResetEvent, ListEvent, ItemsEvent, StateEvent, ProgressEvent, LiveSummaryEvent, ArtifactsEvent, PinsEvent, ConfigEvent, ConfigStatusEvent,
+  ResetEvent, ListEvent, ItemsEvent, StateEvent, ProgressEvent, LiveSummaryEvent, ArtifactsEvent, DecisionEvent, PinsEvent, ConfigEvent, ConfigStatusEvent,
 ]);
 export type FeedEvent = z.infer<typeof FeedEvent>;
 export type FeedEventType = FeedEvent["type"];

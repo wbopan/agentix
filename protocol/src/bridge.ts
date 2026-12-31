@@ -207,6 +207,7 @@ export const ChatMessage = z.discriminatedUnion("type", [
   }),
   msg("setFile", { path: z.string(), name: z.string(), size: z.number(), theme: z.string().optional() }),
   msg("fileCommand", { command: z.enum(["toggleMode", "find", "toc", "toggleWrap", "jumpLines", "closeFind"]), lineStart: z.number().optional(), lineEnd: z.number().optional() }),
+  msg("decisionChanged", { id: z.string().optional() }),
   msg("setTheme", { theme: z.string() }),
   msg("setHidden", { hidden: z.boolean() }),
   msg("setWindowActive", { active: z.boolean() }),
