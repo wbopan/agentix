@@ -58,16 +58,15 @@ export function cardFold(el: HTMLElement, animation: Animation, duration: number
     height: el.offsetHeight,
     active: true,
     advance(now: number) {
-      if (!el.isConnected || animation.playState === "idle") {
-        animation.cancel();
-        this.active = false;
-        return;
-      }
-      elapsed += Math.min(50, Math.max(0, now - last));
+      const step = Math.max(0, now - last);
+      // The back half of the curve moves only a few pixels. Let it settle on time.
+      elapsed += elapsed < duration / 2 ? Math.min(50, step) : step;
       last = Math.max(last, now);
-      if (elapsed < duration) animation.currentTime = elapsed;
-      else {
-        animation.finish();
+      if (el.isConnected && elapsed < duration && animation.playState !== "idle") {
+        animation.currentTime = elapsed;
+      } else {
+        // Release the paused effect explicitly. The receipt already has its final layout.
+        animation.cancel();
         this.active = false;
       }
     },

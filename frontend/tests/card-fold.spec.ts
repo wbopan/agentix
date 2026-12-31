@@ -124,7 +124,8 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
         const samples = [];
         do {
           const height = box.getBoundingClientRect().height;
-          samples.push([height, anchor.getBoundingClientRect().top]);
+          samples.push([height, anchor.getBoundingClientRect().top, Math.round(performance.now() - start),
+            Number(box.getAnimations()[0]?.currentTime ?? -1)]);
           if (samples.length === 1) {
             if (scenario === "expanded details") box.querySelector("button")!.click();
             else window.SwarmChat.receive({ type: "decisionChanged", id: "msg_1" });
@@ -142,7 +143,7 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       }, scenario);
       await expect(first).toContainText("child#4");
       if (simultaneous) await expect(lastClosing).toContainText("child#4");
-      expect(await first.evaluate(el => el.getAnimations().length)).toBe(0);
+      expect(await first.evaluate(el => el.getAnimations().length), JSON.stringify(frames.samples)).toBe(0);
       expect(frames.moving).toBe(scenario === "keyboard motion");
       const tops = frames.samples.map(([, y]) => y);
       expect(Math.max(...tops) - Math.min(...tops), JSON.stringify(frames.samples)).toBeLessThanOrEqual(2);
