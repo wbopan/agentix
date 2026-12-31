@@ -647,7 +647,11 @@ export function createScrollController(deps: ScrollDeps) {
       document.documentElement.classList.toggle("keyboard-open", kbOpen);
     }
     const duration = Number(msg.duration) || 0;
-    const keyboardAnimating = !msg.settled && (msg.keyboardMoving === true || (duration > 0 && msg.keyboardMoving !== false && kbChanged));
+    const keyboardAnimating = !msg.settled && (
+      msg.keyboardMoving === true ||
+      (duration > 0 && msg.keyboardMoving !== false && kbChanged) ||
+      (dockLayoutDeferred && msg.keyboardMoving !== false && !kbChanged && kbOpen)
+    );
     dockLayoutDeferred = keyboardAnimating;
     clearDockDeferTimer();
     if (msg.settled) {

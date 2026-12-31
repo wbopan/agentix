@@ -5,6 +5,7 @@ import SwiftUI
 struct EnvironmentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("environmentTab") private var tab = "usage"
     @State private var store = RuntimeStore()
     @State private var checkAllTask: Task<Void, Never>?
@@ -105,10 +106,10 @@ struct EnvironmentView: View {
                     .padding(.vertical, 8)
                     .glassPanel(.capsule)
                     .padding(.bottom, 18)
-                    .transition(.opacity)
+                    .transition(.edgeSlide(.bottom, reduceMotion: reduceMotion))
             }
         }
-        .animation(Motion.quick, value: store.toastMessage)
+        .animation(reduceMotion ? nil : Motion.toast, value: store.toastMessage)
         .background(Color.toolsCanvas)
         .modifier(PageChrome(title: pushedTitle ?? "Runtime", back: pushed ? { store.selectedPlugin = nil } : nil))
 #if os(macOS)

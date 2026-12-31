@@ -10,6 +10,7 @@ import UIKit
 
 struct TraceExplorerView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let id: String
     let splitMode: Bool
@@ -275,6 +276,7 @@ struct TraceExplorerView: View {
                         .font(.ui(size: 12, weight: .semibold))
                         .foregroundStyle(Color.primary)
                         .monospacedDigit()
+                        .contentTransition(reduceMotion ? .identity : .numericText())
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .hitArea(.rect)

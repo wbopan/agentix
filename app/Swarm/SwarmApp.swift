@@ -334,17 +334,50 @@ final class Nav {
         }
     }
 
-    // MARK: iPhone right drawer: browser-style tabbed pane
+    // MARK: iPhone right drawer: hierarchical spatial push stack
     //
-    // The right drawer behaves like a companion browser beside the main chat:
-    // - Swiping right from the left edge (or top bar / Overview) slides the entire drawer off in
-    //   one step back to the main chat while preserving the active tab (`pane`), so swiping back
-    //   from the right edge returns straight to that same tab.
-    // - Switching tabs via the Safari `[N]` switcher or tapping `<` inside the drawer swaps cleanly
-    //   in place (crossfaded by `MembersView.fadeSwap`).
+    // - Swiping right from Overview (or a subpage opened directly over chat) slides the entire
+    //   drawer off in one step back to the main chat.
+    // - Opening a subpage inside an open drawer pushes it in from the trailing edge while the
+    //   underneath page parallaxes gently left; tapping `<` or dragging from the leading edge
+    //   slides it back out to reveal the page beneath it.
     // - `phoneDrawer` tracks in-drawer `<` return targets and preview annotation ownership.
 
     var phoneDrawer = PhoneDrawerStack<Pane>()
+    var phoneTransition: PhonePushDirection = .none
+    /// Cached static snapshots of underlying iPhone drawer subpages when the top page shares the
+    /// same singleton `WKWebView` host (`paneHost` or `artifactHost`), so interactive swipe-back
+    /// reveals the real prior page instead of blank paper without fighting over one WebView.
+    var phoneUnderSnapshots: [Pane: PlatformImage] = [:]
+
+#if os(iOS)
+    private func hostWindow(for page: Pane) -> UIWindow? {
+        switch page {
+        case .member:
+            return loadedPaneHost?.webView.window ?? rootHost.webView.window
+        case .file, .artifact:
+            return loadedArtifactHost?.inner.webView.window ?? rootHost.webView.window
+        default:
+            return rootHost.webView.window
+        }
+    }
+
+    private func captureActiveDrawerSnapshot(for page: Pane) -> UIImage? {
+        guard let window = hostWindow(for: page),
+              window.bounds.width > 1, window.bounds.height > 1 else { return nil }
+        var captured = false
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+        let image = renderer.image { _ in
+            captured = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+        }
+        return captured ? image : nil
+    }
+#endif
+
+    private func prunePhoneUnderSnapshots() {
+        let kept = Set(phoneDrawer.pages)
+        phoneUnderSnapshots = phoneUnderSnapshots.filter { kept.contains($0.key) && $0.key != pane }
+    }
 
     /// Pages above the Overview (or above the main chat, see `phoneStackOverChat`), top last.
     var phoneStack: [Pane] {
@@ -362,23 +395,37 @@ final class Nav {
         guard !replacingTop else { return }
         if pane == .members {
             phoneDrawer.reset()
+            phoneUnderSnapshots.removeAll()
             return
         }
-        // Opening or switching subpages inside the already-open iPhone right drawer swaps cleanly
-        // in place under the single-row top bar (crossfaded by `MembersView.fadeSwap`).
-        withoutAnimation {
-            let drawerOpen = drawer == .swarm
-            _ = phoneDrawer.sync(to: pane, isOverview: false, drawerOpen: drawerOpen)
-        }
+        let drawerOpen = drawer == .swarm
+        _ = phoneDrawer.sync(to: pane, isOverview: false, drawerOpen: drawerOpen)
+        prunePhoneUnderSnapshots()
     }
 
-    /// Shows `page` in the iPhone drawer: pushed on the drawer's stack when it is open, otherwise
-    /// over the main chat with the drawer sliding in.
+    /// Shows `page` in the iPhone drawer: pushed from the trailing edge when the drawer is open,
+    /// otherwise opened over the main chat with the drawer sliding in.
     func phoneOpen(_ page: Pane) {
         dismissKeyboard()
         if drawer == .swarm {
-            pane = page
+            guard pane != page else { return }
+#if os(iOS)
+            if pane != .members, pane.sharesSingletonWebHost(with: page),
+               let snap = captureActiveDrawerSnapshot(for: pane) {
+                phoneUnderSnapshots[pane] = snap
+            }
+#endif
+            let animate = !PlatformApp.reduceMotion
+            phoneTransition = animate ? .push : .none
+            if animate {
+                withAnimation(Nav.slide) {
+                    pane = page
+                }
+            } else {
+                pane = page
+            }
         } else {
+            phoneTransition = .none
             // A separate pane update can mount the member while the drawer is still
             // offscreen. Publish both in one slide, keeping the chat under the new page.
             withAnimation(Nav.slide) {
@@ -390,6 +437,7 @@ final class Nav {
 
     /// Swaps the top page without a slide (another artifact picked from the artifact's own menu).
     func phoneReplaceTop(_ page: Pane) {
+        phoneTransition = .none
         guard !phoneDrawer.pages.isEmpty else { pane = page; return }
         replacingTop = true
         defer { replacingTop = false }
@@ -397,14 +445,14 @@ final class Nav {
         pane = page
     }
 
-    /// Whether tapping `<` reveals another page in the drawer (otherwise it slides back to chat).
+    /// Whether tapping `<` or edge-swiping reveals another page in the drawer (otherwise it slides back to chat).
     var phonePopsInDrawer: Bool {
         phoneDrawer.popsInDrawer
     }
 
     /// The drawer's `<` button: on any subpage, always pops in-drawer back to the page beneath it
     /// or Overview (never deadlocking subpages opened directly from main chat); only closes the
-    /// drawer when already on Overview. One-step return to main chat is handled by edge swipe and `⊞`.
+    /// drawer when already on Overview. One-step return to main chat is handled by `⊞`.
     func phoneBack(then done: (() -> Void)? = nil) {
         dismissKeyboard()
         guard pane != .members else {
@@ -413,14 +461,23 @@ final class Nav {
             }
             return
         }
-        finishPhonePop()
+        finishPhonePop(animated: true)
         done?()
     }
 
-    /// Returns in place to the page under the top of `phoneDrawer` (or Overview).
-    func finishPhonePop() {
-        withoutAnimation {
-            pane = phoneDrawer.pageUnderTop ?? .members
+    /// Pops to the page under the top of `phoneDrawer` (or Overview).
+    func finishPhonePop(animated: Bool = false) {
+        let next = phoneDrawer.pageUnderTop ?? .members
+        let shouldAnimate = animated && drawer == .swarm && !PlatformApp.reduceMotion
+        phoneTransition = shouldAnimate ? .pop : .none
+        if shouldAnimate {
+            withAnimation(Nav.slide) {
+                pane = next
+            }
+        } else {
+            withoutAnimation {
+                pane = next
+            }
         }
     }
     /// The peer (or Overview) remembered behind content stacked in `pane`, used by Back and `⌘W`.
@@ -699,6 +756,27 @@ final class Nav {
             default: return false
             }
         }
+
+        /// True when two subpages share the same singleton `ChatWebHost` (`paneHost` for `.member`,
+        /// or `artifactHost` for `.file` and `.artifact`) and therefore must not be mounted live
+        /// side-by-side during a push/pop.
+        func sharesSingletonWebHost(with other: Pane) -> Bool {
+            switch (self, other) {
+            case (.member, .member),
+                 (.file, .file), (.artifact, .artifact),
+                 (.file, .artifact), (.artifact, .file):
+                return true
+            default:
+                return false
+            }
+        }
+    }
+
+    /// Direction of the active in-drawer iPhone subpage transition.
+    enum PhonePushDirection: Equatable {
+        case none
+        case push
+        case pop
     }
 
     /// Each conversation's closable tabs (pages) by conversation id; see `PaneTabs.swift`.
@@ -2050,6 +2128,7 @@ final class Nav {
             self.agentPane = .members
             self.artifactSessionID = nil
             self.phoneDrawer.reset()
+            self.phoneUnderSnapshots.removeAll()
         }
         guard afterSlide || drawer == .swarm, pane != .members else { return reset() }
         let tapped = pane
@@ -2355,7 +2434,8 @@ struct RootView: View {
                                 canOpenRight: canOpenRight,
                                 rightCloseMaxX: rightCloseMaxX
                             ),
-                            enabled: nav.drawer != .threads || !nav.keys.reorderingSidebar,
+                            enabled: (nav.drawer != .threads || !nav.keys.reorderingSidebar)
+                                && !(nav.drawer == .swarm && nav.phonePopsInDrawer),
                             onBegin: {
                                 nav.beginDrawerDrag()
                                 isDraggingDrawer = true

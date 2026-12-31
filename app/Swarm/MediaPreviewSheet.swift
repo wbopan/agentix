@@ -11,6 +11,7 @@ struct MediaPreviewSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav: Nav?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let urls: [String]
     var onCaptureRegion: ((Attachment) -> Void)? = nil
@@ -211,7 +212,7 @@ struct MediaPreviewSheet: View {
                         }
                     )
                 }
-                .transition(.opacity)
+                .transition(.spatialPop(scale: 0.95, anchor: .top, reduceMotion: reduceMotion))
             }
 
             if capturingRegion, let img = currentImage {
@@ -233,13 +234,13 @@ struct MediaPreviewSheet: View {
                     if index > 0 {
                         navArrow("chevron.left") { page(by: -1) }
                             .accessibilityLabel("Previous image")
-                            .transition(.opacity)
+                            .transition(.spatialPop(scale: 0.78, anchor: .leading, reduceMotion: reduceMotion))
                     }
                     Spacer()
                     if index + 1 < urls.count {
                         navArrow("chevron.right") { page(by: 1) }
                             .accessibilityLabel("Next image")
-                            .transition(.opacity)
+                            .transition(.spatialPop(scale: 0.78, anchor: .trailing, reduceMotion: reduceMotion))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -248,10 +249,18 @@ struct MediaPreviewSheet: View {
         }
         .safeAreaBar(edge: .top, spacing: 0) {
             ModalInspectorHeader {
-                Text(currentTitle)
-                    .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
+                Group {
+#if os(iOS)
+                    Text(currentTitle)
+                        .contentTransition(reduceMotion ? .identity : .numericText())
+                        .animatedSwap(index, animation: Motion.standard)
+#else
+                    Text(currentTitle)
+#endif
+                }
+                .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
             } trailing: {
                 HStack(spacing: 8) {
                     if let img = currentImage {
@@ -259,10 +268,11 @@ struct MediaPreviewSheet: View {
                             Button { copy(img) } label: {
                                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                                     .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
-                                    .foregroundStyle(Color.primary)
+                                    .foregroundStyle(copied ? Color.green : Color.primary)
+                                    .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                                     .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
                                     .hitArea(.circle)
-                                    .animatedSwap(copied, animation: Motion.quick)
+                                    .animatedSwap(copied, animation: Motion.standard)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Copy image")
@@ -291,6 +301,7 @@ struct MediaPreviewSheet: View {
                                     Image(systemName: capturingRegion ? "xmark" : "viewfinder")
                                         .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
                                         .foregroundStyle(capturingRegion ? Color.accentColor : Color.primary)
+                                        .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                                         .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
                                         .hitArea(.circle)
                                 }
@@ -385,10 +396,10 @@ struct MediaPreviewSheet: View {
     private func copy(_ image: PlatformImage) {
         Pasteboard.copy(image)
         Haptics.copied()
-        withAnimation(Motion.quick) { copied = true }
+        withAnimation(reduceMotion ? nil : Motion.standard) { copied = true }
         Task {
             try? await Task.sleep(for: .milliseconds(1200))
-            withAnimation(Motion.quick) { copied = false }
+            withAnimation(reduceMotion ? nil : Motion.standard) { copied = false }
         }
     }
 
@@ -520,6 +531,81 @@ struct MediaPreviewSheet: View {
         } else {
             failed.insert(i)
         }
+    }
+}
+
+/// Presents `MediaPreviewSheet` with a native thumbnail zoom transition on iPhone and iPad
+/// (`.navigationTransition(.zoom)` from the tapped rect) while preserving the Mac modal sheet.
+struct MediaPreviewPresentation: ViewModifier {
+    @Binding var request: PreviewRequest?
+    let nav: Nav
+    let model: AppModel
+    let onAnnotateRegion: (PreviewRequest, DraftAnnotation, Attachment) -> Bool
+
+#if os(iOS)
+    @Namespace private var zoomNamespace
+    @State private var lastAnchorRect: CGRect = .zero
+    private static let zoomID = "media-preview-source"
+
+    private var activeRect: CGRect? {
+        if let rect = request?.sourceRect, rect.width > 4, rect.height > 4 {
+            return rect
+        }
+        return lastAnchorRect.width > 4 && lastAnchorRect.height > 4 ? lastAnchorRect : nil
+    }
+#endif
+
+    func body(content: Content) -> some View {
+#if os(macOS)
+        content
+            .sheet(item: $request) { req in
+                MediaPreviewSheet(
+                    urls: req.urls,
+                    initialIndex: req.index,
+                    onAnnotateRegion: { ann, att in
+                        onAnnotateRegion(req, ann, att)
+                    }
+                )
+                .modifier(PreviewShortcut(nav: nav))
+                .environment(model)
+                .sheetSize()
+            }
+#else
+        let rect = activeRect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        content
+            .overlay(alignment: .topLeading) {
+                Color.clear
+                    .frame(width: rect.width, height: rect.height)
+                    .offset(x: rect.minX, y: rect.minY)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .matchedTransitionSource(id: Self.zoomID, in: zoomNamespace) { source in
+                        source.clipShape(.rect(cornerRadius: Corner.block))
+                    }
+            }
+            .onChange(of: request?.id) { _, _ in
+                if let r = request?.sourceRect, r.width > 4, r.height > 4 {
+                    lastAnchorRect = r
+                }
+            }
+            .fullScreenCover(item: $request) { req in
+                let preview = MediaPreviewSheet(
+                    urls: req.urls,
+                    initialIndex: req.index,
+                    onAnnotateRegion: { ann, att in
+                        onAnnotateRegion(req, ann, att)
+                    }
+                )
+                .modifier(PreviewShortcut(nav: nav))
+                .environment(model)
+
+                if let r = req.sourceRect, r.width > 4, r.height > 4 {
+                    preview.navigationTransition(.zoom(sourceID: Self.zoomID, in: zoomNamespace))
+                } else {
+                    preview
+                }
+            }
+#endif
     }
 }
 

@@ -456,6 +456,7 @@ extension ChatWebHost {
             guard let owner = webView.owner, owner.hostWebView === webView, owner.keyboardOverlap > 1,
                   keyboardTrack == nil else { return }
             keyboardTrackEnds = .infinity
+            lastKeyboardKeepalive = CACurrentMediaTime()
             let link = CADisplayLink(target: self, selector: #selector(trackKeyboard))
             link.add(to: .main, forMode: .common)
             keyboardTrack = link
@@ -480,12 +481,20 @@ extension ChatWebHost {
     }
 
     @objc private func trackKeyboard() {
-        guard CACurrentMediaTime() < keyboardTrackEnds, let owner = webView.owner, owner.hostWebView === webView,
+        let now = CACurrentMediaTime()
+        guard now < keyboardTrackEnds, let owner = webView.owner, owner.hostWebView === webView,
               let window = owner.window, let top = keyboardTop(in: window) else { return stopKeyboardTrack(settle: true) }
         let overlap = max(0, owner.convert(owner.bounds, to: window).maxY - top)
-        guard abs(overlap - owner.keyboardOverlap) > 0.5 else { return }
-        owner.keyboardChanged(overlap: overlap, duration: 0, curveRaw: 7)
-        syncComposerCovers(animated: nil, keyboardMoving: true)
+        if abs(overlap - owner.keyboardOverlap) > 0.5 {
+            owner.keyboardChanged(overlap: overlap, duration: 0, curveRaw: 7)
+            lastKeyboardKeepalive = now
+            syncComposerCovers(animated: nil, keyboardMoving: true)
+        } else if now - lastKeyboardKeepalive >= 0.35 {
+            // Refresh JS's drop-recovery timer while the finger stays down motionless mid-drag
+            // so Web never commits `--dock-height` before the drag settles.
+            lastKeyboardKeepalive = now
+            syncComposerCovers(animated: nil, keyboardMoving: true)
+        }
     }
 
     /// The top of the keyboard as drawn this frame, from the placeholder this process keeps for the
@@ -634,6 +643,8 @@ extension ChatWebHost {
                 releaseComposerMotion()
                 onTranscriptReady?()
                 Perf.end("switch")
+            } else {
+                refreshComposerMotionHoldTimeout()
             }
         case "dockApplied":
 #if os(iOS)
@@ -761,7 +772,15 @@ extension ChatWebHost {
         case "previewImage":
             let urls = (body["urls"] as? [String]) ?? []
             let idx = (body["index"] as? Int) ?? 0
-            if !urls.isEmpty { onAction?(.previewImage(urls: urls, index: idx)) }
+            let sourceRect: CGRect? = (body["rect"] as? [String: Any]).flatMap { r in
+                guard let x = (r["x"] as? NSNumber)?.doubleValue,
+                      let y = (r["y"] as? NSNumber)?.doubleValue,
+                      let w = (r["w"] as? NSNumber)?.doubleValue,
+                      let h = (r["h"] as? NSNumber)?.doubleValue,
+                      w > 4, h > 4 else { return nil }
+                return CGRect(x: x, y: y, width: w, height: h)
+            }
+            if !urls.isEmpty { onAction?(.previewImage(urls: urls, index: idx, sourceRect: sourceRect)) }
         case "mediaTouch":
 #if os(iOS)
             if let url = body["url"] as? String, !url.isEmpty,

@@ -351,6 +351,7 @@ struct ContextUsagePanel: View {
 
 struct TriggersPanel: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let id: String
     let info: SessionInfo?
@@ -472,7 +473,7 @@ struct TriggersPanel: View {
                     }
                     if hiddenSubCount > 0 {
                         Button {
-                            withAnimation(Motion.quick) { showAllSubs = true }
+                            withAnimation(reduceMotion ? nil : Motion.fold) { showAllSubs = true }
                         } label: {
                             HStack(spacing: 10) {
                                 triggerIconTile {
@@ -500,7 +501,7 @@ struct TriggersPanel: View {
                         .buttonStyle(.plain)
                     } else if showAllSubs && subs.count > 3 {
                         Button {
-                            withAnimation(Motion.quick) { showAllSubs = false }
+                            withAnimation(reduceMotion ? nil : Motion.fold) { showAllSubs = false }
                         } label: {
                             HStack {
                                 Spacer(minLength: 0)

@@ -67,7 +67,7 @@ enum ComposerEvent {
     case pickFiles
     /// The panel's frame in the composer's coordinates.
     case modelPicker(CGRect)
-    case previewImages(urls: [String], index: Int)
+    case previewImages(urls: [String], index: Int, sourceRect: CGRect? = nil)
     case voiceStart
     case voiceEnd(mode: String)
     case voiceCancel

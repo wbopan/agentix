@@ -600,6 +600,7 @@ final class SettingsData {
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var data = SettingsData()
     @State private var searchQuery = ""
     @State private var editingRule: InstructionRuleItem?
@@ -689,11 +690,11 @@ struct SettingsView: View {
                     .glassPanel(.capsule)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 16)
-                    .transition(.opacity)
+                    .transition(.edgeSlide(.bottom, reduceMotion: reduceMotion))
                     .allowsHitTesting(false)
             }
         }
-        .animation(Motion.quick, value: data.activeToast)
+        .animation(reduceMotion ? nil : Motion.toast, value: data.activeToast)
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
     }
@@ -790,16 +791,17 @@ struct SettingsPaneContent: View {
             AllMechanismsPane(data: data, onNavigate: onNavigate)
         }
 
-        if let error = paneError {
-            SettingsCardSection {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, isMac ? 14 : 0)
-                    .padding(.vertical, isMac ? 9 : 4)
+        FoldReveal(isExpanded: paneError != nil) {
+            if let error = paneError {
+                SettingsCardSection {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, isMac ? 14 : 0)
+                        .padding(.vertical, isMac ? 9 : 4)
+                }
             }
-            .transition(.opacity)
         }
     }
 
@@ -831,6 +833,7 @@ let isMac = false
 struct MacSettingsWindow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.controlActiveState) private var controlActiveState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var data = SettingsData()
     @AppStorage("settingsPane") private var storedPaneID = SettingsPane.antigravity.rawValue
     @AppStorage(Prefs.appearance) private var appearance = SettingsDefaults.appearance
@@ -1103,11 +1106,11 @@ struct MacSettingsWindow: View {
                     .glassPanel(.capsule)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 16)
-                    .transition(.opacity)
+                    .transition(.edgeSlide(.bottom, reduceMotion: reduceMotion))
                     .allowsHitTesting(false)
             }
         }
-        .animation(Motion.quick, value: data.activeToast)
+        .animation(reduceMotion ? nil : Motion.toast, value: data.activeToast)
     }
 }
 #endif

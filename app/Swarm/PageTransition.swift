@@ -152,6 +152,34 @@ extension AnyTransition {
     /// Native content that has just become ready fades in (under `.animation(Motion.arrive, value:)`);
     /// the placeholder it replaces goes at once.
     static var arrive: AnyTransition { .asymmetric(insertion: .opacity, removal: .identity) }
+
+    /// Slides a toast or edge banner in from (and back out to) its nearest screen edge.
+    static func edgeSlide(_ edge: Edge, reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .move(edge: edge).combined(with: .opacity)
+    }
+
+    /// Subtle anchored scale + fade for compact controls and overlays without a screen edge.
+    static func spatialPop(scale: CGFloat = 0.88, anchor: UnitPoint = .center, reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .scale(scale: scale, anchor: anchor).combined(with: .opacity)
+    }
+}
+
+/// Spatial disclosure reveal: content unfolds downward from beneath its header inside a clipped
+/// container while sibling layout below shifts smoothly, collapsing back up on close.
+struct FoldReveal<Content: View>: View {
+    let isExpanded: Bool
+    @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if isExpanded {
+                content()
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .clipped()
+    }
 }
 
 /// The placeholder for content still loading: nothing for `Motion.wait`, then a spinner fades in.

@@ -94,19 +94,15 @@ struct ArtifactPaneView: View {
             }
         }
         .background(Color.paper)
-        .sheet(item: $previewImages) { req in
-            MediaPreviewSheet(
-                urls: req.urls,
-                initialIndex: req.index,
-                onAnnotateRegion: { ann, att in
-                    guard let draftID = req.draftID else { return false }
-                    return nav.deliverPreviewAnnotation(ann, attachment: att, expectedDraftID: draftID)
-                }
-            )
-                .modifier(PreviewShortcut(nav: nav))
-                .environment(model)
-                .sheetSize()
-        }
+        .modifier(MediaPreviewPresentation(
+            request: $previewImages,
+            nav: nav,
+            model: model,
+            onAnnotateRegion: { req, ann, att in
+                guard let draftID = req.draftID else { return false }
+                return nav.deliverPreviewAnnotation(ann, attachment: att, expectedDraftID: draftID)
+            }
+        ))
         .onAppear {
             host.inner.claimOwner(hostOwnerID)
             bindHost()
@@ -219,8 +215,8 @@ struct ArtifactPaneView: View {
         }
         host.onAction = { action in
             switch action {
-            case .previewImage(let urls, let index):
-                previewImages = PreviewRequest(urls: urls, index: index, draftID: nav.previewTargetDraftID())
+            case .previewImage(let urls, let index, let sourceRect):
+                previewImages = PreviewRequest(urls: urls, index: index, draftID: nav.previewTargetDraftID(), sourceRect: sourceRect)
             case .openLink(let url):
                 nav.openWeb(url, in: scopeID)
             case .openArtifact(let sid, let targetPath, _):

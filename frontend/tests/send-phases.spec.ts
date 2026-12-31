@@ -1156,7 +1156,7 @@ async function runPendingTrayTest(browser, baseUrl, outDir) {
   assert(armed.armed && !armed.sent, `the first Discard tap only arms it: ${JSON.stringify(armed)}`);
   await page.click('#pending-tray [data-discard="local-fail-1"]');
   const actions = await page.evaluate(() => window.__swarmSent || []);
-  assert(actions.some((m) => m.action === "previewImage" && m.index === 0), `pending media preview works: ${JSON.stringify(actions)}`);
+  assert(actions.some((m) => m.action === "previewImage" && m.index === 0 && m.rect && m.rect.w > 4 && m.rect.h > 4), `pending media preview reports source rect: ${JSON.stringify(actions)}`);
   assert(actions.some((m) => m.action === "retry" && m.itemId === "local-fail-1"), `pending retry works: ${JSON.stringify(actions)}`);
   assert(actions.some((m) => m.action === "discard" && m.itemId === "local-fail-1"), `pending discard works: ${JSON.stringify(actions)}`);
 
