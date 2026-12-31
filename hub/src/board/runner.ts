@@ -1,7 +1,7 @@
 // What runners report: hello, sessions, steps and the end of turns, and resuming turns a restart cut short.
 
 import type { HubMessage, BoardMessage, Hello, OwnEnd, TurnEnd } from "@agentix/protocol";
-import { activeTrigger, finishTrigger } from "./triggers";
+import { activeTrigger, finishTrigger, retryableTrigger } from "./triggers";
 import type { Board } from "./board";
 import { buildReplyGateBounce, extractSentAtMessageId, stripHiddenBlocks } from "../messages";
 import { cut, person, say } from "../text";
@@ -105,7 +105,9 @@ export function restoreTaken(b: Board, agent: string, raw: unknown): void {
   for (const entry of t.inbox ?? []) {
     const text = typeof entry === "string" ? entry : String(entry?.text ?? "");
     const messageId = typeof entry === "object" && entry ? String(entry.message_id ?? "") : "";
-    b.sql.exec("INSERT INTO inbox (agent, text, message_id, ts, private_wake) VALUES (?, ?, ?, ?, ?)", agent, text, messageId, b.now(), entry?.private_wake ? 1 : 0);
+    // Trigger turns take exactly one private input. Its ID lives on the durable turn snapshot.
+    b.sql.exec("INSERT INTO inbox (agent, text, message_id, ts, private_wake, trigger_id) VALUES (?, ?, ?, ?, ?, ?)",
+      agent, text, messageId, b.now(), entry?.private_wake ? 1 : 0, t.trigger_id ?? "");
   }
 }
 
@@ -448,12 +450,9 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
     let retrying = false;
     if (m.stop === "cancelled") b.finishChat(a.name);
     const trigger = activeTrigger(a);
-    // A recurring trigger has its own breaker. Never put a failed delivery back in
-    // the regular retry queue, where it could be replayed after the breaker trips.
-    if (trigger && !(m.stop === "error" && isRestartError(m.error))) {
-      finishTrigger(b, trigger, m.stop === "error" || m.stop === "cancelled" ? m.stop : "ok");
-    }
-    if (!trigger && m.stop === "error" && m.undelivered && a.taken) {
+    // Routine delivery failures count toward the breaker. Accepted events and
+    // breaker notices still need delivery when the runner refused the turn.
+    if (m.stop === "error" && m.undelivered && a.taken && (!trigger || retryableTrigger(b, trigger))) {
       b.sql.exec("UPDATE agents SET working = 0, turn_message_id = '', stopped_at = 0, recycle_pending = '' WHERE name = ?", a.name);
       restoreTaken(b, a.name, a.taken);
       const retries = Number(a.retries) + 1;
@@ -479,6 +478,9 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
         return;
       }
       return;
+    }
+    if (trigger && !(m.stop === "error" && isRestartError(m.error))) {
+      finishTrigger(b, trigger, m.stop === "error" || m.stop === "cancelled" ? m.stop : "ok");
     }
     if (Number(a.retries) || Number(a.retry_at)) b.sql.exec("UPDATE agents SET retries = 0, retry_at = 0 WHERE name = ?", a.name);
     if (m.stop === "error" && isRestartError(m.error)) {

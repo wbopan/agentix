@@ -296,8 +296,11 @@ Routines also support `update` and `run`. For example:
 
 Use a five-field minute-based cron expression and IANA time zone (default UTC), or replace cron with
 `at` as an ISO timestamp including its offset. HTTP also accepts Unix milliseconds. A one-shot disables
-itself when due. Set a new future time to rearm it. Missed ticks coalesce into one wake, including while
-the runner reconnects. Run Now keeps the existing schedule and rejects overlapping runs. Pausing stops
+itself when due. To rearm it, update both `at` and `enabled: true` or set a future time and then resume.
+Changing the time alone preserves the paused state. Wait for a pending run to finish before replacing its
+schedule. Missed cron ticks coalesce into one wake, including while the runner reconnects. Run Now keeps
+the existing schedule and rejects overlapping manual runs. A one-shot that comes due during a manual
+run waits for that run to finish unless paused or deleted. Pausing stops
 future ticks. A wake already queued can still run. An offline manual run fails immediately.
 
 Status reflects runner completion. Errors, cancellations and failed deliveries count as failures. Three
