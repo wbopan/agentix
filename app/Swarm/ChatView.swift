@@ -1054,6 +1054,8 @@ struct ChatView: View {
                     onTap: openAgentDetail
                 )
                 .frame(maxWidth: macHeaderTitleMaxWidth, alignment: .leading)
+                // The same margin from the column's edge as the `…` button on the other side.
+                .padding(.leading, sessionID.hasPrefix("new-") ? 0 : 8)
                 .transaction(value: sessionID) { $0.animation = nil }
             }
             .sharedBackgroundVisibility(.hidden)

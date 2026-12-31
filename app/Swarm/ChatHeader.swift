@@ -74,6 +74,10 @@ struct ChatHeader: View {
     /// Frames the title in the Liquid Glass capsule of its neighbors in the bar.
     var glassCapsule = false
     var longPressMenu = false
+#if os(macOS)
+    /// The pointer is over the capsule, which fills white like the Runtime section picker.
+    @State private var hovering = false
+#endif
     var onTap: (() -> Void)? = nil
 
     var body: some View {
@@ -97,8 +101,15 @@ struct ChatHeader: View {
             let button = Button(action: onTap) {
                 Group {
                     if glassCapsule {
+#if os(macOS)
+                        content
+                            .glassControl(.capsule, tint: hovering ? Color.headerHover : nil)
+                            .onHover { hovering = $0 }
+                            .animation(Motion.quick, value: hovering)
+#else
                         content
                             .glassControl(.capsule)
+#endif
                     } else {
                         content
                             .hitArea(.rect)
