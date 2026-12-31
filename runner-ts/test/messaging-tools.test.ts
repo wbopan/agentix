@@ -353,3 +353,11 @@ it("recognizes final widget and decision receipts as terminal messages", () => {
     }
   }
 });
+
+it("keeps decision references in transcripts and ignores private widget help", () => {
+  const card = { question: "Pick", options: [{ label: "A", warn: "Final" }, { label: "B" }], recommended: 0, reason: "Fast" };
+  expect(claudeTool("mcp__agentix__request_decision", card, 3, "Sent msg_1.").msg).toMatchObject({ decision_ids: ["msg_1"] });
+  expect(claudeTool("mcp__agentix__send_message", { text: "Pick", decision_ids: ["msg_1"] }, 3, "Sent msg_2.").msg)
+    .toMatchObject({ ids: ["msg_2"], decision_ids: ["msg_1"] });
+  expect(claudeTool("mcp__agentix__post_widget", {}, 3, "<ui-card>").name).not.toBe("user_message");
+});

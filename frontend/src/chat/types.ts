@@ -66,6 +66,8 @@ export interface ToolInfo {
 }
 
 export interface ChatItem {
+  message_id?: string;
+  messageId?: string;
   id: string;
   ord: number;
   kind: string;
@@ -306,6 +308,7 @@ export interface ChatBlock {
   refs?: string[];
   msgId?: string;
   card?: Record<string, unknown>;
+  liveDecision?: boolean;
   cardDesign?: Record<string, unknown> | null;
   widget?: WidgetPayload | null;
   widgetFallback?: string;

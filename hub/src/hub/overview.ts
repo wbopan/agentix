@@ -80,7 +80,8 @@ function findPendingCardAgents(h: Hub, agentNames: string[], nowMs: number): Set
     `SELECT um.agent, um.card, um.card_design
      FROM user_messages um
      JOIN agents a ON a.name = um.agent
-     WHERE um.card != ''
+     LEFT JOIN decisions d ON d.message_id = um.id
+     WHERE um.card != '' AND (d.status IS NULL OR d.status = 'open')
        AND um.created_at >= ?
        AND um.agent IN (SELECT value FROM json_each(?))
        AND um.created_at > COALESCE((

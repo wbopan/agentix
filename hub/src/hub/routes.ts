@@ -1,6 +1,7 @@
 // The routes: the app's /v1 API, the board's /api, the runners' /sync uplink and the app's stream of changes.
 
-import { api as wire, parseOr } from "@agentix/protocol";
+import { answerDecision, liveDecision } from "../board/decisions";
+import { DecisionAnswer, api as wire, parseOr } from "@agentix/protocol";
 import { takeArchiveReply } from "../board/lifecycle";
 import type { Hub, Target } from "./hub";
 import { ManualRecycleError, closedTurnError, Refusal, refuse, type Row, type UserRecyclePlan } from "../board";
@@ -26,6 +27,16 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   if (hookPath.test(url.pathname)) return hook(h, request, parts[1]);
   if (parts[0] === "hooks") return json({ error: "Unknown webhook" }, 404);
   if (parts[0] === "routines" || parts[0] === "webhooks") return triggers(h, request, parts[0], parts, url);
+  if (parts.length === 2 && parts[0] === "decisions" && /^msg_[1-9]\d*$/.test(parts[1])) {
+    const id = parts[1];
+    if (request.method === "POST") return json(answerDecision(h.board, id, await bodyOf(request, DecisionAnswer)));
+    if (request.method === "GET") {
+      const refs = h.board.all("SELECT decision_id FROM decision_projections WHERE message_id=? ORDER BY position", id);
+      const ids = refs.length ? refs.map(r => r.decision_id) : [id];
+      return Response.json(ids.map(source => liveDecision(h.board, source)).filter(Boolean),
+        { headers: { "Cache-Control": "no-store" } });
+    }
+  }
   const copied = (): Response => {
     if (request.method === "GET" && parts.length === 1 && parts[0] === "sessions") {
       return json(sessions.buildSessionList(h, [], [], h.events.head()));

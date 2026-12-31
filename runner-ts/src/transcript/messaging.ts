@@ -145,6 +145,7 @@ export function buildUserMessagePayload(
     last_message: Boolean(a.last_message),
     notify: a.notify !== false,
   };
+  if (Array.isArray(a.decision_ids) && a.decision_ids.length) payload.decision_ids = a.decision_ids.map(String);
   if (card !== null) payload.card = card;
   if (cardDesign !== null) payload.card_design = CardDesign.safeParse(cardDesign).data ?? cardDesign;
   return payload;

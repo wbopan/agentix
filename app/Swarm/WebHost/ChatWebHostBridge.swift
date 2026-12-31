@@ -97,6 +97,17 @@ final class Bridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, WKNavi
             Self.reply(task, url: url, status: 204, mime: "text/plain; charset=utf-8", data: Data())
             return
         }
+        if apiPath.hasPrefix("/v1/decisions/"), let api = host?.apiProvider?() {
+            let key = ObjectIdentifier(task as AnyObject)
+            loading.insert(key)
+            Task { @MainActor [weak self] in
+                let data = try? await api.data(apiPath, timeout: 12)
+                guard let self, self.loading.remove(key) != nil else { return }
+                Self.reply(task, url: url, status: data == nil ? 503 : 200,
+                           mime: "application/json", data: data ?? Data(), cacheControl: "no-store")
+            }
+            return
+        }
         if apiPath.hasPrefix("/v1/agent-labels") {
             serveMentions(url: url, task: task)
             return
@@ -167,6 +178,7 @@ final class Bridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, WKNavi
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any] else { return }
+        if body["action"] as? String == "decisionAnswer", !message.frameInfo.isMainFrame { return }
         host?.handleJSMessage(body)
     }
 

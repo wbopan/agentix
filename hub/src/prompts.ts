@@ -1,6 +1,6 @@
 // The words models read: the standing instructions every agent gets and the tool descriptions.
 
-import { decisionFields, widgetFields } from "./card-schemas";
+import { closeFields, projectionField, decisionFields, widgetFields } from "./card-schemas";
 import { LastMessage, MAX_READ_LIMIT } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "./badges";
 import { person, say } from "./text";
@@ -53,12 +53,13 @@ export function tools(autoAttach = true) {
   return [
   tool(
     "send_message",
-    `Send a visible message to ${P}. Plain text outside tool calls is private scratchpad and never shown. Blank lines separate prose paragraphs into bubbles. Lists stay with the paragraphs immediately before and after them. Pass \`last_message: true\` on your final reply; for longer work you may send an interim update without \`last_message: true\` first.`,
+    `Send a visible message to ${P}. Plain text outside tool calls is private scratchpad and never shown. Blank lines separate prose paragraphs into bubbles; lists stay with adjacent paragraphs. Pass \`last_message: true\` on your final reply (or omit it for an interim update). Pass \`decision_ids\` to project open peer decision cards inline below this message.`,
     {
       text: str(`The message to show ${P}, in Markdown.`),
       last_message: { type: "boolean", description: LastMessage.description },
+      decision_ids: { ...projectionField, description: `Unique open decision message IDs (e.g. ["msg_12"]) from peer threads to project inline in order below this message. When ${P} picks an option or replies on a projected card, the hub routes the response to the owning peer and folds all copies.` },
       referenced_agent_ids: { type: "array", items: { type: "string" }, description: "Up to 3 peer agent ids/names whose work or post this message is about. Controls the source hairline arc above the bubble." },
-      suggested_replies: { type: "array", items: { type: "string" }, description: "1-3 short plain single-line one-tap reply chips (<=24 chars each, no Markdown or links) shown under the bubble." },
+      suggested_replies: { type: "array", items: { type: "string" }, description: `1–3 short single-line one-tap follow-up prompts (<=24 chars each, no Markdown or links) for casual next questions only. Use \`request_decision\` for formal choices or approvals.` },
       attached_outputs: {
         type: "array",
         description: "Optional file or link attachments shown below the bubble.",
@@ -78,14 +79,17 @@ export function tools(autoAttach = true) {
     EAGER_META,
   ),
   tool(
+    "close_decision", `Close or withdraw one of your own open decision cards when ${P} answered in chat prose instead of tapping the card, or when the question is no longer needed. Records your own status note only—never counts as user approval and wakes no peers. Rejected if ${P} already tapped the card. Pass \`answer_message_id\` (with optional \`chose\`) to fold the card with a jump link to ${P}'s reply, or omit both (or pass \`withdraw: true\`) to withdraw while still letting ${P} pick later.`, closeFields, ["message_id"],
+  ),
+  tool(
     "request_decision",
-    "Ask for one choice among 2–4 alternatives. Explain your recommendation. Returns a message id immediately. Wait for an actual reply before acting on the choice.",
+    `Ask ${P} to pick one of 2–4 concrete options or approve a trade-off (prefer this over \`suggested_replies\` for formal decisions; use \`post_widget\` with \`<ui-group>\` or \`<ui-checklist>\` for multi-slot or multi-select forms). Supports brief \`context\`, collapsible Markdown \`see_more\`, per-option \`consequence\`/\`pro\`/\`con\`/\`warn\`, an in-card custom text reply (\`allow_custom_reply\`, default true), and \`revises_message_id\` to supersede an earlier open card in place. Returns \`msg_N\` immediately. Pass \`last_message: true\` to close the turn right after posting the card; wait for an actual reply before acting.`,
     decisionFields, ["question", "options", "recommended", "reason"], EAGER_META,
   ),
   tool(
     "post_widget",
-    "Publish a visual with a standalone text preview. Use ui-card for declarative markup rooted at <ui-card> with quoted attributes and paired or self-closing tags, or visualize for sandboxed HTML/SVG with sendPrompt(text) to propose a user reply. Each call creates a new message.",
-    widgetFields, ["text", "widget"], EAGER_META,
+    `Publish a structured visual card or sandboxed widget with a standalone one-line text preview, or call with \`{}\` (no \`text\`/\`widget\`) to privately fetch a compact \`<ui-card>\` syntax cheat sheet without posting to ${P}. Use \`type: "ui-card"\` for native light/dark cards: scannable metrics, bar/line charts, progress/goals, timelines, schedules, routes, head-to-head comparisons, copyable codes, multi-slot pickers (\`<ui-group>\`), and multi-select checklists (\`<ui-checklist>\`). Use \`type: "visualize"\` for custom inline SVG diagrams or interactive HTML/Chart.js/D3/Mermaid views with \`sendPrompt(text)\`. Pass \`last_message: true\` when this widget finishes your reply.`,
+    widgetFields, [], EAGER_META,
   ),
   tool(
     "no_reply_needed",

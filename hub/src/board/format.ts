@@ -118,7 +118,8 @@ export function formatPost(b: Board, p: Row, home: string, maxChars?: number, as
   const textBody = maxChars !== undefined && safeBody.length > maxChars
     ? `${safeBody.slice(0, maxChars)}\n… (truncated, ${safeBody.length} chars in full; call read(seqs=["${p.channel}#${p.n}"]) for full text)`
     : safeBody;
-  const text = [bodyPrefix, textBody].filter(Boolean).join("\n\n");
+  const open = p.open_decision ? "Open decision: " + p.open_decision : "";
+  const text = [bodyPrefix, textBody, open].filter(Boolean).join("\n\n");
   return `## ${ref}${p.title ? ` ${p.title}` : ""}\nFrom ${p.sender}${to.length ? ` to ${to.join(", ")}` : ""}, ${stamp(p.ts)}${citeBlock}${text ? `\n\n${text}` : ""}`;
 }
 

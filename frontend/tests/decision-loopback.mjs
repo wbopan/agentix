@@ -1,0 +1,158 @@
+// From the repository root after building the frontend and hub (build:node):
+// node frontend/tests/decision-loopback.mjs
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createRequire } from "node:module";
+import { chromium, expect } from "@playwright/test";
+import { build } from "esbuild";
+import WebSocket from "ws";
+
+const require = createRequire(import.meta.url);
+const { start } = require("../../hub/dist/hub-node.cjs");
+const data = mkdtempSync(join(tmpdir(), "decision-smoke-"));
+const transcript = join(data, "transcript.cjs");
+await build({ entryPoints: ["runner-ts/src/engines/jsonl-session.ts"], bundle: true, platform: "node", outfile: transcript });
+const { claudeTool } = require(transcript);
+const host = start({ port: 0, host: "127.0.0.1", data, credentials: {} });
+await once(host.server, "listening");
+const base = "http://127.0.0.1:" + host.server.address().port;
+const headers = { Authorization: "Bearer " + host.token, "Content-Type": "application/json" };
+const runner = new WebSocket(base.replace("http", "ws") + "/exec/local", { headers });
+const turns = [];
+runner.on("message", data => {
+  const m = JSON.parse(String(data));
+  if (m.type === "send") turns.push(m);
+});
+let browser;
+try {
+  await once(runner, "open");
+  runner.send(JSON.stringify({ type: "hello", home: "~", engines: {}, busy: [] }));
+  const board = host.hub.board;
+  for (const name of ["child", "lead"]) {
+    board.create(name, { machine: "local", path: "~" }, { engine: "codex", model: "test" }, null);
+    board.adopt("local", { name, session_id: name });
+  }
+  const call = async (agent, name, args, error = false) => {
+    const response = await fetch(base + "/mcp/" + host.token, {
+      method: "POST", headers: { ...headers, "X-Agentix-Session": agent },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const { result } = await response.json();
+    const output = result.content[0].text;
+    assert.equal(result.isError, error, output);
+    if (args.last_message && !error) assert.equal(result._meta["claude/endTurn"], true);
+    return error || !Object.keys(args).length ? output : claudeTool("mcp__agentix__" + name, args, 3, output);
+  };
+  assert.match(await call("child", "post_widget", {}), /<ui-card>/);
+  assert.equal(board.userMessages("child").length, 0);
+  const ask = (question, extra = {}) => call("child", "request_decision", {
+    question, recommended: 0, reason: "Time", see_more: "[Details](https://example.com)",
+    options: [{ label: "A", pro: "Fast", con: "Cost", warn: "Final" }, { label: "B" }], ...extra,
+  });
+  const startTurn = async (name, text) => {
+    const res = await fetch(base + "/api/agents/" + name + "/messages", {
+      method: "POST", headers, body: JSON.stringify({ text }),
+    });
+    assert.equal(res.status, 200);
+  };
+  const finish = async agent => {
+    runner.send(JSON.stringify({ type: "turn_end", agent, turn: board.agent(agent).turn, stop: "end_turn" }));
+    await expect.poll(() => board.agent(agent).working).toBe(0);
+    assert.equal(board.agent(agent).turn_nudge_count, 0);
+  };
+  await startTurn("child", "Ask me");
+  await call("lead", "subscribe", { channel: "child", from: "child" });
+  await expect.poll(() => turns.length).toBe(1);
+  const originals = [await ask("First?"), await ask("Second?", { last_message: true })];
+  assert.equal(turns.length, 1);
+  await finish("child");
+  await expect.poll(() => turns.length).toBe(2);
+  assert.equal(turns[1].agent, "lead");
+  const ids = [...turns[1].text.matchAll(/Open decision: (msg_\d+)/g)].map(m => m[1]);
+  assert.deepEqual(ids, originals.map(t => t.msg.head_id));
+  const projected = await call("lead", "send_message", { text: "Two choices", decision_ids: ids, last_message: true });
+  await finish("lead");
+  turns.length = 0;
+  console.log("PASS subscribed turn-end delivery and terminal decision without bounce");
+  browser = await chromium.launch();
+  const context = await browser.newContext();
+  await context.addCookies([{ name: "agentix_web", value: host.token, url: base }]);
+  const show = async (sid, tools) => {
+    const page = await context.newPage();
+    page.on("pageerror", error => console.error(error));
+    await page.goto(base + "/app/index.html?demo=none");
+    await page.evaluate(({ sid, tools }) => {
+      window.SwarmChat.receive({ type: "init", platform: "mac", lang: "en", theme: "light" });
+      window.SwarmChat.receive({ type: "setSession", sessionId: sid, state: "idle", working: false, hasOlder: false,
+        members: [], items: tools.map((tool, i) => ({ id: "t" + i, ord: i + 1, ts: Date.now()/1000, kind: "tool", tool })) });
+    }, { sid, tools });
+    return page;
+  };
+  const source = await show("child", originals);
+  const lead = await show("lead", [projected]);
+  const card = (page, id) => page.locator('[data-card-msg="' + id + '"]');
+  await expect(lead.locator(".live-decision")).toHaveCount(2);
+  const first = card(lead, ids[0]);
+  await expect(first).toContainText("@child");
+  await expect(first.locator(".icard-note-tag")).toHaveCount(3);
+  await first.locator("summary").click();
+  await expect(first.locator("details a")).toBeVisible();
+  await first.locator(".icard-radio").last().click();
+  await expect(card(source, ids[0]).locator("a")).toContainText("B");
+  await expect(first.locator("a")).toContainText("B");
+  await expect.poll(() => turns.length).toBe(1);
+  assert.equal(turns[0].agent, "child");
+  assert.equal(turns[0].person_turn, true);
+  assert.match(turns[0].text, /opt_2/);
+  const close = (id, patch = {}, who = "child", error = false) =>
+    call(who, "close_decision", { message_id: id, ...patch }, error);
+  assert.match(await close(ids[0], {}, "child", true), /chose=1/);
+  assert.match(await close(ids[1], {}, "lead", true), /Only @child/);
+  console.log("PASS stacked projection, rich details, direct owner wake, both receipts, overwrite and ownership checks");
+  await card(source, ids[1]).locator("textarea").fill("A third option");
+  await card(source, ids[1]).getByText("Send", { exact: true }).click();
+  await expect(card(lead, ids[1])).toContainText("Answered in chat");
+  await card(lead, ids[1]).locator("a").click();
+  await expect(card(lead, ids[1]).locator("blockquote")).toContainText("A third option");
+  const more = [await ask("Prose?"), await ask("Withdraw?"), await ask("Old?"), await ask("New?", { revises_message_id: "msg_6" })];
+  const page = await show("child", more);
+  await expect(card(page, "msg_6")).toContainText("Superseded");
+  await startTurn("child", "Use a different time");
+  const ref = "child#" + board.head("child");
+  await close("msg_4", { answer_message_id: ref });
+  await close("msg_5");
+  await card(page, "msg_4").locator("a").click({ timeout: 8000 });
+  await expect(card(page, "msg_4").locator("blockquote")).toHaveText("Use a different time");
+  await card(page, "msg_5").getByText(/Answer anyway/).click();
+  await card(page, "msg_5").locator(".icard-radio").first().click();
+  await expect(card(page, "msg_5").locator("a")).toContainText("A");
+  const before = board.head("child");
+  await close("msg_7", { chose: 0, answer_message_id: ref });
+  assert.equal(board.head("child"), before);
+  await expect(card(page, "msg_7")).toContainText("Agent note");
+  console.log("PASS custom reply, prose link, withdrawal and later choice, revision and agent note");
+
+  const latest = await ask("Final?", { allow_custom_reply: false, last_message: true });
+  const id = latest.msg.head_id;
+  const post = args => fetch(base + "/v1/decisions/" + id, { method: "POST", headers, body: JSON.stringify(args) });
+  for (const args of [{ chose: 3 }, { text: "Other" }, { chose: 0, text: "Other" }]) {
+    assert.equal((await post(args)).status, 400);
+  }
+  const responses = await Promise.all([post({ chose: 0 }), post({ chose: 1 })]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 400]);
+  const widget = { type: "ui-card", widget_code: "<ui-card>Done</ui-card>" };
+  await startTurn("lead", "Show me");
+  await call("lead", "post_widget", { text: "Done", widget, last_message: true });
+  assert.equal(board.agent("child").turn_outcome, "answered");
+  assert.equal(board.agent("lead").turn_outcome, "answered");
+  await finish("lead");
+  console.log("PASS validation, concurrent answers, terminal decision and widget MCP receipts");
+} finally {
+  await browser?.close();
+  runner.close();
+  await host.close();
+  rmSync(data, { recursive: true, force: true });
+}
