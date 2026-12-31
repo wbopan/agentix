@@ -2,6 +2,8 @@ import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 
 import { join, resolve } from "node:path";
 import { buildSync } from "esbuild";
 import { expect, it, vi } from "vitest";
+import { waitForSessionDirectory } from "../src/local";
+import { Store } from "../src/store/index";
 import { dist, port, setup, wait } from "./cli-fixture";
 
 async function launch() {
@@ -55,4 +57,25 @@ it("keeps the board alive and retries a failed directory cache write", async () 
   expect((await f.api("/health")).status).toBe(200);
   await vi.waitFor(() => expect(readFileSync(file, "utf8")).toContain("New label"), { timeout: 24000, interval: 500 });
   expect(f.child.exitCode, f.output()).toBeNull();
+});
+
+it("allows a slow initial scan but times out at 15 minutes", async () => {
+  const store = new Store({ readOnly: true });
+  vi.useFakeTimers();
+  try {
+    const ready = waitForSessionDirectory(store);
+    vi.advanceTimersByTime(110_000);
+    store.booting = false;
+    store.events.emit("reset");
+    await expect(ready).resolves.toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+
+    const stalled = waitForSessionDirectory(new Store({ readOnly: true }));
+    vi.advanceTimersByTime(899_999);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(1);
+    await expect(stalled).rejects.toThrow("Session directory did not become ready");
+  } finally {
+    vi.useRealTimers();
+  }
 });

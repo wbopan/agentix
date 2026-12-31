@@ -51,7 +51,9 @@ npm run build:node -w hub
 node hub/dist/hub-node.cjs --local
 ```
 
-This starts one Node service. The local CLI listener stays on loopback, and ACP hosts remain separate
+This starts one Node service. The Hub waits up to 15 minutes for the initial session scan
+before opening its public listener.
+The local CLI listener stays on loopback, and ACP hosts remain separate
 processes. Keep the local machine name and port stable. The Hub handles engine requests, board turns,
 push delivery and event subscriptions in process. Remote execution, state upload and mirror sync
 endpoints are unavailable. Search and Overview read local transcripts directly. Imported history remains a

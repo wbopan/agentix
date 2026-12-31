@@ -509,8 +509,8 @@ def register_repos(hub, token):
 
 
 def wait_for_hub(proc, hub, token, machine):
-    # Directory discovery can take up to a minute before the public listener opens.
-    deadline = time.monotonic() + 80
+    # Allow 20 seconds beyond the 900-second session scan in runner-ts/src/local.ts.
+    deadline = time.monotonic() + 900 + 20
     while time.monotonic() < deadline and proc.poll() is None:
         try:
             if (read(os.path.join(STATE, "runner.lock")) == str(proc.pid)
