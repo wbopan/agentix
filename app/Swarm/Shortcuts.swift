@@ -129,6 +129,10 @@ enum Cmd {
         }
         return nil
     }
+    static let searchMessages = make("searchMessages", "Search Messages", [], "magnifyingglass", .general, "k", listed: false) {
+        $0.nav.keys.openPalette()
+        return nil
+    }
     static let commandCenter = make("commandCenter", "Command Center", ["命令中心"], "command", .general, "p", listed: false) {
         $0.nav.keys.openPalette()
         return nil
@@ -510,7 +514,7 @@ enum Cmd {
 
     /// In the command center's order.
     static let all: [AppCommand] = [
-        goToEverything, commandCenter, showCommands, goToAgent, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, zoomIn, zoomOut, zoomReset, reportBug,
+        goToEverything, commandCenter, searchMessages, showCommands, goToAgent, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, zoomIn, zoomOut, zoomReset, reportBug,
         nextChat, previousChat, chatN, back, forward, pin, pinUnder, rename, avatar, changeModel, recycle, stop, archive, archivedAgents, copyID,
         memberN, goToMember, nextMember, previousMember, overview, artifact, newTab, editWebAddress, desktop, closeTab,
         queue, attach,
@@ -1413,6 +1417,7 @@ struct SwarmCommands: Commands {
         CommandGroup(replacing: .newItem) {
             item(Cmd.goToEverything)
             item(Cmd.commandCenter)
+            item(Cmd.searchMessages)
             item(Cmd.showCommands)
             item(Cmd.goToAgent)
             Divider()

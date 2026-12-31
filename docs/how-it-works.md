@@ -41,7 +41,33 @@ any other tool:
 | `close_decision` | Record an answer from chat or withdraw your own open card. |
 | `post_widget` | Add an inline visual with a text preview. |
 | `agents`, `read_conversation`, `update` | See who is on the board, read a peer's conversation, rename or stop one. |
+| `search_conversations` | Find messages and posts across active and archived conversations, or browse recent work. |
+| `search_wiki` | Find pages in the local Git Wiki. |
 | `report_issue` | Log a broken tool, credential, or environment problem to `issues` with deduplication. |
+
+Press **⌘K** or **⌘P** in the native app. The palette filters commands and agents immediately, then adds
+message snippets. Select a result to open the conversation. Prefix the query with `>` or `@` to stay local.
+
+Use `search_conversations(query="release notes", include_current=true)` to find earlier turns even after
+compaction. By default the tool excludes the calling agent. Filter by `agent`, `channel`, `sender`, or
+`source` (title, message, transcript, post or step). Posts include a channel reference for `read`. A message
+may also appear in the transcript and channel history. Step inputs include automated wakes and are labeled
+`input`. Use original posts to verify authorship. For a time window without keywords, try
+`search_conversations(mode="recent", after="2026-01-01", before="2026-02-01")`. Dates use UTC midnight.
+The lower bound is inclusive and the upper bound exclusive. Results use Unix seconds.
+
+`GET /v1/search?q=release&limit=20` accepts the same filters and returns one match per conversation,
+with titles first, then relevance and recency. Use `source=body` for navigable snippets. The Hub indexes
+literal terms with SQLite FTS5 trigrams. One- and two-character terms use substring matching, so broad
+short queries can take longer. Export omits the derived index. The destination rebuilds it on startup.
+
+On a local Hub, `search_wiki(query="release")` returns paths and snippets. The default is local FTS5.
+An optional runner overlay can provide `wikiEmbeddings(texts, signal)`, a local function returning one
+vector per input. Search combines lexical and cosine rankings with reciprocal rank fusion. A missing
+or failing provider leaves lexical results intact. No embedding service is contacted by default.
+When a resident page, search result or observed Wiki read changes, the next prompt ends with a short
+`<memory_updates>` notice. The pinned system context stays unchanged. Reads through tools that hide
+file paths from the runner cannot be tracked.
 
 Use `read_conversation(agent="worker", steps=[12, 15])` to inspect specific steps after a recycle.
 For new tool steps the hub keeps a compact command or path, a reported exit code when available, and up to

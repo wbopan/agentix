@@ -4,8 +4,9 @@ import type { Hello, HubMessage, RunnerMessage } from "./runner";
 export interface LocalEngine {
   machine: string;
   hello: Hello;
+  searchWiki?(query: string, limit: number, session: string, claude: boolean): Promise<{ path: string; snippet: string }[]>;
   hasTranscript(id: string): boolean;
-  summaries(): Iterable<[string, Record<string, unknown>]>;
+  searchVersions(): Iterable<[string, string]>;
   messages(id: string): Iterable<Record<string, unknown>> | undefined;
   artifacts(id: string): Record<string, unknown>[];
   summary(id: string): Record<string, unknown> | undefined;
