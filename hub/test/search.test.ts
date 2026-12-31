@@ -91,3 +91,60 @@ it("repairs derived search drift and follows edits, recent activity and recycled
   expect(await search("stale local")).toEqual([]);
   expect(await search("oldmarker", "&source=body")).toEqual([]);
 });
+
+it("indexes the visible bubbles of offline conversations across incremental sync and restart", async () => {
+  const data = mkdtempSync(join(tmpdir(), "hub-mirror-"));
+  const open = async () => {
+    const host = start({ data, host: "127.0.0.1", port: 0, token: "test" });
+    await once(host.server, "listening");
+    return host;
+  };
+  let host = await open();
+  onTestFinished(async () => {
+    if (host.server.listening) await host.close();
+    rmSync(data, { recursive: true, force: true });
+  });
+  const base = () => "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
+  const headers = { Authorization: "Bearer test", "Content-Type": "application/json" };
+  const sync = async (id: string, first: boolean, items: object[], removed_ids: string[] = []) => {
+    const r = await fetch(base() + "/sync/session?machine=m1", {
+      method: "POST", headers, body: JSON.stringify({ machine: "m1", id, detail: { id }, summary: { title: id, updated: 100 },
+        stamp: "s", first, items, removed_ids }),
+    });
+    expect(r.status, await r.text()).toBe(200);
+  };
+  const hits = async (q: string, source = "body") => {
+    const r = await fetch(base() + "/v1/search?" + new URLSearchParams({ q, source }), { headers });
+    expect(r.status).toBe(200);
+    return (await r.json() as { hits: unknown[] }).hits;
+  };
+  const tool = (ord: number, name: string, msg: object, status = "done") =>
+    ({ id: String(ord), ord, kind: "tool", tool: { name, status, msg } });
+  const edit = (ord: number, text: string) => tool(ord, "update_message", { message_id: "msg_99", text });
+  await sync("history", true, [
+    tool(1, "user_message", { ids: [], head_id: "", bubbles: ["standalonehit"] }),
+    tool(2, "user_message", { ids: ["msg_98", "msg_99"], head_id: "msg_98", bubbles: ["stable", "oldone"] }),
+    edit(3, "newone"),
+  ]);
+  for (const source of ["body", "chat", "transcript"]) {
+    expect.soft(await hits("standalonehit", source)).toMatchObject([{ id: "history" }]);
+    expect.soft(await hits("oldone", source)).toEqual([]);
+    expect.soft(await hits("newone", source)).toMatchObject([{ id: "history", source_id: "2" }]);
+  }
+  await sync("other", true, [tool(1, "user_message", { headId: "msg_99", bubbles: ["elsewhere"] })]);
+  await sync("history", false, [edit(4, "latest"), tool(5, "update_message", { message_id: "msg_99" }),
+    tool(6, "update_message", { messageId: "msg_99", text: "failededit" }, "failed")]);
+  expect(await hits("newone")).toEqual([]);
+  expect(await hits("latest")).toMatchObject([{ id: "history" }]);
+  expect(await hits("stable")).toMatchObject([{ id: "history" }]);
+  expect(await hits("failededit")).toEqual([]);
+  expect(await hits("elsewhere")).toMatchObject([{ id: "other" }]);
+  await host.close();
+  host = await open();
+  expect(await hits("latest")).toMatchObject([{ id: "history" }]);
+  await sync("history", false, [], ["4"]);
+  expect(await hits("latest")).toEqual([]);
+  expect(await hits("newone")).toMatchObject([{ id: "history" }]);
+  await sync("history", true, []);
+  expect(await hits("newone")).toEqual([]);
+});
