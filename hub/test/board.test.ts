@@ -2295,6 +2295,14 @@ describe("auto-resume on restart", () => {
     for (const tool of [byName.post, byName.spawn]) {
       expect(tool.inputSchema.properties.auto_attach).toMatchObject({ type: "boolean", default: true });
       expect(tool.inputSchema.required).not.toContain("auto_attach");
+      const autoDesc = String((tool.inputSchema.properties.auto_attach as { description?: string }).description ?? "");
+      for (const text of [tool.description, autoDesc]) {
+        expect(text).toContain("omitted/true");
+        expect(text.toLowerCase()).toContain("unpinned");
+        expect(text.toLowerCase()).not.toContain("internal coordination");
+        expect(text.toLowerCase()).not.toContain("internal posts");
+        expect(text.toLowerCase()).not.toContain("internal work");
+      }
     }
     expect(byName.post.inputSchema.properties.context_message_ids).toMatchObject({ type: "array" });
     expect(byName.spawn.inputSchema.properties.context_message_ids).toMatchObject({ type: "array" });
