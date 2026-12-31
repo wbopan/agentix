@@ -130,6 +130,8 @@ replay reset. Drop the stream immediately after the reset, then repeat with
 the stream open but the caught-up marker held back. Delay the chat response
 by half a second. In each fallback, verify that the chat response arrives
 before the first sidebar request and that the app fetches the list only once
-before reconnecting.
+before reconnecting. Repeat after an initial HTTP 503 on the stream. Change
+the visible chat on the Hub after the first fallback, then trigger a new reset
+on the retry. The new message must appear even if the marker never arrives.
 
 Design rules for the app's UI are in [`app/DESIGN.md`](../app/DESIGN.md).

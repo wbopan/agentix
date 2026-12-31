@@ -165,11 +165,19 @@ extension AppModel {
                 let requestedSince = seq
                 for try await batch in api.events(since: requestedSince, boot: boot, resume: fast) {
                     if Task.isCancelled { return }
-                    if awaitingReplay {
-                        if batch.contains(where: { $0.type != "caught_up" }) { replayChanged = true }
-                        if batch.contains(where: { $0.type == "reset" }) { reset = true }
-                    }
+                    if awaitingReplay && batch.contains(where: { $0.type != "caught_up" }) { replayChanged = true }
                     applyBatch(batch, replaying: awaitingReplay, requestedSince: requestedSince)
+                    if awaitingReplay && batch.contains(where: { $0.type == "reset" }) {
+                        // A reset invalidates even a completed fallback. Start a new
+                        // snapshot before yielding, without depending on the marker.
+                        fallback?.cancel()
+                        triedFallback = true
+                        reset = true
+                        let snapshotGate = ReplayGate()
+                        replayGate?.release()
+                        replayGate = snapshotGate
+                        recoverWithoutStream(gate: snapshotGate)
+                    }
                     if awaitingReplay, let gate, batch.contains(where: { $0.type == "caught_up" }) {
                         awaitingReplay = false
                         fallback?.cancel()
@@ -215,7 +223,7 @@ extension AppModel {
         }
     }
 
-    // One REST fallback per outage, independently of how long SSE retries take.
+    // One unconditional REST fallback per outage, plus any explicit replay reset.
     private func recoverWithoutStream(gate: ReplayGate) {
         // A partial replay may already have queued the sidebar. Keep its gate
         // closed across the handoff to REST, even if the stream has ended.
@@ -272,22 +280,29 @@ extension AppModel {
             handleConnectionRecovered()
             return
         }
-        resumeRefresh?.cancel()
+        let snapshot = reset ? resumeRefresh : nil
+        if !reset { resumeRefresh?.cancel() }
         let count = visibleSessionIDs.count
         resumeRefresh = Task {
-            guard !Task.isCancelled else { gate.release(); return }
-            if !reset { handleConnectionRecovered() }
-            await withTaskGroup(of: Void.self) { group in
-                for id in visibleSessionIDs where reset || needsSnapshot(id) {
-                    group.addTask { await self.load(id, force: true) }
+            if let snapshot {
+                await withTaskCancellationHandler {
+                    await snapshot.value
+                } onCancel: { snapshot.cancel() }
+            } else {
+                guard !Task.isCancelled else { gate.release(); return }
+                handleConnectionRecovered()
+                await withTaskGroup(of: Void.self) { group in
+                    for id in visibleSessionIDs where needsSnapshot(id) {
+                        group.addTask { await self.load(id, force: true) }
+                    }
                 }
+                gate.release()
             }
-            gate.release()
             await waitForVisibleLoads()
             guard !Task.isCancelled else { return }
             Telemetry.log("resume", ms: Date().timeIntervalSince(started) * 1000,
                           ["resumed": !reset, "chats": count, "replay": true])
-            if sidebarSync == nil { syncSidebar() }
+            if !reset && sidebarSync == nil { syncSidebar() }
             await sidebarSync?.value
             guard !Task.isCancelled else { return }
             await refreshMeta()
@@ -297,9 +312,14 @@ extension AppModel {
     }
 
     func waitForVisibleLoads() async {
-        await replayGate?.wait()
-        while !Task.isCancelled, let task = visibleSessionIDs.compactMap({ loading[$0] }).first {
-            await task.value
+        while !Task.isCancelled {
+            if let gate = replayGate, !gate.open {
+                await gate.wait()
+            } else if let task = visibleSessionIDs.compactMap({ loading[$0] }).first {
+                await task.value
+            } else {
+                return
+            }
         }
     }
 
