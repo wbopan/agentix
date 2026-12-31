@@ -24,8 +24,6 @@ final class AppModel {
     var bugDraft: BugDraft?
     /// Shown as an alert when an optimistic sidebar or session mutation fails and rolls back.
     var actionError: ActionError?
-    /// Local optimistic read watermarks so unread dots vanish instantly before the `/read` round-trip.
-    private var optimisticReadAt: [String: Double] = [:]
     @ObservationIgnored private var lastReadPostedAt: [String: Date] = [:]
     /// Pending and recently committed optimistic mutations with version stamps to block stale-snapshot snapback.
     @ObservationIgnored var optimistic = OptimisticStore()
@@ -366,7 +364,7 @@ final class AppModel {
         let prev = readStates.peek(id) ?? ReadState()
         let next = ReadState(
             unreadAt: max(prev.unreadAt, unreadAt ?? 0),
-            readAt: max(prev.readAt, readAt ?? 0, optimisticReadAt[id] ?? 0)
+            readAt: max(prev.readAt, readAt ?? 0)
         )
         if next != prev {
             readStates[id] = next
@@ -389,7 +387,8 @@ final class AppModel {
 
     func isUnread(_ s: SessionSummary) -> Bool {
         guard !archivedSessions.contains(s.id), isNotifiable(s) else { return false }
-        return (s.unreadAt ?? 0) > max(s.readAt ?? 0, optimisticReadAt[s.id] ?? 0)
+        let tracked = readStates[s.id]
+        return max(s.unreadAt ?? 0, tracked?.unreadAt ?? 0) > max(s.readAt ?? 0, tracked?.readAt ?? 0)
     }
 
     var notifiableUnreadCount: Int {
@@ -407,13 +406,12 @@ final class AppModel {
         let existing = idx.map { sessions[$0] } ?? details[id]?.state.summary
         let tracked = readStates.peek(id)
         let existingUnreadAt = max(existing?.unreadAt ?? 0, tracked?.unreadAt ?? 0)
-        let existingReadAt = max(existing?.readAt ?? 0, tracked?.readAt ?? 0, optimisticReadAt[id] ?? 0)
+        let existingReadAt = max(existing?.readAt ?? 0, tracked?.readAt ?? 0)
         let wasUnread = existingUnreadAt > existingReadAt
         guard force || wasUnread else { return }
 
         let now = Date().timeIntervalSince1970
         let markTime = max(now, existingUnreadAt, existing?.effectiveSortAt ?? 0)
-        optimisticReadAt[id] = max(optimisticReadAt[id] ?? 0, markTime)
         recordReadState(id, unreadAt: existingUnreadAt, readAt: markTime)
 
         if let idx {
@@ -439,12 +437,9 @@ final class AppModel {
 
     func applyingOptimisticRead(_ s: SessionSummary) -> SessionSummary {
         var copy = s
-        if let local = optimisticReadAt[s.id] {
-            if let serverRead = copy.readAt, serverRead >= local {
-                optimisticReadAt.removeValue(forKey: s.id)
-            } else {
-                copy.readAt = max(copy.readAt ?? 0, local)
-            }
+        // A list requested before /read may arrive after its acknowledgement on the stream.
+        if let tracked = readStates.peek(s.id), tracked.readAt > (s.readAt ?? 0) {
+            copy.readAt = tracked.readAt
         }
         return copy
     }
