@@ -14,6 +14,7 @@ export interface ScrollDeps {
   reduceMotion: MediaQueryList;
   postToSwift: (msg: Record<string, unknown>) => void;
   getTranscriptEl: () => HTMLElement | null;
+  trackHeightAnim: (animation: Animation, duration: number) => void;
   getActiveHeightAnims: () => number;
   isFillingOlder: () => boolean;
   visiblePinAnchors: (fromBottom: boolean) => HTMLElement[];
@@ -242,7 +243,7 @@ export function createScrollController(deps: ScrollDeps) {
       ? docTop - foldAnchor.top - pin.y
       : docTop - anchor.top;
     const short = pin.y + moved - (document.documentElement.scrollHeight - window.innerHeight);
-    if (short > 0.5 && floorHeight() > 0) {
+    if (short > 0.5 && !folds.size && floorHeight() > 0) {
       const n = contentHeight();
       floorTotal = Math.min(n + maxFloorHeight(), floorTotal + short);
       setFloor(floorTotal - n);
@@ -251,8 +252,31 @@ export function createScrollController(deps: ScrollDeps) {
     if (Math.abs(want - window.scrollY) >= 0.5) setScroll(want);
   }
 
+  const folds = new Map<HTMLElement, { animation: Animation; height: number }>();
+
+  function trackCardFold(el: HTMLElement, animation: Animation, duration: number, y: number): void {
+    deps.trackHeightAnim(animation, duration);
+    folds.set(el, { animation, height: el.offsetHeight });
+    // Measuring the compact layout can clamp scrollY. Restore it before the first paint
+    // with the backwards-filled animation in place, then let layout track the bottom.
+    if (window.scrollY < y) setScroll(y);
+    followBottom(duration + 110);
+  }
+
   function holdFloor(now: number): boolean {
     const n = contentHeight();
+    // Only the intentional shrink should bypass the spacer. Preserve any unrelated
+    // floor (e.g. a disappearing status row) and account for simultaneous cards.
+    for (const [el, fold] of folds) {
+      if (el.isConnected) {
+        const height = el.offsetHeight;
+        // The card and root round their offset heights independently.
+        floorTotal -= Math.max(0, fold.height - height);
+        if (floorTotal - n <= floorHeight() + 1) floorTotal = Math.min(floorTotal, n + floorHeight());
+        fold.height = height;
+      }
+      if (!el.isConnected || fold.animation.playState !== "running") folds.delete(el);
+    }
     if (Math.abs(n - floorLastN) > 0.5) {
       floorLastN = n;
       floorSteadyAt = now;
@@ -909,6 +933,7 @@ export function createScrollController(deps: ScrollDeps) {
     hasHardwareKeyboard,
     setHardwareKeyboard,
     syncVisualViewport,
+    trackCardFold,
     pinBlock,
     floorHeight,
     contentHeight,

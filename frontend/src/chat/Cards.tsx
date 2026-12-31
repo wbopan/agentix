@@ -7,8 +7,10 @@ import {
   formatClock, L, parseCardTimestampMs, type Lang,
 } from "./format";
 import type { AttachedOutput, ChatBlock, QuestionItem, QuestionOption, QuestionState } from "./types";
+import type { TrackCardFold } from "./FoldingCard";
 
 export interface CardRenderCtx {
+  trackFold: TrackCardFold;
   lang: Lang;
   agentTextHtml: (text: string, opts?: { interactive?: boolean }) => string;
   sym: (name: string, size?: number) => string;

@@ -144,6 +144,7 @@ import "../fileview/main";
     postToSwift,
     getTranscriptEl: () => reconciler?.getTranscriptEl() || null,
     getActiveHeightAnims: () => motion.getActiveHeightAnims(),
+    trackHeightAnim: motion.trackHeightAnim,
     isFillingOlder: () => Boolean(reconciler?.isFillingOlder()),
     visiblePinAnchors: (fromBottom) => motion.visiblePinAnchors(fromBottom),
     setUserClampHeight: (vh) => clamps.setUserClampHeight(vh),
@@ -180,6 +181,7 @@ import "../fileview/main";
   });
 
   const cardCtx = (): CardRenderCtx => ({
+    trackFold: scroll.trackCardFold,
     lang: appState.lang,
     agentTextHtml: agents.agentTextHtml,
     sym,
@@ -190,6 +192,7 @@ import "../fileview/main";
   });
 
   const widgetCtx = (): WidgetRenderCtx => ({
+    trackFold: scroll.trackCardFold,
     lang: appState.lang,
     platform: appState.platform,
     effectiveTheme,

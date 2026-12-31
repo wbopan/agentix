@@ -607,6 +607,9 @@ replaces the one-frame swap of builds 281 to 308.
   - **Composer attachments:** new tiles spring in (`scale` + `opacity`) and removals shrink out while
     remaining tiles slide across to close the gap (`Composer.swift` keyed tile views on iOS,
     `MacComposerViews.swift` on Mac).
+  - **Live decision and draft cards:** fold from the measured open height to the receipt with the
+    chat spring. Keep the bottom pinned as the card shrinks, or preserve the reader’s place further
+    up the thread. Historical receipts and Reduce Motion render immediately.
   - **Collapsible disclosures (`FoldReveal` + `Motion.fold`):** content unfolds from directly beneath
     its header inside a clipped container while a single `chevron.right` rotates `90°` (`Archived`,
     `Older Artifacts`, `RawFold`, `TraceItemReader`, `RuntimeProcessesView`).

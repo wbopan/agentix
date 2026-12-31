@@ -168,6 +168,10 @@ such as `decision_ids: ["msg_12", "msg_18"]` to `send_message`. Selecting an opt
 typing inside the card queues a direct user message for the original author. The same
 choice applies across all conversations.
 
+When a decision closes or you submit or cancel a draft, the card folds into its receipt.
+The chat follows the shrinking card if you are at the bottom and holds your place if you
+have scrolled up. Past receipts appear immediately, as do all receipts with Reduce Motion on.
+
 The author can call `close_decision` with the decision's `message_id` and the user's
 `answer_message_id` (a direct post such as `review#7` or `#7`), optionally adding
 `chose` as a zero-based index. This records an agent note without granting approval
