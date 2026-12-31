@@ -59,6 +59,7 @@ export function closeDecision(b: Board, me: Row, args: Row) {
   const status = ref ? "closed_by_agent" : "withdrawn";
   b.sql.exec("UPDATE decisions SET status=?, chose=?, answer_message_id=? WHERE message_id=?",
     status, chose ?? null, ref ?? null, message_id);
+  b.link.onDecisionChanged?.(message_id);
   return `${message_id} ${status}. Agent note only. No user approval or wake.`;
 }
 
@@ -81,6 +82,7 @@ export function answerDecision(b: Board, id: string, input: DecisionAnswer) {
     b.sql.exec("INSERT INTO inbox (agent,text,message_id,ts) VALUES(?,?,?,?)", d.owner, text, chat.ref, b.now());
     return chat;
   });
+  b.link.onDecisionChanged?.(id);
   if (owner.archived_at) b.reopen(owner);
   b.commitUserChat(reserved);
   b.pump(d.owner);

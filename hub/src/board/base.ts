@@ -24,6 +24,7 @@ export interface Link {
   alarm?(at: number): void;
   /** Notifies Hub when pin tree / ordering / folding changes so SSE clients receive `pins`. */
   onPinsChanged?(): void;
+  onDecisionChanged?(id: string): void;
 }
 
 // Work is output, not a mention, user input, creation, or a system notice. The (agent, step)
