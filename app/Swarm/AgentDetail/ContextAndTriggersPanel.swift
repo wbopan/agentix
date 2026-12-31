@@ -534,7 +534,7 @@ struct TriggersPanel: View {
                     }
                 ))
                 .toggleStyle(.switch)
-                .disabled(item.expired)
+                .disabled(!item.enabled && item.expired)
                 if item.text != nil {
                     Spacer()
                     Button("Run Now") { Task { await loadTriggers(action: item.path + "/run") } }
