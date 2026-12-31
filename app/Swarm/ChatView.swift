@@ -317,7 +317,8 @@ struct ChatView: View {
 
 #if os(macOS)
     private var macHeaderTitleMaxWidth: CGFloat {
-        let moreReserve: CGFloat = sessionID.hasPrefix("new-") ? 0 : 52
+        // The `…` button and the title capsule's leading margin.
+        let moreReserve: CGFloat = sessionID.hasPrefix("new-") ? 0 : 60
         if let width = chatColumnWidth {
             let reserve: CGFloat = (nav.keys.columns == .detailOnly ? 160 : 48) + moreReserve
             return max(80, width - reserve)
