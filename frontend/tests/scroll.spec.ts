@@ -1670,6 +1670,11 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
     const rect = spinner.getBoundingClientRect();
     const centered = Math.abs(rect.left + rect.right - innerWidth) <= 1 &&
       Math.abs(rect.top + rect.bottom - (innerHeight - 456)) <= 1;
+    // Interactive dismissal updates the floating controls before the transcript layout settles.
+    window.SwarmChat.receive({ type: "dock", height: 300, keyboard: 180, keyboardMoving: true });
+    const moving = spinner.getBoundingClientRect();
+    const followsDock = Math.abs(moving.top + moving.bottom - (innerHeight - 300)) <= 1;
+    window.SwarmChat.receive({ type: "dock", height: 456, keyboard: 336, settled: true });
     let flashedVisibleBlock = false;
     const mo = new MutationObserver(() => {
       if (root.querySelector("[data-block-id]") && !root.classList.contains("arriving")) {
@@ -1689,11 +1694,12 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
     while (root.classList.contains("arriving") && performance.now() < revDeadline) await wait(50);
     const revealed = !root.classList.contains("arriving");
     const gap = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
-    return { flashedVisibleBlock, arrivingImmediately, revealed, gap, spinnerSize, centered };
+    return { flashedVisibleBlock, arrivingImmediately, revealed, gap, spinnerSize, centered, followsDock };
   });
   assert(placeholderRev.spinnerSize.every(size => size === 32),
     `empty chat should show a 32px spinner: ${JSON.stringify(placeholderRev.spinnerSize)}`);
   assert(placeholderRev.centered, "loading spinner should center above the keyboard and composer");
+  assert(placeholderRev.followsDock, "loading spinner should follow the moving keyboard before layout settles");
   assert(!placeholderRev.flashedVisibleBlock && placeholderRev.arrivingImmediately,
     `placeholder -> transcript flashed visible block before .arriving: ${JSON.stringify(placeholderRev)}`);
   assert(placeholderRev.revealed && Math.abs(placeholderRev.gap) <= 2,

@@ -770,8 +770,10 @@ html[data-platform="mac"] .ev-core {
 }
 /* Center in the space between the toolbar and composer without changing transcript height. */
 html:not([data-mode="artifact"]) .empty-state > .spinner {
+  --dock-float-a: var(--dock-float);
+  transition: --dock-float-a var(--dock-dur) var(--ease-keyboard);
   position: fixed;
-  top: calc((var(--vp-h, 100dvh) + var(--inset-top) + var(--safe-top) - var(--dock-height)) / 2);
+  top: calc((var(--vp-h, 100dvh) + var(--inset-top) + var(--safe-top) - var(--dock-float-a)) / 2);
   left: calc(var(--vp-w, 100vw) / 2);
   translate: -50% -50%;
   width: 32px;
