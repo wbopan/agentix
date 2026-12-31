@@ -130,7 +130,6 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
 }
 .composer-field {
   border-radius: var(--r-tile);
-  background: var(--field);
   overflow: hidden;
 }
 .composer-ann-shelf {

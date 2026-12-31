@@ -633,6 +633,15 @@ test("previewImage blocks HTML/javascript URLs and opens safe images in the inli
   await expect(page.locator("#lightbox")).toHaveCount(0);
 });
 
+test("the draft shares the composer background in both color schemes @gate", async ({ page }) => {
+  await signIn(page);
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await expect(page.locator(".composer-field")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(page.locator("#draft")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  }
+});
+
 test("web shell composer stays flush with chat stage across desktop and phone widths @gate", async ({ page }) => {
   const id = await newConversation("Stage alignment");
   hub.sessions.get(id)!.items.push({ id: `${id}-a1`, ord: 5, kind: "agent", text: "Alignment check reply.", ts: Date.now() / 1000 });

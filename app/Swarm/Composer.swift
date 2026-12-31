@@ -152,8 +152,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         zoneWash.alpha = 0
         content.addSubview(zoneWash)
 
-        // The field keeps its own subtle fill on the glass, at rest and while recording, on every device.
-        field.backgroundColor = ComposerFill.field
+        field.backgroundColor = .clear
         field.layer.cornerRadius = m.radius - m.pad
         field.layer.cornerCurve = .continuous
         field.clipsToBounds = true
