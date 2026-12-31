@@ -64,12 +64,32 @@ struct API {
 
     nonisolated static var configuredToken: String {
         let saved = UserDefaults.standard.string(forKey: "token")?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (saved?.isEmpty == false ? saved! : defaultToken)
+        return saved ?? defaultToken
     }
 
     var base: String
     var token: String
-    var route: HubEndpoints.Route = .primary
+    let route: HubEndpoints.Route
+    let scope = API.serverScope
+
+    static var configured: API {
+        let endpoints = configuredEndpoints
+        return API(base: endpoints.active, token: configuredToken, route: endpoints.route)
+    }
+
+    /// A local identifier keeps cached paths independent of both credentials and network route.
+    private(set) static var serverScope = UserDefaults.standard.string(forKey: "hubScope") ?? ""
+
+    static func localKey(_ key: String) -> String {
+        serverScope.isEmpty ? key : "\(serverScope).\(key)"
+    }
+
+    static func switchServer() {
+        serverScope = UUID().uuidString
+        UserDefaults.standard.set(serverScope, forKey: "hubScope")
+        UserDefaults.standard.removeObject(forKey: "mainMachine")
+        machines.removeAll()
+    }
 
     /// Dedicated session for stateless background notification actions (Reply / Mark Read / Presence).
     nonisolated private static let backgroundSession: URLSession = {
@@ -206,6 +226,7 @@ struct API {
     /// Every REST call, also into the bug report's ring (`Trace`).
     private func load(_ req: URLRequest, critical: Bool = false) async throws -> (Data, URLResponse) {
         let start = Date()
+        guard scope == Self.serverScope else { throw CancellationError() }
         let startedAt = start.timeIntervalSince1970
         let (session, generation) = Self.currentRestSession()
         let method = req.httpMethod ?? "GET"
@@ -220,6 +241,7 @@ struct API {
         let timing = NetworkTiming(req, route: route)
         do {
             let (data, response) = try await session.data(for: req, delegate: timing)
+            guard scope == Self.serverScope else { throw CancellationError() }
             if let timing {
                 Telemetry.log("network", ms: Date().timeIntervalSince(start) * 1000, timing.fields(response: response))
             }

@@ -11,7 +11,7 @@ struct HubEndpointTest {
         let token = try String(contentsOfFile: CommandLine.arguments[2], encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let defaults = UserDefaults.standard
-        let keys = ["base", "alternateBase", "useAlternateBase", "token"]
+        let keys = ["base", "alternateBase", "useAlternateBase", "token", "hubScope", "mainMachine"]
         let previous = defaults.dictionaryRepresentation()
         defer {
             for key in keys { defaults.set(previous[key], forKey: key) }
@@ -23,7 +23,7 @@ struct HubEndpointTest {
         defer { model.pauseForBackground() }
 
         func waitForStream(_ route: String, previous: String? = nil, count: Int = 1) async throws {
-            for _ in 0..<200 {
+            for _ in 0..<400 {
                 let events = Trace.recent(60)
                 let connected = events.filter { $0["kind"] as? String == "sse_connect" && $0["route"] as? String == route }
                 let retired = previous == nil || events.contains {
@@ -40,6 +40,11 @@ struct HubEndpointTest {
                                  updated: 1, readAt: 1, preview: "Hello")
         let detail = SessionDetail(state: state, items: [Item(id: "a", ord: 1, kind: "agent", text: "Hello")])
         model.details[state.id] = detail
+        model.drafts[state.id] = "Draft"
+        let mediaPath = "/v1/fs/demo/example.txt"
+        ChatMediaCache.shared.storeRemote(Data("sample".utf8), mime: "text/plain", for: mediaPath, persistToDisk: false)
+        let tab = WebTab(url: URL(fileURLWithPath: "/demo/page.html"), node: "cloud")
+        let redirect = tab.browserURL!
         model.retainVisible(state.id, allowMarkRead: false)
         let generation = model.serverGeneration
         for route in [HubEndpoints.Route.alternate, .primary] {
@@ -52,6 +57,8 @@ struct HubEndpointTest {
             precondition(API.currentRestSessionGeneration == pool + 1)
             precondition(model.serverGeneration == generation && model.boot == boot && model.seq == seq)
             precondition(model.api.base == next.active && API.configuredBase == next.active)
+            precondition(API.configured.route == route && tab.shown(redirect) == nil)
+            precondition(model.drafts[state.id] == "Draft" && ChatMediaCache.shared.cachedRemote(for: mediaPath) != nil)
             precondition(model.api.token == token && API.configuredToken == token)
             _ = try await model.api.sessions(previous: nil)
             try await waitForStream(route.rawValue, previous: previous.rawValue, count: route == .primary ? 2 : 1)
@@ -62,5 +69,25 @@ struct HubEndpointTest {
             })
         }
         print("Hub endpoint round trip passed")
+
+        // The disposable Hub has no runner. Hold a real send in backoff, then change credentials.
+        let file = Attachment(name: "sample.txt", mime: "text/plain", data: Data("demo".utf8))
+        let sending = Task { await model.send(state.id, text: "test", attachments: [file]) }
+        for _ in 0..<200 {
+            if !model.sendSleepTasks.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        precondition(!model.sendSleepTasks.isEmpty)
+        let retired = model.api
+        model.configureHub(model.endpoints, token: "different")
+        await sending.value
+        precondition(model.serverGeneration == generation + 1 && retired.scope != API.serverScope)
+        precondition(model.details.count == 0 && model.drafts.isEmpty && model.sessions.isEmpty)
+        precondition(model.unsentPayloads.isEmpty && model.sendGuard.inFlight.isEmpty && model.sendSleepTasks.isEmpty)
+        precondition(ChatMediaCache.shared.cachedRemote(for: mediaPath) == nil)
+        precondition(Trace.recent(60).filter {
+            $0["kind"] as? String == "http" && $0["path"] as? String == "/v1/sessions/chat/messages"
+        }.count == 1)
+        print("Hub identity isolation passed")
     }
 }

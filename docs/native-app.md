@@ -115,6 +115,10 @@ address clears the alternate field. Use **Endpoint** to switch immediately witho
 your open conversation. The choice is local to this device. If a route is offline,
 select the other one manually. Removing the alternate returns you to Primary.
 
+Changing the primary address or token starts a separate session. Save any drafts
+first. The app clears open chats and drafts and stops retrying pending sends across
+this boundary. To keep them, switch between endpoints using the picker.
+
 To prefill both addresses in a private build, use the following in `Config/Local.xcconfig`.
 The empty expansion keeps the two slashes from starting a comment.
 

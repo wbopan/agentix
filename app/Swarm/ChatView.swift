@@ -548,10 +548,12 @@ struct ChatView: View {
     }
 
     private func bindHost() {
+        let generation = model.serverGeneration
         host.apiProvider = { [model] in model.api }
         host.mentionProvider = Mentions.provider(model)
         host.composer?.agentRows = { [model] session, query in await Mentions.rows(session: session, query: query, model: model) }
         host.onAction = { action in
+            guard model.serverGeneration == generation else { return }
             handleWebAction(action)
         }
         host.onReloadReady = {
@@ -878,7 +880,11 @@ struct ChatView: View {
             model.drafts[sessionID] = ""
             // Enter = steer (invert: false), Cmd+Enter = queue (invert: true).
             let invert = (mode == "queue")
-            Task { await model.send(sessionID, text: text, attachments: files, invert: invert) }
+            let generation = model.serverGeneration
+            Task {
+                guard generation == model.serverGeneration else { return }
+                await model.send(sessionID, text: text, attachments: files, invert: invert)
+            }
 
         case .stop:
             // The page already shows Stopping; a stop the runner never got turns that into a failure.

@@ -42,6 +42,7 @@ final class WebTab: Identifiable {
     private var version = 0
     /// The machine port the page shows, while it is a localhost page.
     @ObservationIgnored private(set) var remotePort: Int?
+    @ObservationIgnored private var navigationBase: String?
     @ObservationIgnored private var madeRemote = false
 
     /// The page as it last looked on screen, shown over the web view while it comes back (a
@@ -207,7 +208,7 @@ final class WebTab: Identifiable {
         capturingRegion = false
         resetSelectionState()
         let remote = Self.remote(url, node: node) != nil
-        if let made, madeRemote == remote {
+        if let made, madeRemote == remote, !remote || navigationBase == API.configuredBase {
             made.load(URLRequest(url: loadURL(url)))
             return
         }
@@ -759,24 +760,31 @@ final class WebTab: Identifiable {
     /// What the page loads for `url` (`PageRoute`): a localhost address through the ports site, a
     /// `file://` page through swarmd.
     private func loadURL(_ url: URL) -> URL {
+        let base = API.configuredBase
+        navigationBase = base
+        return destination(url, base: base, forNavigation: true)
+    }
+
+    private func destination(_ url: URL, base: String, forNavigation: Bool = false) -> URL {
         guard let remote = Self.remote(url, node: node) else {
-            remotePort = nil
+            if forNavigation { remotePort = nil }
             return url
         }
         // A `file://` page has no port of its own; only a localhost page shows one in its address.
-        remotePort = url.isFileURL ? nil : remote.port
-        return PageRoute.load(url, machine: remote.node, port: remote.port, token: remote.token, base: API.configuredBase)
+        if forNavigation { remotePort = url.isFileURL ? nil : remote.port }
+        return PageRoute.load(url, machine: remote.node, port: remote.port, token: remote.token, base: base)
     }
 
     /// The address to show for what the page has loaded: a ports-site page as its localhost address, a
     /// swarmd file as its `file://` address, and nil while a redirect from either is in flight.
-    func shown(_ loaded: URL) -> URL? {
-        PageRoute.shown(loaded, port: remotePort, base: API.configuredBase)
+    func shown(_ loaded: URL, from page: WebPage? = nil) -> URL? {
+        if let page, page !== made { return nil }
+        return PageRoute.shown(loaded, port: remotePort, base: navigationBase ?? API.configuredBase)
     }
 
     /// Where the system browser opens this tab: a localhost page through the ports site, a `file://`
     /// page through swarmd.
-    var browserURL: URL? { url.map(loadURL) }
+    var browserURL: URL? { url.map { destination($0, base: API.configuredBase) } }
 
     /// The host machine and sign-in for a localhost or `file://` address: `node` when the tab knows its
     /// machine, else the main machine from `/v1/meta`. The port is a localhost page's own; a `file://`
@@ -889,7 +897,7 @@ extension Nav {
 #endif
 
     static func loadTabs() -> (tabs: [String: [Pane]], web: [UUID: WebTab]) {
-        guard let data = UserDefaults.standard.data(forKey: "paneTabs"),
+        guard let data = UserDefaults.standard.data(forKey: API.localKey("paneTabs")),
               let saved = try? JSONDecoder().decode(SavedTabs.self, from: data) else { return ([:], [:]) }
         var web: [UUID: WebTab] = [:]
         for (key, value) in saved.web {
@@ -906,11 +914,12 @@ extension Nav {
     }
 
     func saveTabs() {
+        guard serverScope == API.serverScope else { return }
         let saved = SavedTabs(
             tabs: tabs.filter { !$0.value.isEmpty },
             web: Dictionary(uniqueKeysWithValues: webTabs.map { ($0.key.uuidString, SavedWeb(url: $0.value.url, node: $0.value.node, title: $0.value.title, scrollY: $0.value.scrollY > 0 ? $0.value.scrollY : nil)) })
         )
-        if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: "paneTabs") }
+        if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: API.localKey("paneTabs")) }
     }
 
     /// Stored pane entries for a conversation/swarm scope.
@@ -990,7 +999,7 @@ extension Nav {
         // A localhost or file:// address is on the machine of the conversation it was linked from.
         if node == nil, WebTab.remote(url) != nil, let scope, API.machine(of: scope) == nil {
             Task {
-                let machine = await API(base: API.configuredBase, token: API.configuredToken).resolveMachine(of: scope)
+                let machine = await API.configured.resolveMachine(of: scope)
                 self.openWeb(url, in: scope, node: machine ?? API.mainMachine ?? "")
             }
             return
@@ -1228,7 +1237,7 @@ struct PageView: View {
                 nav.saveTabs()
             }
             .onChange(of: page.url, initial: true) { _, loaded in
-                guard let loaded, let url = tab.shown(loaded), url != tab.url else { return }
+                guard let loaded, let url = tab.shown(loaded, from: page), url != tab.url else { return }
                 tab.url = url
                 tab.navigationRevision &+= 1
                 captureTask?.cancel()

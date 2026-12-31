@@ -22,6 +22,7 @@ struct SwarmApp: App {
 
     private var rootView: some View {
         RootView()
+            .id(model.serverGeneration)
             .writingToolsBehavior(.disabled)
             .writingToolsAffordanceVisibility(.hidden)
             .environment(model)
@@ -120,6 +121,7 @@ extension AppModel {
 /// navigate do not depend on closures that differ on every render.
 @Observable @MainActor
 final class Nav {
+    let serverScope = API.serverScope
     /// Main-column navigation target (either a conversation or a top-level page).
     enum MainDestination: Hashable, Sendable {
         case chat(String)
@@ -276,7 +278,7 @@ final class Nav {
     static let minPaneWidth: CGFloat = 300
     static let minMainWidth: CGFloat = 320
     private static let paneRatioKey = "paneRatio"
-    private static let paneLayoutsKey = "paneLayouts"
+    private static var paneLayoutsKey: String { API.localKey("paneLayouts") }
     private static let maxSavedPaneLayouts = 200
 
     /// Back-reference to the app model so `open(_:)` can synchronously restore per-chat pane layout.
@@ -796,8 +798,11 @@ final class Nav {
     /// Machines whose desktops can be opened (`Nav.loadMachines`).
     var machines: [Machine] = []
     /// Remote desktops open beside each chat, kept across launches like its web pages.
-    var openDesktops: [String: [String]] = UserDefaults.standard.dictionary(forKey: "paneDesktops") as? [String: [String]] ?? [:] {
-        didSet { UserDefaults.standard.set(openDesktops, forKey: "paneDesktops") }
+    var openDesktops: [String: [String]] = UserDefaults.standard.dictionary(forKey: API.localKey("paneDesktops")) as? [String: [String]] ?? [:] {
+        didSet {
+            guard serverScope == API.serverScope else { return }
+            UserDefaults.standard.set(openDesktops, forKey: API.localKey("paneDesktops"))
+        }
     }
     /// Web tabs whose page is loaded, oldest first.
     @ObservationIgnored var livePages: [UUID] = []
@@ -881,7 +886,7 @@ final class Nav {
         if stripsChanged { savePaneTabStrips() }
     }
 
-    private static let paneTabStripsKey = "paneTabStrips"
+    private static var paneTabStripsKey: String { API.localKey("paneTabStrips") }
 
     private static func loadPaneTabStrips(validWebIDs: Set<UUID>) -> [String: PaneTabStrip] {
         guard let data = UserDefaults.standard.data(forKey: paneTabStripsKey),
@@ -906,6 +911,7 @@ final class Nav {
     }
 
     func savePaneTabStrips() {
+        guard serverScope == API.serverScope else { return }
         let nonEmpty = paneTabStrips.filter { !$0.value.isEmpty }
         if let data = try? JSONEncoder().encode(nonEmpty) {
             UserDefaults.standard.set(data, forKey: Self.paneTabStripsKey)
@@ -1108,6 +1114,7 @@ final class Nav {
     }
 
     private func persistPaneLayouts() {
+        guard serverScope == API.serverScope else { return }
         if paneLayouts.count > Self.maxSavedPaneLayouts {
             let keep = paneLayouts
                 .sorted { $0.value.lastUsedAt > $1.value.lastUsedAt }
@@ -1729,7 +1736,7 @@ final class Nav {
             let pending = ref
             Task {
                 var ref = pending
-                ref.machine = await API(base: API.configuredBase, token: API.configuredToken).resolveMachine(of: scope) ?? ""
+                ref.machine = await API.configured.resolveMachine(of: scope) ?? ""
                 self.openFile(ref, in: scope)
             }
             return
@@ -1751,7 +1758,7 @@ final class Nav {
                 return
             }
             Task {
-                let node = await API(base: API.configuredBase, token: API.configuredToken).fileMachine(ref.path)
+                let node = await API.configured.fileMachine(ref.path)
                 self.openWeb(URL(fileURLWithPath: ref.path), in: scope, node: node)
             }
             return
@@ -2643,6 +2650,7 @@ struct RootView: View {
                 if let page = Page.named(id) { nav.openPage(page) } else { nav.openInMain(id) }
                 if let text = d.string(forKey: "send") {
                     try? await Task.sleep(for: .seconds(3))
+                    guard !Task.isCancelled else { return }
                     await model.send(id, text: text, attachments: [])
                 }
                 if let w = d.string(forKey: "push") {

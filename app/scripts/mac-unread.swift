@@ -10,7 +10,7 @@ struct SidebarUnreadTest {
         let defaults = UserDefaults.standard
         let previous = defaults.dictionaryRepresentation()
         defer {
-            for key in ["base", "alternateBase", "useAlternateBase", "token"] {
+            for key in ["base", "alternateBase", "useAlternateBase", "token", "hubScope", "mainMachine"] {
                 defaults.set(previous[key], forKey: key)
             }
         }
@@ -84,12 +84,20 @@ struct SidebarUnreadTest {
         // Both settings restart the connection. Reuse the same ID with an older history.
         model.configureHub(model.endpoints, token: "test-only")
         model.pauseForBackground()
+        precondition(model.sessions.isEmpty && model.readStates.count == 0)
+        precondition(!model.loadedOnce && NotificationManager.shared.lastBadgeCount == 0)
+        model.sessions = [host, child.summary]
+        model.loadedOnce = true
         child.unreadAt = 2
         child.readAt = 3
         event(1)
         check(false, "token switch")
         model.configureHub(HubEndpoints(primary: "http://127.0.0.1:9", alternate: ""), token: model.token)
         model.pauseForBackground()
+        precondition(model.sessions.isEmpty && model.readStates.count == 0)
+        precondition(!model.loadedOnce && NotificationManager.shared.lastBadgeCount == 0)
+        model.sessions = [host, child.summary]
+        model.loadedOnce = true
         child.readAt = 1
         event(1)
         check(true, "Hub switch")

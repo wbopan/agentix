@@ -17,7 +17,7 @@ enum NotificationConstants {
 
     static let deviceIDKey = "swarm.deviceID"
     static let pushTokenKey = "swarm.pushTokenHex"
-    static let pendingDraftsKey = "swarm.pendingNotificationDrafts"
+    @MainActor static var pendingDraftsKey: String { API.localKey("swarm.pendingNotificationDrafts") }
 
     static let presenceHeartbeatSeconds: TimeInterval = 45
     static let idleTimeoutSeconds: TimeInterval = 180
@@ -707,6 +707,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         notificationIdentifier: String
     ) async {
         guard let sessionID = payload.sessionID, !sessionID.isEmpty else { return }
+        let scope = API.serverScope
         let bgID = beginBackgroundTask(name: "swarm-notification-reply")
         defer { endBackgroundTask(bgID) }
 
@@ -721,10 +722,12 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             } else {
                 try await API.sendBackgroundMessage(sessionID, text: text)
             }
+            guard API.serverScope == scope else { return }
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [notificationIdentifier])
             clearDelivered(sessionID: sessionID)
             await markReadAfterBackgroundAction(sessionID: sessionID)
         } catch APIError.status(404, _) where payload.requestID != nil {
+            guard API.serverScope == scope else { return }
             // Question expired: preserve typed answer as draft and open the conversation.
             saveFailedReplyDraft(sessionID: sessionID, text: text)
             pendingRoute = NotificationRoute(sessionID: sessionID, requestID: nil)
@@ -739,6 +742,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 )
             }
         } catch {
+            guard API.serverScope == scope else { return }
             NSLog("SWARM background reply failed: %@", "\(error)")
             saveFailedReplyDraft(sessionID: sessionID, text: text)
             await postLocalReplyFailure(

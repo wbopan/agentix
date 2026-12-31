@@ -205,7 +205,7 @@ final class AppModel {
 
     /// The mark each conversation last showed, kept on the device so an agent draws the same mark at launch.
     @ObservationIgnored private var savedLooks: [String: [String]] =
-        UserDefaults.standard.dictionary(forKey: "agentBadges") as? [String: [String]] ?? [:]
+        UserDefaults.standard.dictionary(forKey: API.localKey("agentBadges")) as? [String: [String]] ?? [:]
 
     /// An agent's mark by its conversation id. Every native view and every page that draws an agent
     /// gets the mark here (or from `looks(of:)` for peers) and nowhere else, so one agent has
@@ -336,7 +336,7 @@ final class AppModel {
             let saved = [look.shape, look.hex]
             if savedLooks[conv] != saved { savedLooks[conv] = saved; changed = true }
         }
-        if changed { UserDefaults.standard.set(savedLooks, forKey: "agentBadges") }
+        if changed { UserDefaults.standard.set(savedLooks, forKey: API.localKey("agentBadges")) }
     }
 
     // MARK: Unread & Badge (strictly notifiable = pinned && not under folded host)
@@ -596,18 +596,61 @@ final class AppModel {
         // A restored Hub may reuse session IDs with different read and reply timestamps.
         readStates = Keyed<ReadState>()
         for task in loading.values { task.cancel() }
-        sessions = sessions.map { row in
-            var copy = row
-            copy.readAt = nil
-            copy.unreadAt = nil
-            return copy
-        }
+        for id in loading.keys { loadGeneration[id, default: 0] &+= 1 }
+        loading.removeAll()
+        detailLoads = DetailLoadTracker()
+        for id in loadingOlder { loadGeneration[id, default: 0] &+= 1 }
+        loadingOlder.removeAll()
+        loadingPeers.removeAll()
+        loadingOverview.removeAll()
+        pendingSSEDuringLoad.removeAll()
+        pendingStateDuringLoad.removeAll()
+        pendingProgressDuringLoad.removeAll()
+        detailAccessOrder.removeAll()
+        detailSnapshotVersion.removeAll()
+        itemsSinceState.removeAll()
+        stale.removeAll()
+        failed.removeAll()
+        for task in sendSleepTasks.values { task.cancel() }
+        sendSleepTasks.removeAll()
+        sessionSendTail.removeAll()
+        sendGuard = SendQueueGuard()
+        unsentPayloads.removeAll()
+        awaitingReply.removeAll()
+        removedItems.removeAll()
+        drafts.removeAll()
+        sharedPrefsSynced = false
+        sharedPrefs.removeAll()
+        savedLooks.removeAll()
+        API.switchServer()
+        ChatMediaCache.resetForServerSwitch()
+        VoiceDrafts.resetForServerSwitch()
+        sessions = []
         serverSessions = []
-        for id in details.keys {
-            details[id]?.state.readAt = nil
-            details[id]?.state.unreadAt = nil
-        }
-        syncBadge()
+        homeAgent = nil
+        boardIDs = [:]
+        boardLabels = [:]
+        boardRetired = [:]
+        createdNew.removeAll()
+        recentCreatedBoardIDs.removeAll()
+        for id in details.keys { details[id] = nil }
+        for id in peersBySession.keys { peersBySession[id] = nil }
+        for id in overviewBySession.keys { overviewBySession[id] = nil }
+        for id in liveSummaries.keys { liveSummaries[id] = nil }
+        overviewFetchedAt.removeAll()
+        artifactsBySession.removeAll()
+        progressBySession.removeAll()
+        agentStates = AgentStates()
+        agentStatesVersion &+= 1
+        meta = nil
+        pickerUsage = nil
+        pickerUsageAt = nil
+        resetReload?.cancel()
+        sidebarDirty = false
+        NotificationManager.shared.updateBadge(0, force: true)
+        loadedOnce = false
+        lastError = nil
+        seq = 0
         archivedSessions.removeAll()
         localArchivedAt.removeAll()
         archiveTasks.removeAll()
@@ -690,7 +733,7 @@ final class AppModel {
 
     var api: API {
         #if DEBUG
-        if let deadBase { return API(base: deadBase, token: token) }
+        if let deadBase { return API(base: deadBase, token: token, route: endpoints.route) }
         #endif
         return API(base: endpoints.active, token: token, route: endpoints.route)
     }

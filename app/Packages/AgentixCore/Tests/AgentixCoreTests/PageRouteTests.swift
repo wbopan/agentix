@@ -35,6 +35,16 @@ private func shown(_ address: String, port: Int?, proxy: String? = portsHost) ->
 
 @Suite("Page route")
 struct PageRouteTests {
+    @Test func prefixedFileAndLateRedirect() throws {
+        let original = base + "/hub/"
+        let logical = URL(fileURLWithPath: "/demo/page.html")
+        let redirect = PageRoute.load(logical, machine: "cloud", port: 0, token: token, base: original)
+        #expect(PageRoute.shown(redirect, port: nil, base: original) == nil)
+        #expect(PageRoute.shown(redirect, port: nil, base: "https://other.example.test") == nil)
+        let loaded = try #require(URL(string: original + "__fs/cloud/demo/page.html"))
+        #expect(PageRoute.shown(loaded, port: nil, base: original) == logical)
+    }
+
     @Test("A file:// page goes to swarmd's /__fs/open, never through the ports site")
     func filePageOpensOnSwarmd() throws {
         let page = try opened("file:///home/ada/artifacts/memory-polish/wiki-ui-mockups.html")

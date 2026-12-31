@@ -113,8 +113,10 @@ extension AppModel {
             }
             ChatMediaCache.shared.removeDrafts(payload.draftKeys)
             details[payload.sessionID]?.apply(upsert: [], remove: [entry.key])
+            let generation = serverGeneration
             Task { [weak self] in
-                await self?.send(
+                guard let self, generation == self.serverGeneration else { return }
+                await self.send(
                     payload.sessionID,
                     text: payload.text,
                     attachments: payload.attachments,
@@ -156,10 +158,12 @@ extension AppModel {
         details[id]?.apply(upsert: [mine], remove: [])
         let started = startedAt ?? Date()
         if !expectQueued { awaitingReply[id] = started }
+        let generation = serverGeneration
         let prevTask = sessionSendTail[id]
         let task = Task<Void, Never> { [weak self] in
             await prevTask?.value
-            await self?.performSend(
+            guard let self, generation == self.serverGeneration else { return }
+            await self.performSend(
                 id: id, key: key, seqNum: seqNum, mine: mine,
                 text: text, attachments: attachments, invert: invert,
                 clientMsgID: msgID, isAutoRetry: isAutoRetry,
@@ -188,10 +192,11 @@ extension AppModel {
         draftKeys: [String],
         started: Date
     ) async {
+        let generation = serverGeneration
         beginSendBackgroundTask(key: key)
         defer { endSendBackgroundTask(key: key) }
         var attempt = 0
-        while true {
+        while generation == serverGeneration {
             let placeholderPresent = details.peek(id).map { d in d.items.contains { $0.id == key } } ?? true
             guard sendGuard.shouldContinueRetry(key, localPlaceholderPresent: placeholderPresent) else {
                 sendGuard.succeed(key)
@@ -231,6 +236,7 @@ extension AppModel {
             }
             do {
                 let result = try await api.send(id, text: text, attachments: attachments, invert: invert, clientMsgID: clientMsgID)
+                guard generation == serverGeneration else { return }
                 let sent = result.item
                 sendGuard.succeed(key)
                 unsentPayloads.removeValue(forKey: key)
@@ -268,6 +274,7 @@ extension AppModel {
                 ChatMediaCache.shared.removeDrafts(draftKeys)
                 return
             } catch {
+                guard generation == serverGeneration else { return }
                 let elapsed = Date().timeIntervalSince(started)
                 let retryable = Self.isRetryableSendError(error)
                 if retryable, let delay = SendRetry.delay(afterFailure: attempt, elapsedSeconds: elapsed) {

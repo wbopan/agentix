@@ -41,6 +41,7 @@ struct HubEndpointsTests {
         }
         #expect(HubEndpoints.valid("http://192.168.1.1:8080", alternate: false))
         #expect(HubEndpoints.valid("http://127.0.0.1:41100", alternate: true))
+        #expect(HubEndpoints.valid("http://[::1]:41100", alternate: true))
         #expect(HubEndpoints.valid("https://direct.example.test:8443/hub/", alternate: true))
     }
 }

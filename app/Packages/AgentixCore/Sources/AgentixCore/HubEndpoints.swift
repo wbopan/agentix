@@ -23,7 +23,7 @@ public struct HubEndpoints: Equatable, Sendable {
               url.query == nil, url.fragment == nil, (1...65535).contains(url.port ?? 443) else { return false }
         switch url.scheme?.lowercased() {
         case "https": return true
-        case "http": return !alternate || ["localhost", "127.0.0.1", "[::1]"].contains(host.lowercased())
+        case "http": return !alternate || ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host.lowercased())
         default: return false
         }
     }
