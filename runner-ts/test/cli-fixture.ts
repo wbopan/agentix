@@ -63,6 +63,19 @@ export function setup() {
     writeFileSync(join(config, "hub"), url);
     const child = launch([join(dist, "../../hub/dist/hub-node.cjs"), "--local", "--port", String(n)],
       { RUNNER_PORT: String(internal), AGENTIX_TOKEN: "tok", ...extra });
+    // The local CLI scans existing transcripts before binding. The test deadline
+    // bounds that cold scan. Measure HTTP readiness from the actual listen event.
+    await new Promise<void>((resolve, reject) => {
+      const closed = () => reject(new Error("Hub exited before listening: " + output));
+      function listening() {
+        if (!output.includes("swarmd listening on " + url + " ")) return;
+        child.stdout.off("data", listening);
+        child.off("close", closed);
+        resolve();
+      }
+      child.once("close", closed);
+      child.stdout.on("data", listening);
+    });
     await vi.waitFor(async () => {
       expect(child.exitCode, output).toBeNull();
       expect((await fetch(url + "/health")).ok).toBe(true);
