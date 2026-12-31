@@ -1,13 +1,8 @@
-// swarmd on Node: the same Hub object that runs as a Cloudflare Durable Object, hosted by one Node process.
-//
-// The Hub only uses a small part of the Durable Object runtime: SQLite (`ctx.storage.sql`), one alarm, WebSockets it
-// accepts with tags (dispatched back to `webSocketMessage`/`webSocketClose`), a ping/pong auto-response and
-// `WebSocketPair` with 101 responses. This file supplies exactly that, so `hub.ts` and `board.ts` run unchanged:
-// one process with local SQLite for the board and object store. APNs is optional.
+// The Node Hub hosts the board and object store in local SQLite, with optional APNs.
 //
 //   node dist/hub-node.cjs [--port 41100] [--host 127.0.0.1] [--data ~/.agentix/hub] [--user id --name Name --pronoun they]
 //
-// By default one token (AGENTIX_TOKEN, or `<data>/token`, created on first start) stands in for the Worker's keys: runners,
+// By default one token (AGENTIX_TOKEN, or `<data>/token`, created on first start) is shared by all clients: runners,
 // the app, the MCP address (/mcp/<token>) and the web client (src/web.ts, files from ../public) all use it.
 
 import { hookPath } from "./hub/triggers";
@@ -55,7 +50,7 @@ class PairEnd {
   private accepted = false;
   private early: (string | ArrayBuffer)[] = [];
 
-  /** As in Workers, what arrives before `accept()` waits, and is handed over once listeners can be attached. */
+  /** What arrives before `accept()` waits, and is handed over once listeners can be attached. */
   accept(): void {
     if (this.accepted) return;
     this.accepted = true;
@@ -139,7 +134,7 @@ function installRuntime(): void {
   }
 }
 
-/** The Durable Object state the Hub sees: storage, tagged WebSockets, auto-response, waitUntil. */
+/** The runtime state the Hub sees: storage, tagged WebSockets, auto-response, waitUntil. */
 export function hostState(db: DatabaseSync, getHub: () => Pick<Hub, "alarm" | "webSocketMessage" | "webSocketClose">) {
   const sql = sqlOver(db);
   ensureAlarm(db);
@@ -211,7 +206,7 @@ export function hostState(db: DatabaseSync, getHub: () => Pick<Hub, "alarm" | "w
         try { getHub().webSocketClose(asWorkerSocket(ws)); } catch (e) { console.error("webSocketClose failed", e); }
         finally { drop(ws); }
       };
-      // The Hub closing its own end: forget it without telling the Hub, as the Workers runtime does.
+      // The Hub closing its own end: forget it without calling the Hub back.
       const close = ws.close.bind(ws);
       ws.close = (code?: number, reason?: string) => {
         if (ws.readyState !== CLOSED) drop(ws);

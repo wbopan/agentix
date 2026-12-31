@@ -4,8 +4,6 @@ import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildSync } from "esbuild";
-import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { afterEach, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { start } from "../src/node";
@@ -240,43 +238,31 @@ it("fails fast, filters by PR, cancels, expires and clears watches on kill", asy
   expect(board.all("SELECT * FROM ci_receipts")).toHaveLength(0);
 });
 
-it("rejects invalid requests and acknowledges non-completions without a Durable Object binding", async () => {
-  const script = buildSync({ entryPoints: ["src/index.ts"], external: ["cloudflare:workers"], bundle: true, format: "esm", write: false }).outputFiles[0].text;
-  const mf = new Miniflare(convertV4MiniflareOptions({
-    cf: false, modules: true, script, compatibilityDate: "2026-01-01",
-    bindings: { GITHUB_WEBHOOK_SECRET: secret },
-  }));
-  try {
-    const url = "https://hub.test/hooks/github";
-    expect((await mf.dispatchFetch(url, { method: "POST" })).status).toBe(401);
-    const valid = delivery();
-    expect((await mf.dispatchFetch(url, { ...valid, body: valid.body + " " })).status).toBe(401);
-    expect((await mf.dispatchFetch(url, signed("ping", "{}"))).status).toBe(204);
-    const pending = delivery("check_run", 1, "success", { status: "in_progress" });
-    expect((await mf.dispatchFetch(url, pending)).status).toBe(204);
-  } finally { await mf.dispose(); }
-}, 15000);
+it("rejects unsigned or altered requests and ignores non-completions before queuing work", async () => {
+  const { hook, board } = await listen();
+  expect(await hook({ method: "POST" })).toBe(401);
+  const valid = delivery();
+  expect(await hook({ ...valid, body: valid.body + " " })).toBe(401);
+  expect(await hook(signed("ping", "{}"))).toBe(204);
+  expect(await hook(delivery("check_run", 1, "success", { status: "in_progress" }))).toBe(204);
+  expect(board.all("SELECT * FROM ci_receipts")).toHaveLength(0);
+  expect(board.all("SELECT * FROM inbox")).toHaveLength(0);
+});
 
-it("uses the Worker entry point and SQLite Durable Object for check suites", async () => {
-  const script = buildSync({ entryPoints: ["src/index.ts"], external: ["cloudflare:workers"], bundle: true, format: "esm", write: false }).outputFiles[0].text;
-  const mf = new Miniflare(convertV4MiniflareOptions({
-    cf: false, modules: true, script, compatibilityDate: "2026-01-01",
-    bindings: { GITHUB_WEBHOOK_SECRET: secret, PLUGIN_KEY: "plugin", HUB_KEY: "board" },
-    durableObjects: { HUB: { className: "Hub", useSQLite: true } },
-  }));
-  try {
-    const base = "https://hub.test";
-    const url = base + "/hooks/github";
-    expect((await mf.dispatchFetch(url, { method: "POST" })).status).toBe(401);
-    const init = await mf.dispatchFetch(base + "/mcp/plugin", {
-      method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
-    });
-    const session = init.headers.get("Mcp-Session-Id")!;
-    const call = watch({ ...target, event: "check_suite" });
-    const res = await mf.dispatchFetch(base + "/mcp/plugin", { ...call, headers: { "Mcp-Session-Id": session } });
-    expect(await res.json()).toMatchObject({ result: { isError: false } });
-    expect((await mf.dispatchFetch(url, delivery("check_suite"))).status).toBe(204);
-    const snapshot = await mf.dispatchFetch(base + "/api/admin/export", { headers: { Authorization: "Bearer board" } });
-    expect(await snapshot.json()).toMatchObject({ counts: { ci_watches: 0, ci_receipts: 1, inbox: 1 } });
-  } finally { await mf.dispose(); }
-}, 15000);
+it("delivers a check suite registered through an initialized MCP session", async () => {
+  const { base, hook, board } = await listen();
+  expect(await hook({ method: "POST" })).toBe(401);
+  const init = await fetch(base + "/mcp/plugin", {
+    method: "POST", headers: { "X-Agentix-Session": "session" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+  });
+  const session = init.headers.get("Mcp-Session-Id")!;
+  expect(session).toBeTruthy();
+  const call = watch({ ...target, event: "check_suite" });
+  const res = await fetch(base + "/mcp/plugin", { ...call, headers: { "Mcp-Session-Id": session } });
+  expect(await res.json()).toMatchObject({ result: { isError: false } });
+  expect(await hook(delivery("check_suite"))).toBe(204);
+  expect(board.all("SELECT * FROM ci_watches")).toHaveLength(0);
+  expect(board.all("SELECT * FROM ci_receipts")).toHaveLength(1);
+  expect(board.all("SELECT * FROM inbox")).toHaveLength(1);
+});

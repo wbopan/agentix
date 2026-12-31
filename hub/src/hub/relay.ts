@@ -131,7 +131,7 @@ export function followed(h: Hub, ws: WebSocket, m: TunnelMessage): void {
       h.boardLiveAt = 0;
     }
     for (const feed of h.ctx.getWebSockets(FEED)) {
-      try { feed.send(JSON.stringify({ e: text })); } catch { /* the Worker left */ }
+      try { feed.send(JSON.stringify({ e: text })); } catch { /* the client disconnected */ }
     }
   } else if (m.type === "http_head" && m.status !== 200) {
     h.trace("follow_failed", { machine, status: m.status });

@@ -1,6 +1,6 @@
 // Notifications to the user's devices, sent from here (2026-12-03, mac-free). Each runner decides when one of its
 // conversations deserves a notification and builds the payload (runner/apns.py); it hands it to POST /sync/push, and
-// this sends it to every device the app registered, through APNs over HTTP/2 from the Worker. The badge is the sum of
+// this sends it to every device the app registered, through APNs over HTTP/2 from the Node host. The badge is the sum of
 // every machine's unread count, which each runner reports with its pushes. Before, each runner sent its own with its
 // own copy of the key and devices, and only the work Mac had them.
 
@@ -22,7 +22,7 @@ export type Push = api.SyncPush;
 export type PushPost = (url: string, init: { method: "POST"; headers: Record<string, string>; body: string }) => Promise<Response>;
 
 export class Pusher {
-  /** `topic` is the app's bundle id (APNS_TOPIC in wrangler.jsonc). */
+  /** `topic` is the app's bundle id (APNS_TOPIC). */
   constructor(private sql: Sql, private secret: string | undefined, private log: (kind: string, data: Row) => void, private topic = "",
               private post: PushPost = (url, init) => fetch(url, init)) {
     sql.exec("CREATE TABLE IF NOT EXISTS push_devices (id TEXT PRIMARY KEY, token TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '', env TEXT NOT NULL DEFAULT 'production', updated REAL NOT NULL)");

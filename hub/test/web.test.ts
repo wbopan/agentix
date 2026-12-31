@@ -2,83 +2,38 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
-vi.mock("../src/cloud", () => ({ Cloud: class {} }));
-import worker, { type Env } from "../src/index";
+import WebSocket from "ws";
+import { testHub } from "./node-host";
 import { hardenFileHeaders } from "../src/fspage";
-import { WEB_COOKIE, matchesKey, safeEqual, withoutKey } from "../src/web";
+import { WEB_COOKIE, matchesKey, safeEqual, web, withoutKey } from "../src/web";
 
 const APP_KEY = "app-secret-key-0123456789abcdef";
 const HUB_KEY = "hub-secret-key-0123456789abcdef";
 const RUNNER_KEY = "runner-secret-key-0123456789ab";
-const PLUGIN_KEY = "plugin-secret-key-0123456789ab";
 
-const STATIC: Record<string, { body: string; type: string }> = {
-  "/index.html": { body: "<html><body>shell</body></html>", type: "text/html; charset=utf-8" },
-  "/login.html": { body: '<!doctype html><html lang="en"><body><form action="/login"></form></body></html>', type: "text/html; charset=utf-8" },
-  "/manifest.webmanifest": { body: JSON.stringify({ name: "Agentix", start_url: "/" }), type: "application/manifest+json" },
-  "/icon.svg": { body: "<svg/>", type: "image/svg+xml" },
-  "/app/app.js": { body: "// app", type: "text/javascript; charset=utf-8" },
-};
+const credentials = { APP_KEY, HUB_KEY, RUNNER_KEY };
+const cookie = WEB_COOKIE + "=" + APP_KEY;
 
-function makeEnv(hubHandler?: (req: Request) => Promise<Response> | Response) {
-  const hubCalls: { method: string; path: string; upgrade: string | null }[] = [];
-  const assetCalls: { method: string; path: string; inm: string | null }[] = [];
-  const env: Env = {
-    APP_KEY,
-    HUB_KEY,
-    RUNNER_KEY,
-    PLUGIN_KEY,
-    PERSON: "ada/Ada/she/en",
-    STATE: {} as R2Bucket,
-    ASSETS: {
-      async fetch(req: Request) {
-        const u = new URL(req.url);
-        assetCalls.push({ method: req.method, path: u.pathname, inm: req.headers.get("If-None-Match") });
-        // Cloudflare Workers Static Assets rejects POST/PUT/DELETE with 405 and empty body.
-        if (req.method !== "GET" && req.method !== "HEAD") return new Response(null, { status: 405 });
-        const f = STATIC[u.pathname];
-        if (!f) return new Response("not found\n", { status: 404 });
-        if (req.headers.get("If-None-Match") === '"v1"') return new Response(null, { status: 304 });
-        return new Response(req.method === "HEAD" ? null : f.body, { status: 200, headers: { "Content-Type": f.type, ETag: '"v1"' } });
-      },
-    } as unknown as Fetcher,
-    HUB: {
-      idFromName: () => "hub" as unknown as DurableObjectId,
-      get: () => ({
-        async fetch(req: Request) {
-          const u = new URL(req.url);
-          hubCalls.push({ method: req.method, path: u.pathname, upgrade: req.headers.get("Upgrade") });
-          if (hubHandler) return await hubHandler(req);
-          return Response.json({ ok: true, path: u.pathname });
-        },
-      }),
-    } as unknown as DurableObjectNamespace,
-  };
-  return { env, hubCalls, assetCalls };
-}
-
-describe("Workers index.ts + web.ts security", () => {
-  it("POST /login with wrong token fetches /login.html with GET (not POST) so Workers Assets never 405-blanks", async () => {
-    const { env, assetCalls } = makeEnv();
-    const res = await worker.fetch(
-      new Request("https://hub.example/login", {
-        method: "POST",
-        body: new URLSearchParams({ token: "wrong" }),
-        headers: { "If-None-Match": '"v1"' },
-      }),
-      env,
-    );
+describe("Node web security", () => {
+  it("uses an unconditional GET for the login page after a failed POST", async () => {
+    const asset = vi.fn(async (_path: string, _request: Request) => new Response('<html><body><form action="/login"></form></body></html>'));
+    const url = new URL("https://hub.example/login");
+    const res = await web(new Request(url, {
+      method: "POST", body: new URLSearchParams({ token: "wrong" }), headers: { "If-None-Match": '"v1"' },
+    }), url, { keys: [APP_KEY, HUB_KEY], asset });
     expect(res.status).toBe(401);
     const html = await res.text();
     expect(html).toContain('data-failed="1"');
     expect(html).toContain("<form");
-    expect(assetCalls).toEqual([{ method: "GET", path: "/login.html", inm: null }]);
+    expect(asset.mock.calls.map(([file, req]) => [file, req.method, req.headers.get("If-None-Match")]))
+      .toEqual([["/login.html", "GET", null]]);
   });
 
   it("GET /manifest.webmanifest never embeds APP_KEY or HUB_KEY even when signed in", async () => {
-    const { env } = makeEnv();
-    const cookie = `${WEB_COOKIE}=${APP_KEY}`;
-    const res = await worker.fetch(new Request("https://hub.example/manifest.webmanifest", { headers: { Cookie: cookie } }), env);
+    const { base, web } = await testHub(credentials);
+    fs.mkdirSync(web);
+    fs.writeFileSync(path.join(web, "manifest.webmanifest"), JSON.stringify({ name: "Agentix", start_url: "/" }));
+    const res = await fetch(base + "/manifest.webmanifest", { headers: { Cookie: cookie } });
     expect(res.status).toBe(200);
     const body = await res.text();
     expect(body).not.toContain(APP_KEY);
@@ -88,9 +43,9 @@ describe("Workers index.ts + web.ts security", () => {
   });
 
   it("blocks open redirects via double-slash or backslash paths on /?token=", async () => {
-    const { env } = makeEnv();
-    for (const bad of ["https://hub.example//evil.com?token=" + APP_KEY, "https://hub.example///evil.com?token=" + APP_KEY]) {
-      const res = await worker.fetch(new Request(bad), env);
+    const { base } = await testHub(credentials);
+    for (const bad of ["//evil.com?token=" + APP_KEY, "///evil.com?token=" + APP_KEY]) {
+      const res = await fetch(base + bad, { redirect: "manual" });
       expect(res.status).toBe(303);
       expect(res.headers.get("Location")).toBe("/");
     }
@@ -99,106 +54,70 @@ describe("Workers index.ts + web.ts security", () => {
     expect(withoutKey(new URL("https://hub.example/chat?token=abc&tab=1"))).toBe("/chat?tab=1");
   });
 
-  it("enforces Origin and Sec-Fetch-Site on cookie-authenticated writes and WS upgrades, while allowing Bearer", async () => {
-    const { env, hubCalls } = makeEnv();
-    const cookie = `${WEB_COOKIE}=${APP_KEY}`;
-
-    // Cross-origin same-site POST with Cookie -> 403
-    expect((await worker.fetch(new Request("https://hub.example/v1/sessions", {
-      method: "POST",
-      headers: { Cookie: cookie, Origin: "https://other.example", "Sec-Fetch-Site": "same-site" },
-      body: "{}",
-    }), env)).status).toBe(403);
-
-    // Missing Origin POST with Cookie -> 403
-    expect((await worker.fetch(new Request("https://hub.example/v1/sessions", {
-      method: "POST",
-      headers: { Cookie: cookie },
-      body: "{}",
-    }), env)).status).toBe(403);
-
-    // Opaque sandboxed Origin: null POST with Cookie -> 403
-    expect((await worker.fetch(new Request("https://hub.example/v1/sessions", {
-      method: "POST",
-      headers: { Cookie: cookie, Origin: "null" },
-      body: "{}",
-    }), env)).status).toBe(403);
-
-    // Matching Origin + Sec-Fetch-Site: same-origin POST with Cookie -> allowed
-    expect((await worker.fetch(new Request("https://hub.example/v1/sessions", {
-      method: "POST",
-      headers: { Cookie: cookie, Origin: "https://hub.example", "Sec-Fetch-Site": "same-origin" },
-      body: "{}",
-    }), env)).status).toBe(200);
-
-    // Cross-origin WS upgrade /v1/events with Cookie -> 403 (CSWSH blocked)
-    expect((await worker.fetch(new Request("https://hub.example/v1/events", {
-      headers: { Cookie: cookie, Upgrade: "websocket", Origin: "https://other.example", "Sec-Fetch-Site": "same-site" },
-    }), env)).status).toBe(403);
-
-    // Missing Origin WS upgrade /v1/events with Cookie -> 403
-    expect((await worker.fetch(new Request("https://hub.example/v1/events", {
-      headers: { Cookie: cookie, Upgrade: "websocket" },
-    }), env)).status).toBe(403);
-
-    // Matching Origin WS upgrade /v1/events with Cookie -> forwarded to Hub
-    expect((await worker.fetch(new Request("https://hub.example/v1/events", {
-      headers: { Cookie: cookie, Upgrade: "websocket", Origin: "https://hub.example", "Sec-Fetch-Site": "same-origin" },
-    }), env)).status).toBe(200);
-
-    // Native App / CLI Bearer POST without Origin -> allowed
-    expect((await worker.fetch(new Request("https://hub.example/v1/sessions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${APP_KEY}` },
-      body: "{}",
-    }), env)).status).toBe(200);
-
-    // Runner endpoints reject Cookie even with valid APP_KEY or RUNNER_KEY cookie
-    expect((await worker.fetch(new Request("https://hub.example/exec/m1", {
-      headers: { Cookie: `${WEB_COOKIE}=${RUNNER_KEY}`, Origin: "https://hub.example", Upgrade: "websocket" },
-    }), env)).status).toBe(401);
-    expect((await worker.fetch(new Request("https://hub.example/sync/m1", {
-      headers: { Cookie: `${WEB_COOKIE}=${RUNNER_KEY}` },
-    }), env)).status).toBe(401);
-
-    expect(hubCalls.length).toBe(3);
+  it("enforces Origin and Sec-Fetch-Site on cookie writes and upgrades while allowing Bearer", async () => {
+    const { base, hub } = await testHub(credentials);
+    const calls = vi.spyOn(hub, "fetch");
+    const post = async (headers: Record<string, string>) =>
+      (await fetch(base + "/v1/prefs", { method: "POST", headers, body: "{}" })).status;
+    const upgrade = (route: string, headers: Record<string, string>) => new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(base.replace("http", "ws") + route, { headers });
+      ws.once("error", reject);
+      ws.once("open", () => { ws.close(); resolve(101); });
+      ws.once("unexpected-response", (_, res) => { res.resume(); resolve(res.statusCode!); });
+    });
+    const cross = { Cookie: cookie, Origin: "https://other.example", "Sec-Fetch-Site": "same-site" };
+    const same = { Cookie: cookie, Origin: base, "Sec-Fetch-Site": "same-origin" };
+    expect(await post(cross)).toBe(403);
+    expect(await post({ Cookie: cookie })).toBe(403);
+    expect(await post({ Cookie: cookie, Origin: "null" })).toBe(403);
+    expect(await post({ ...same, "Sec-Fetch-Site": "same-site" })).toBe(403);
+    expect(await post(same)).toBe(200);
+    expect(await upgrade("/v1/events", cross)).toBe(403);
+    expect(await upgrade("/v1/events", { Cookie: cookie })).toBe(403);
+    expect(await upgrade("/v1/events", same)).toBe(101);
+    expect(await post({ Authorization: "Bearer " + APP_KEY })).toBe(200);
+    const runner = { Cookie: WEB_COOKIE + "=" + RUNNER_KEY, Origin: base };
+    expect(await upgrade("/exec/m1", runner)).toBe(401);
+    expect((await fetch(base + "/sync/m1", { headers: runner })).status).toBe(401);
+    expect(calls).toHaveBeenCalledTimes(3);
   });
 
   it("requires POST + same-origin for /logout and sets Secure over HTTPS", async () => {
-    const { env } = makeEnv();
-    expect((await worker.fetch(new Request("https://hub.example/logout"), env)).status).toBe(405);
-    expect((await worker.fetch(new Request("https://hub.example/logout", {
-      method: "POST",
-      headers: { Origin: "https://evil.example" },
-    }), env)).status).toBe(403);
-    const ok = await worker.fetch(new Request("https://hub.example/logout", {
-      method: "POST",
-      headers: { Origin: "https://hub.example", "Sec-Fetch-Site": "same-origin" },
-    }), env);
+    const { base } = await testHub(credentials);
+    const url = base + "/logout";
+    expect((await fetch(url)).status).toBe(405);
+    expect((await fetch(url, { method: "POST", headers: { Origin: "https://evil.example" } })).status).toBe(403);
+    const ok = await fetch(url, {
+      method: "POST", redirect: "manual",
+      headers: { Origin: base.replace("http:", "https:"), "Sec-Fetch-Site": "same-origin", "X-Forwarded-Proto": "https" },
+    });
     expect(ok.status).toBe(303);
     expect(ok.headers.get("Set-Cookie")).toContain("Max-Age=0");
     expect(ok.headers.get("Set-Cookie")).toContain("Secure");
   });
 
-  it("hardens /v1/fs/* and /v1/sessions/*/brain/* responses at the Worker edge even if the Hub DO has not rotated", async () => {
-    const { env } = makeEnv((req) => {
-      const p = new URL(req.url).pathname;
-      if (p.endsWith(".html")) return new Response("<html><script>alert(1)</script></html>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
-      if (p.endsWith(".svg")) return new Response("<svg/>", { headers: { "Content-Type": "image/svg+xml" } });
-      return new Response("ok");
-    });
-    const auth = { Authorization: `Bearer ${APP_KEY}` };
-    const fsHtml = await worker.fetch(new Request("https://hub.example/v1/fs/tmp/x.html", { headers: auth }), env);
+  it("hardens restored files according to their content type and route", async () => {
+    const { base, hub } = await testHub(credentials);
+    const html = "<html><script>alert(1)</script></html>";
+    await hub.env.STATE!.put("artifacts/s1/x.html", html);
+    await hub.env.STATE!.put("durable/s1/x.svg", "<svg/>");
+    const get = async (route: string, body: string) => {
+      const res = await fetch(base + route, { headers: { Authorization: "Bearer " + APP_KEY } });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe(body);
+      return res;
+    };
+    const fsHtml = await get("/v1/fs/home/ada/artifacts/s1/x.html", html);
     expect(fsHtml.headers.get("Content-Security-Policy")).toBe("sandbox");
     expect(fsHtml.headers.get("Content-Disposition")).toBe("attachment");
     expect(fsHtml.headers.get("X-Content-Type-Options")).toBe("nosniff");
 
-    const brainHtml = await worker.fetch(new Request("https://hub.example/v1/sessions/s1/brain/x.html", { headers: auth }), env);
+    const brainHtml = await get("/v1/sessions/s1/brain/x.html", html);
     expect(brainHtml.headers.get("Content-Security-Policy")).toBe("sandbox allow-scripts allow-forms");
     expect(brainHtml.headers.get("Content-Security-Policy")).not.toContain("allow-same-origin");
     expect(brainHtml.headers.get("X-Content-Type-Options")).toBe("nosniff");
 
-    const brainSvg = await worker.fetch(new Request("https://hub.example/v1/sessions/s1/brain/x.svg", { headers: auth }), env);
+    const brainSvg = await get("/v1/sessions/s1/brain/x.svg", "<svg/>");
     expect(brainSvg.headers.get("Content-Security-Policy")).toBe("sandbox");
     expect(brainSvg.headers.get("Content-Disposition")).toBe("attachment");
   });

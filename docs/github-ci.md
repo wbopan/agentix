@@ -7,8 +7,7 @@ The message survives a runner disconnect and does not appear in a channel.
 ## Setup
 
 1. Generate a random secret dedicated to the webhook. Set `GITHUB_WEBHOOK_SECRET` in the
-   self-hosted Node Hub service environment and restart it, or use `npx wrangler secret put
-   GITHUB_WEBHOOK_SECRET` with the deployed [Worker](workers.md). Keep it out of runner
+   self-hosted Node Hub service environment and restart it. Keep it out of runner
    environments, repository files and URLs. Without the secret the endpoint returns 404
    and registration is disabled.
 2. In the repository's **Settings → Webhooks**, add `https://hub.example.com/hooks/github`.
@@ -20,7 +19,7 @@ The message survives a runner disconnect and does not appear in a channel.
    confirm its signed completion returns 204 and wakes the agent, then redeliver it and
    confirm no second wake. Missing or invalid `X-Hub-Signature-256` returns 401. The body
    limit is 2 MiB (413). Uploads taking over 10 seconds return 408. A 204 also acknowledges
-   ignored events. Workers filter invalid and non-terminal deliveries before contacting the Hub.
+   ignored events.
 
 ## Choose what to wait for
 

@@ -25,7 +25,7 @@ const action: bridge.SwarmAction = { action: "copyText", text: "hello" };
 ```
 
 Objects that a runner or the app may extend are loose (unknown fields pass through), so an older or newer peer keeps
-working. The package ships TypeScript sources: bundlers (esbuild, Vite, wrangler) compile them directly.
+working. The package ships TypeScript sources: bundlers (esbuild, Vite) compile them directly.
 
 Run `npm run check` here (type-check and tests). It is installed with the rest of the repository's npm workspaces
 (`npm ci` at the root, or in `hub/`).

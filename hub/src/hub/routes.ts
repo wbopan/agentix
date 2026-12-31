@@ -326,7 +326,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
 }
 
 export function feed(h: Hub, request: Request, url: URL): Response {
-  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json({ error: "the stream of changes is served by the Worker" }, 400);
+  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json({ error: "websocket upgrade required" }, 400);
   const pair = new WebSocketPair();
   h.ctx.acceptWebSocket(pair[1], [FEED]);
   const since = Number(url.searchParams.get("since") ?? -1);

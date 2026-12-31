@@ -135,11 +135,8 @@ async function artifactsRoute(request: Request, env: StateEnv, path: string): Pr
       const o = await env.STATE.get(candidate);
       if (!o) continue;
       const tk = `artifacts-trash/${Date.now()}/${scope}/${relPath}`;
-      const payload = o.body instanceof ReadableStream && typeof FixedLengthStream !== "undefined" && o.size > 0
-        ? o.body.pipeThrough(new FixedLengthStream(o.size))
-        : o.body;
       if (!trashed) {
-        await env.STATE.put(tk, payload, {
+        await env.STATE.put(tk, o.body, {
           customMetadata: {
             ...(o.customMetadata ?? {}),
             deletedAt: String(nowSec),

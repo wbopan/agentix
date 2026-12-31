@@ -12,9 +12,6 @@ import { mergeUsage, USAGE_CACHE_MS } from "../usage";
 import { bodyOf, FEED, json, objectOf, offline } from "./base";
 import * as relay from "./relay";
 
-/** The app's stream of changes (`GET /v1/events?since=&boot=`), every machine's in this object's numbering. The
- *  Worker holds the app's request (src/feed.ts) and takes the stream over a WebSocket this object accepts as
- *  hibernatable, so nothing stays open in here: what was missed since `since` first, then each change as it comes. */
 /** The config files (src/configs.ts): `GET /v1/configs` lists them (`?export=1` with their bodies), `GET` and
  *  `PUT /v1/configs/<name>` ({body, version?}) read and write one, `/history` its earlier versions, and
  *  `POST /v1/configs/import` ({configs: {name: body}}) writes an export back. */

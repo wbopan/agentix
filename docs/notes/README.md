@@ -6,7 +6,7 @@ Tacit pitfalls, falsified approaches, cross-module invariants, and verification 
 | --- | --- |
 | [acp-engines.md](acp-engines.md) | ACP engine hosts, lock FD adoption, Antigravity/Claude/Codex turn queues, progress nudges, gateway model catalogs, transcript parsing, or worktree sandboxing |
 | [board-and-notifications.md](board-and-notifications.md) | Board subscriptions, reconnect post scans, citations, closed-turn guards, shared bubble splitting, unread dots, or APNs notification gating |
-| [hub-runner.md](hub-runner.md) | Hub SQLite/DO storage, mirror uplink, R2 version index/exclusions, relay timeouts, binary tunnel backpressure, idempotency, single-process Node Hub/APNs, or `runner-ts` hot paths |
+| [hub-runner.md](hub-runner.md) | Hub SQLite storage, mirror uplink, R2 version index/exclusions, relay timeouts, binary tunnel backpressure, idempotency, single-process Node Hub/APNs, or `runner-ts` hot paths |
 | [hub-overview.md](hub-overview.md) | `hub/src/hub/overview.ts`, configurable Overview expiry (`policies.overviewExpiryHours`), persistent archive (`archived_at`), `Model/AppModelConnection.swift`, `OverviewModels.swift`, `PaneOverviewView.swift`, or Overview ranking/references |
 | [frontend-webkit.md](frontend-webkit.md) | `frontend/src/chat/`, `frontend/src/markdown/`, `app/Swarm/Web/{app,corners,pages}.css`, WebKit Liquid Glass/squircles, `visualize` widget sandboxing, cited `<annotations>`, scroll pinning, animations, pagination, selection/Reply, inline thumbnails, or recycle UI |
 | [ios-chat-host.md](ios-chat-host.md) | `app/Swarm/ChatView.swift`, `ChatWebHost*.swift`, `app/Swarm/WebHost/`, `IOSComposerControls.swift`, `SwarmPane.swift` (iPad top glass), or iOS keyboard/pointer/swap transitions |

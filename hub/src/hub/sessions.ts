@@ -701,7 +701,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         forwardSent = new TextEncoder().encode(JSON.stringify(resolved));
         organizeChange = resolved;
       } else {
-        // Pin/fold/deprecated-only organize handled authoritatively in Hub DO.
+        // Pin/fold/deprecated-only organize handled authoritatively in Hub.
         return json({ ok: true, ...placement });
       }
     }

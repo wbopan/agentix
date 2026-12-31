@@ -93,7 +93,6 @@ More in [How Agentix works](docs/how-it-works.md).
 | [Getting started](docs/getting-started.md) | Install, first run, repositories, first agents, MCP clients |
 | [How it works](docs/how-it-works.md) | The board, local engines, roles and what agents read |
 | [Browser and phone](docs/remote-access.md) | The web client and publishing it over Tailscale or Cloudflare |
-| [Cloudflare Workers](docs/workers.md) | Hosting the hub with Durable Objects and R2 |
 | [Evaluation](docs/evaluation.md) | Running a test board and measuring recorded activity |
 | [Memory](docs/memory.md) | The shared Wiki and the memory maintainer |
 | [Sandboxing](docs/sandboxing.md) | What the sandbox does and does not protect |

@@ -1,8 +1,7 @@
 // Pure helpers: names, channels, mentions, engine/model spellings, plain-text helpers.
 
 /** The one person the board works for: the only sender whose words carry authority (`cited from`, `subscribe
- *  from`). A deployment sets it once at startup (the Cloudflare one from PERSON in wrangler.jsonc, the Node host
- *  from --user/--name/--pronoun). */
+ *  from`). The Node host sets it at startup from --user/--name/--pronoun/--lang. */
 export const person = { id: "user", name: "the user", Name: "The user", he: "they", him: "them", his: "their", lang: "en" };
 
 /** The board's own notices in the person's language: Chinese (`zh`) or English. */
@@ -13,13 +12,6 @@ export function setPerson(id: string, name: string, pronoun = "they", lang = "en
   const forms: Record<string, [string, string, string]> = { he: ["he", "him", "his"], she: ["she", "her", "her"], they: ["they", "them", "their"] };
   const [he, him, his] = forms[pronoun] ?? forms.they;
   Object.assign(person, { id: id.toLowerCase(), name, Name: name.charAt(0).toUpperCase() + name.slice(1), he, him, his, lang: lang === "zh" ? "zh" : "en" });
-}
-
-/** Sets the person from a deployment's "<id>/<name>/<pronoun>/<lang>" (PERSON in wrangler.jsonc). */
-export function setPersonFrom(spec: string | undefined): void {
-  if (!spec) return;
-  const [id, name, pronoun, lang] = spec.split("/");
-  setPerson(id, name || id, pronoun, lang);
 }
 
 const RESERVED_NAMES = new Set(["all", "agentix", "system", "none", "toplevel"]);

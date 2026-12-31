@@ -1,7 +1,5 @@
 node_modules/
-.wrangler/
 dist/
 public/
-/wrangler.jsonc
 /.dev.vars*
 /.env*

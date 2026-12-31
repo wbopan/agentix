@@ -1,9 +1,8 @@
+import { Board } from "../src/board";
 import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildSync } from "esbuild";
-import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { expect, it, vi } from "vitest";
 import { migrate, SCHEMA } from "../src/board/schema";
 import { sqlOver } from "../src/node-db";
@@ -62,36 +61,18 @@ it("migrates legacy spawn follows and keeps shared, explicit and namesake channe
   } finally { db.close(); }
 });
 
-it("initializes only dormant agents once in Durable Object SQLite", async () => {
-  const script = buildSync({
-    stdin: { resolveDir: process.cwd(), contents: `
-      import { Board } from "./src/board";
-      export class Migration {
-        constructor(ctx) { this.ctx = ctx }
-        fetch() {
-          const storage = this.ctx.storage;
-          storage.sql.exec(${JSON.stringify(legacy)});
-          const open = () => new Board(storage.sql, {
-            connected: () => false, send: () => false, transaction: fn => storage.transactionSync(fn)
-          });
-          const b = open();
-          const rows = b.all("SELECT name, archived_at FROM agents WHERE archived_at>0");
-          b.reopen(b.agent("old"));
-          return Response.json([rows, open().agent("old").archived_at]);
-        }
-      }
-      export default { fetch(req, env) { return env.HUB.get(env.HUB.idFromName("test")).fetch(req); } };
-    ` }, bundle: true, write: false, format: "esm",
-  }).outputFiles[0].text;
-  const mf = new Miniflare(convertV4MiniflareOptions({
-    cf: false, modules: true, script, compatibilityDate: "2026-01-01",
-    durableObjects: { HUB: { className: "Migration", useSQLite: true } },
-  }));
+it("initializes only dormant agents once in SQLite", () => {
+  const db = new DatabaseSync(":memory:");
   try {
-    const response = await mf.dispatchFetch("http://hub.test/");
-    expect(await response.text()).toBe(JSON.stringify([[{ name: "old", archived_at: 234 }], 0]));
-  } finally { await mf.dispose(); }
-}, 15000);
+    db.exec(legacy);
+    const sql = sqlOver(db);
+    const open = () => new Board(sql, { connected: () => false, send: () => false, transaction: sql.transaction });
+    const board = open();
+    expect(board.all("SELECT name, archived_at FROM agents WHERE archived_at>0")).toEqual([{ name: "old", archived_at: 234 }]);
+    board.reopen(board.agent("old")!);
+    expect(open().agent("old")!.archived_at).toBe(0);
+  } finally { db.close(); }
+});
 
 it("shares archive state across Node HTTP, MCP, Overview and direct messages", async () => {
   const data = mkdtempSync(join(tmpdir(), "archive-test-"));

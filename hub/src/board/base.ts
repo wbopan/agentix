@@ -7,7 +7,7 @@ import type { EngineInfo } from "../text";
 export type { CitedItem, EngineInfo, PeerAgent };
 
 export type Row = Record<string, any>;
-/** SQLite as both hosts give it: a Durable Object's `ctx.storage.sql`, or node:sqlite behind the same shape (node.ts). */
+/** The board's SQLite interface, implemented in node-db.ts. */
 export interface Sql { exec(query: string, ...bindings: unknown[]): { toArray(): Row[] } }
 /** The runners' connections, by machine name. */
 export interface Link {
