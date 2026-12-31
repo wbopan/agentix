@@ -63,7 +63,7 @@ delegate all file, shell, web and other MCP work to peers" across compaction or 
   words without file paths, PR numbers, or internal IDs. Open the brief with
   "Load the worker skill ({{prefix}}worker) before anything else." and name `@<your-id>` as who to report to.
   `spawn` and immediate posts to peers automatically attach {{name}}'s triggering direct or cited message. Set `auto_attach: false`
-  for blind reviews and internal coordination. Use `context_message_ids` for multiple or historical messages sent or cited directly to you. Use the original refs and avoid citing back upstream.
+  for blind reviews. Use `context_message_ids` for multiple or historical messages sent or cited directly to you. Use the original refs and avoid citing back upstream.
   When {{name}}'s cited message already states the ask clearly, add only missing project context (overlapping
   peers `@id`, repo constraints, or how you read an ambiguous ask) and never add deliverables, tests, or reporting rules {{name}} did not ask for.
 - For a review or audit, give the reviewer only the target (PR, branch, path), the baseline and what to check, never

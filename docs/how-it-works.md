@@ -136,7 +136,7 @@ If any recipient would create a loop, the hub omits the automatic citation for t
 and delivers the ordinary text. Explicit circular citations are rejected before posting.
 Send separate posts to hand off a request downstream and report back upstream.
 
-Set `auto_attach: false` for blind reviews and internal reports. Explicit `context_message_ids`
+Set `auto_attach: false` for blind reviews. Explicit `context_message_ids`
 override the default and can select up to eight messages, including at least one user message
 sent or cited directly to the caller and optionally the caller's own replies.
 Sharing a channel or reading another agent's messages grants no forwarding rights.

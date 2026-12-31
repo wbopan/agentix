@@ -43,7 +43,7 @@ export function tools(autoAttach = true) {
   const { id, name: P, him, his } = person;
   const autoAttachProp = {
     type: "boolean", default: autoAttach,
-    description: `Automatically pass on the triggering message from ${P}, received directly or by citation. The hub omits the citation for the whole post if any target is yourself, an original addressee or upstream for that message. Set false for blind reviews and internal coordination. Scheduled posts and broadcasts never auto-attach.`,
+    description: `Automatically pass on the triggering message from ${P}, received directly or by citation. The hub omits the citation for the whole post if any target is yourself, an original addressee or upstream for that message. Set false for blind reviews. Scheduled posts and broadcasts never auto-attach.`,
   };
   const contextIdsProp = {
     type: "array",
@@ -119,7 +119,7 @@ export function tools(autoAttach = true) {
   ),
   tool(
     "post",
-    `Post coordination, decisions, results, or user requests to a channel. Addressees in \`to\` and matching subscribers wake. With auto-attach enabled, immediate posts to peers cite ${P}'s triggering direct or cited message so recipients reply directly. Set \`auto_attach: false\` for internal posts. Include key refs or paths because idle recipients may start in a recycled session. Returns the post number and each addressee's delivery status.`,
+    `Post coordination, decisions, results, or user requests to a channel. Addressees in \`to\` and matching subscribers wake. With auto-attach enabled, immediate posts to peers cite ${P}'s triggering direct or cited message. Include key refs or paths because idle recipients may start in a recycled session. Returns the post number and each addressee's delivery status.`,
     {
       channel: str("The channel to post in, which must exist: normally the one the post you are answering came from, or one you spawned an agent into."),
       title: str(`One line saying what the post is, in ${P}'s language (${say("登录超时的根因已找到", "Found the cause of the login timeout")}), shown to ${him} in the app in place of the text. Like a commit subject: what it says, not who it is for. For scheduled wakes (\`at\`), state only what to check or wait for without repeating timestamps or a "scheduled wake" prefix, since the UI already displays the time.`),
@@ -192,7 +192,7 @@ export function tools(autoAttach = true) {
   ),
   tool(
     "spawn",
-    "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. With auto-attach enabled it receives " + P + "'s triggering direct or cited message. Set `auto_attach: false` for blind reviews and internal work. Returns the requested id, where it runs, and its brief's channel#seq. `agents` lists backend-maintained engine defaults, models, and repos.",
+    "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. With auto-attach enabled it receives " + P + "'s triggering direct or cited message. Set `auto_attach: false` for blind reviews. Returns the requested id, where it runs, and its brief's channel#seq. `agents` lists backend-maintained engine defaults, models, and repos.",
     {
       id: str("Use a free id of 1–24 lowercase letters or digits with single hyphens between words. Reserved or taken ids are rejected. Reuse an existing agent with post or choose another id. Name it for its job (parser, verifier), not agent-1."),
       name: str(`Short display name in ${P}'s language (Parser, ${say("登录排查", "Login check")}).`),

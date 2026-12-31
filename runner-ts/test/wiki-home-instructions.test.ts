@@ -127,10 +127,15 @@ describe("wiki & home bootstrap", () => {
     expect(skill("monitor")).toContain('cancel_scheduled(replace_key="watch")');
     expect(skill("monitor")).toContain("private=true");
     expect(skill("worker")).toContain("non-blocking `Approve` or `VALID`");
+    expect(skill("worker").toLowerCase()).not.toContain("internal reports");
     expect(skill("notes-maintainer")).toContain("experience verified through real execution");
     expect(skill("notes-maintainer")).toContain("Ada");
     expect(skill("orchestrate")).toContain("notes-maintainer");
     expect(skill("orchestrate")).toContain('rather than `"none"`');
+    expect(skill("orchestrate")).toContain("Set `auto_attach: false`\n  for blind reviews.");
+    expect(skill("orchestrate").toLowerCase()).not.toContain("internal coordination");
+    expect(agents).toContain("Set `auto_attach: false` for blind reviews.");
+    expect(agents.toLowerCase()).not.toContain("internal work");
     expect(readFileSync(join(fakeHome, "MEMORY-RULES.md"), "utf8")).toContain("notes-maintainer");
     for (const name of ["agentix", "orchestrate"]) expect(skill(name)).toContain("`cancel_scheduled`");
     const noRolesHome = makeTemp();
