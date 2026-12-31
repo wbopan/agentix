@@ -977,6 +977,7 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
   };
   const call = (name: string, args: object) => rpc("tools/call", { name, arguments: args });
   const widget = { type: "ui-card", widget_code: '<ui-card><ui-meter value="1"></ui-meter></ui-card>' };
+  const design = { pick_button_id: "a", options: [{ id: "a", label: "One", line: "Visible" }, { id: "b", label: "Two" }] };
   const dense = { text: "Report", card: { blocks: [{ type: "section", text: "x".repeat(241) }] } };
   const visual = { type: "visualize", widget_code: '<button onclick="sendPrompt(\'More\')">More</button>' };
   const decision = { question: "Which?", options: [{ label: "A" }, { label: "B" }], recommended: 1, reason: "Lower cost" };
@@ -1010,12 +1011,20 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       expect(res._meta).toBeUndefined();
       expect(res.content[0].text).toContain("Sent interim msg_" + (i + 1));
     }
-    const edit = { ...dense, message_id: "msg_4" };
+    const edit = { ...dense, message_id: "msg_4", card_design: design };
     const warning = await call("update_message", edit);
     expect(warning.isError).toBe(true);
     expect(warning.content[0].text).toContain("card_as_is");
     expect((await call("update_message", { ...edit, text: "x".repeat(2049), card_as_is: true })).isError).toBe(true);
     expect((await call("update_message", { ...edit, card_as_is: true })).isError).toBe(false);
+    for (const key of ["warn", "pro", "con"]) {
+      const options = [{ ...design.options[0], [key]: "Unsupported note" }, design.options[1]];
+      const result = await call("update_message", {
+        message_id: "msg_4", text: "Should not persist", card_design: { ...design, options }, card_as_is: true,
+      });
+      expect(result.isError, result.content[0].text).toBe(true);
+      expect(result.content[0].text).toContain(key);
+    }
     const text = "Intro\n- item\n\nSummary\n\nNext";
     const sent = await call("send_message", { text });
     expect(sent.content[0].text).toContain("msg_5, msg_6 (2 bubbles, lists grouped)");
@@ -1041,7 +1050,7 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       { id: "msg_1", card_design: { layout: "decision", pick_button_id: "opt_2" } },
       { id: "msg_2", text: "A\n\nB", widget },
       { id: "msg_3", widget: visual },
-      { id: "msg_4", ...dense },
+      { id: "msg_4", ...dense, card_design: design },
       { id: "msg_5", text: "Intro\n- item\n\nSummary" },
       { id: "msg_6", text: "Edited" },
       { id: "msg_7" },

@@ -5,7 +5,7 @@ import { progress } from "./runner";
 import { watchCI } from "./ci";
 import { CHAT_GRACE } from "./chat";
 import type { Board } from "./board";
-import { bubbleCountNote, PostWidget, LiveRequestDecision, AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
+import { bubbleCountNote, PostWidget, LiveRequestDecision, AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign, EditableCardDesign } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "../badges";
 import { splitMessageBubbles } from "../messages";
 import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
@@ -322,7 +322,9 @@ export function createTools(b: Board) {
       const nextText = args.text !== undefined ? String(args.text).trim() : String(existing.text);
       if (!nextText) refuse("text cannot be empty");
       const nextCard: Card | undefined = args.card !== undefined ? cardOf(args.card) : (existing.card ? JSON.parse(String(existing.card)) : undefined);
-      const nextDesign: CardDesign | undefined = args.card_design !== undefined ? designOf(args.card_design) : (existing.card_design ? JSON.parse(String(existing.card_design)) : undefined);
+      const nextDesign: CardDesign | undefined = args.card_design !== undefined
+        ? parseOr(EditableCardDesign.nullable(), args.card_design, refuse) ?? undefined
+        : (existing.card_design ? JSON.parse(String(existing.card_design)) : undefined);
       if (existing.widget && (nextCard || nextDesign || utf8Bytes(nextText) > 1024)) refuse("Widgets only support preview edits up to 1024 bytes");
       checkCard(nextCard, nextDesign, nextText, args.card_as_is, args.card !== undefined);
       b.sql.exec(
