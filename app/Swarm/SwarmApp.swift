@@ -351,15 +351,26 @@ final class Nav {
     var phoneUnderSnapshots: [Pane: PlatformImage] = [:]
 
 #if os(iOS)
-    private static func captureActiveDrawerSnapshot() -> UIImage? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow)
-            ?? scenes.flatMap(\.windows).first(where: { !$0.isHidden })
-        guard let window, window.bounds.width > 1, window.bounds.height > 1 else { return nil }
-        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
-        return renderer.image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+    private func hostWindow(for page: Pane) -> UIWindow? {
+        switch page {
+        case .member:
+            return loadedPaneHost?.webView.window ?? rootHost.webView.window
+        case .file, .artifact:
+            return loadedArtifactHost?.inner.webView.window ?? rootHost.webView.window
+        default:
+            return rootHost.webView.window
         }
+    }
+
+    private func captureActiveDrawerSnapshot(for page: Pane) -> UIImage? {
+        guard let window = hostWindow(for: page),
+              window.bounds.width > 1, window.bounds.height > 1 else { return nil }
+        var captured = false
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+        let image = renderer.image { _ in
+            captured = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+        }
+        return captured ? image : nil
     }
 #endif
 
@@ -400,7 +411,7 @@ final class Nav {
             guard pane != page else { return }
 #if os(iOS)
             if pane != .members, pane.sharesSingletonWebHost(with: page),
-               let snap = Self.captureActiveDrawerSnapshot() {
+               let snap = captureActiveDrawerSnapshot(for: pane) {
                 phoneUnderSnapshots[pane] = snap
             }
 #endif

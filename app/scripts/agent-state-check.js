@@ -2122,9 +2122,12 @@ if (bad) process.exit(1);
     problems.push("ChatWebHostDelivery.swift: loading=true arrived must refresh motionHold timeout and trackKeyboard must send motionless-drag keepalives");
   }
   const appSrc = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
+  const snapBlock = appSrc.split("private func captureActiveDrawerSnapshot(")[1]?.split("#endif")[0] || "";
   if (!appSrc.includes("(.file, .artifact), (.artifact, .file)")
-      || !appSrc.includes("phoneUnderSnapshots")) {
-    problems.push("SwarmApp.swift: sharesSingletonWebHost must include .file <-> .artifact (shared nav.artifactHost) and capture phoneUnderSnapshots for same-host pushes");
+      || !appSrc.includes("phoneUnderSnapshots")
+      || !appSrc.includes("private func hostWindow(for page: Pane)")
+      || snapBlock.includes("connectedScenes")) {
+    problems.push("SwarmApp.swift: sharesSingletonWebHost must include .file <-> .artifact and captureActiveDrawerSnapshot must resolve the Nav's own hostWindow without scanning connectedScenes");
   }
   if (!composerSrc.includes("private var attachmentStripVisible = false")
       || !composerSrc.includes("attachmentTileViews")
