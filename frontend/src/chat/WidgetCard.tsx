@@ -7,8 +7,10 @@ import { DraftCard } from "./DraftCard";
 import { UiCard } from "./UiCard";
 import { buildWidgetSandboxedHtml } from "./widget-sandbox";
 import type { ChatBlock } from "./types";
+import type { TrackCardFold } from "./FoldingCard";
 
 export interface WidgetRenderCtx {
+  trackFold: TrackCardFold;
   lang: Lang;
   platform: string;
   effectiveTheme: () => "light" | "dark";
@@ -134,7 +136,7 @@ export function WidgetBlock({ block, ctx, daySep }: { block: ChatBlock; ctx: Wid
 
   if (widget?.type === "draft") return <>
     {daySep ? <div className="time-sep">{daySep}</div> : null}
-    <DraftCard key={msgId} id={msgId} lang={ctx.lang} fallback={block.widgetFallback} />
+    <DraftCard trackFold={ctx.trackFold} key={msgId} id={msgId} lang={ctx.lang} fallback={block.widgetFallback} />
   </>;
   if (!widget || !code) return null;
 

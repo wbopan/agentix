@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DecisionAnswer, LiveDecision } from "@agentix/protocol";
 import { InteractiveCard, type CardRenderCtx } from "./Cards";
+import { FoldingCard } from "./FoldingCard";
 import { L, sameOriginFetchUrl } from "./format";
 import type { ChatBlock } from "./types";
 
@@ -84,7 +85,7 @@ function Decision({ d, ctx }: { d: LiveDecision; ctx: CardRenderCtx }) {
   const markdown = (text: string) => <div className="icard-section-body md" dangerouslySetInnerHTML={{ __html: window.SwarmMarkdown.render(text) }} />;
   const label = d.chose == null ? L(lang, "Answered in chat", "已在聊天中回复") : options[d.chose]?.label;
   const withdrawn = d.status === "withdrawn";
-  return <div className="icard decision live-decision" data-card-msg={d.message_id}>
+  return <FoldingCard open={open} trackFold={ctx.trackFold} className="icard decision live-decision" data-card-msg={d.message_id}>
     <div className="icard-date-eyebrow">@{d.owner}</div>
     {open ? <>
       {d.card.blocks.map((b, i) => "text" in b && typeof b.text === "string" ?
@@ -129,7 +130,7 @@ function Decision({ d, ctx }: { d: LiveDecision; ctx: CardRenderCtx }) {
           {showAnswer && <blockquote ref={quote} data-answer-ref={ref}>{d.answer_text}</blockquote>}
         </div>}
     </>}
-  </div>;
+  </FoldingCard>;
 }
 
 export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: CardRenderCtx; daySep?: string }) {
