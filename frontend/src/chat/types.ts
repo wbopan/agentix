@@ -308,7 +308,8 @@ export interface ChatBlock {
   refs?: string[];
   msgId?: string;
   card?: Record<string, unknown>;
-  liveDecision?: boolean;
+  decisionIds?: string[];
+  newestDecision?: boolean;
   cardDesign?: Record<string, unknown> | null;
   widget?: WidgetPayload | null;
   widgetFallback?: string;

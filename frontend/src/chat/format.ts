@@ -306,7 +306,7 @@ export function normalizeUserMsg(tool: ToolInfo | undefined) {
   const notify = raw.notify !== false;
   const decisionIds = raw.decision_ids ?? raw.decisionIds;
   const live = Array.isArray(decisionIds) && decisionIds.length > 0;
-  return { live, ids, headId, bubbles, refs, suggestedReplies, attachedOutputs, card, cardDesign, widget, lastMessage, notify };
+  return { live, decisionIds: live ? decisionIds.map(String) : undefined, ids, headId, bubbles, refs, suggestedReplies, attachedOutputs, card, cardDesign, widget, lastMessage, notify };
 }
 
 export function cardHeaderText(card: Record<string, unknown> | null | undefined): string {

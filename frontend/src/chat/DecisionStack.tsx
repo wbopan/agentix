@@ -133,72 +133,122 @@ function Decision({ d, ctx }: { d: LiveDecision; ctx: CardRenderCtx }) {
   </FoldingCard>;
 }
 
+// Leave connections available for new cards, replies and the transcript itself.
+// A queued historical read can disappear before a slot opens.
+const historyReads = new Set<() => Promise<void>>();
+let activeReads = 0;
+function drainHistory() {
+  for (const read of historyReads) {
+    if (activeReads >= 3) break;
+    historyReads.delete(read);
+    activeReads++;
+    void read().finally(() => {
+      activeReads--;
+      drainHistory();
+    });
+  }
+}
+
 export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: CardRenderCtx; daySep?: string }) {
   const [cards, setCards] = useState<LiveDecision[]>();
   const [failed, fail] = useState(false);
+  const [attempt, retry] = useState(0);
   const container = useRef<HTMLDivElement>(null);
   const id = block.msgId!;
+  // Re-read revised projections without remounting sibling reply editors.
+  const sources = block.decisionIds!.join(",");
   useEffect(() => {
-    let version = 0;
-    let visible = true;
-    let loading = false;
+    let disposed = false;
+    let visible = false;
+    let request: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>;
-    let current: LiveDecision[] | undefined;
-    const refresh = async () => {
-      const request = ++version;
-      loading = true;
+    let current = cards;
+    const changes = new Set<string | undefined>();
+    const active = () => !current || current.some(d => d.status === "open" || d.status === "withdrawn");
+    const read = async () => {
       clearTimeout(timer);
+      const controller = request = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      changes.clear();
       try {
-        const res = await fetch(path(id), { cache: "no-store", signal: AbortSignal.timeout(15000) });
+        const res = await fetch(path(id), { cache: "no-store", signal: controller.signal });
         if (!res.ok) throw new Error();
         const next: LiveDecision[] = await res.json();
-        if (request !== version) return;
+        if (disposed || request !== controller) return;
+        if (!Array.isArray(next)) throw new Error();
         current = next;
         setCards(next);
-        fail(false);
+        fail(!next.length && !block.card);
       } catch {
-        if (request !== version) return;
+        if (disposed || request !== controller) return;
         current = undefined;
         fail(true);
+      } finally {
+        clearTimeout(timeout);
+        if (request === controller) request = undefined;
       }
-      loading = false;
-      if (!current || current.some(d => ["open", "withdrawn"].includes(d.status))) {
-        // Retry failures quickly and periodically reconcile in case the feed stalled.
-        timer = setTimeout(() => { if (visible && !document.hidden) void refresh(); }, current ? 30000 : 3000);
+      // A projection can be revised during a read. Match against the IDs
+      // actually returned, and reconcile at most once for this batch of events.
+      if (current && (changes.has(undefined) || current.some(d => changes.has(d.message_id)))) {
+        enqueue();
+      } else if (active()) {
+        timer = setTimeout(resume, current ? 30000 : 3000);
       }
     };
+    const enqueue = () => {
+      if (disposed || request) return;
+      historyReads.add(read);
+      drainHistory();
+    };
+    const resume = () => { if (visible && !document.hidden && active()) enqueue(); };
     const changed = (event: Event) => {
-      const source = (event as CustomEvent).detail;
-      // During a revision the pending response may already contain a new ID.
-      if (loading || !current || current.some(d => source ? d.message_id === source : ["open", "withdrawn"].includes(d.status))) {
-        void refresh();
-      }
+      const source = (event as CustomEvent).detail || undefined;
+      // A receipt or revision supersedes an older snapshot. Do not queue
+      // it behind slow historical reads, even during the initial lookup.
+      if (source && (current?.some(d => d.message_id === source) || (request && block.decisionIds?.includes(source)))) {
+        historyReads.delete(read);
+        request?.abort();
+        void read();
+      } else if (request) changes.add(source);
+      else if (!source && current && active()) enqueue();
     };
-    const observer = new IntersectionObserver(([entry]) => {
-      visible = entry.isIntersecting;
-      if (visible) void refresh();
+    // A new projection can arrive before the host reveals the transcript.
+    // It must not wait for an intersection or sit behind historical reads.
+    const eager = block.newestDecision || attempt > 0;
+    if (eager) void read();
+    let observed = false;
+    const observer = new IntersectionObserver(entries => {
+      visible = entries[entries.length - 1].isIntersecting;
+      if (!visible) historyReads.delete(read);
+      else if (observed || !eager) resume();
+      observed = true;
     });
     observer.observe(container.current!);
-    const resume = () => { if (visible && !document.hidden) void refresh(); };
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("decisionChanged", changed);
     const unsubscribe = subscribeStandalone();
     return () => {
-      version++;
+      disposed = true;
+      historyReads.delete(read);
+      request?.abort();
       clearTimeout(timer);
       observer.disconnect();
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("decisionChanged", changed);
       unsubscribe?.();
     };
-  }, [id]);
+  }, [id, sources, attempt]);
   return <>
     {daySep && <div className="time-sep">{daySep}</div>}
     <div className="decision-stack" ref={container}>
       {cards?.map(d => <Decision key={d.message_id} d={d} ctx={ctx} />)}
       {cards?.length === 0 && block.card && <InteractiveCard block={block} ctx={ctx} />}
-      {failed || (cards?.length === 0 && !block.card) ? L(ctx.lang, "Decision unavailable", "暂时无法读取决策") :
-        !cards && L(ctx.lang, "Loading decision…", "正在加载决策…")}
+      {failed ? <div role="alert">
+        {L(ctx.lang, "Decision unavailable", "暂时无法读取决策")}{" "}
+        <button type="button" className="icard-btn default" onClick={() => { fail(false); retry(n => n + 1); }}>
+          {L(ctx.lang, "Retry", "重试")}
+        </button>
+      </div> : (!cards || (!cards.length && !block.card)) && <span className="spinner sm" role="status" aria-label={L(ctx.lang, "Loading decision", "正在加载决策")} />}
     </div>
   </>;
 }

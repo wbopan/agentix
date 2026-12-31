@@ -170,7 +170,8 @@ label, action ID and message ID. The hub stores one answer for the original and 
 Subscription summaries include open decision IDs. Any peer can pass an ordered array
 such as `decision_ids: ["msg_12", "msg_18"]` to `send_message`. Selecting an option or
 typing inside the card queues a direct user message for the original author. The same
-choice applies across all conversations.
+choice applies across all conversations. The newest card loads immediately. Older cards load as you scroll to them.
+If a card is unavailable, select Retry to check again without leaving the conversation.
 
 When a decision closes or you submit or cancel a draft, the card folds into its receipt.
 The chat follows the shrinking card if you are at the bottom and holds your place if you

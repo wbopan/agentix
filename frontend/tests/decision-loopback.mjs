@@ -105,6 +105,49 @@ try {
     return page;
   };
   const source = await show("child", originals);
+  const live = await show("lead", [originals[0]], true);
+  await expect(live.locator(".live-decision")).toHaveCount(1);
+  // Keep the card outside the viewport without suspending the frame's render loop.
+  const style = await live.addStyleTag({ content: ".decision-stack { transform: translateX(200vw); }" });
+  const item = { id: "projection", ord: 2, ts: Date.now()/1000, kind: "tool", tool: projected };
+  host.hub.broadcastEvent({ type: "items", session: "lead", remove: ["t0"], upsert: [item] });
+  await expect(live.locator(".decision-stack").last()).toContainText("Second?");
+  await style.evaluate(el => el.remove());
+  await expect(live.locator(".live-decision")).toHaveCount(2);
+  const switchTo = (sessionId, items) => live.evaluate(({ sessionId, items }) => {
+    window.SwarmChat.receive({ type: "setSession", sessionId, items, state: "idle", working: false, hasOlder: false });
+  }, { sessionId, items });
+  await switchTo("other", []);
+  await expect(live.locator(".decision-stack")).toHaveCount(0);
+  const hidden = await live.addStyleTag({ content: ".decision-stack { transform: translateX(200vw); }" });
+  const reads = [];
+  live.page().on("request", req => {
+    if (req.url().includes("/v1/decisions/")) reads.push(req.url().split("/").at(-1));
+  });
+  const older = originals.map((tool, i) => ({ ...item, id: "older" + i, ord: i + 1, tool }));
+  await switchTo("lead", [...older, { ...item, ord: 3 }]);
+  await expect(live.locator(".decision-stack").last()).toContainText("Second?");
+  assert.deepEqual(reads, [projected.msg.head_id]);
+  await hidden.evaluate(el => el.remove());
+  await live.locator(".decision-stack").last().hover();
+  await live.page().mouse.wheel(0, -2000);
+  await expect(live.locator(".live-decision")).toHaveCount(4);
+  await switchTo("other", []);
+  await expect(live.locator(".decision-stack")).toHaveCount(0);
+  const lookup = "**/v1/decisions/" + projected.msg.head_id;
+  await live.page().route(lookup, route => route.abort(), { times: 1 });
+  await switchTo("lead", [item]);
+  await expect(live.getByRole("alert")).toContainText("Decision unavailable");
+  await live.getByRole("button", { name: "Retry" }).click();
+  await expect(live.locator(".live-decision")).toHaveCount(2);
+  const missing = { ...projected, msg: { ...projected.msg, ids: ["msg_999"], head_id: "msg_999" } };
+  await switchTo("other", [{ ...item, tool: missing }]);
+  await expect(live.getByRole("alert")).toContainText("Decision unavailable");
+  await expect(live.locator(".live-decision")).toHaveCount(0);
+  await switchTo("lead", [item]);
+  await expect(live.locator(".live-decision")).toHaveCount(2);
+  await live.page().close();
+  console.log("PASS offscreen live projection, session switch, retry and missing projection");
   const lead = await show("lead", [projected], true);
   const card = (page, id) => page.locator('[data-card-msg="' + id + '"]');
   await expect(lead.locator(".live-decision")).toHaveCount(2);
@@ -114,11 +157,21 @@ try {
   await first.locator("summary").click();
   await expect(first.locator("details a")).toBeVisible();
   await expect(card(source, ids[0]).locator(".icard-radio")).toHaveCount(2);
+  // Hold a background refresh with the old options until the receipt is visible.
+  let heldRead;
+  await lead.page().route(lookup, async route => {
+    const response = await route.fetch();
+    heldRead = () => route.fulfill({ response });
+  }, { times: 1 });
+  await lead.evaluate(() => window.SwarmChat.receive({ type: "decisionChanged" }));
+  await expect.poll(() => Boolean(heldRead)).toBe(true);
   const tapped = Date.now();
   await first.locator(".icard-radio").last().click();
   await expect(card(source, ids[0]).locator("a")).toContainText("B", { timeout: 1500 });
   console.log("PASS independent origin folded in", Date.now() - tapped, "ms");
   await expect(first.locator("a")).toContainText("B");
+  await heldRead();
+  await expect(first.locator(".icard-radio")).toHaveCount(0);
   await expect.poll(() => turns.length).toBe(1);
   assert.equal(turns[0].agent, "child");
   assert.equal(turns[0].person_turn, true);
@@ -140,12 +193,21 @@ try {
   const stack = await call("lead", "send_message", { text: "Review", decision_ids: ["msg_6", "msg_4"] });
   const copy = await show("lead", [stack]);
   await expect(card(copy, "msg_6")).toContainText("Old?");
+  const draft = card(copy, "msg_4").locator("textarea");
+  await draft.fill("Keep this reply");
   more.push(await ask("New?", { revises_message_id: "msg_6" }));
   const stale = await fetch(base + "/v1/decisions/msg_6", { method: "POST", headers, body: JSON.stringify({ chose: 0 }) });
   assert.equal(stale.status, 400);
   await expect(card(copy, "msg_8")).toContainText("New?", { timeout: 8000 });
   await expect(card(copy, "msg_6")).toHaveCount(0);
   assert.deepEqual(board.userMessages("lead").at(-1).decision_ids, ["msg_8", "msg_4"]);
+  const updated = { ...stack, msg: { ...stack.msg, bubbles: ["Updated choices"], decision_ids: ["msg_8", "msg_4"] } };
+  await copy.evaluate(tool => window.SwarmChat.receive({
+    type: "patch", sessionId: "lead",
+    upsert: [{ id: "t0", ord: 1, ts: Date.now()/1000, kind: "tool", tool }],
+  }), updated);
+  await expect(copy.getByText("Updated choices")).toBeVisible();
+  await expect(draft).toHaveValue("Keep this reply");
   const page = await show("child", more);
   await expect(card(page, "msg_6")).toContainText("Superseded");
   await startTurn("child", "Use a different time");
@@ -188,6 +250,34 @@ try {
   await close(offlineId);
   await expect(remote).toContainText("Withdrawn", { timeout: 8000 });
   console.log("PASS shell reconnect reconciles a withdrawal during disconnection");
+
+  // Hold historical GETs open so a switch must not wait for the old page to drain.
+  const past = (await ask("Past?")).msg.head_id;
+  const history = [];
+  for (let i = 0; i < 40; i++) {
+    const tool = await call("lead", "send_message", { text: "Past " + i, decision_ids: [past] });
+    history.push({ ...item, id: "past" + i, ord: i + 1, tool });
+  }
+  await close(past, { chose: 0, answer_message_id: ref });
+  const slow = await show("lead", []);
+  const held = [];
+  const historyIds = new Set(history.map(it => it.tool.msg.head_id));
+  await slow.route("**/v1/decisions/*", route => {
+    if (historyIds.has(route.request().url().split("/").at(-1))) held.push(route);
+    else return route.continue();
+  });
+  const load = (sessionId, items) => slow.evaluate(({ sessionId, items }) =>
+    window.SwarmChat.receive({ type: "setSession", sessionId, items, working: false, state: "idle" }),
+    { sessionId, items });
+  await load("lead", history);
+  await expect(slow.locator(".decision-stack")).toHaveCount(history.length);
+  await expect.poll(() => held.length).toBeGreaterThan(1);
+  await load("other", [item]);
+  await expect(slow.locator(".live-decision")).toHaveCount(2);
+  assert.ok(held.length <= 4, "Only the newest stack and three historical reads may start");
+  await Promise.all(held.map(route => route.continue()));
+  await slow.close();
+  console.log("PASS switching away from blocked decision history keeps reads bounded");
 
   const latest = await ask("Final?", { allow_custom_reply: false, last_message: true });
   const id = latest.msg.head_id;

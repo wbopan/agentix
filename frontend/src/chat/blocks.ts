@@ -371,7 +371,7 @@ export function buildBlocks(
               headId: msg.headId || item.id,
               msgId: cardMsgId,
               card: card ?? undefined,
-              liveDecision: msg.live,
+              decisionIds: msg.decisionIds,
               cardDesign,
               receipt,
               lastMessage: msg.lastMessage && !widget,
@@ -826,6 +826,13 @@ export function buildBlocks(
       if (!footer.after || activeSummaryEntries(appState, footer, isHiddenRevive, hasCite).length) footer.rest = false;
       footer.waiting = false;
       if (!footer.stop) footer.phases = null;
+    }
+  }
+  // Only the newest decision should start loading before layout.
+  for (let i = out.length - 1; i >= 0; i--) {
+    if (out[i].decisionIds) {
+      out[i].newestDecision = true;
+      break;
     }
   }
   return out;
