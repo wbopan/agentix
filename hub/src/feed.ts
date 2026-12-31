@@ -53,6 +53,8 @@ export function feedResponse(hub: Hub, url: URL, keepaliveMs = 15_000): Response
         close() { finish(); controller.close(); },
       };
       subscribe(hub, url, feed);
+      // An opt-in barrier after replay (or reset), including when there was nothing to replay.
+      if (url.searchParams.get("resume") === "1") feed.send(": caught-up\n\n");
       timer = setInterval(() => feed.send(": ping\n\n"), keepaliveMs);
     },
     cancel: finish,

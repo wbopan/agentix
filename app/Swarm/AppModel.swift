@@ -528,6 +528,8 @@ final class AppModel {
     var visibleSessionIDs: Set<String> { Set(visibleCounts.keys) }
 
     func retainVisible(_ id: String, windowID: String? = nil, allowMarkRead: Bool = true) {
+        // markRead runs before ChatView starts the first fetch.
+        if details.peek(id) == nil && hasUnread(id) { openedUnread.insert(id) }
         visibleCounts[id, default: 0] += 1
         touchDetail(id)
         if allowMarkRead && NotificationManager.shared.isWindowActive(windowID) {
@@ -537,7 +539,10 @@ final class AppModel {
 
     func releaseVisible(_ id: String) {
         guard let n = visibleCounts[id] else { return }
-        if n <= 1 { visibleCounts.removeValue(forKey: id) } else { visibleCounts[id] = n - 1 }
+        if n <= 1 {
+            visibleCounts.removeValue(forKey: id)
+            openedUnread.remove(id)
+        } else { visibleCounts[id] = n - 1 }
     }
 
     /// Pulls any unsent text saved by a failed lock-screen / background notification Reply into `drafts`.
@@ -568,6 +573,13 @@ final class AppModel {
     @ObservationIgnored var archiveTasks: [String: (token: UUID, task: Task<String?, Never>)] = [:]
     @ObservationIgnored var unarchiveTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
     @ObservationIgnored var localArchivedAt: [String: Double] = [:]
+    @ObservationIgnored var lastSidebar: SessionList?
+    @ObservationIgnored var overviewTags: [String: String] = [:]
+    @ObservationIgnored var replayGate: ReplayGate?
+    @ObservationIgnored var openedUnread = Set<String>()
+    @ObservationIgnored var resumeRefresh: Task<Void, Never>?
+    @ObservationIgnored var sidebarSync: Task<Void, Never>?
+    @ObservationIgnored var sidebarDirty = false
     @ObservationIgnored var listFetchGeneration: UInt64 = 0
     @ObservationIgnored var appliedListFetchGeneration: UInt64 = 0
     @ObservationIgnored var sharedPrefs: [String: PrefValue] = [:]
@@ -577,6 +589,10 @@ final class AppModel {
 
     private func resetForServerSwitch() {
         serverGeneration &+= 1
+        openedUnread.removeAll()
+        lastSidebar = nil
+        overviewTags.removeAll()
+        Mentions.reset()
         // A restored Hub may reuse session IDs with different read and reply timestamps.
         readStates = Keyed<ReadState>()
         for task in loading.values { task.cancel() }
@@ -639,7 +655,7 @@ final class AppModel {
     @ObservationIgnored var itemsSinceState = Set<String>()
     @ObservationIgnored var detailAccessOrder: [String] = []
     @ObservationIgnored let maxCachedDetails = 150
-    var warmCount: Int { Cellular.now ? 15 : 40 }
+    var warmCount: Int { Cellular.now ? 0 : 40 }
     @ObservationIgnored let warmStaleCount = 12
     @ObservationIgnored private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
     @ObservationIgnored private nonisolated(unsafe) var prefsObserver: NSObjectProtocol?

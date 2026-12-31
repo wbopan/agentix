@@ -220,8 +220,11 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     const controller = new AbortController();
     res.once("close", () => { if (!res.writableFinished) controller.abort(); });
     const request = toRequest(req, base, controller.signal);
+    const started = performance.now();
     handle(request)
       .then((answer) => {
+        // Time to response creation, excluding compression, streaming and network transit.
+        res.setHeader("Server-Timing", `hub;dur=${(performance.now() - started).toFixed(1)}`);
         if (!req.complete && new URL(request.url).pathname === GITHUB_PATH) res.setHeader("Connection", "close");
         return reply(res, answer);
       })

@@ -24,6 +24,32 @@ The message field and toolbar share one background in light and dark mode, inclu
 An empty conversation shows a large spinner while loading. Fetching earlier messages shows a small
 spinner above the transcript.
 
+On iPhone and iPad, a new chat normally opens with the latest 20 visible entries.
+Scroll up for older messages. Unread chats, chats waiting for a reply and refreshes
+of existing transcripts keep the larger 80-entry window. Cellular, expensive and
+constrained connections skip speculative transcript downloads.
+
+### Reconnecting and diagnostics
+
+With a cached sidebar, the app requests missed events first. The Hub sends
+`: caught-up` after replay on streams opened with `resume=1`. A reset or stale
+chat requires a fresh snapshot. The app then refreshes the sidebar, reusing the
+previous mappings and archive list when the directory version matches.
+Older clients still receive the full sidebar. Overview and mention lookups
+validate in-memory snapshots with conditional requests.
+
+To diagnose a slow return to the app, query `/v1/telemetry?src=iphone&kind=network`
+and compare timestamps with `resume`, `load` and `sse_connect`. On the replay
+path, resume time ends when visible chats are ready, before sidebar refresh.
+The network records describe the last transaction per request, including
+connection reuse, protocol, network cost flags and received body bytes.
+The interface is a default-path hint. The transaction's cellular flag takes
+precedence. DNS, TCP and TLS times may be absent on reused connections.
+TTFB starts at request start. Hub time ends before compression and transmission.
+SSE connection headers are logged at connection time and task metrics become
+available when the stream ends. Edge location appears only when a valid CF-Ray
+header is present. Network records omit URLs, session IDs and addresses.
+
 To attach files on Mac, choose **+ → Files**, drag files onto the conversation or directly
 into the message field, or paste them there. Check the attachment chips before sending.
 If you switch conversations while a file is being prepared, it won't attach to the new chat.
@@ -89,5 +115,23 @@ tests, which run on any Mac without the app:
 ```bash
 swift test --package-path app/Packages/AgentixCore
 ```
+
+To check sidebar recovery with the native app and a local Hub, start with a cached
+sidebar and an unpinned chat. Use a loopback proxy to close the first resumed
+event stream just after the caught-up marker and return HTTP 503 on the next
+attempt. After the fallback list request completes, pin the chat from another
+client. Forward the replayed pins event on the third attempt, then close the
+stream before the marker. Let the fourth attempt through unchanged. Without a
+manual refresh, verify that the sidebar and mention directory match a fresh
+session list, even when the last replay is empty.
+
+For the foreground priority check, keep a cached chat visible and trigger a
+replay reset. Drop the stream immediately after the reset, then repeat with
+the stream open but the caught-up marker held back. Delay the chat response
+by half a second. In each fallback, verify that the chat response arrives
+before the first sidebar request and that the app fetches the list only once
+before reconnecting. Repeat after an initial HTTP 503 on the stream. Change
+the visible chat on the Hub after the first fallback, then trigger a new reset
+on the retry. The new message must appear even if the marker never arrives.
 
 Design rules for the app's UI are in [`app/DESIGN.md`](../app/DESIGN.md).

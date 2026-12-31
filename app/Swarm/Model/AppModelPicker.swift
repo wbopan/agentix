@@ -198,6 +198,6 @@ enum Cellular {
     }()
     static var now: Bool {
         let path = monitor.currentPath
-        return path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi)
+        return path.status != .satisfied || path.isExpensive || path.isConstrained || path.usesInterfaceType(.cellular)
     }
 }

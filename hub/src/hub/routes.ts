@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { etagMatches } from "../artifacts";
 import { answerDecision, liveDecision } from "../board/decisions";
 import { DecisionAnswer, api as wire, parseOr } from "@agentix/protocol";
 import { takeArchiveReply } from "../board/lifecycle";
@@ -16,6 +18,29 @@ import * as relay from "./relay";
 import * as sessions from "./sessions";
 import { hook, hookPath, triggers } from "./triggers";
 import { parseHistoryItemId } from "./sessions";
+
+const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+
+// Validate in-memory snapshots only. Never put authenticated responses in a shared or disk cache.
+function snapshot(request: Request, data: unknown): Response {
+  const body = JSON.stringify(data);
+  const etag = `W/"${digest(body)}"`;
+  const headers = { "Cache-Control": "private, no-store", "Content-Type": "application/json", ETag: etag };
+  return etagMatches(request.headers.get("If-None-Match"), etag)
+    ? new Response(null, { status: 304, headers })
+    : new Response(body, { headers });
+}
+
+// The stream cursor and pinned rows change far more often than the directory.
+function sidebar(h: Hub, url: URL, list: Row | null, head: number): Response {
+  const full = sessions.buildSessionList(h, list, head);
+  const known = url.searchParams.get("directory");
+  if (known === null) return json(full);
+  const { archived_sessions, agents, ...live } = full;
+  const directory_version = digest(JSON.stringify([archived_sessions, agents]));
+  return Response.json({ ...(known === directory_version ? live : full), directory_version },
+    { headers: { "Cache-Control": "private, no-store" } });
+}
 
 export async function v1(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
   // Node serves the canonical path. Aliases must never reach the runner's independent event log.
@@ -42,7 +67,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   }
   const copied = (): Response => {
     if (request.method === "GET" && parts.length === 1 && parts[0] === "sessions") {
-      return json(sessions.buildSessionList(h, null, h.events.head()));
+      return sidebar(h, url, null, h.events.head());
     }
     if (request.method === "GET" && parts.length === 2 && parts[0] === "sessions") {
       const limit = url.searchParams.get("limit");
@@ -64,8 +89,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     return json({ peers });
   }
   if (request.method === "GET" && parts[0] === "sessions" && parts[1] && parts.length === 3 && parts[2] === "overview") {
-    const data = await overview.sessionOverview(h, parts[1]);
-    return json(data);
+    return snapshot(request, await overview.sessionOverview(h, parts[1]));
   }
   // The model picker's other account or engine. A board agent changes through the board, which drives its turns
   // (an account switched only on the runner would be switched back by the next turn); a conversation that is no
@@ -296,9 +320,9 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   const answer = await carry("/v1/sessions?all=1");
   if (!answer.ok) {
     await answer.body?.cancel();
-    return json(sessions.buildSessionList(h, null, head));
+    return sidebar(h, url, null, head);
   }
-  return json(sessions.buildSessionList(h, await answer.json() as Row, head));
+  return sidebar(h, url, await answer.json() as Row, head);
 }
 
 export async function push(h: Hub, machine: string, input: unknown): Promise<Response> {
@@ -320,6 +344,11 @@ export async function api(h: Hub, request: Request, parts: string[], url: URL): 
     case "GET machines":
       return json(h.board.machines());
     case "GET agents":
+      if (url.searchParams.get("view") === "mentions") {
+        return snapshot(request, h.board.list().map(({
+          is_home, name, display_name, brief_title, session_id, pin, retired, spawned_by, last_work, archived_at, state,
+        }) => ({ is_home, name, display_name, brief_title, session_id, pin, retired, spawned_by, last_work, archived_at, state })));
+      }
       return json(h.board.list());
     case "GET agents/*":
       return json({ ...agent(), ...(parts[1] === h.appState.homeAgent() && { is_home: true }), state: h.board.state(agent()) });

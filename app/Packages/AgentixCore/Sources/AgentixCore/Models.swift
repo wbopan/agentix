@@ -1384,6 +1384,19 @@ public struct Meta: Codable, Sendable {
 }
 
 public struct SessionList: Codable, Sendable {
+    public var directoryVersion: String?
+
+    // Only a complete, unprojected pair is eligible. Reusing the optimistic UI here
+    // would make a failed archive survive the next refresh.
+    public mutating func resolveDirectory(from previous: SessionList?) throws {
+        guard let directoryVersion else { return } // Legacy Hub.
+        if agents == nil, archivedSessions == nil, previous?.directoryVersion == directoryVersion {
+            agents = previous?.agents
+            archivedSessions = previous?.archivedSessions
+        }
+        guard agents != nil, archivedSessions != nil else { throw URLError(.cannotParseResponse) }
+    }
+
     public var archivedSessions: [String]?
     public var homeAgent: String?
     public var homeSessionID: String? {
@@ -1398,7 +1411,7 @@ public struct SessionList: Codable, Sendable {
     /// The app's shared settings (Settings > General and Display) as swarmd keeps them; only keys someone set.
     public var prefs: [String: PrefValue]?
 
-    public enum CodingKeys: String, CodingKey { case boot, seq, sessions, agents, appPrefs, homeAgent, archivedSessions }
+    public enum CodingKeys: String, CodingKey { case boot, seq, sessions, agents, appPrefs, homeAgent, archivedSessions, directoryVersion }
 
     /// Only the rows are required: an extra the app cannot read is dropped, so one odd field never takes the list down.
     public init(from decoder: Decoder) throws {
@@ -1407,6 +1420,7 @@ public struct SessionList: Codable, Sendable {
         seq = (try? c.decode(Int.self, forKey: .seq)) ?? 0
         homeAgent = try? c.decodeIfPresent(String.self, forKey: .homeAgent)
         sessions = try c.decode(Lossy<SessionSummary>.self, forKey: .sessions).items
+        directoryVersion = try c.decodeIfPresent(String.self, forKey: .directoryVersion)
         archivedSessions = try? c.decodeIfPresent([String].self, forKey: .archivedSessions)
         agents = try? c.decodeIfPresent([String: String].self, forKey: .agents)
         prefs = (try? c.decodeIfPresent(LossyDict<PrefValue>.self, forKey: .appPrefs))?.items
@@ -1418,6 +1432,7 @@ public struct SessionList: Codable, Sendable {
         try c.encode(seq, forKey: .seq)
         try c.encodeIfPresent(homeAgent, forKey: .homeAgent)
         try c.encode(sessions, forKey: .sessions)
+        try c.encodeIfPresent(directoryVersion, forKey: .directoryVersion)
         try c.encodeIfPresent(archivedSessions, forKey: .archivedSessions)
         try c.encodeIfPresent(agents, forKey: .agents)
         try c.encodeIfPresent(prefs, forKey: .appPrefs)

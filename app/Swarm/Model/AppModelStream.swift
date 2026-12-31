@@ -16,14 +16,14 @@ extension Notification.Name {
 extension AppModel {
     // MARK: SSE Events
 
-    func applyBatch(_ events: [ServerEvent]) {
+    func applyBatch(_ events: [ServerEvent], replaying: Bool = false, requestedSince: Int? = nil) {
         var needsListRefresh = false
         var badgeDirty = false
         var badgeForce = false
         for e in events {
             Perf.time("event." + (e.type ?? "")) {
                 applyEvent(
-                    e,
+                    e, replaying: replaying, requestedSince: requestedSince,
                     needsListRefresh: &needsListRefresh,
                     badgeDirty: &badgeDirty,
                     badgeForce: &badgeForce
@@ -31,7 +31,9 @@ extension AppModel {
             }
         }
         if badgeDirty { syncBadge(force: badgeForce) }
-        if needsListRefresh { Task { try? await refreshList() } }
+        // Advancing the cursor consumes the event even if the stream ends before
+        // caught-up. Queue the refresh now. The replay gate defers the actual GET.
+        if needsListRefresh { syncSidebar() }
     }
 
     private func reloadAfterReset() {
@@ -48,7 +50,7 @@ extension AppModel {
     }
 
     private func applyEvent(
-        _ e: ServerEvent,
+        _ e: ServerEvent, replaying: Bool, requestedSince: Int?,
         needsListRefresh: inout Bool,
         badgeDirty: inout Bool,
         badgeForce: inout Bool
@@ -58,24 +60,31 @@ extension AppModel {
         case "decision":
             NotificationCenter.default.post(name: .agentixDecisionChanged, object: e.id)
         case "reset":
-            switch watermarks.shouldHandleReset(eventBoot: e.boot, currentBoot: boot, seq: e.seq) {
+            // Even a newer sidebar says nothing about lost detail deltas.
+            let action = watermarks.shouldHandleReset(eventBoot: e.boot, currentBoot: boot, seq: e.seq,
+                                                      requestedSince: requestedSince, replaying: replaying)
+            switch action {
             case .ignore:
                 return
             case .reloadKeepingWatermarks:
                 if let b = e.boot { boot = b }
                 if let s = e.seq, s > seq { seq = s }
-                removedItems.removeAll()
-                reloadAfterReset()
-                handleConnectionRecovered()
             case .reloadAndResetWatermarks:
                 if let b = e.boot { boot = b }
-                if let s = e.seq, s > seq { seq = s }
+                seq = e.seq ?? 0
                 watermarks.reset()
                 agentStates.restartStream()
-                removedItems.removeAll()
-                reloadAfterReset()
-                handleConnectionRecovered()
             }
+            removedItems.removeAll()
+            listFetchGeneration &+= 1
+            appliedListFetchGeneration = listFetchGeneration
+            if replaying {
+                stale.formUnion(details.keys)
+                needsListRefresh = true
+            } else {
+                reloadAfterReset()
+            }
+            handleConnectionRecovered()
         case "list", "pins":
             guard watermarks.shouldApplyToList(seq: e.seq) else { return }
             needsListRefresh = true

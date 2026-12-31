@@ -57,6 +57,13 @@ export const SessionList = z.object({
 });
 export type SessionList = z.infer<typeof SessionList>;
 
+/** Opt-in directory validation. On a match, both directory fields come from the requesting snapshot. */
+export const ValidatedSessionList = SessionList.omit({ agents: true, archived_sessions: true }).extend({
+  directory_version: z.string(),
+  agents: SessionList.shape.agents.optional(),
+  archived_sessions: SessionList.shape.archived_sessions,
+}).refine(row => (row.agents === undefined) === (row.archived_sessions === undefined));
+
 /** A transcript item. `id` of a stitched predecessor's item is `sh~<prevSid>~<origId>`; `ord` orders across generations. */
 export const SessionItem = z.looseObject({
   id: z.string(),
