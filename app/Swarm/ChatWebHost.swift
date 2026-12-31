@@ -1617,7 +1617,7 @@ final class ChatWebHost {
     var bottomInset: Double = 0 {
         didSet { if bottomInset != oldValue { sendInset(top: effectiveTopInset, bottom: bottomInset) } }
     }
-    /// Disables the web page's top paper fade (`.top-fade`) when a native translucent header bar
+    /// Disables the web page's top paper fade (`.top-fade`) when a native header bar
     /// or native iOS scroll-edge effect sits directly over the scrolling transcript.
     var suppressTopFade: Bool = false {
         didSet { if suppressTopFade != oldValue { sendInset(top: effectiveTopInset, bottom: bottomInset, topFade: !suppressTopFade) } }

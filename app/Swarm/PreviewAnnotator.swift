@@ -202,7 +202,7 @@ struct RegionCaptureOverlay: View {
     @Environment(Nav.self) private var envNav: Nav?
     var handlesEscape: Bool = true
     var surface: InlineReplyVoiceHandle.Surface = .pane
-    /// Top inset reserved for an overlapping translucent macOS header bar (`MacChatHeaderBar`).
+    /// Top inset reserved for the overlapping macOS header bar (`MacChatHeaderBar`).
     var topInset: CGFloat = 0
     var onInteractionChanged: ((Bool) -> Void)? = nil
     var onCommitNote: ((_ viewRect: CGRect, _ containerSize: CGSize, _ note: String) -> Void)? = nil

@@ -143,30 +143,62 @@ struct ChatHeader: View {
 }
 
 #if os(macOS)
-/// Native macOS standard column titlebar backdrop shared by the main chat column and the right
-/// pane (`SwarmPane`): edge-to-edge in-window translucent glass (`MacHeaderGlass`) and a crisp
-/// 0.5 pt bottom hairline so both columns stay pixel-aligned. Non-interactive so `TitlebarBackground`
-/// owns window dragging and double-click zoom, while interactive controls live in native toolbar items.
+/// The backdrop of the main chat's and the right pane's (`SwarmPane`) header row on Mac: the page color
+/// fading out downwards with no edge line, so scrolled content dissolves under the controls. It ends
+/// where content starts at rest. Non-interactive so `TitlebarBackground` owns window dragging and
+/// double-click zoom, while interactive controls live in native toolbar items.
 struct MacChatHeaderBar: View {
     let height: CGFloat
 
     static let titleSize: CGFloat = 15
     static let avatarSize: CGFloat = 22
+    /// Room between the header row and the first line of content (`ChatView.headerRoom`).
+    static let contentRoom: CGFloat = 6
 
     var body: some View {
         let _ = Perf.count("body.MacChatHeaderBar")
         if height > 0 {
-            VStack(spacing: 0) {
-                MacHeaderGlass()
-                    .frame(height: height)
-                Rectangle()
-                    .fill(Color.cardHairline)
-                    .frame(height: 0.5)
-            }
+            LinearGradient(stops: [
+                .init(color: .paper, location: 0),
+                .init(color: .paper, location: 0.3),
+                .init(color: .paper.opacity(0.86), location: 0.5),
+                .init(color: .paper.opacity(0.5), location: 0.72),
+                .init(color: .paper.opacity(0.16), location: 0.88),
+                .init(color: .paper.opacity(0), location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+            .frame(height: height + Self.contentRoom)
             .frame(maxWidth: .infinity)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
+    }
+}
+
+/// Places the main chat's title in the middle of its column. The toolbar item starts at the column's
+/// leading controls, so the title is inset from there; the item is only as wide as that needs.
+struct CenteredChatTitleLayout: Layout {
+    /// The column's middle and the room for the title, both from the item's leading edge.
+    let center: CGFloat
+    let available: CGFloat
+    static let maxTitleWidth: CGFloat = 520
+
+    private func place(_ title: LayoutSubview) -> (x: CGFloat, size: CGSize) {
+        let limit = min(available, Self.maxTitleWidth)
+        let ideal = title.sizeThatFits(.unspecified)
+        let size = ideal.width <= limit ? ideal : title.sizeThatFits(ProposedViewSize(width: limit, height: nil))
+        return (ChatTitlePlacement.leading(titleWidth: size.width, center: center, available: available), size)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let title = subviews.first else { return .zero }
+        let (x, size) = place(title)
+        return CGSize(width: x + size.width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let title = subviews.first else { return }
+        let (x, size) = place(title)
+        title.place(at: CGPoint(x: bounds.minX + x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(size))
     }
 }
 #endif
