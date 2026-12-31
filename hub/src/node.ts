@@ -319,7 +319,7 @@ function assetFrom(root: string) {
     try { stat = fs.statSync(full); } catch { return new Response("not found\n", { status: 404 }); }
     if (!stat.isFile()) return new Response("not found\n", { status: 404 });
     const etag = `"${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
-    const headers = { "Content-Type": mimeOf(full), ETag: etag, "Cache-Control": "no-cache" };
+    const headers = { "Content-Type": mimeOf(full), "Content-Length": String(stat.size), ETag: etag, "Cache-Control": "no-cache" };
     if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
     return new Response(request.method === "HEAD" ? null : fs.readFileSync(full), { headers });
   };

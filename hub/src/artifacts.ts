@@ -451,16 +451,16 @@ export class Artifacts {
       return Response.json({ error: "file exceeds 16 MB limit" }, { status: 413 });
     }
     const etag = meta.sha256 ? `"${meta.sha256}"` : `"${Math.floor(meta.mtime * 1000)}-${meta.size}"`;
-    if (etagMatches(ifNoneMatch, etag)) {
-      await dropBody(found.obj);
-      return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": "private, max-age=3600" } });
-    }
     const headers = new Headers({
       "Content-Type": checked.mime,
       "Cache-Control": "private, max-age=3600",
       ETag: etag,
       "Content-Length": String(meta.size),
     });
+    if (etagMatches(ifNoneMatch, etag)) {
+      await dropBody(found.obj);
+      return new Response(null, { status: 304, headers });
+    }
     hardenFileHeaders(headers, { htmlScripts: true, attachHtml: false, attachSvg: true });
     return new Response(found.obj.body, { status: 200, headers });
   }
