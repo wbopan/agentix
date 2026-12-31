@@ -36,7 +36,6 @@ public enum SettingsPaneTint: String, Hashable, Sendable {
     case orange
     case slate
     case networkBlue
-    case green
 }
 
 public enum SettingScope: String, Hashable, Sendable {
@@ -99,7 +98,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
         case .memory: "Memory & Rules"
         case .environment: "Environment"
         case .network: "Network & Services"
-        case .mechanismsMap: "All Mechanisms"
+        case .mechanismsMap: "Advanced"
         }
     }
 
@@ -116,7 +115,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
         case .memory: "book.closed.fill"
         case .environment: "shippingbox.fill"
         case .network: "network"
-        case .mechanismsMap: "square.grid.2x2.fill"
+        case .mechanismsMap: "gearshape.2.fill"
         }
     }
 
@@ -133,7 +132,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
         case .memory: .orange
         case .environment: .slate
         case .network: .networkBlue
-        case .mechanismsMap: .green
+        case .mechanismsMap: .slate
         }
     }
 
@@ -154,7 +153,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
         case .memory: "Wiki and Rules"
         case .environment: "Machine deployment"
         case .network: "Connection and Services"
-        case .mechanismsMap: "52 built-in and configurable"
+        case .mechanismsMap: "All mechanisms, versions and reset"
         }
     }
 
@@ -780,6 +779,52 @@ public struct SettingsMechanism: Identifiable, Hashable, Sendable {
     public let defaultSummary: String
     public let keywords: [String]
 
+    /// Mechanisms whose setting sits behind its pane's `Advanced…` button.
+    private static let advancedIDs: Set<String> = [
+        "explicit-reply-gate", "holding-updates", "subscription-loop-breaker",
+        "host-process-sandbox", "worktree-disk-cleanup",
+        "streaming-asr-fallback", "unfocused-enter-send",
+    ]
+
+    /// Some mechanisms have settings on both sides of the button. These words name the ones on the other side
+    /// from where the mechanism itself opens.
+    private static let otherSideTerms: [String: [String]] = [
+        "explicit-reply-gate": ["progress", "nudge", "进度提醒", "提醒"],
+        "streaming-asr-fallback": ["voice", "asr", "dictation", "streaming", "语音", "听写"],
+        "antigravity-policies": [
+            "mode", "plan", "review", "credits", "outside", "workspace", "access", "terminal", "sandbox", "trusted",
+        ],
+        "custom-gateway-slots": ["plugin", "plugins", "allowlists"],
+        "haptics-shortcuts": ["fade", "fade-in", "淡入"],
+    ]
+
+    /// Multi-word phrases naming settings on the other side when single words are ambiguous (e.g. "tool permission"
+    /// lives in Antigravity Advanced while "agy permission" points to the main pane's review switch).
+    private static let otherSidePhrases: [String: [String]] = [
+        "antigravity-policies": ["tool permission"],
+    ]
+
+    /// Specific words that keep a default-Advanced mechanism on the Advanced side even alongside broad domain words.
+    private static let keepAdvancedTerms: [String: [String]] = [
+        "streaming-asr-fallback": ["cancel", "cancelled", "draft", "fallback", "pcm", "retention", "兜底"],
+    ]
+
+    /// Whether the setting is behind its pane's `Advanced…` button. A search passes its query, since the words
+    /// say which setting of a mechanism the user is after.
+    public func opensAdvanced(for query: String = "") -> Bool {
+        let isAdvanced = Self.advancedIDs.contains(id)
+        guard let terms = Self.otherSideTerms[id] else { return isAdvanced }
+        let tokens = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init).filter { $0.count >= 2 }
+        if isAdvanced, let keep = Self.keepAdvancedTerms[id],
+           tokens.contains(where: { token in keep.contains { $0.hasPrefix(token) } }) {
+            return true
+        }
+        let normalized = tokens.joined(separator: " ")
+        let namesOtherSide = tokens.contains { token in terms.contains { $0.hasPrefix(token) } }
+            || (Self.otherSidePhrases[id]?.contains { normalized.contains($0) } ?? false)
+        return isAdvanced != namesOtherSide
+    }
+
     public init(
         number: Int,
         id: String,
@@ -817,6 +862,8 @@ public struct SettingsSearchHit: Identifiable, Hashable, Sendable {
     public let pane: SettingsPane
     public let valueBadge: String?
     public let kind: Kind
+    /// The matching setting is in the pane's `Advanced…` sheet.
+    public let opensAdvanced: Bool
 
     public init(
         id: String,
@@ -824,7 +871,8 @@ public struct SettingsSearchHit: Identifiable, Hashable, Sendable {
         subtitle: String,
         pane: SettingsPane,
         valueBadge: String? = nil,
-        kind: Kind
+        kind: Kind,
+        opensAdvanced: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -832,6 +880,7 @@ public struct SettingsSearchHit: Identifiable, Hashable, Sendable {
         self.pane = pane
         self.valueBadge = valueBadge
         self.kind = kind
+        self.opensAdvanced = opensAdvanced
     }
 }
 
@@ -979,7 +1028,7 @@ public enum SettingsCatalog {
         SettingsMechanism(
             number: 20, id: "wiki-semantic-recall", title: "Wiki On-Demand Semantic Recall",
             summary: "Selects up to 4 relevant topic files per conversation turn and re-recalls after compaction.",
-            domain: .memoryMaintenance, pane: .memory, kind: .configurable, scope: .runnerHost,
+            domain: .memoryMaintenance, pane: .memory, kind: .builtInGuard, scope: .runnerHost,
             defaultSummary: "Off / 4 files",
             keywords: ["recall", "semantic", "wiki", "rag", "召回", "语义记忆"]
         ),
@@ -1264,7 +1313,8 @@ public enum SettingsCatalog {
                     subtitle: item.pane.title,
                     pane: item.pane,
                     valueBadge: item.defaultSummary,
-                    kind: .mechanism(item)
+                    kind: .mechanism(item),
+                    opensAdvanced: item.opensAdvanced(for: q)
                 ))
             }
         }

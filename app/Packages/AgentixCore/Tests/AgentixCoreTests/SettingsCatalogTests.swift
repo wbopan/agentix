@@ -287,4 +287,42 @@ final class SettingsCatalogTests: XCTestCase {
         XCTAssertEqual(meta.resolvedCodexModelCatalog.map(\.id), ["gpt-6.3-astra@high"])
         XCTAssertEqual(meta.resolvedCodexModelCatalog.first?.label, "Astra (High)")
     }
+
+    func testMechanismsBehindAdvancedAreConfigurable() {
+        let advanced = SettingsCatalog.mechanisms.filter { $0.opensAdvanced() }
+        XCTAssertEqual(advanced.count, 7)
+        XCTAssertTrue(advanced.allSatisfy { $0.kind == .configurable })
+        XCTAssertEqual(Set(advanced.map(\.pane)), [.coordination, .environment, .voice])
+        XCTAssertEqual(SettingsPane.mechanismsMap.title, "Advanced")
+    }
+
+    /// A mechanism with settings in both the pane and its Advanced sheet opens the one the query names.
+    func testSearchOpensTheSideHoldingTheSetting() throws {
+        let cases: [(query: String, id: String, pane: SettingsPane, advanced: Bool)] = [
+            ("credits", "antigravity-policies", .antigravity, true),
+            ("trusted", "antigravity-policies", .antigravity, true),
+            ("tool permission", "antigravity-policies", .antigravity, true),
+            ("Tool Permission", "antigravity-policies", .antigravity, true),
+            ("agy permission", "antigravity-policies", .antigravity, false),
+            ("gateway plugin", "custom-gateway-slots", .claude, true),
+            ("gateway allowlist", "custom-gateway-slots", .claude, true),
+            ("kimi", "custom-gateway-slots", .claude, false),
+            ("淡入", "haptics-shortcuts", .voice, true),
+            ("voice fade", "haptics-shortcuts", .voice, true),
+            ("haptics", "haptics-shortcuts", .voice, false),
+            ("进度提醒", "explicit-reply-gate", .coordination, false),
+            ("progress nudge", "explicit-reply-gate", .coordination, false),
+            ("弹回", "explicit-reply-gate", .coordination, true),
+            ("听写", "streaming-asr-fallback", .voice, false),
+            ("听写 兜底", "streaming-asr-fallback", .voice, true),
+            ("voice fallback", "streaming-asr-fallback", .voice, true),
+            ("cancelled draft", "streaming-asr-fallback", .voice, true),
+            ("清理", "worktree-disk-cleanup", .environment, true),
+        ]
+        for c in cases {
+            let hit = try XCTUnwrap(SettingsCatalog.search(c.query).first { $0.id == "mech:\(c.id)" }, c.query)
+            XCTAssertEqual(hit.pane, c.pane, c.query)
+            XCTAssertEqual(hit.opensAdvanced, c.advanced, c.query)
+        }
+    }
 }

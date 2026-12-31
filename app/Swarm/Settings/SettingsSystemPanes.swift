@@ -1,9 +1,9 @@
 import AgentixCore
 import SwiftUI
 
-// MARK: - Group 4: Environment & System (Environment, Network & Services, All Mechanisms)
+// MARK: - Environment, Network & Services, Advanced
 
-/// Migrated environment deployment editor (formerly `Runtime > Settings`) plus Host Sandbox & Cleanup.
+/// The machine's deployment (`configs/environment`), with sandbox and cleanup policies under Advanced.
 struct EnvironmentSandboxPane: View {
     @Environment(AppModel.self) private var model
     let data: SettingsData
@@ -15,204 +15,61 @@ struct EnvironmentSandboxPane: View {
     @FocusState private var secretFieldFocused: Bool
 
     private var store: RuntimeStore { data.runtime }
-    private var iconSize: CGFloat { isMac ? 20 : 26 }
 
     var body: some View {
-        let p = data.policies
-        let d = data.policiesDefaults
-
-        // 1. Host Sandbox & Worktree Cleanup
-        SettingsCardSection(title: "Host Sandbox & Disk Cleanup", scope: "Runner host") {
-            if let sb = data.config.value?.runtime?.sandbox {
-                let choices = sb.selectableChoices
-                let isCustom = sb.configured != "auto"
-                SettingsControlRow(
-                    "Process Sandbox Mode",
-                    subtitle: "Active: \(sb.effective). Changes apply on next runner restart.",
-                    isModified: isCustom,
-                    onReset: { data.saveSandbox(model, choice: "auto") }
-                ) {
-                    Picker("Process Sandbox Mode", selection: Binding(
-                        get: { sb.configured },
-                        set: { data.saveSandbox(model, choice: $0) }
-                    )) {
-                        ForEach(choices, id: \.self) { Text($0).tag($0) }
-                    }
-                    .frame(maxWidth: isMac ? 150 : nil)
-                }
-            } else {
-                SettingsPolicyDisplayRow(
-                    title: "Process Sandbox Mode",
-                    subtitle: "Docker-free isolation protecting sibling worktrees and .git metadata",
-                    value: SettingsDefaults.sandboxMode,
-                    statusLabel: "Server default",
-                    isModified: false
-                )
-            }
-            SettingsRowDivider()
-            let wtDays = p.effectiveCleanWorktreeDays(defaults: d)
-            let wtMod = p.worktreeDays != nil
-            SettingsPolicyIntRow(
-                title: "Clean Worktree Retention",
-                subtitle: "Unified expiry window for clean pushed worktrees (unset keeps 7d / 14d split)",
-                value: wtDays,
-                presets: [3, 7, 14, 30, 60],
-                format: { "\($0)d" },
-                isModified: wtMod,
-                editable: data.policiesBackendAvailable,
-                onChange: { val in data.savePolicy(model) { $0.worktreeDays = val } },
-                onReset: { data.savePolicy(model) { $0.worktreeDays = nil } }
-            )
-            SettingsRowDivider()
-            let depsH = p.effectiveBuildCacheIdleHours(defaults: d)
-            let depsMod = p.dependencyHours != nil
-                && depsH != (d?.dependencyHours ?? SettingsDefaults.buildCacheIdleHours)
-            SettingsPolicyIntRow(
-                title: "Idle Build Cache Cleanup",
-                subtitle: "Removes node_modules and .venv caches after a worktree sits idle",
-                value: depsH,
-                presets: [6, 12, 24, 48, 72],
-                format: { "\($0)h" },
-                isModified: depsMod,
-                editable: data.policiesBackendAvailable,
-                onChange: { val in data.savePolicy(model) { $0.dependencyHours = val } },
-                onReset: { data.savePolicy(model) { $0.dependencyHours = nil } }
-            )
-            SettingsRowDivider()
-            let diskPct = p.effectiveDiskHighWaterPercent(defaults: d)
-            let diskMod = p.diskHighPercent != nil
-                && diskPct != (d?.diskHighPercent ?? SettingsDefaults.diskHighWaterPercent)
-            SettingsPolicyIntRow(
-                title: "High-Water Disk Cleanup",
-                subtitle: "Reclaims oldest clean worktrees older than 1 day above threshold",
-                value: diskPct,
-                presets: [65, 70, 75, 80, 85, 90],
-                format: { "\($0)%" },
-                isModified: diskMod,
-                editable: data.policiesBackendAvailable,
-                onChange: { val in data.savePolicy(model) { $0.diskHighPercent = val } },
-                onReset: { data.savePolicy(model) { $0.diskHighPercent = nil } }
-            )
-            SettingsRowDivider()
-            let uploadDays = p.effectiveUploadDays(defaults: d)
-            let uploadMod = p.uploadDays != nil
-                && uploadDays != (d?.uploadDays ?? SettingsDefaults.uploadDays)
-            SettingsPolicyIntRow(
-                title: "Temporary Upload Retention",
-                subtitle: "Expires uploaded chat media and voice attachments from host staging",
-                value: uploadDays,
-                presets: [1, 3, 7, 14, 30],
-                format: { "\($0)d" },
-                isModified: uploadMod,
-                editable: data.policiesBackendAvailable,
-                onChange: { val in data.savePolicy(model) { $0.uploadDays = val } },
-                onReset: { data.savePolicy(model) { $0.uploadDays = nil } }
-            )
-        }
-
-        // 2. Machine Deployment (migrated from Runtime > Settings)
         if let env = store.envConfig {
             machineSection(env)
-            if !env.accounts.isEmpty { accountsSection(env) }
-            reposSection(env)
-            if store.plugins != nil { pluginsSection }
             gitSection(env)
-            runtimeToolsSection(env)
+            reposSection(env)
+            if let plugins = store.plugins, !plugins.isEmpty { pluginsSection(plugins) }
+            accountsSection(env)
             secretsSection(env)
-        } else if let err = store.envError {
-            SettingsCardSection(title: "Machine Deployment", scope: "configs/environment") {
-                SettingsPolicyDisplayRow(
-                    title: "Environment Unavailable",
-                    subtitle: err,
-                    value: "Error",
-                    statusLabel: "Hub"
-                )
-            }
+            toolsSection(env)
+        } else if let error = store.envError {
+            Section { SettingsValueRow("Environment", detail: error, value: "Unavailable") }
         } else {
-            SettingsCardSection(title: "Machine Deployment", scope: "configs/environment") {
-                SettingsInlineLoadingRow()
-            }
+            Section { SettingsLoadingRow() }
         }
 
-        let uploadDays = p.effectiveUploadDays(defaults: d)
-        SettingsGuardsDisclosure(items: [
-            SettingsGuardItem(id: "env-orphan", name: "Orphan process tree reaping on exit", value: "Active"),
-            SettingsGuardItem(id: "env-upload", name: "Temporary uploads auto-expiry", value: "\(uploadDays) days"),
-            SettingsGuardItem(id: "env-history", name: "Versioned config history & rollback", value: "50 versions"),
-            SettingsGuardItem(id: "env-submod", name: "Worktree auto-heal & submodule init", value: "Active"),
-        ])
+        SettingsAdvancedButton(pane: .environment, data: data)
     }
 
-    private func accountsSection(_ env: RuntimeEnvConfig) -> some View {
-        let accounts = env.accounts
-        return SettingsCardSection(
-            title: "Engine Accounts",
-            scope: "\(accounts.count) slot\(accounts.count == 1 ? "" : "s")"
-        ) {
-            ForEach(Array(accounts.enumerated()), id: \.element.id) { idx, acct in
-                if idx > 0 { SettingsRowDivider(leadingInset: isMac ? iconSize + 24 : 14) }
-                let meta = RuntimeFormat.engineDisplay(acct.engine)
-                let reported = store.envStatus?.status.secrets?[acct.statusKey]
-                let isErr = reported?.state == "error"
-                let subtitle = isErr ? RuntimeFormat.secretError(reported?.error) : (acct.email ?? acct.item ?? "")
-                HStack(spacing: 10) {
-                    SettingsIconSquare(symbol: "sparkles", tint: meta.color, size: iconSize)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(acct.label)
-                            .font(isMac ? .subheadline : .body)
-                            .foregroundStyle(.primary)
-                        if !subtitle.isEmpty {
-                            Text(subtitle)
-                                .font(.caption)
-                                .foregroundStyle(isErr ? .red : Color.ink2)
-                        }
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, isMac ? 14 : 0)
-                .padding(.vertical, isMac ? 8 : 2)
-            }
+    private func field(_ title: String, _ key: String, _ env: RuntimeEnvConfig) -> some View {
+        SettingsTextRow(title, value: env.field(key)) { val in
+            Task { await store.setField(key, value: val, api: model.api) }
         }
     }
 
     private func machineSection(_ env: RuntimeEnvConfig) -> some View {
-        let scopeText: String = {
+        Section {
+            field("Machine name", "machine", env)
+            field("Time zone", "timezone", env)
+        } footer: {
             if let st = store.envStatus {
-                let applied = st.status.appliedVersion ?? 0
-                return applied >= env.version ? "Up to date on \(st.machine)" : "Applying v\(env.version) on \(st.machine)"
+                SettingsFootnote((st.status.appliedVersion ?? 0) >= env.version
+                    ? "Up to date on \(st.machine)."
+                    : "Applying changes on \(st.machine).")
             }
-            return env.version > 0 ? "Version \(env.version)" : "Not configured"
-        }()
+        }
+    }
 
-        return SettingsCardSection(title: "Machine Identity", scope: scopeText) {
-            SettingsEditableFieldRow(label: "Machine Name", value: env.field("machine"), symbol: "cpu", tint: .indigo, iconSize: iconSize) { val in
-                Task { await store.setField("machine", value: val, api: model.api) }
-            }
-            SettingsRowDivider(leadingInset: isMac ? iconSize + 24 : 14)
-            SettingsEditableFieldRow(label: "Time Zone", value: env.field("timezone"), symbol: "clock", tint: .orange, iconSize: iconSize) { val in
-                Task { await store.setField("timezone", value: val, api: model.api) }
-            }
+    private func gitSection(_ env: RuntimeEnvConfig) -> some View {
+        Section("Git") {
+            field("Name", "git.name", env)
+            field("Email", "git.email", env)
         }
     }
 
     private func reposSection(_ env: RuntimeEnvConfig) -> some View {
         let repos = env.repos
-        return SettingsCardSection(
-            title: "Managed Repositories",
-            scope: "\(repos.count) repo\(repos.count == 1 ? "" : "s")",
-            footer: "Cloned into ~/projects when the environment starts."
-        ) {
-            ForEach(Array(repos.enumerated()), id: \.element.id) { idx, repo in
-                if idx > 0 { SettingsRowDivider(leadingInset: isMac ? iconSize + 24 : 14) }
-                repoRow(repo)
-            }
-            if !repos.isEmpty { SettingsRowDivider(leadingInset: isMac ? iconSize + 24 : 14) }
+        return Section {
+            ForEach(repos) { repoRow($0) }
             if store.addingRepo {
-                HStack(spacing: 10) {
-                    SettingsIconSquare(symbol: "plus", tint: .accentColor, size: iconSize)
-                    TextField("github.com/owner/repo", text: $newRepoText)
-                        .textFieldStyle(.plain)
+                HStack {
+                    TextField("Repository", text: $newRepoText, prompt: Text(verbatim: "github.com/owner/repo"))
+                        .labelsHidden()
                         .noAutocapitalization()
+                        .autocorrectionDisabled()
                         .urlKeyboard()
                         .focused($repoFieldFocused)
                         .onSubmit {
@@ -224,40 +81,27 @@ struct EnvironmentSandboxPane: View {
                         newRepoText = ""
                         store.addingRepo = false
                     }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(Color.ink2)
                 }
-                .padding(.horizontal, isMac ? 14 : 0)
-                .padding(.vertical, isMac ? 9 : 2)
                 .onAppear { repoFieldFocused = true }
             } else {
                 HStack {
-                    Button {
-                        newRepoText = ""
-                        store.addingRepo = true
-                    } label: {
-                        HStack(spacing: 10) {
-                            SettingsIconSquare(symbol: "plus", tint: .accentColor, size: iconSize)
-                            Text("Add Repository")
-                                .font(isMac ? .subheadline : .body)
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    }
-                    .buttonStyle(.plain)
                     Spacer()
                     if !repos.isEmpty {
                         Button(store.editingRepos ? "Done" : "Edit") {
                             withAnimation(Motion.quick) { store.editingRepos.toggle() }
                         }
-                        .buttonStyle(.plain)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Color.accentColor)
+                    }
+                    Button("Add Repository…") {
+                        newRepoText = ""
+                        store.addingRepo = true
                     }
                 }
-                .padding(.horizontal, isMac ? 14 : 0)
-                .padding(.vertical, isMac ? 9 : 2)
+                .settingsRowButtons()
             }
+        } header: {
+            Text("Repositories")
+        } footer: {
+            SettingsFootnote("Cloned into ~/projects when the environment starts.")
         }
         .alert(
             "Remove \(pendingRemoveRepo ?? "")?",
@@ -279,126 +123,69 @@ struct EnvironmentSandboxPane: View {
 
     private func repoRow(_ repo: RuntimeRepoEntry) -> some View {
         let status = store.envStatus?.status.repos?[repo.name]
-        let isErr = status?.state == "error"
-        let isCloning = status?.state == "cloning"
-        let subtitle: String = {
+        let failed = status?.state == "error"
+        let value: String = {
             guard let status else { return repo.branch ?? "" }
-            if isCloning {
-                if let prog = status.progress { return "Cloning, \(Int((prog * 100).rounded()))%" }
-                return "Cloning"
+            switch status.state {
+            case "cloning": return status.progress.map { "Cloning, \(Int(($0 * 100).rounded()))%" } ?? "Cloning"
+            case "missing": return "Not cloned yet"
+            case "error": return "Failed"
+            default:
+                let branch = repo.branch ?? status.branch ?? "main"
+                let count = status.worktreeCount
+                return count > 0 ? "\(branch), \(SettingsFormat.count(count, "worktree"))" : branch
             }
-            if isErr { return RuntimeFormat.cloneError(status.error) }
-            if status.state == "missing" { return "Not cloned yet" }
-            let branch = repo.branch ?? status.branch ?? "main"
-            let wt = status.worktreeCount
-            return wt > 0 ? "\(branch), \(wt) \(wt == 1 ? "worktree" : "worktrees")" : branch
         }()
-
-        return HStack(spacing: 10) {
-            if store.editingRepos {
-                Button {
-                    pendingRemoveRepo = repo.name
-                } label: {
-                    Image(systemName: "minus.circle.fill").foregroundStyle(.red)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Remove \(repo.name)")
-            }
-            SettingsIconSquare(symbol: "arrow.triangle.branch", tint: isErr ? .red : .runtimeRepo, size: iconSize)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(repo.name).font(isMac ? .subheadline : .body).foregroundStyle(.primary)
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(isErr ? .red : Color.ink2)
-                }
-            }
-            Spacer(minLength: 8)
-            if isCloning {
-                NativeSpinner(size: 13)
-            } else if let head = status?.head, !head.isEmpty {
-                Text(String(head.prefix(7)))
-                    .font(.caption.monospaced())
-                    .foregroundStyle(Color.ink2)
-            }
+        return HStack {
+            if store.editingRepos { removeButton(repo.name) { pendingRemoveRepo = repo.name } }
+            SettingsValueRow(repo.name, detail: failed ? RuntimeFormat.cloneError(status?.error) : nil, value: value)
         }
-        .padding(.horizontal, isMac ? 14 : 0)
-        .padding(.vertical, isMac ? 8 : 2)
     }
 
-    private var pluginsSection: some View {
-        let sorted = (store.plugins ?? []).sorted { $0.display.localizedCaseInsensitiveCompare($1.display) == .orderedAscending }
-        let enabledCount = sorted.filter(\.enabled).count
-        return SettingsCardSection(title: "Plugins", scope: "\(enabledCount) / \(sorted.count) enabled") {
-            if isMac {
-                let columns = [GridItem(.adaptive(minimum: 220), spacing: 0)]
-                LazyVGrid(columns: columns, spacing: 0) {
-                    ForEach(sorted) { plugin in
-                        pluginRow(plugin)
+    private func removeButton(_ name: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Remove \(name)")
+    }
+
+    private func pluginsSection(_ plugins: [RuntimePlugin]) -> some View {
+        let sorted = plugins.sorted { $0.display.localizedCaseInsensitiveCompare($1.display) == .orderedAscending }
+        return Section("Plugins") {
+            ForEach(sorted) { plugin in
+                Toggle(isOn: Binding(
+                    get: { plugin.enabled },
+                    set: { next in Task { await store.setPluginEnabled(plugin.name, on: next, api: model.api) } }
+                )) {
+                    Label {
+                        Text(plugin.display)
+                    } icon: {
+                        RuntimePluginIconView(
+                            store: store,
+                            name: plugin.name,
+                            iconKey: plugin.iconKey,
+                            hasRemoteIcon: plugin.icon == true,
+                            size: isMac ? 20 : 26
+                        )
                     }
                 }
-                .padding(.vertical, 2)
-            } else {
-                ForEach(sorted) { plugin in
-                    pluginRow(plugin)
-                }
             }
         }
     }
 
-    private func pluginRow(_ plugin: RuntimePlugin) -> some View {
-        HStack(spacing: 10) {
-            RuntimePluginIconView(
-                store: store,
-                name: plugin.name,
-                iconKey: plugin.iconKey,
-                hasRemoteIcon: plugin.icon == true,
-                size: iconSize
-            )
-            Text(plugin.display)
-                .font(isMac ? .subheadline : .body)
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            Toggle("", isOn: Binding(
-                get: { plugin.enabled },
-                set: { next in
-                    Task { await store.setPluginEnabled(plugin.name, on: next, api: model.api) }
-                }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(isMac ? .small : .regular)
-        }
-        .padding(.horizontal, isMac ? 14 : 0)
-        .padding(.vertical, isMac ? 7 : 2)
-    }
-
-    private func gitSection(_ env: RuntimeEnvConfig) -> some View {
-        SettingsCardSection(title: "Git Identity", scope: "configs/environment") {
-            SettingsEditableFieldRow(label: "Name", value: env.field("git.name"), symbol: "person.fill", tint: .green, iconSize: iconSize) { val in
-                Task { await store.setField("git.name", value: val, api: model.api) }
-            }
-            SettingsRowDivider(leadingInset: isMac ? iconSize + 24 : 14)
-            SettingsEditableFieldRow(label: "Email", value: env.field("git.email"), symbol: "envelope.fill", tint: .green, iconSize: iconSize) { val in
-                Task { await store.setField("git.email", value: val, api: model.api) }
-            }
-        }
-    }
-
-    private func runtimeToolsSection(_ env: RuntimeEnvConfig) -> some View {
-        let keys = env.runtimeKeys
-        return SettingsCardSection(title: "Runtime Tool Versions", scope: "configs/environment") {
-            ForEach(Array(keys.enumerated()), id: \.element) { idx, key in
-                if idx > 0 { SettingsRowDivider(leadingInset: isMac ? iconSize + 24 : 14) }
-                SettingsEditableFieldRow(
-                    label: RuntimeFormat.runtimeToolLabel(key),
-                    value: env.field("runtime.\(key)"),
-                    symbol: "shippingbox.fill",
-                    tint: Color(.systemGray),
-                    iconSize: iconSize
-                ) { val in
-                    Task { await store.setField("runtime.\(key)", value: val, api: model.api) }
+    @ViewBuilder
+    private func accountsSection(_ env: RuntimeEnvConfig) -> some View {
+        if !env.accounts.isEmpty {
+            Section("Engine Accounts") {
+                ForEach(env.accounts) { account in
+                    let reported = store.envStatus?.status.secrets?[account.statusKey]
+                    let failed = reported?.state == "error"
+                    SettingsValueRow(
+                        account.label,
+                        detail: failed ? RuntimeFormat.secretError(reported?.error) : nil,
+                        value: failed ? "Failed" : (account.email ?? account.item ?? "")
+                    )
                 }
             }
         }
@@ -406,53 +193,27 @@ struct EnvironmentSandboxPane: View {
 
     private func secretsSection(_ env: RuntimeEnvConfig) -> some View {
         let secrets = env.secrets
-        return SettingsCardSection(
-            title: "1Password Secrets",
-            scope: "\(secrets.count) item\(secrets.count == 1 ? "" : "s")",
-            footer: "Read from 1Password when the environment starts."
-        ) {
-            ForEach(Array(secrets.enumerated()), id: \.element.id) { idx, sc in
-                if idx > 0 { SettingsRowDivider(leadingInset: isMac ? iconSize + 24 : 14) }
-                let reported = store.envStatus?.status.secrets?[sc.statusKey]
-                let isErr = reported?.state == "error"
-                HStack(spacing: 10) {
+        return Section {
+            ForEach(secrets) { secret in
+                let reported = store.envStatus?.status.secrets?[secret.statusKey]
+                let failed = reported?.state == "error"
+                HStack {
                     if store.editingSecrets {
-                        Button {
-                            Task { await store.removeSecret(at: sc.index, api: model.api) }
-                        } label: {
-                            Image(systemName: "minus.circle.fill").foregroundStyle(.red)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Remove \(sc.item)")
+                        removeButton(secret.item) { Task { await store.removeSecret(at: secret.index, api: model.api) } }
                     }
-                    SettingsIconSquare(symbol: "key.fill", tint: .runtimeSecret, size: iconSize)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(sc.item).font(isMac ? .subheadline : .body).foregroundStyle(.primary)
-                        if isErr {
-                            Text(RuntimeFormat.secretError(reported?.error))
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                        } else if !sc.targetLabel.isEmpty {
-                            Text(sc.targetLabel)
-                                .font(sc.isMonospacedTarget ? .caption.monospaced() : .caption)
-                                .foregroundStyle(Color.ink2)
-                        }
-                    }
-                    Spacer()
+                    SettingsValueRow(
+                        secret.item,
+                        detail: failed ? RuntimeFormat.secretError(reported?.error) : nil,
+                        value: failed ? "Failed" : secret.targetLabel
+                    )
                 }
-                .padding(.horizontal, isMac ? 14 : 0)
-                .padding(.vertical, isMac ? 8 : 2)
-            }
-
-            if !secrets.isEmpty || store.editingSecrets {
-                SettingsRowDivider(leadingInset: isMac ? iconSize + 24 : 14)
             }
             if store.editingSecrets {
-                HStack(spacing: 10) {
-                    SettingsIconSquare(symbol: "plus", tint: .accentColor, size: iconSize)
-                    TextField("1Password item", text: $newSecretText)
-                        .textFieldStyle(.plain)
+                HStack {
+                    TextField("Secret", text: $newSecretText, prompt: Text("1Password item"))
+                        .labelsHidden()
                         .noAutocapitalization()
+                        .autocorrectionDisabled()
                         .focused($secretFieldFocused)
                         .onSubmit {
                             let val = newSecretText
@@ -463,33 +224,120 @@ struct EnvironmentSandboxPane: View {
                         newSecretText = ""
                         store.editingSecrets = false
                     }
-                    .buttonStyle(.plain)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.accentColor)
                 }
-                .padding(.horizontal, isMac ? 14 : 0)
-                .padding(.vertical, isMac ? 9 : 2)
                 .onAppear { secretFieldFocused = true }
             } else {
                 HStack {
-                    Button {
-                        store.editingSecrets = true
-                    } label: {
-                        Text(secrets.isEmpty ? "Add Secret" : "Edit Secrets")
-                            .font(isMac ? .subheadline : .body)
-                            .foregroundStyle(Color.accentColor)
-                    }
-                    .buttonStyle(.plain)
                     Spacer()
-                    if let updated = env.updated, updated > 0 {
-                        Text("v\(env.version), \(RuntimeFormat.shortDate(updated / 1000))")
-                            .font(.caption2)
-                            .foregroundStyle(Color(.tertiaryLabel))
-                    }
+                    Button(secrets.isEmpty ? "Add Secret…" : "Edit Secrets…") { store.editingSecrets = true }
                 }
-                .padding(.horizontal, isMac ? 14 : 0)
-                .padding(.vertical, isMac ? 9 : 2)
+                .settingsRowButtons()
             }
+        } header: {
+            Text("1Password Secrets")
+        } footer: {
+            SettingsFootnote("Read from 1Password when the environment starts.")
+        }
+    }
+
+    @ViewBuilder
+    private func toolsSection(_ env: RuntimeEnvConfig) -> some View {
+        if !env.runtimeKeys.isEmpty {
+            Section("Tool Versions") {
+                ForEach(env.runtimeKeys, id: \.self) { key in
+                    field(RuntimeFormat.runtimeToolLabel(key), "runtime.\(key)", env)
+                }
+            }
+        }
+    }
+}
+
+/// Sandbox and disk cleanup.
+struct EnvironmentAdvanced: View {
+    @Environment(AppModel.self) private var model
+    let data: SettingsData
+
+    var body: some View {
+        let p = data.policies
+        let d = data.policiesDefaults
+        let cacheHours = p.effectiveBuildCacheIdleHours(defaults: d)
+        let diskPercent = p.effectiveDiskHighWaterPercent(defaults: d)
+        let uploadDays = p.effectiveUploadDays(defaults: d)
+
+        SettingsAdvancedSheet(data: data, onRestore: restoreAdvanced) {
+            Section {
+                if let sandbox = data.config.value?.runtime?.sandbox {
+                    Picker("Sandbox", selection: Binding(
+                        get: { sandbox.configured },
+                        set: { data.saveSandbox(model, choice: $0) }
+                    )) {
+                        ForEach(sandbox.selectableChoices, id: \.self) { Text($0 == "auto" ? "Automatic" : $0).tag($0) }
+                    }
+                    .settingsReset(sandbox.configured != "auto") { data.saveSandbox(model, choice: "auto") }
+                } else {
+                    SettingsValueRow("Sandbox", value: "Automatic")
+                }
+            } footer: {
+                if let sandbox = data.config.value?.runtime?.sandbox {
+                    SettingsFootnote("Now using \(sandbox.effective). Changes apply when the runner restarts.")
+                }
+            }
+            Section("Cleanup") {
+                SettingsPolicyIntRow(
+                    title: "Remove clean worktrees after",
+                    value: p.effectiveCleanWorktreeDays(defaults: d),
+                    presets: [3, 7, 14, 30, 60],
+                    format: SettingsFormat.days,
+                    isModified: p.worktreeDays != nil,
+                    editable: data.policiesBackendAvailable,
+                    onChange: { val in data.savePolicy(model) { $0.worktreeDays = val } },
+                    onReset: { data.savePolicy(model) { $0.worktreeDays = nil } }
+                )
+                SettingsPolicyIntRow(
+                    title: "Remove idle build caches after",
+                    value: cacheHours,
+                    presets: [6, 12, 24, 48, 72],
+                    format: SettingsFormat.hours,
+                    isModified: p.dependencyHours != nil
+                        && cacheHours != (d?.dependencyHours ?? SettingsDefaults.buildCacheIdleHours),
+                    editable: data.policiesBackendAvailable,
+                    onChange: { val in data.savePolicy(model) { $0.dependencyHours = val } },
+                    onReset: { data.savePolicy(model) { $0.dependencyHours = nil } }
+                )
+                SettingsPolicyIntRow(
+                    title: "Remove uploads after",
+                    value: uploadDays,
+                    presets: [1, 3, 7, 14, 30],
+                    format: SettingsFormat.days,
+                    isModified: p.uploadDays != nil && uploadDays != (d?.uploadDays ?? SettingsDefaults.uploadDays),
+                    editable: data.policiesBackendAvailable,
+                    onChange: { val in data.savePolicy(model) { $0.uploadDays = val } },
+                    onReset: { data.savePolicy(model) { $0.uploadDays = nil } }
+                )
+                SettingsPolicyIntRow(
+                    title: "Free up space when the disk is",
+                    value: diskPercent,
+                    presets: [65, 70, 75, 80, 85, 90],
+                    format: { "\($0)% full" },
+                    isModified: p.diskHighPercent != nil
+                        && diskPercent != (d?.diskHighPercent ?? SettingsDefaults.diskHighWaterPercent),
+                    editable: data.policiesBackendAvailable,
+                    onChange: { val in data.savePolicy(model) { $0.diskHighPercent = val } },
+                    onReset: { data.savePolicy(model) { $0.diskHighPercent = nil } }
+                )
+            }
+        }
+    }
+
+    private func restoreAdvanced() {
+        data.savePolicy(model) {
+            $0.worktreeDays = nil
+            $0.dependencyHours = nil
+            $0.uploadDays = nil
+            $0.diskHighPercent = nil
+        }
+        if let sandbox = data.config.value?.runtime?.sandbox, sandbox.configured != "auto" {
+            data.saveSandbox(model, choice: "auto")
         }
     }
 }
@@ -502,260 +350,144 @@ struct NetworkServicesPane: View {
     @State private var token = ""
 
     private var store: RuntimeStore { data.runtime }
-    private var iconSize: CGFloat { isMac ? 20 : 26 }
 
     var body: some View {
-        // 1. Hub Connection
-        SettingsCardSection(title: "Hub Connection", scope: "This device only") {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Address")
-                    .font(.caption)
-                    .foregroundStyle(Color.ink2)
-                TextField("Address", text: $base, axis: .vertical)
-                    .noAutocapitalization()
-                    .autocorrectionDisabled()
-                    .urlKeyboard()
-                    .font(.footnote.monospaced())
-                    .settingsFieldStyle()
-                    .onSubmit(apply)
-            }
-            .padding(.horizontal, isMac ? 14 : 0)
-            .padding(.vertical, isMac ? 9 : 4)
+        hubSection
+        egressSection
+        servicesSection
+    }
 
-            SettingsRowDivider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Token")
-                    .font(.caption)
-                    .foregroundStyle(Color.ink2)
-                SecureField("Token", text: $token)
-                    .noAutocapitalization()
-                    .autocorrectionDisabled()
-                    .settingsFieldStyle()
-                    .onSubmit(apply)
-            }
-            .padding(.horizontal, isMac ? 14 : 0)
-            .padding(.vertical, isMac ? 9 : 4)
-
-            SettingsRowDivider()
-
-            HStack {
+    private var hubSection: some View {
+        Section {
+            addressField
+                .noAutocapitalization()
+                .autocorrectionDisabled()
+                .urlKeyboard()
+                .onSubmit(apply)
+            tokenField
+                .noAutocapitalization()
+                .autocorrectionDisabled()
+                .onSubmit(apply)
+            LabeledContent {
+                Text(model.connected ? "Connected" : (model.reconnecting ? "Connecting" : "Not connected"))
+            } label: {
                 Text("Status")
-                    .font(isMac ? .subheadline : .body)
-                Spacer()
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(model.connected ? Color.green : Color.orange)
-                        .frame(width: 7, height: 7)
-                    Text(model.connected ? "Connected" : (model.reconnecting ? "Connecting" : "Not connected"))
-                        .font(.subheadline)
-                        .foregroundStyle(model.connected ? Color.ink2 : Color.orange)
-                }
+                if let error = model.lastError, !model.connected { Text(error) }
             }
-            .padding(.horizontal, isMac ? 14 : 0)
-            .padding(.vertical, isMac ? 9 : 2)
-
-            if let err = model.lastError, !model.connected {
-                SettingsRowDivider()
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, isMac ? 14 : 0)
-                    .padding(.vertical, isMac ? 8 : 2)
-            }
-
-            SettingsRowDivider()
-
-            HStack(spacing: 10) {
-                Button("Reconnect") {
-                    apply()
-                    model.restart(fresh: true)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(isMac ? .small : .regular)
-
+            HStack {
                 Button("Reset to Default") {
                     base = API.defaultBase
                     token = API.defaultToken
                     apply()
                 }
-                .buttonStyle(.bordered)
-                .controlSize(isMac ? .small : .regular)
                 .disabled(base == API.defaultBase && token == API.defaultToken)
-
                 Spacer()
+                Button("Reconnect") {
+                    apply()
+                    model.restart(fresh: true)
+                }
             }
-            .padding(.horizontal, isMac ? 14 : 0)
-            .padding(.vertical, isMac ? 9 : 4)
+            .settingsRowButtons()
+        } header: {
+            Text("Hub")
         }
         .onAppear {
             base = model.base
             token = model.token
         }
         .onDisappear(perform: apply)
+    }
 
-        // 2. Network Egress & Circuit Breaker
+    @ViewBuilder private var addressField: some View {
+#if os(macOS)
+        TextField("Address", text: $base)
+#else
+        LabeledContent("Address") {
+            TextField("Address", text: $base).multilineTextAlignment(.trailing)
+        }
+#endif
+    }
+
+    @ViewBuilder private var tokenField: some View {
+#if os(macOS)
+        SecureField("Token", text: $token)
+#else
+        LabeledContent("Token") {
+            SecureField("Token", text: $token).multilineTextAlignment(.trailing)
+        }
+#endif
+    }
+
+    @ViewBuilder private var egressSection: some View {
         let outs = store.envConfig?.egressOutbounds ?? []
-        let runtimeInfo = data.config.value?.runtime
-        SettingsCardSection(title: "Network Egress & Failover", scope: "Two-tier circuit breaker") {
-            if outs.isEmpty {
-                SettingsPolicyDisplayRow(
-                    title: "Outbound Routing",
-                    subtitle: "No proxy outbounds declared in environment config",
-                    value: "Direct",
-                    statusLabel: "Active"
-                )
-            } else {
+        let guardInfo = data.config.value?.runtime?.egressGuard
+        let hasGuard = guardInfo?.available == true
+        if !outs.isEmpty || hasGuard {
+            let locked = guardInfo?.locked == true
+            Section {
                 ForEach(Array(outs.enumerated()), id: \.element) { idx, name in
-                    if idx > 0 { SettingsRowDivider(leadingInset: isMac ? iconSize + 24 : 14) }
-                    let eg = store.envStatus?.status.egress?[name]
-                    let active = eg?.active ?? (idx == 0)
-                    HStack(spacing: 10) {
-                        SettingsIconSquare(symbol: "globe", tint: active ? .accentColor : Color(.systemGray), size: iconSize)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(name).font(isMac ? .subheadline : .body).foregroundStyle(.primary)
-                            Text(active ? "In use" : "Standby").font(.caption).foregroundStyle(Color.ink2)
-                        }
-                        Spacer()
-                        if let ms = eg?.ms {
-                            Text("\(Int(ms.rounded())) ms")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(Color.ink2)
+                    let live = store.envStatus?.status.egress?[name]
+                    let state = (live?.active ?? (idx == 0)) ? "In use" : "Standby"
+                    SettingsValueRow(name, value: live?.ms.map { "\(state), \(Int($0.rounded())) ms" } ?? state)
+                }
+                if hasGuard {
+                    LabeledContent("Failover") {
+                        HStack(spacing: 10) {
+                            Text(locked ? "Locked to standby" : "Ready")
+                            if locked || data.resettingEgressGuard {
+                                Button("Reset") { data.resetEgressGuard(model) }
+                                    .disabled(data.resettingEgressGuard)
+                            }
                         }
                     }
-                    .padding(.horizontal, isMac ? 14 : 0)
-                    .padding(.vertical, isMac ? 8 : 2)
                 }
-            }
-            if let guardInfo = runtimeInfo?.egressGuard, guardInfo.available {
-                SettingsRowDivider()
-                let locked = guardInfo.locked == true
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Egress Failover Guard")
-                            .font(isMac ? .subheadline : .body)
-                            .foregroundStyle(.primary)
-                        Text(locked ? "Locked on standby outbound after outage" : "Primary outbound healthy (15s probe / 75s lock)")
-                            .font(.caption)
-                            .foregroundStyle(locked ? .orange : Color.ink2)
-                    }
-                    Spacer(minLength: 8)
-                    Text(locked ? "Locked" : "Unlocked")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(locked ? .orange : .green)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(
-                            (locked ? Color.orange : Color.green).opacity(0.14),
-                            in: .rect(cornerRadius: Corner.mark)
-                        )
-                    Button(data.resettingEgressGuard ? "Resetting..." : "Reset Guard") {
-                        data.resetEgressGuard(model)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(isMac ? .small : .regular)
-                    .disabled(data.resettingEgressGuard)
-                }
-                .padding(.horizontal, isMac ? 14 : 0)
-                .padding(.vertical, isMac ? 9 : 4)
-            } else {
-                SettingsRowDivider()
-                SettingsPolicyDisplayRow(
-                    title: "Egress Probe & Failover Lock",
-                    subtitle: "Tier 1 switches ports on failure; Tier 2 locks standby after outage",
-                    value: "15s / 75s",
-                    statusLabel: "Built-in"
-                )
+            } header: {
+                Text("Outbound Connections")
+            } footer: {
+                if locked { SettingsFootnote("The main connection failed, so traffic stays on standby until you reset it.") }
             }
         }
+    }
 
-        // 3. Background Services & Cloud Drive
-        let services = store.envConfig?.services ?? []
-        let runtimeServices = runtimeInfo?.services ?? []
-        let runningByName = Dictionary(runtimeServices.map { ($0.name, $0.running) }, uniquingKeysWith: { _, last in last })
-        let drive = store.envConfig?.driveInfo
-        let driveMounted = runtimeInfo?.drive?.mounted
+    private var servicesSection: some View {
+        let runtimeInfo = data.config.value?.runtime
+        let configured = store.envConfig?.services ?? []
+        let reported = runtimeInfo?.services ?? []
+        let running = Dictionary(reported.map { ($0.name, $0.running) }, uniquingKeysWith: { _, last in last })
+        let mounted = runtimeInfo?.drive?.mounted
         let p = data.policies
         let d = data.policiesDefaults
-        let pluginCheckMin = p.effectivePluginCheckMinutes(defaults: d)
-        let pluginCheckMod = p.pluginCheckMinutes != nil
-            && pluginCheckMin != (d?.pluginCheckMinutes ?? SettingsDefaults.pluginCheckMinutes)
+        let checkMinutes = p.effectivePluginCheckMinutes(defaults: d)
 
-        SettingsCardSection(title: "Background Services & Cloud Drive", scope: "Runner host") {
-            if let drive {
-                let mountValue = driveMounted.map { $0 ? "Mounted" : "Not mounted" } ?? (drive.enabled ? "Enabled" : "Off")
-                SettingsPolicyDisplayRow(
-                    title: "Cloud Drive Mount (\(drive.remote))",
-                    subtitle: "FUSE mount at \(drive.mount) with 5 GB / 24h VFS cache",
-                    value: mountValue,
-                    statusLabel: drive.enabled ? "Enabled" : "Disabled"
-                )
-            } else if let driveMounted {
-                SettingsPolicyDisplayRow(
-                    title: "Cloud Drive FUSE Mount",
-                    subtitle: "Live mount status reported by runner host",
-                    value: driveMounted ? "Mounted" : "Not mounted",
-                    statusLabel: "Runner"
-                )
-            } else {
-                SettingsPolicyDisplayRow(
-                    title: "Cloud Drive FUSE Mount",
-                    subtitle: "Mounts configured rclone remote at ~/drive without proxy",
-                    value: "Not configured",
-                    statusLabel: "configs/environment"
+        return Section("Services") {
+            if let drive = store.envConfig?.driveInfo {
+                SettingsValueRow("Cloud drive", value: mounted.map { $0 ? "Mounted" : "Not mounted" } ?? (drive.enabled ? "On" : "Off"))
+            } else if let mounted {
+                SettingsValueRow("Cloud drive", value: mounted ? "Mounted" : "Not mounted")
+            }
+            ForEach(configured) { service in
+                SettingsValueRow(
+                    service.name,
+                    value: running[service.name].map { $0 ? "Running" : "Stopped" } ?? (service.enabled ? "On" : "Off")
                 )
             }
-            if !services.isEmpty {
-                ForEach(services) { svc in
-                    SettingsRowDivider()
-                    let live = runningByName[svc.name]
-                    let statusText = live.map { $0 ? "Running" : "Stopped" } ?? (svc.enabled ? "Enabled" : "Off")
-                    SettingsPolicyDisplayRow(
-                        title: svc.name,
-                        subtitle: svc.command,
-                        value: statusText,
-                        statusLabel: svc.enabled ? "Daemon" : "Disabled"
-                    )
+            if configured.isEmpty {
+                ForEach(reported) { service in
+                    SettingsValueRow(service.name, value: service.running ? "Running" : "Stopped")
                 }
-            } else if !runtimeServices.isEmpty {
-                ForEach(runtimeServices) { svc in
-                    SettingsRowDivider()
-                    SettingsPolicyDisplayRow(
-                        title: svc.name,
-                        value: svc.running ? "Running" : "Stopped",
-                        statusLabel: "Daemon"
-                    )
-                }
-            } else {
-                SettingsRowDivider()
-                SettingsPolicyDisplayRow(
-                    title: "Managed Background Daemons",
-                    subtitle: "30s start debounce, 120s offline stop, 5 MB log rotation",
-                    value: "No daemons listed",
-                    statusLabel: "configs/environment"
-                )
             }
-            SettingsRowDivider()
             SettingsPolicyIntRow(
-                title: "Plugin Canary Probe Interval",
-                subtitle: "Interval for read-only MCP plugin health probes (90d telemetry history)",
-                value: pluginCheckMin,
+                title: "Check plugins every",
+                value: checkMinutes,
                 presets: [10, 15, 30, 60, 120],
-                format: { "\($0)m" },
-                isModified: pluginCheckMod,
+                format: SettingsFormat.minutes,
+                isModified: p.pluginCheckMinutes != nil
+                    && checkMinutes != (d?.pluginCheckMinutes ?? SettingsDefaults.pluginCheckMinutes),
                 editable: data.policiesBackendAvailable,
                 onChange: { val in data.savePolicy(model) { $0.pluginCheckMinutes = val } },
                 onReset: { data.savePolicy(model) { $0.pluginCheckMinutes = nil } }
             )
         }
-
-        SettingsGuardsDisclosure(items: [
-            SettingsGuardItem(id: "net-canary", name: "Plugin canary health probe interval", value: "\(pluginCheckMin)m / 90d"),
-            SettingsGuardItem(id: "net-history", name: "Imported transcripts", value: "Read-only"),
-            SettingsGuardItem(id: "net-sse", name: "SSE (boot, seq) incremental resume", value: "45s / 70s"),
-            SettingsGuardItem(id: "net-rest", name: "Stalled HTTP/2 REST pool rotation", value: "Auto"),
-        ])
     }
 
     private func apply() {
@@ -766,348 +498,118 @@ struct NetworkServicesPane: View {
     }
 }
 
-/// All 52 Mechanisms Map + About card (Pane 12).
-struct AllMechanismsPane: View {
+/// Versions, resets, and the only list of built-in mechanisms in Settings.
+struct AdvancedPane: View {
     @Environment(AppModel.self) private var model
     let data: SettingsData
-    let onNavigate: (SettingsPane) -> Void
+    let onOpen: (SettingsMechanism) -> Void
 
     @State private var filter: MechanismMapFilter = .all
     @State private var confirmResetLocal = false
     @State private var confirmResetPolicies = false
 
-    private var customCount: Int {
-        SettingsCatalog.mechanisms.filter { $0.kind == .configurable }.count
+    var body: some View {
+        Section("Versions") {
+            SettingsValueRow(Telemetry.isBeta ? "Agentix Beta" : "Agentix", value: AboutInfo.version)
+            let runtime = data.config.value?.runtime
+            let env = data.runtime.envConfig
+            version("Antigravity", data.config.value?.version, nil)
+            version("Claude Code", runtime?.claudeVersion, env?.field("runtime.claude_code"))
+            version("Codex", runtime?.codexVersion, env?.field("runtime.codex"))
+        }
+
+        resetSection
+
+        let modified = data.modifiedMechanismIDs(model: model)
+        Section {
+            Picker("Show", selection: $filter) {
+                Text("All").tag(MechanismMapFilter.all)
+                Text("Can be changed").tag(MechanismMapFilter.configurable)
+                Text("Changed").tag(MechanismMapFilter.modified)
+                Text("Built in").tag(MechanismMapFilter.builtInGuard)
+            }
+        } header: {
+            Text("Mechanisms")
+        } footer: {
+            SettingsFootnote("What Agentix does on its own. Select one that can be changed to open its setting.")
+        }
+
+        ForEach(MechanismDomain.allCases) { domain in
+            let items = SettingsCatalog.mechanisms(in: domain).filter { matches($0, modified: modified) }
+            if !items.isEmpty {
+                Section(domain.title) {
+                    ForEach(items) { mechanismRow($0) }
+                }
+            }
+        }
     }
 
-    private var guardCount: Int {
-        SettingsCatalog.mechanisms.filter { $0.kind == .builtInGuard }.count
+    @ViewBuilder
+    private func version(_ name: String, _ live: String?, _ configured: String?) -> some View {
+        if let value = [live, configured].compactMap({ $0 }).first(where: { !$0.isEmpty }) {
+            SettingsValueRow(name, value: value)
+        }
     }
 
-    private var modifiedIDs: Set<String> {
-        data.modifiedMechanismIDs(model: model)
+    private var resetSection: some View {
+        let overrides = data.policiesBackendAvailable ? data.policies.modifiedOverrideCount : 0
+        return Section {
+            LabeledContent("This device") {
+                Button("Reset…") { confirmResetLocal = true }
+                    .alert("Reset this device's settings?", isPresented: $confirmResetLocal) {
+                        Button("Reset", role: .destructive) { Prefs.resetLocalDefaults() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Synced settings, the Hub connection and shared settings stay as they are.")
+                    }
+            }
+            LabeledContent("Shared by all devices") {
+                HStack(spacing: 10) {
+                    if overrides > 0 { Text("\(overrides) changed") }
+                    Button("Reset…") { confirmResetPolicies = true }
+                        .disabled(overrides == 0)
+                        .alert("Reset all shared settings?", isPresented: $confirmResetPolicies) {
+                            Button("Reset", role: .destructive) { data.resetAllPolicies(model) }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("This applies to every device and agent. The Hub keeps earlier versions.")
+                        }
+                }
+            }
+        } header: {
+            Text("Restore Defaults")
+        }
     }
 
-    private func matchesFilter(_ item: SettingsMechanism) -> Bool {
+    private func matches(_ item: SettingsMechanism, modified: Set<String>) -> Bool {
         switch filter {
         case .all: true
         case .configurable: item.kind == .configurable
-        case .modified: modifiedIDs.contains(item.id)
+        case .modified: modified.contains(item.id)
         case .builtInGuard: item.kind == .builtInGuard
         }
     }
 
-    var body: some View {
-        // Filter pills bar
-        filterBar
-
-        // Grouped domain cards
-        let domains = MechanismDomain.allCases.compactMap { domain -> (MechanismDomain, [SettingsMechanism])? in
-            let items = SettingsCatalog.mechanisms(in: domain).filter(matchesFilter)
-            return items.isEmpty ? nil : (domain, items)
-        }
-
-        if domains.isEmpty {
-            SettingsCardSection {
-                Text("No mechanisms match the current filter.")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.ink2)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 20)
-            }
-        } else if isMac {
-            let columns = [GridItem(.flexible(), spacing: 12, alignment: .top), GridItem(.flexible(), spacing: 12, alignment: .top)]
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-                ForEach(domains, id: \.0.id) { domain, items in
-                    macDomainCard(domain: domain, items: items)
+    @ViewBuilder
+    private func mechanismRow(_ item: SettingsMechanism) -> some View {
+        let value = data.liveMechanismValue(for: item, model: model)
+        if item.kind == .configurable {
+            Button { onOpen(item) } label: {
+                LabeledContent(item.title) {
+                    HStack(spacing: 6) {
+                        Text(value)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
+                .contentShape(.rect)
             }
+            .buttonStyle(.plain)
+            .help(item.summary)
         } else {
-            ForEach(domains, id: \.0.id) { domain, items in
-                Section("\(domain.title) (\(items.count))") {
-                    ForEach(items) { item in
-                        mechanismRow(item, domain: domain)
-                    }
-                }
-            }
+            SettingsValueRow(item.title, value: value)
+                .help(item.summary)
         }
-
-        // About & Reset card
-        SettingsCardSection(title: "About Agentix", scope: "Build & Configs") {
-            SettingsPolicyDisplayRow(
-                title: Telemetry.isBeta ? "Agentix Beta" : "Agentix",
-                subtitle: "All configuration now lives in Settings; Runtime shows live telemetry only",
-                value: AboutInfo.version,
-                statusLabel: "App"
-            )
-            if let agyVer = data.config.value?.version, !agyVer.isEmpty {
-                SettingsRowDivider()
-                SettingsPolicyDisplayRow(
-                    title: "Antigravity CLI",
-                    value: agyVer,
-                    statusLabel: "Runner"
-                )
-            }
-            if let envVer = data.runtime.envConfig?.version, envVer > 0 {
-                SettingsRowDivider()
-                SettingsPolicyDisplayRow(
-                    title: "Environment Config",
-                    value: "v\(envVer)",
-                    statusLabel: "50-ver history"
-                )
-            }
-            if data.policiesBackendAvailable && data.policies.modifiedOverrideCount > 0 {
-                SettingsRowDivider()
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Reset All Hub Policy Overrides")
-                            .font(isMac ? .subheadline : .body)
-                            .foregroundStyle(.primary)
-                        Text("\(data.policies.modifiedOverrideCount) override\(data.policies.modifiedOverrideCount == 1 ? "" : "s") active at Policy v\(data.policiesVersion)")
-                            .font(.caption)
-                            .foregroundStyle(Color.ink2)
-                    }
-                    Spacer(minLength: 10)
-                    Button("Reset Policies", role: .destructive) {
-                        confirmResetPolicies = true
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(isMac ? .small : .regular)
-                }
-                .padding(.horizontal, isMac ? 14 : 0)
-                .padding(.vertical, isMac ? 9 : 4)
-            }
-            SettingsRowDivider()
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Reset Local Device Preferences")
-                        .font(isMac ? .subheadline : .body)
-                        .foregroundStyle(.primary)
-                    Text("Restores local appearance, input, voice, and feedback defaults on this device")
-                        .font(.caption)
-                        .foregroundStyle(Color.ink2)
-                }
-                Spacer(minLength: 10)
-                Button("Reset Defaults", role: .destructive) {
-                    confirmResetLocal = true
-                }
-                .buttonStyle(.bordered)
-                .controlSize(isMac ? .small : .regular)
-            }
-            .padding(.horizontal, isMac ? 14 : 0)
-            .padding(.vertical, isMac ? 9 : 4)
-        }
-        .alert("Reset all Hub policies?", isPresented: $confirmResetPolicies) {
-            Button("Reset Policies", role: .destructive) {
-                data.resetAllPolicies(model)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Clears all policy overrides on the Hub (keeps 50-version history for rollback).")
-        }
-        .alert("Reset local defaults?", isPresented: $confirmResetLocal) {
-            Button("Reset", role: .destructive) {
-                Prefs.resetLocalDefaults()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Synced display toggles, server connection, and Hub configs will not be changed.")
-        }
-    }
-
-    private var filterBar: some View {
-        let counts: [(MechanismMapFilter, String)] = [
-            (.all, "All (52)"),
-            (.configurable, "Customizable (\(customCount))"),
-            (.modified, "Modified (\(modifiedIDs.count))"),
-            (.builtInGuard, "Guards (\(guardCount))"),
-        ]
-
-        return Group {
-            if isMac {
-                HStack(spacing: 6) {
-                    ForEach(counts, id: \.0.id) { item, label in
-                        let active = filter == item
-                        Button {
-                            withAnimation(Motion.quick) { filter = item }
-                        } label: {
-                            Text(label)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(active ? .white : Color.ink2)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(
-                                    active ? Color.accentColor : Color.paper,
-                                    in: Capsule()
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(active ? Color.clear : Color.cardHairline, lineWidth: 0.5)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Spacer()
-                }
-            } else {
-                Section {
-                    Picker("Filter", selection: $filter) {
-                        Text("All").tag(MechanismMapFilter.all)
-                        Text("Custom").tag(MechanismMapFilter.configurable)
-                        Text("Modified").tag(MechanismMapFilter.modified)
-                        Text("Guards").tag(MechanismMapFilter.builtInGuard)
-                    }
-                    .pickerStyle(.segmented)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                }
-            }
-        }
-    }
-
-    private func macDomainCard(domain: MechanismDomain, items: [SettingsMechanism]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(domain.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Spacer()
-                Text("\(items.count)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(Color(.tertiaryLabel))
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-
-            Rectangle().fill(Color.cardHairline).frame(height: 0.5)
-
-            VStack(spacing: 0) {
-                ForEach(items) { item in
-                    mechanismRow(item, domain: domain)
-                }
-            }
-            .padding(.vertical, 4)
-        }
-        .background(Color.paper, in: .rect(cornerRadius: Corner.tile))
-        .overlay(
-            RoundedRectangle(cornerRadius: Corner.tile, style: .continuous)
-                .strokeBorder(Color.cardHairline, lineWidth: 0.5)
-        )
-    }
-
-    private func mechanismRow(_ mechanism: SettingsMechanism, domain: MechanismDomain) -> some View {
-        let modified = modifiedIDs.contains(mechanism.id)
-        let liveValue = data.liveMechanismValue(for: mechanism, model: model)
-        return Button {
-            onNavigate(mechanism.pane)
-        } label: {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(modified ? Color.accentColor : (mechanism.kind == .configurable ? Color.green : Color(.tertiaryLabel)))
-                    .frame(width: 6, height: 6)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(mechanism.title)
-                        .font(isMac ? .caption.weight(.medium) : .subheadline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !isMac && mechanism.pane.title != domain.title {
-                        Text(mechanism.pane.title)
-                            .font(.caption2)
-                            .foregroundStyle(Color.ink2)
-                    }
-                }
-                Spacer(minLength: 6)
-                Text(liveValue)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(modified ? Color.accentColor : Color.ink2)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        modified ? Color.accentSoft : Color(.tertiarySystemFill),
-                        in: .rect(cornerRadius: Corner.mark)
-                    )
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, isMac ? 10 : 0)
-            .padding(.vertical, isMac ? 5 : 2)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-// MARK: - Inline Editable Field Row (migrated from RuntimeSettingsView)
-
-private struct SettingsEditableFieldRow: View {
-    let label: String
-    let value: String
-    let symbol: String
-    let tint: Color
-    let iconSize: CGFloat
-    let onCommit: (String) -> Void
-
-    @State private var editing = false
-    @State private var draft = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        Group {
-            if editing {
-                HStack(spacing: 10) {
-                    SettingsIconSquare(symbol: symbol, tint: tint, size: iconSize)
-                    Text(label)
-                        .font(isMac ? .subheadline : .body)
-                        .foregroundStyle(.primary)
-                    Spacer(minLength: 10)
-                    TextField("Not set", text: $draft)
-                        .textFieldStyle(.plain)
-                        .multilineTextAlignment(.trailing)
-                        .noAutocapitalization()
-                        .focused($focused)
-                        .frame(maxWidth: 240)
-                        .onAppear { focused = true }
-                        .onSubmit { commit() }
-                        .onChange(of: focused) { _, isFocused in
-                            if !isFocused, editing { commit() }
-                        }
-#if os(macOS)
-                        .onExitCommand { editing = false }
-#endif
-                }
-            } else {
-                Button {
-                    draft = value
-                    editing = true
-                } label: {
-                    HStack(spacing: 10) {
-                        SettingsIconSquare(symbol: symbol, tint: tint, size: iconSize)
-                        Text(label)
-                            .font(isMac ? .subheadline : .body)
-                            .foregroundStyle(.primary)
-                        Spacer(minLength: 10)
-                        Text(value.isEmpty ? "Not set" : value)
-                            .font(isMac ? .subheadline : .body)
-                            .foregroundStyle(value.isEmpty ? Color(.tertiaryLabel) : Color.ink2)
-                            .lineLimit(1)
-                    }
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, isMac ? 14 : 0)
-        .padding(.vertical, isMac ? 8 : 2)
-    }
-
-    private func commit() {
-        editing = false
-        onCommit(draft)
-    }
-}
-
-private extension View {
-    @ViewBuilder func settingsFieldStyle() -> some View {
-        if isMac { textFieldStyle(.roundedBorder) } else { self }
     }
 }

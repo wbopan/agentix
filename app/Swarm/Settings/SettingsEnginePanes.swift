@@ -1,178 +1,51 @@
 import AgentixCore
 import SwiftUI
 
-// MARK: - Group 2: Engines (Symmetrical 4-Section First-Class Panes: Antigravity / Claude Code / Codex)
+// MARK: - Engines (Antigravity, Claude Code, Codex): model and permissions, accounts, instructions, Advanced
+
+private let engineFootnote = "Changes apply the next time a session starts."
 
 struct AntigravityEnginePane: View {
     @Environment(AppModel.self) private var model
     let data: SettingsData
     let onEditRule: (InstructionRuleItem) -> Void
 
-    private var agyRules: [InstructionRuleItem] {
-        data.instructions(forEngine: "antigravity")
-    }
-
-    private var agyAccounts: [EngineAccount] {
-        model.meta?.resolvedAgyEngines ?? []
-    }
-
     var body: some View {
-        let agyOnlyKeys: Set<String> = [
-            "agentMode", "toolPermission", "artifactReviewPolicy",
-            "useG1Credits", "allowNonWorkspaceAccess", "enableTerminalSandbox",
-        ]
+        let p = data.policies
+        let d = data.policiesDefaults
+        let reviews = p.effectiveAgyReviewPermissions(defaults: d)
 
-        // 1. Defaults & Accounts
-        SettingsCardSection(title: "Defaults & Accounts", scope: "Antigravity only") {
+        Section {
             if let config = data.config.value {
-                if let modelSetting = config.settings.first(where: { $0.key == "defaultModel" }),
-                   let options = modelSetting.options {
-                    let families = ModelFamily.group(options.map { ($0.value, $0.label) })
-                    modelRows(setting: modelSetting, families: families)
-                    SettingsRowDivider()
+                if let setting = config.settings.first(where: { $0.key == "defaultModel" }), let options = setting.options {
+                    modelRows(setting: setting, families: ModelFamily.group(options.map { ($0.value, $0.label) }))
                 }
-                SettingsPolicyDisplayRow(
-                    title: "Antigravity CLI Version",
-                    subtitle: agyAccounts.isEmpty ? nil : "\(agyAccounts.count) active account slot\(agyAccounts.count == 1 ? "" : "s")",
-                    value: config.version.isEmpty ? "Unknown" : config.version,
-                    statusLabel: "Installed"
-                )
             } else if data.config.error == nil {
-                SettingsInlineLoadingRow()
+                SettingsLoadingRow()
             }
-
-            if !agyAccounts.isEmpty {
-                ForEach(agyAccounts) { acct in
-                    SettingsRowDivider()
-                    EngineAccountRow(account: acct, badge: "HOME shim", tint: .engineAntigravity)
-                }
-            }
-        }
-
-        // 2. Instructions & Rules
-        EngineInstructionsSection(
-            title: "Instructions & Rules",
-            scope: "24 KB per-file cap",
-            rules: agyRules,
-            loaded: data.instructionsLoaded,
-            error: data.instructionsError,
-            onEditRule: onEditRule
-        )
-
-        // 3. Execution & Permissions
-        SettingsCardSection(title: "Execution & Permissions", scope: "Antigravity only") {
-            let p = data.policies
-            let d = data.policiesDefaults
-            let reviewPerms = p.effectiveAgyReviewPermissions(defaults: d)
-            let reviewPermsMod = p.agyReviewPermissions != nil
-                && reviewPerms != (d?.agyReviewPermissions ?? SettingsDefaults.agyReviewPermissions)
             SettingsPolicyToggleRow(
-                title: "Native Tool Permission Review",
-                subtitle: reviewPerms
-                    ? "New hosts omit --dangerously-skip-permissions and prompt you to approve tool calls"
-                    : "Off by default: native tool permissions are skipped on new hosts via --dangerously-skip-permissions",
-                value: reviewPerms,
-                isModified: reviewPermsMod,
+                title: "Ask before using tools",
+                value: reviews,
+                isModified: p.agyReviewPermissions != nil
+                    && reviews != (d?.agyReviewPermissions ?? SettingsDefaults.agyReviewPermissions),
                 editable: data.policiesBackendAvailable,
                 onChange: { val in data.savePolicy(model) { $0.agyReviewPermissions = val } },
                 onReset: { data.savePolicy(model) { $0.agyReviewPermissions = nil } }
             )
-            SettingsRowDivider()
-            let agyCompactOn = p.effectiveAgyCompactEnabled(defaults: d)
-            let agyCompactOnMod = p.agyCompactEnabled != nil
-                && agyCompactOn != (d?.agyCompactEnabled ?? SettingsDefaults.agyCompactEnabled)
-            SettingsPolicyToggleRow(
-                title: "Silent /compact Between Turns",
-                subtitle: "Automatically compacts long Antigravity sessions with 30m success and 60m failure cooldown",
-                value: agyCompactOn,
-                isModified: agyCompactOnMod,
-                editable: data.policiesBackendAvailable,
-                onChange: { val in data.savePolicy(model) { $0.agyCompactEnabled = val } },
-                onReset: { data.savePolicy(model) { $0.agyCompactEnabled = nil } }
-            )
-            SettingsRowDivider()
-            let globalCompactK = p.effectiveAutoCompactThresholdK(defaults: d)
-            let agyCompactSelected = p.agyCompactTokens ?? 0
-            let agyCompactOptions = SettingsEngineHelpers.compactTokenOptions(
-                currentOverride: p.agyCompactTokens,
-                globalK: globalCompactK
-            )
-            SettingsPolicyChoiceRow(
-                title: "Antigravity Compact Threshold",
-                subtitle: "Overrides the global compaction limit for Antigravity sessions",
-                value: agyCompactSelected,
-                displayValue: agyCompactOn ? "\(p.effectiveAgyCompactThresholdK(defaults: d))K" : "Off",
-                options: agyCompactOptions,
-                isModified: p.agyCompactTokens != nil,
-                editable: data.policiesBackendAvailable,
-                disabled: !agyCompactOn,
-                onChange: { val in data.savePolicy(model) { $0.agyCompactTokens = val == 0 ? nil : val } },
-                onReset: { data.savePolicy(model) { $0.agyCompactTokens = nil } }
-            )
-
-            if let config = data.config.value {
-                let choices = config.settings.filter { agyOnlyKeys.contains($0.key) && $0.options != nil }
-                let toggles = config.settings.filter { agyOnlyKeys.contains($0.key) && $0.options == nil }
-                ForEach(choices) { setting in
-                    SettingsRowDivider()
-                    if let options = setting.options {
-                        SettingsControlRow(setting.label) {
-                            Picker(setting.label, selection: Binding(
-                                get: { setting.choice },
-                                set: { data.save(model, setting.key, $0) }
-                            )) {
-                                ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
-                            }
-                            .frame(maxWidth: isMac ? 180 : nil)
-                        }
-                    }
-                }
-                ForEach(toggles) { setting in
-                    SettingsRowDivider()
-                    SettingsToggleRow(
-                        setting.label,
-                        isOn: Binding(
-                            get: { setting.on },
-                            set: { data.save(model, setting.key, $0) }
-                        )
-                    )
-                }
-                if !config.trusted.isEmpty {
-                    SettingsRowDivider()
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Trusted Folders")
-                            .font(isMac ? .subheadline : .body)
-                            .foregroundStyle(.primary)
-                        ForEach(config.trusted, id: \.self) { folder in
-                            Text(folder)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(Color.ink2)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, isMac ? 14 : 0)
-                    .padding(.vertical, isMac ? 9 : 4)
-                }
-            } else if data.config.error == nil {
-                SettingsInlineLoadingRow()
-            } else {
-                SettingsPolicyDisplayRow(
-                    title: "Antigravity Settings",
-                    subtitle: data.config.error,
-                    value: "Unavailable",
-                    statusLabel: "Runner offline"
-                )
-            }
+        } footer: {
+            SettingsFootnote(engineFootnote)
         }
 
-        // 4. Built-in Guards
-        SettingsGuardsDisclosure(items: [
-            SettingsGuardItem(id: "agy-offline", name: "Offline startup auto-restart", value: "Max 3x"),
-            SettingsGuardItem(id: "agy-stall", name: "Stalled session cancel_idle recovery", value: "Active"),
-            SettingsGuardItem(id: "agy-drain", name: "Binary upgrade idle drain", value: "Auto"),
-            SettingsGuardItem(id: "agy-hook", name: "Hook blocks built-in swarm & schedule", value: "30m MCP cache"),
-        ])
+        EngineAccountsSection(accounts: model.meta?.resolvedAgyEngines ?? [])
+
+        InstructionsSection(
+            title: "Instructions",
+            rules: data.instructions(forEngine: "antigravity"),
+            data: data,
+            onEditRule: onEditRule
+        )
+
+        SettingsAdvancedButton(pane: .antigravity, data: data)
     }
 
     @ViewBuilder
@@ -180,31 +53,104 @@ struct AntigravityEnginePane: View {
         let family = families.first { $0.variants.contains { $0.value == setting.choice } }
         let effort = family?.variants.first { $0.value == setting.choice }?.effort
 
-        SettingsControlRow("Default Model") {
-            Picker("Default Model", selection: Binding(
-                get: { family?.name ?? "" },
-                set: { name in
-                    if let f = families.first(where: { $0.name == name }) {
-                        data.save(model, setting.key, f.closest(to: effort).value)
-                    }
+        Picker("Default model", selection: Binding(
+            get: { family?.name ?? "" },
+            set: { name in
+                if let f = families.first(where: { $0.name == name }) {
+                    data.save(model, setting.key, f.closest(to: effort).value)
                 }
-            )) {
-                ForEach(families, id: \.name) { Text($0.name).tag($0.name) }
             }
-            .frame(maxWidth: isMac ? 190 : nil)
+        )) {
+            ForEach(families, id: \.name) { Text($0.name).tag($0.name) }
         }
 
         if let family, family.variants.contains(where: { $0.effort != nil }) {
-            SettingsRowDivider()
-            SettingsControlRow("Default Effort") {
-                Picker("Default Effort", selection: Binding(
-                    get: { setting.choice },
-                    set: { data.save(model, setting.key, $0) }
-                )) {
-                    ForEach(family.variants, id: \.value) { Text(ModelFamily.effortLabel($0.effort)).tag($0.value) }
+            Picker("Default effort", selection: Binding(
+                get: { setting.choice },
+                set: { data.save(model, setting.key, $0) }
+            )) {
+                ForEach(family.variants, id: \.value) { Text(ModelFamily.effortLabel($0.effort)).tag($0.value) }
+            }
+            .disabled(family.variants.count < 2)
+        }
+    }
+}
+
+/// Compaction, the settings Antigravity reports itself, and its trusted folders.
+struct AntigravityAdvanced: View {
+    @Environment(AppModel.self) private var model
+    let data: SettingsData
+
+    /// Antigravity's own settings, reported by the runner with their labels.
+    private static let ownKeys: Set<String> = [
+        "agentMode", "toolPermission", "artifactReviewPolicy",
+        "useG1Credits", "allowNonWorkspaceAccess", "enableTerminalSandbox",
+    ]
+
+    var body: some View {
+        let p = data.policies
+        let d = data.policiesDefaults
+        let compacts = p.effectiveAgyCompactEnabled(defaults: d)
+        let own = (data.config.value?.settings ?? []).filter { Self.ownKeys.contains($0.key) }
+        let trusted = data.config.value?.trusted ?? []
+
+        SettingsAdvancedSheet(data: data, onRestore: {
+            data.savePolicy(model) {
+                $0.agyCompactEnabled = nil
+                $0.agyCompactTokens = nil
+            }
+        }) {
+            Section("Context") {
+                SettingsPolicyToggleRow(
+                    title: "Compact between turns",
+                    value: compacts,
+                    isModified: p.agyCompactEnabled != nil
+                        && compacts != (d?.agyCompactEnabled ?? SettingsDefaults.agyCompactEnabled),
+                    editable: data.policiesBackendAvailable,
+                    onChange: { val in data.savePolicy(model) { $0.agyCompactEnabled = val } },
+                    onReset: { data.savePolicy(model) { $0.agyCompactEnabled = nil } }
+                )
+                SettingsPolicyChoiceRow(
+                    title: "Compact context at",
+                    value: p.agyCompactTokens ?? 0,
+                    displayValue: compacts ? "\(p.effectiveAgyCompactThresholdK(defaults: d))K" : "Off",
+                    options: compactTokenOptions(
+                        currentOverride: p.agyCompactTokens,
+                        inheritLabel: "Same as all engines (\(p.effectiveAutoCompactThresholdK(defaults: d))K)"
+                    ),
+                    isModified: p.agyCompactTokens != nil,
+                    editable: data.policiesBackendAvailable,
+                    disabled: !compacts,
+                    onChange: { val in data.savePolicy(model) { $0.agyCompactTokens = val == 0 ? nil : val } },
+                    onReset: { data.savePolicy(model) { $0.agyCompactTokens = nil } }
+                )
+            }
+            if !own.isEmpty {
+                Section {
+                    ForEach(own.filter { $0.options != nil }) { setting in
+                        Picker(setting.label, selection: Binding(
+                            get: { setting.choice },
+                            set: { data.save(model, setting.key, $0) }
+                        )) {
+                            ForEach(setting.options ?? [], id: \.value) { Text($0.label).tag($0.value) }
+                        }
+                    }
+                    ForEach(own.filter { $0.options == nil }) { setting in
+                        Toggle(setting.label, isOn: Binding(
+                            get: { setting.on },
+                            set: { data.save(model, setting.key, $0) }
+                        ))
+                    }
+                } header: {
+                    Text("Antigravity")
+                } footer: {
+                    SettingsFootnote("Restore Defaults leaves these as they are.")
                 }
-                .disabled(family.variants.count < 2)
-                .frame(maxWidth: isMac ? 140 : nil)
+            }
+            if !trusted.isEmpty {
+                Section("Trusted Folders") {
+                    ForEach(trusted, id: \.self) { Text($0).textSelection(.enabled) }
+                }
             }
         }
     }
@@ -223,23 +169,9 @@ struct ClaudeCodeEnginePane: View {
         claudeAccounts.filter { !$0.isGateway }
     }
 
-    private var gatewayAccounts: [EngineAccount] {
-        claudeAccounts.filter(\.isGateway)
-    }
-
-    private var claudeRules: [InstructionRuleItem] {
-        data.instructions(forEngine: "claude")
-    }
-
     private var activeDefaultModel: String {
         if let override = data.policies.claudeDefaultModel, !override.isEmpty { return override }
         return officialAccounts.first?.model ?? claudeAccounts.first?.model ?? "opus@medium"
-    }
-
-    private var cliVersion: String {
-        if let v = data.config.value?.runtime?.claudeVersion, !v.isEmpty { return v }
-        let configured = data.runtime.envConfig?.field("runtime.claude_code") ?? ""
-        return configured.isEmpty ? "Managed by runner" : configured
     }
 
     private var claudeModelOptions: [(String, String)] {
@@ -261,222 +193,143 @@ struct ClaudeCodeEnginePane: View {
     var body: some View {
         let p = data.policies
         let d = data.policiesDefaults
-        let globalCompactK = p.effectiveAutoCompactThresholdK(defaults: d)
         let mode = p.effectiveClaudeMode(defaults: d)
-        let modeMod = p.claudeMode != nil && mode != (d?.claudeMode ?? SettingsDefaults.claudeMode)
         let thinking = p.effectiveClaudeThinkingDisplay(defaults: d)
-        let thinkingMod = p.claudeThinkingDisplay != nil
-            && thinking != (d?.claudeThinkingDisplay ?? SettingsDefaults.claudeThinkingDisplay)
-        let dialogMin = p.effectiveClaudeDialogMinutes(defaults: d)
-        let dialogMod = p.claudeDialogMinutes != nil
-            && dialogMin != (d?.claudeDialogMinutes ?? SettingsDefaults.claudeDialogMinutes)
+        let gateways = data.config.value?.runtime?.claudeGateways ?? []
+        let gatewayDetail = Dictionary(
+            gateways.map { gw in
+                (gw.slot, [gw.model, gw.context.map(SettingsFormat.tokens)].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: ", "))
+            },
+            uniquingKeysWith: { _, last in last }
+        )
+        let accountIDs = Set(claudeAccounts.map(\.id))
 
-        // 1. Defaults & Accounts
-        SettingsCardSection(title: "Defaults & Accounts", scope: "Synced to Hub") {
-            let selectedModel = p.claudeDefaultModel ?? ""
-            let modelModified = !selectedModel.isEmpty
+        Section {
             SettingsPolicyChoiceRow(
-                title: "Default Model & Effort",
-                subtitle: "Applied when spawning new Claude Code sessions without an explicit model",
-                value: selectedModel,
+                title: "Default model",
+                value: p.claudeDefaultModel ?? "",
                 displayValue: activeDefaultModel,
                 options: claudeModelOptions,
-                isModified: modelModified,
+                isModified: p.claudeDefaultModel?.isEmpty == false,
                 editable: data.policiesBackendAvailable,
-                pickerWidth: 220,
                 onChange: { val in data.savePolicy(model) { $0.claudeDefaultModel = val.isEmpty ? nil : val } },
                 onReset: { data.savePolicy(model) { $0.claudeDefaultModel = nil } }
             )
-            SettingsRowDivider()
-            SettingsPolicyDisplayRow(
-                title: "Official & Custom Gateway Slots",
-                subtitle: slotSummary,
-                value: "\(claudeAccounts.count) active",
-                statusLabel: cliVersion
-            )
-            let gwBySlot = Dictionary(
-                (data.config.value?.runtime?.claudeGateways ?? []).map { ($0.slot, $0) },
-                uniquingKeysWith: { _, last in last }
-            )
-            let accountIDs = Set(claudeAccounts.map(\.id))
-            ForEach(claudeAccounts) { acct in
-                SettingsRowDivider()
-                let gw = gwBySlot[acct.id]
-                let extra: String? = gw.map { info in
-                    let parts = [info.model, info.context.map { "\($0 / 1_000)K" }]
-                        .compactMap { $0?.isEmpty == false ? $0 : nil }
-                    return parts.joined(separator: " / ")
-                }
-                EngineAccountRow(
-                    account: acct,
-                    badge: acct.isGateway ? "Gateway" : "Official",
-                    tint: acct.isGateway ? .purple : .engineClaude,
-                    detailOverride: (extra?.isEmpty == false) ? extra : nil
-                )
-            }
-            let orphanGateways = (data.config.value?.runtime?.claudeGateways ?? []).filter { !accountIDs.contains($0.slot) }
-            ForEach(orphanGateways) { gw in
-                SettingsRowDivider()
-                let ctxText = gw.context.map { "\($0 / 1_000)K" } ?? "Default"
-                SettingsPolicyDisplayRow(
-                    title: gw.slot,
-                    subtitle: gw.model ?? "Default gateway model",
-                    value: ctxText,
-                    statusLabel: "Gateway"
-                )
-            }
-        }
-
-        // 2. Instructions & Rules
-        EngineInstructionsSection(
-            title: "Instructions & Rules",
-            scope: "200 KB budget",
-            rules: claudeRules,
-            loaded: data.instructionsLoaded,
-            error: data.instructionsError,
-            onEditRule: onEditRule
-        )
-
-        // 3. Execution & Permissions
-        SettingsCardSection(title: "Execution & Permissions", scope: "Claude Code only") {
             SettingsPolicyChoiceRow(
-                title: "Permission Mode",
-                subtitle: "Applied to new and resumed Claude Code sessions",
+                title: "Permission mode",
                 value: mode,
                 displayValue: SettingsPolicies.formatClaudeMode(mode),
-                options: [
-                    ("bypassPermissions", "Bypass Permissions"),
-                    ("acceptEdits", "Accept Edits"),
-                    ("auto", "Auto"),
-                    ("plan", "Plan"),
-                    ("default", "Default"),
-                ],
-                isModified: modeMod,
+                options: ["bypassPermissions", "acceptEdits", "auto", "plan", "default"]
+                    .map { ($0, SettingsPolicies.formatClaudeMode($0)) },
+                isModified: p.claudeMode != nil && mode != (d?.claudeMode ?? SettingsDefaults.claudeMode),
                 editable: data.policiesBackendAvailable,
                 onChange: { val in data.savePolicy(model) { $0.claudeMode = val } },
                 onReset: { data.savePolicy(model) { $0.claudeMode = nil } }
             )
-            SettingsRowDivider()
             SettingsPolicyChoiceRow(
-                title: "Thinking Display",
-                subtitle: "Controls how Claude reasoning blocks appear in transcripts (new hosts)",
+                title: "Show thinking",
                 value: thinking,
                 displayValue: SettingsPolicies.formatClaudeThinkingDisplay(thinking),
-                options: [
-                    ("summarized", "Summarized"),
-                    ("omitted", "Omitted"),
-                ],
-                isModified: thinkingMod,
+                options: [("summarized", "Summarized"), ("omitted", "Omitted")],
+                isModified: p.claudeThinkingDisplay != nil
+                    && thinking != (d?.claudeThinkingDisplay ?? SettingsDefaults.claudeThinkingDisplay),
                 editable: data.policiesBackendAvailable,
                 onChange: { val in data.savePolicy(model) { $0.claudeThinkingDisplay = val } },
                 onReset: { data.savePolicy(model) { $0.claudeThinkingDisplay = nil } }
             )
-            SettingsRowDivider()
-            SettingsPolicyChoiceRow(
-                title: "Auto-Compact Threshold",
-                subtitle: "Passed via --autocompact; smaller windows cap automatically at 80%",
-                value: p.claudeCompactTokens ?? 0,
-                displayValue: "\(p.effectiveClaudeCompactThresholdK(defaults: d))K",
-                options: SettingsEngineHelpers.compactTokenOptions(
-                    currentOverride: p.claudeCompactTokens,
-                    globalK: globalCompactK
-                ),
-                isModified: p.claudeCompactTokens != nil,
-                editable: data.policiesBackendAvailable,
-                onChange: { val in data.savePolicy(model) { $0.claudeCompactTokens = val == 0 ? nil : val } },
-                onReset: { data.savePolicy(model) { $0.claudeCompactTokens = nil } }
-            )
-            SettingsRowDivider()
-            SettingsPolicyIntRow(
-                title: "Dialog Timeout Guard",
-                subtitle: "Auto-cancels stalled interactive Claude permission dialogs after this window",
-                value: dialogMin,
-                presets: [10, 15, 30, 60, 120],
-                format: { "\($0)m" },
-                isModified: dialogMod,
-                editable: data.policiesBackendAvailable,
-                onChange: { val in data.savePolicy(model) { $0.claudeDialogMinutes = val } },
-                onReset: { data.savePolicy(model) { $0.claudeDialogMinutes = nil } }
-            )
-            if let gwPlugins = data.config.value?.runtime?.gatewayPlugins, !gwPlugins.isEmpty {
-                let allowedSet = Set(p.gatewayPlugins ?? gwPlugins)
-                let narrowed = p.gatewayPlugins != nil
-                SettingsRowDivider()
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        HStack(spacing: 6) {
-                            Text("Gateway Plugin Allowlist")
-                                .font(isMac ? .subheadline : .body)
-                                .foregroundStyle(.primary)
-                            if narrowed { SettingsModifiedDot() }
-                        }
-                        Spacer()
-                        if narrowed, data.policiesBackendAvailable {
-                            Button("Reset") {
-                                data.savePolicy(model) { $0.gatewayPlugins = nil }
-                            }
-                            .buttonStyle(.plain)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color.accentColor)
-                        }
-                    }
-                    Text("Narrows which plugins are exposed to Anthropic-compatible gateway slots (new hosts)")
-                        .font(.caption)
-                        .foregroundStyle(Color.ink2)
-                    ForEach(gwPlugins, id: \.self) { pluginName in
-                        let isEnabled = allowedSet.contains(pluginName)
-                        HStack {
-                            Text(pluginName)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            if data.policiesBackendAvailable {
-                                Toggle(pluginName, isOn: Binding(
-                                    get: { isEnabled },
-                                    set: { on in
-                                        data.savePolicy(model) { pol in
-                                            var next = Set(pol.gatewayPlugins ?? gwPlugins)
-                                            if on { next.insert(pluginName) } else { next.remove(pluginName) }
-                                            let ordered = gwPlugins.filter { next.contains($0) }
-                                            pol.gatewayPlugins = (ordered.count == gwPlugins.count) ? nil : ordered
-                                        }
-                                    }
-                                ))
-                                .labelsHidden()
-                                .toggleStyle(.switch)
-                                .controlSize(isMac ? .small : .regular)
-                            } else {
-                                Text(isEnabled ? "Enabled" : "Off")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(Color.ink2)
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, isMac ? 14 : 0)
-                .padding(.vertical, isMac ? 9 : 4)
-            }
-            SettingsRowDivider()
-            SettingsPolicyDisplayRow(
-                title: "Suppress Built-in AutoMemory & Cron",
-                subtitle: "Prevents conflict with Agentix Wiki and scheduled board posts",
-                value: "Enabled",
-                statusLabel: "Enforced"
-            )
+        } footer: {
+            SettingsFootnote(engineFootnote)
         }
 
-        // 4. Built-in Guards
-        SettingsGuardsDisclosure(items: [
-            SettingsGuardItem(id: "cl-oauth", name: "OAuth keepalive & renew", value: "6h"),
-            SettingsGuardItem(id: "cl-dialog", name: "Dialog timeout guard", value: "\(dialogMin)m"),
-            SettingsGuardItem(id: "cl-gw", name: "Gateway isolated config home", value: "~/.claude-gw"),
-            SettingsGuardItem(id: "cl-wiki", name: "Wiki directory filter", value: "Enforced"),
-        ])
+        EngineAccountsSection(
+            accounts: claudeAccounts,
+            kind: { $0.isGateway ? "Gateway" : "Official" },
+            detail: { gatewayDetail[$0.id] },
+            unlisted: gateways.filter { !accountIDs.contains($0.slot) }.map { ($0.slot, gatewayDetail[$0.slot] ?? "") }
+        )
+
+        InstructionsSection(
+            title: "Instructions",
+            rules: data.instructions(forEngine: "claude"),
+            data: data,
+            onEditRule: onEditRule
+        )
+
+        SettingsAdvancedButton(pane: .claude, data: data)
+    }
+}
+
+/// Compaction, dialog timeout and the plugins gateways may use.
+struct ClaudeCodeAdvanced: View {
+    @Environment(AppModel.self) private var model
+    let data: SettingsData
+
+    var body: some View {
+        let p = data.policies
+        let d = data.policiesDefaults
+        let dialogMin = p.effectiveClaudeDialogMinutes(defaults: d)
+        let plugins = data.config.value?.runtime?.gatewayPlugins ?? []
+
+        SettingsAdvancedSheet(data: data, onRestore: {
+            // The plugin list comes from the runner. While it is missing, keep a choice the user cannot see here.
+            let listsPlugins = !plugins.isEmpty
+            data.savePolicy(model) {
+                $0.claudeCompactTokens = nil
+                $0.claudeDialogMinutes = nil
+                if listsPlugins { $0.gatewayPlugins = nil }
+            }
+        }) {
+            Section {
+                SettingsPolicyChoiceRow(
+                    title: "Compact context at",
+                    value: p.claudeCompactTokens ?? 0,
+                    displayValue: "\(p.effectiveClaudeCompactThresholdK(defaults: d))K",
+                    options: compactTokenOptions(
+                        currentOverride: p.claudeCompactTokens,
+                        inheritLabel: "Same as all engines (\(p.effectiveAutoCompactThresholdK(defaults: d))K)"
+                    ),
+                    isModified: p.claudeCompactTokens != nil,
+                    editable: data.policiesBackendAvailable,
+                    onChange: { val in data.savePolicy(model) { $0.claudeCompactTokens = val == 0 ? nil : val } },
+                    onReset: { data.savePolicy(model) { $0.claudeCompactTokens = nil } }
+                )
+                SettingsPolicyIntRow(
+                    title: "Cancel unanswered dialogs after",
+                    value: dialogMin,
+                    presets: [10, 15, 30, 60, 120],
+                    format: SettingsFormat.minutes,
+                    isModified: p.claudeDialogMinutes != nil
+                        && dialogMin != (d?.claudeDialogMinutes ?? SettingsDefaults.claudeDialogMinutes),
+                    editable: data.policiesBackendAvailable,
+                    onChange: { val in data.savePolicy(model) { $0.claudeDialogMinutes = val } },
+                    onReset: { data.savePolicy(model) { $0.claudeDialogMinutes = nil } }
+                )
+            }
+            if !plugins.isEmpty {
+                let allowed = Set(p.gatewayPlugins ?? plugins)
+                Section("Plugins for Gateways") {
+                    ForEach(plugins, id: \.self) { name in
+                        SettingsPolicyToggleRow(
+                            title: name,
+                            value: allowed.contains(name),
+                            isModified: !allowed.contains(name),
+                            editable: data.policiesBackendAvailable,
+                            onChange: { on in setGatewayPlugin(name, on: on, all: plugins) },
+                            onReset: { setGatewayPlugin(name, on: true, all: plugins) }
+                        )
+                    }
+                }
+            }
+        }
     }
 
-    private var slotSummary: String {
-        if claudeAccounts.isEmpty { return "No Claude Code slots reported by runner" }
-        return "\(officialAccounts.count) official, \(gatewayAccounts.count) gateway"
+    private func setGatewayPlugin(_ name: String, on: Bool, all: [String]) {
+        data.savePolicy(model) { pol in
+            var next = Set(pol.gatewayPlugins ?? all)
+            if on { next.insert(name) } else { next.remove(name) }
+            let ordered = all.filter { next.contains($0) }
+            pol.gatewayPlugins = ordered.count == all.count ? nil : ordered
+        }
     }
 }
 
@@ -489,19 +342,9 @@ struct CodexEnginePane: View {
         model.meta?.resolvedCodexEngines ?? []
     }
 
-    private var codexRules: [InstructionRuleItem] {
-        data.instructions(forEngine: "codex")
-    }
-
     private var activeDefaultModel: String {
         if let override = data.policies.codexDefaultModel, !override.isEmpty { return override }
         return codexAccounts.first?.model ?? "Default"
-    }
-
-    private var cliVersion: String {
-        if let v = data.config.value?.runtime?.codexVersion, !v.isEmpty { return v }
-        let configured = data.runtime.envConfig?.field("runtime.codex") ?? ""
-        return configured.isEmpty ? "Managed by runner" : configured
     }
 
     private var codexModelOptions: [(String, String)] {
@@ -521,265 +364,183 @@ struct CodexEnginePane: View {
     var body: some View {
         let p = data.policies
         let d = data.policiesDefaults
-        let globalCompactK = p.effectiveAutoCompactThresholdK(defaults: d)
         let mode = p.effectiveCodexMode(defaults: d)
-        let modeMod = p.codexMode != nil && mode != (d?.codexMode ?? SettingsDefaults.codexMode)
-        let docBytes = p.effectiveCodexProjectDocBytes(defaults: d)
-        let docMod = p.codexProjectDocBytes != nil
-        let filterMcp = p.effectiveCodexFilterMcpConflicts(defaults: d)
-        let filterMcpMod = p.codexFilterMcpConflicts != nil
-            && filterMcp != (d?.codexFilterMcpConflicts ?? SettingsDefaults.codexFilterMcpConflicts)
-        let refreshHours = p.effectiveCodexRefreshHours(defaults: d)
-        let refreshMod = p.codexRefreshHours != nil
-            && refreshHours != (d?.codexRefreshHours ?? SettingsDefaults.codexRefreshHours)
-        let cooldownSecs = p.effectiveCodexCooldownSeconds(defaults: d)
-        let cooldownMod = p.codexCooldownSeconds != nil
-            && cooldownSecs != (d?.codexCooldownSeconds ?? SettingsDefaults.codexCooldownSeconds)
 
-        // 1. Defaults & Accounts
-        SettingsCardSection(title: "Defaults & Accounts", scope: "Synced to Hub") {
-            let selectedModel = p.codexDefaultModel ?? ""
-            let modelModified = !selectedModel.isEmpty
+        Section {
             SettingsPolicyChoiceRow(
-                title: "Default Model & Reasoning Effort",
-                subtitle: "Applied when spawning new Codex sessions without an explicit model",
-                value: selectedModel,
+                title: "Default model",
+                value: p.codexDefaultModel ?? "",
                 displayValue: activeDefaultModel,
                 options: codexModelOptions,
-                isModified: modelModified,
+                isModified: p.codexDefaultModel?.isEmpty == false,
                 editable: data.policiesBackendAvailable,
-                pickerWidth: 220,
                 onChange: { val in data.savePolicy(model) { $0.codexDefaultModel = val.isEmpty ? nil : val } },
                 onReset: { data.savePolicy(model) { $0.codexDefaultModel = nil } }
             )
-            SettingsRowDivider()
-            SettingsPolicyDisplayRow(
-                title: "Codex Accounts & Token Sources",
-                subtitle: codexAccounts.isEmpty ? "No Codex accounts reported by runner" : "\(codexAccounts.count) configured account\(codexAccounts.count == 1 ? "" : "s")",
-                value: "\(codexAccounts.count) active",
-                statusLabel: cliVersion
-            )
-            ForEach(codexAccounts) { acct in
-                SettingsRowDivider()
-                EngineAccountRow(account: acct, badge: "Codex", tint: .engineCodex)
-            }
-        }
-
-        // 2. Instructions & Rules
-        EngineInstructionsSection(
-            title: "Instructions & Rules",
-            scope: "Shared & Codex rules",
-            rules: codexRules,
-            loaded: data.instructionsLoaded,
-            error: data.instructionsError,
-            onEditRule: onEditRule
-        )
-
-        // 3. Execution & Native Config
-        SettingsCardSection(title: "Execution & Native Config", scope: "Codex only") {
             SettingsPolicyChoiceRow(
-                title: "Agent Access Mode",
-                subtitle: "Execution sandbox mode passed to Codex sessions",
+                title: "Access",
                 value: mode,
                 displayValue: SettingsPolicies.formatCodexMode(mode),
-                options: [
-                    ("agent-full-access", "Full Access"),
-                    ("agent", "Agent"),
-                    ("workspace-write", "Workspace Write"),
-                    ("read-only", "Read-Only"),
-                ],
-                isModified: modeMod,
+                options: ["agent-full-access", "agent", "workspace-write", "read-only"]
+                    .map { ($0, SettingsPolicies.formatCodexMode($0)) },
+                isModified: p.codexMode != nil && mode != (d?.codexMode ?? SettingsDefaults.codexMode),
                 editable: data.policiesBackendAvailable,
                 onChange: { val in data.savePolicy(model) { $0.codexMode = val } },
                 onReset: { data.savePolicy(model) { $0.codexMode = nil } }
             )
-            SettingsRowDivider()
-            SettingsPolicyChoiceRow(
-                title: "Auto-Compact Threshold",
-                subtitle: "Retains Codex native window unless explicitly overridden (new hosts)",
-                value: p.codexCompactTokens ?? 0,
-                displayValue: p.codexCompactTokens != nil ? "\(p.effectiveCodexCompactThresholdK(defaults: d))K" : "Native",
-                options: SettingsEngineHelpers.compactTokenOptions(
-                    currentOverride: p.codexCompactTokens,
-                    globalK: globalCompactK,
-                    inheritLabel: "Native window"
-                ),
-                isModified: p.codexCompactTokens != nil,
-                editable: data.policiesBackendAvailable,
-                onChange: { val in data.savePolicy(model) { $0.codexCompactTokens = val == 0 ? nil : val } },
-                onReset: { data.savePolicy(model) { $0.codexCompactTokens = nil } }
-            )
-            SettingsRowDivider()
-            SettingsPolicyIntRow(
-                title: "Project Doc Max Size",
-                subtitle: "codex-shared/config.toml project_doc_max_bytes cap (new hosts)",
-                value: docBytes,
-                presets: [65_536, 131_072, 262_144, 524_288, 1_048_576],
-                format: SettingsPolicies.formatBytesKB,
-                isModified: docMod,
-                editable: data.policiesBackendAvailable,
-                onChange: { val in data.savePolicy(model) { $0.codexProjectDocBytes = val } },
-                onReset: { data.savePolicy(model) { $0.codexProjectDocBytes = nil } }
-            )
-            SettingsRowDivider()
-            SettingsPolicyToggleRow(
-                title: "Filter MCP Name Conflicts",
-                subtitle: "Strips colliding MCP tool names on new Codex host launches",
-                value: filterMcp,
-                isModified: filterMcpMod,
-                editable: data.policiesBackendAvailable,
-                onChange: { val in data.savePolicy(model) { $0.codexFilterMcpConflicts = val } },
-                onReset: { data.savePolicy(model) { $0.codexFilterMcpConflicts = nil } }
-            )
-            SettingsRowDivider()
-            SettingsPolicyIntRow(
-                title: "OAuth Refresh Interval",
-                subtitle: "Periodic Codex token keepalive refresh cadence",
-                value: refreshHours,
-                presets: [2, 4, 6, 12, 24],
-                format: { "\($0)h" },
-                isModified: refreshMod,
-                editable: data.policiesBackendAvailable,
-                onChange: { val in data.savePolicy(model) { $0.codexRefreshHours = val } },
-                onReset: { data.savePolicy(model) { $0.codexRefreshHours = nil } }
-            )
-            SettingsRowDivider()
-            SettingsPolicyIntRow(
-                title: "Gateway 401 Cooldown",
-                subtitle: "Cooldown between automatic Codex token recovery attempts",
-                value: cooldownSecs,
-                presets: [30, 60, 120, 300, 600],
-                format: { "\($0)s" },
-                isModified: cooldownMod,
-                editable: data.policiesBackendAvailable,
-                onChange: { val in data.savePolicy(model) { $0.codexCooldownSeconds = val } },
-                onReset: { data.savePolicy(model) { $0.codexCooldownSeconds = nil } }
-            )
-            SettingsRowDivider()
-            SettingsPolicyDisplayRow(
-                title: "Disable Native Codex Memories",
-                subtitle: "Keeps shared Agentix Wiki as the single source of memory",
-                value: "Enabled",
-                statusLabel: "Enforced"
-            )
+        } footer: {
+            SettingsFootnote(engineFootnote)
         }
 
-        // 4. Built-in Guards
-        SettingsGuardsDisclosure(items: [
-            SettingsGuardItem(id: "cx-401", name: "Gateway 401 token auto-recovery", value: "\(cooldownSecs)s cooldown"),
-            SettingsGuardItem(id: "cx-refresh", name: "OAuth token refresh interval", value: "\(refreshHours)h"),
-            SettingsGuardItem(id: "cx-auth", name: "Force ChatGPT login (strip API key)", value: "Enforced"),
-            SettingsGuardItem(id: "cx-cache", name: "Cached per-model effort map", value: "models_cache"),
-            SettingsGuardItem(id: "cx-rules", name: "Deduplicated system prompt rules", value: "Active"),
-        ])
+        EngineAccountsSection(accounts: codexAccounts)
+
+        InstructionsSection(
+            title: "Instructions",
+            rules: data.instructions(forEngine: "codex"),
+            data: data,
+            onEditRule: onEditRule
+        )
+
+        SettingsAdvancedButton(pane: .codex, data: data)
     }
 }
 
-// MARK: - Shared Engine Helpers
-
-private enum SettingsEngineHelpers {
-    static func compactTokenOptions(
-        currentOverride: Int?,
-        globalK: Int,
-        inheritLabel: String? = nil
-    ) -> [(Int, String)] {
-        var presets = [200_000, 300_000, 400_000, 500_000, 750_000, 1_000_000]
-        if let cur = currentOverride, cur > 0, !presets.contains(cur) {
-            presets.append(cur)
-            presets.sort()
-        }
-        var out: [(Int, String)] = [(0, inheritLabel ?? "Inherit global (\(globalK)K)")]
-        for tok in presets {
-            let label = tok >= 1_000_000 && tok % 1_000_000 == 0 ? "\(tok / 1_000_000)M" : "\(tok / 1_000)K"
-            out.append((tok, label))
-        }
-        return out
-    }
-}
-
-private struct EngineAccountRow: View {
-    let account: EngineAccount
-    let badge: String
-    let tint: Color
-    var detailOverride: String? = nil
+/// Compaction, instruction limits and sign-in upkeep.
+struct CodexAdvanced: View {
+    @Environment(AppModel.self) private var model
+    let data: SettingsData
 
     var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(account.name)
-                    .font(isMac ? .subheadline : .body)
-                    .foregroundStyle(.primary)
-                let sub = detailOverride ?? [account.email, account.model].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " / ")
-                if !sub.isEmpty {
-                    Text(sub)
-                        .font(.caption)
-                        .foregroundStyle(Color.ink2)
-                        .lineLimit(1)
-                }
+        let p = data.policies
+        let d = data.policiesDefaults
+        let docBytes = p.effectiveCodexProjectDocBytes(defaults: d)
+        let filters = p.effectiveCodexFilterMcpConflicts(defaults: d)
+        let refresh = p.effectiveCodexRefreshHours(defaults: d)
+        let cooldown = p.effectiveCodexCooldownSeconds(defaults: d)
+
+        SettingsAdvancedSheet(data: data, onRestore: {
+            data.savePolicy(model) {
+                $0.codexCompactTokens = nil
+                $0.codexProjectDocBytes = nil
+                $0.codexFilterMcpConflicts = nil
+                $0.codexRefreshHours = nil
+                $0.codexCooldownSeconds = nil
             }
-            Spacer(minLength: 8)
-            Text(badge)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(tint)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(tint.opacity(0.13), in: .rect(cornerRadius: Corner.mark))
+        }) {
+            Section("Context") {
+                SettingsPolicyChoiceRow(
+                    title: "Compact context at",
+                    value: p.codexCompactTokens ?? 0,
+                    displayValue: p.codexCompactTokens != nil ? "\(p.effectiveCodexCompactThresholdK(defaults: d))K" : "Set by Codex",
+                    options: compactTokenOptions(currentOverride: p.codexCompactTokens, inheritLabel: "Set by Codex"),
+                    isModified: p.codexCompactTokens != nil,
+                    editable: data.policiesBackendAvailable,
+                    onChange: { val in data.savePolicy(model) { $0.codexCompactTokens = val == 0 ? nil : val } },
+                    onReset: { data.savePolicy(model) { $0.codexCompactTokens = nil } }
+                )
+                SettingsPolicyIntRow(
+                    title: "Project instructions limit",
+                    value: docBytes,
+                    presets: [65_536, 131_072, 262_144, 524_288, 1_048_576],
+                    format: SettingsPolicies.formatBytesKB,
+                    isModified: p.codexProjectDocBytes != nil,
+                    editable: data.policiesBackendAvailable,
+                    onChange: { val in data.savePolicy(model) { $0.codexProjectDocBytes = val } },
+                    onReset: { data.savePolicy(model) { $0.codexProjectDocBytes = nil } }
+                )
+                SettingsPolicyToggleRow(
+                    title: "Hide tools with conflicting names",
+                    value: filters,
+                    isModified: p.codexFilterMcpConflicts != nil
+                        && filters != (d?.codexFilterMcpConflicts ?? SettingsDefaults.codexFilterMcpConflicts),
+                    editable: data.policiesBackendAvailable,
+                    onChange: { val in data.savePolicy(model) { $0.codexFilterMcpConflicts = val } },
+                    onReset: { data.savePolicy(model) { $0.codexFilterMcpConflicts = nil } }
+                )
+            }
+            Section("Sign-In") {
+                SettingsPolicyIntRow(
+                    title: "Refresh every",
+                    value: refresh,
+                    presets: [2, 4, 6, 12, 24],
+                    format: SettingsFormat.hours,
+                    isModified: p.codexRefreshHours != nil
+                        && refresh != (d?.codexRefreshHours ?? SettingsDefaults.codexRefreshHours),
+                    editable: data.policiesBackendAvailable,
+                    onChange: { val in data.savePolicy(model) { $0.codexRefreshHours = val } },
+                    onReset: { data.savePolicy(model) { $0.codexRefreshHours = nil } }
+                )
+                SettingsPolicyIntRow(
+                    title: "Wait between recovery attempts",
+                    value: cooldown,
+                    presets: [30, 60, 120, 300, 600],
+                    format: SettingsFormat.seconds,
+                    isModified: p.codexCooldownSeconds != nil
+                        && cooldown != (d?.codexCooldownSeconds ?? SettingsDefaults.codexCooldownSeconds),
+                    editable: data.policiesBackendAvailable,
+                    onChange: { val in data.savePolicy(model) { $0.codexCooldownSeconds = val } },
+                    onReset: { data.savePolicy(model) { $0.codexCooldownSeconds = nil } }
+                )
+            }
         }
-        .padding(.horizontal, isMac ? 14 : 0)
-        .padding(.vertical, isMac ? 8 : 2)
     }
 }
 
-struct EngineInstructionsSection: View {
+// MARK: - Shared engine sections
+
+private func compactTokenOptions(currentOverride: Int?, inheritLabel: String) -> [(Int, String)] {
+    var presets = [200_000, 300_000, 400_000, 500_000, 750_000, 1_000_000]
+    if let cur = currentOverride, cur > 0, !presets.contains(cur) {
+        presets.append(cur)
+        presets.sort()
+    }
+    return [(0, inheritLabel)] + presets.map { ($0, SettingsFormat.tokens($0)) }
+}
+
+private struct EngineAccountsSection: View {
+    let accounts: [EngineAccount]
+    var kind: (EngineAccount) -> String = { $0.model ?? "" }
+    var detail: (EngineAccount) -> String? = { _ in nil }
+    /// Gateways the runner knows that have no account slot yet: name and model.
+    var unlisted: [(String, String)] = []
+
+    var body: some View {
+        if !accounts.isEmpty || !unlisted.isEmpty {
+            Section("Accounts") {
+                ForEach(accounts) { account in
+                    SettingsValueRow(account.name, detail: detail(account) ?? account.email, value: kind(account))
+                }
+                ForEach(unlisted, id: \.0) { name, model in
+                    SettingsValueRow(name, detail: model, value: "Gateway")
+                }
+            }
+        }
+    }
+}
+
+struct InstructionsSection: View {
     let title: String
-    let scope: String
+    var footnote: String? = nil
     let rules: [InstructionRuleItem]
-    let loaded: Bool
-    let error: String?
+    let data: SettingsData
     let onEditRule: (InstructionRuleItem) -> Void
 
     var body: some View {
-        SettingsCardSection(title: title, scope: scope) {
-            if let error, rules.isEmpty {
-                SettingsPolicyDisplayRow(
-                    title: "Instructions unavailable",
-                    subtitle: error,
-                    value: "Offline",
-                    statusLabel: "Runner"
-                )
-            } else if rules.isEmpty {
-                SettingsPolicyDisplayRow(
-                    title: loaded ? "No engine-specific instruction files" : "No instruction files loaded",
-                    subtitle: loaded
-                        ? "Shared instructions live in Memory & Rules"
-                        : "Connect to a runner to read and edit instruction files",
-                    value: "0 files",
-                    statusLabel: "Runner"
-                )
-            } else {
-                ForEach(Array(rules.enumerated()), id: \.element.id) { idx, rule in
-                    if idx > 0 { SettingsRowDivider() }
-                    SettingsActionRow(
-                        title: rule.title,
-                        subtitle: rule.path,
-                        badge: rule.sizeSummary,
-                        isMonospacedBadge: true
-                    ) {
-                        onEditRule(rule)
+        if !rules.isEmpty {
+            Section {
+                ForEach(rules) { rule in
+                    LabeledContent(rule.title) {
+                        Button(rule.editable ? "Edit…" : "View…") { onEditRule(rule) }
+                            .help(rule.path)
                     }
                 }
+            } header: {
+                Text(title)
+            } footer: {
+                if let footnote { SettingsFootnote(footnote) }
             }
+        } else if let error = data.instructionsError {
+            Section(title) { SettingsValueRow("Unavailable", detail: error, value: "") }
         }
-    }
-}
-
-struct SettingsInlineLoadingRow: View {
-    var body: some View {
-        HStack {
-            Spacer()
-            NativeSpinner(size: 16)
-            Spacer()
-        }
-        .padding(.vertical, 16)
     }
 }

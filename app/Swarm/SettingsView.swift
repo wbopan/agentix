@@ -7,12 +7,10 @@ import AppKit
 import UIKit
 #endif
 
-// Settings (Option A · Classic Apple System Settings):
-// - 4 symmetric groups x 3 = 12 first-class panes (Client, Engines, Mechanisms, Environment & System)
-// - Antigravity, Claude Code, and Codex share an equal 4-section first-class layout
-// - macOS (`MacSettingsWindow`): 846pt NavigationSplitView with live search, colored rounded square
-//   icons, light-gray canvas with white grouped cards, and collapsible Built-in Guards
-// - iOS/iPadOS (`SettingsView`): 4x3 grouped Form with `.searchable` and native push navigation
+// Settings: 12 panes in 4 groups, the same system form content on every platform.
+// - macOS (`MacSettingsWindow`): sidebar list, sidebar search and a grouped `Form`, all system controls
+// - iOS/iPadOS (`SettingsView`): a grouped list with search that pushes the same panes
+// Settings people rarely change sit behind each pane's `Advanced…` button.
 
 /// The app's own preferences, kept in UserDefaults (the web views follow them through `ChatWebHost`).
 enum Prefs {
@@ -115,6 +113,8 @@ final class SettingsData {
     var policiesBackendAvailable = false
     var resettingEgressGuard = false
     var toastMessage: String?
+    /// The pane whose `Advanced…` sheet is open.
+    var advancedPane: SettingsPane?
 
     @ObservationIgnored private var loadedExtras = false
     @ObservationIgnored private var toastTask: Task<Void, Never>?
@@ -378,13 +378,6 @@ final class SettingsData {
         }
     }
 
-    func policyStatusLabel(isModified: Bool) -> String {
-        if policiesBackendAvailable {
-            return isModified ? "Policy v\(policiesVersion)" : "Policy default"
-        }
-        return "Server default"
-    }
-
     func instructions(forEngine engine: String) -> [InstructionRuleItem] {
         instructions.filter { $0.matchesEngine(engine) }
     }
@@ -600,7 +593,6 @@ final class SettingsData {
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var data = SettingsData()
     @State private var searchQuery = ""
     @State private var editingRule: InstructionRuleItem?
@@ -632,7 +624,7 @@ struct SettingsView: View {
                                         Label {
                                             Text(pane.title)
                                         } icon: {
-                                            SettingsIconSquare(symbol: pane.symbol, tint: pane.tint.color, size: 28)
+                                            SettingsIconSquare(pane: pane, size: 28)
                                         }
                                     }
                                 }
@@ -641,7 +633,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            .searchable(text: $searchQuery, prompt: "Search 52 mechanisms & settings")
+            .searchable(text: $searchQuery, prompt: "Search")
             .navigationTitle("Settings")
             .inlineNavigationTitle()
             .navigationDestination(for: SettingsPane.self) { pane in
@@ -649,9 +641,7 @@ struct SettingsView: View {
                     SettingsPaneContent(
                         pane: pane,
                         data: data,
-                        onNavigate: { target in
-                            if path.last != target { path = [target] }
-                        },
+                        onOpen: { open($0, advanced: $0.opensAdvanced()) },
                         onEditRule: { rule in editingRule = rule }
                     )
                 }
@@ -673,28 +663,8 @@ struct SettingsView: View {
                 }
             }
         }
-        .sheet(item: $editingRule) { rule in
-            SettingsInstructionEditorSheet(rule: rule) { updated in
-                data.applySavedInstruction(updated)
-            }
-            .environment(model)
-        }
-        .overlay(alignment: .bottom) {
-            if let toast = data.activeToast {
-                Text(toast)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .glassPanel(.capsule)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
-                    .transition(.edgeSlide(.bottom, reduceMotion: reduceMotion))
-                    .allowsHitTesting(false)
-            }
-        }
-        .animation(reduceMotion ? nil : Motion.toast, value: data.activeToast)
+        .settingsSheets(data, editingRule: $editingRule, model: model)
+        .settingsToast(data.activeToast)
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
     }
@@ -711,10 +681,10 @@ struct SettingsView: View {
                 ForEach(searchHits) { hit in
                     Button {
                         searchQuery = ""
-                        path = [hit.pane]
+                        if case .mechanism(let item) = hit.kind { open(item, advanced: hit.opensAdvanced) } else { path = [hit.pane] }
                     } label: {
                         HStack(spacing: 12) {
-                            SettingsIconSquare(symbol: hit.pane.symbol, tint: hit.pane.tint.color, size: 26)
+                            SettingsIconSquare(pane: hit.pane, size: 26)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(hit.title)
                                     .foregroundStyle(.primary)
@@ -723,12 +693,6 @@ struct SettingsView: View {
                                     .foregroundStyle(Color.ink2)
                             }
                             Spacer()
-                            if let badge = hit.valueBadge {
-                                Text(badge)
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(Color.ink2)
-                                    .lineLimit(1)
-                            }
                             Image(systemName: "chevron.right")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Color(.tertiaryLabel))
@@ -740,12 +704,13 @@ struct SettingsView: View {
         }
     }
 
+    private func open(_ item: SettingsMechanism, advanced: Bool) {
+        path = [item.kind == .configurable ? item.pane : .mechanismsMap]
+        if advanced { data.advancedPane = item.pane }
+    }
+
     private func trailing(_ pane: SettingsPane) -> String {
-        switch pane {
-        case .mechanismsMap: "52"
-        case .network: model.connected ? "" : "Offline"
-        default: ""
-        }
+        pane == .network && !model.connected ? "Offline" : ""
     }
 
     private func trailingTint(_ pane: SettingsPane) -> Color {
@@ -760,7 +725,7 @@ struct SettingsPaneContent: View {
     @Environment(AppModel.self) private var model
     let pane: SettingsPane
     let data: SettingsData
-    let onNavigate: (SettingsPane) -> Void
+    let onOpen: (SettingsMechanism) -> Void
     let onEditRule: (InstructionRuleItem) -> Void
 
     var body: some View {
@@ -788,19 +753,12 @@ struct SettingsPaneContent: View {
         case .network:
             NetworkServicesPane(data: data)
         case .mechanismsMap:
-            AllMechanismsPane(data: data, onNavigate: onNavigate)
+            AdvancedPane(data: data, onOpen: onOpen)
         }
 
-        FoldReveal(isExpanded: paneError != nil) {
-            if let error = paneError {
-                SettingsCardSection {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, isMac ? 14 : 0)
-                        .padding(.vertical, isMac ? 9 : 4)
-                }
+        if let error = paneError {
+            Section {
+                Text(error).foregroundStyle(.red)
             }
         }
     }
@@ -827,17 +785,15 @@ let isMac = true
 let isMac = false
 #endif
 
-// MARK: - macOS Option A Settings Window (846pt NavigationSplitView + Search + White Cards on Gray Canvas)
+// MARK: - macOS Settings Window
 
 #if os(macOS)
 struct MacSettingsWindow: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.controlActiveState) private var controlActiveState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var data = SettingsData()
     @AppStorage("settingsPane") private var storedPaneID = SettingsPane.antigravity.rawValue
     @AppStorage(Prefs.appearance) private var appearance = SettingsDefaults.appearance
-    @State private var selectedPane: SettingsPane = {
+    @State private var pane: SettingsPane = {
         if let arg = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["settingsPane"] as? String,
            let resolved = SettingsPane.resolve(rawValue: arg) {
             return resolved
@@ -849,19 +805,8 @@ struct MacSettingsWindow: View {
         return .antigravity
     }()
     @State private var searchQuery = ""
+    @State private var selectedHit: SettingsSearchHit?
     @State private var editingRule: InstructionRuleItem?
-    @State private var hoveredPane: SettingsPane?
-
-    private var activePane: SettingsPane { selectedPane }
-
-    private func selectPane(_ pane: SettingsPane) {
-        selectedPane = pane
-        storedPaneID = pane.rawValue
-    }
-
-    private var searchHits: [SettingsSearchHit] {
-        SettingsCatalog.search(searchQuery)
-    }
 
     private var isSearching: Bool {
         !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -869,248 +814,91 @@ struct MacSettingsWindow: View {
 
     var body: some View {
         NavigationSplitView {
-            macSidebar
+            sidebar
+                .searchable(text: $searchQuery, placement: .sidebar, prompt: "Search")
                 .navigationSplitViewColumnWidth(min: 214, ideal: 224, max: 256)
                 .toolbar(removing: .sidebarToggle)
         } detail: {
-            macDetailPane
-                .navigationTitle("")
-                .toolbar(removing: .title)
-                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            detail
         }
         .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: 800, idealWidth: 846, minHeight: 620, idealHeight: 740)
-        .sheet(item: $editingRule) { rule in
-            SettingsInstructionEditorSheet(rule: rule) { updated in
-                data.applySavedInstruction(updated)
-            }
-            .environment(model)
-        }
-        .task {
-            await data.loadOnce(model)
-        }
+        .frame(minWidth: 720, idealWidth: 780, minHeight: 520, idealHeight: 680)
+        .settingsSheets(data, editingRule: $editingRule, model: model)
+        .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
         .background {
             Button("Close") { NSApp.keyWindow?.performClose(nil) }
                 .keyboardShortcut(.cancelAction)
+                .disabled(isSearching)
                 .hidden()
         }
     }
 
-    private var macSidebar: some View {
-        VStack(spacing: 0) {
-            // Live search box
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.caption)
-                    .foregroundStyle(Color(.tertiaryLabel))
-                TextField("Search settings & mechanisms", text: $searchQuery)
-                    .textFieldStyle(.plain)
-                    .font(.caption)
-                if isSearching {
-                    Button {
-                        searchQuery = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(Color(.tertiaryLabel))
+    @ViewBuilder private var sidebar: some View {
+        if isSearching {
+            let hits = SettingsCatalog.search(searchQuery)
+            List(hits, selection: Binding(get: { selectedHit }, set: { show($0) })) { hit in
+                Label {
+                    VStack(alignment: .leading) {
+                        Text(hit.title).lineLimit(2)
+                        Text(hit.subtitle).font(.subheadline).foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
+                } icon: {
+                    SettingsIconSquare(pane: hit.pane)
                 }
+                .tag(hit)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Corner.row))
-            .padding(.horizontal, 10)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    if isSearching {
-                        if searchHits.isEmpty {
-                            Text("No matches")
-                                .font(.caption)
-                                .foregroundStyle(Color(.tertiaryLabel))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 16)
-                        } else {
-                            ForEach(searchHits) { hit in
-                                Button {
-                                    selectPane(hit.pane)
-                                } label: {
-                                    HStack(alignment: .top, spacing: 8) {
-                                        SettingsIconSquare(symbol: hit.pane.symbol, tint: hit.pane.tint.color, size: 18)
-                                            .padding(.top, 1)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(hit.title)
-                                                .font(.caption.weight(.medium))
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(2)
-                                                .fixedSize(horizontal: false, vertical: true)
-                                            Text(hit.subtitle)
-                                                .font(.caption2)
-                                                .foregroundStyle(Color.ink2)
-                                                .lineLimit(1)
-                                            if let badge = hit.valueBadge {
-                                                Text(badge)
-                                                    .font(.caption2.monospaced())
-                                                    .foregroundStyle(Color.ink2)
-                                                    .padding(.horizontal, 5)
-                                                    .padding(.vertical, 1)
-                                                    .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Corner.mark))
-                                                    .lineLimit(1)
-                                                    .fixedSize(horizontal: true, vertical: false)
-                                            }
-                                        }
-                                        Spacer(minLength: 0)
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        activePane == hit.pane ? selectionFill : Color.clear,
-                                        in: .rect(cornerRadius: Corner.row)
-                                    )
-                                    .hitArea(.rect(cornerRadius: Corner.row))
-                                }
-                                .buttonStyle(.plain)
+            .overlay {
+                if hits.isEmpty { ContentUnavailableView.search(text: searchQuery) }
+            }
+        } else {
+            List(selection: Binding(get: { Optional(pane) }, set: { if let next = $0 { select(next) } })) {
+                ForEach(SettingsGroup.allCases) { group in
+                    Section {
+                        ForEach(group.panes) { entry in
+                            Label {
+                                Text(entry.title)
+                            } icon: {
+                                SettingsIconSquare(pane: entry)
                             }
-                        }
-                    } else {
-                        ForEach(SettingsGroup.allCases) { group in
-                            Text(group.title)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Color(.tertiaryLabel))
-                                .padding(.horizontal, 8)
-                                .padding(.top, group == .client ? 2 : 10)
-                                .padding(.bottom, 3)
-
-                            ForEach(group.panes) { pane in
-                                macSidebarRow(pane)
-                            }
+                            .tag(entry)
                         }
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 12)
             }
         }
-        .background(Color.bubble)
     }
 
-    private var selectionFill: Color {
-        controlActiveState == .inactive ? Color(.tertiarySystemFill) : Color(.systemFill)
-    }
-
-    private func macSidebarRow(_ pane: SettingsPane) -> some View {
-        let selected = activePane == pane
-        let hovered = hoveredPane == pane
-        return Button {
-            selectPane(pane)
-        } label: {
-            HStack(spacing: 8) {
-                SettingsIconSquare(symbol: pane.symbol, tint: pane.tint.color, size: 20)
-                Text(pane.title)
-                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if pane == .mechanismsMap {
-                    Text("52")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(Color(.tertiaryLabel))
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 30)
-            .background(
-                selected ? selectionFill : (hovered ? Color(.quaternarySystemFill) : Color.clear),
-                in: .rect(cornerRadius: Corner.row)
+    private var detail: some View {
+        Form {
+            SettingsPaneContent(
+                pane: pane,
+                data: data,
+                onOpen: { open($0, advanced: $0.opensAdvanced()) },
+                onEditRule: { editingRule = $0 }
             )
-            .hitArea(.rect(cornerRadius: Corner.row))
         }
-        .buttonStyle(.plain)
-        .onHover { isHovering in
-            hoveredPane = isHovering ? pane : (hoveredPane == pane ? nil : hoveredPane)
-        }
+        .formStyle(.grouped)
+        .id(pane)
+        .navigationTitle(pane.title)
+        .settingsToast(data.activeToast)
     }
 
-    private var macDetailHeader: some View {
-        HStack(spacing: 10) {
-            Text(activePane.title)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            SettingsScopePill(
-                text: activePane.scopeBadge,
-                tint: activePane.isEngine ? activePane.tint.color : nil
-            )
-            Spacer(minLength: 10)
-            if activePane != .mechanismsMap {
-                Button {
-                    selectPane(.mechanismsMap)
-                } label: {
-                    Text("All 52 Mechanisms")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.paper, in: .rect(cornerRadius: Corner.row))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Corner.row, style: .continuous)
-                                .strokeBorder(Color.cardHairline, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 24)
-        .frame(height: 52)
-        .background(Color.toolsCanvas)
+    private func select(_ next: SettingsPane) {
+        pane = next
+        storedPaneID = next.rawValue
     }
 
-    private var macDetailPane: some View {
-        VStack(spacing: 0) {
-            macDetailHeader
-            Rectangle()
-                .fill(Color.cardHairline)
-                .frame(height: 0.5)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    SettingsPaneContent(
-                        pane: activePane,
-                        data: data,
-                        onNavigate: { target in
-                            selectPane(target)
-                        },
-                        onEditRule: { rule in
-                            editingRule = rule
-                        }
-                    )
-                }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 16)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-        }
-        .ignoresSafeArea(.container, edges: .top)
-        .background(Color.toolsCanvas)
-        .overlay(alignment: .bottom) {
-            if let toast = data.activeToast {
-                Text(toast)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .glassPanel(.capsule)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
-                    .transition(.edgeSlide(.bottom, reduceMotion: reduceMotion))
-                    .allowsHitTesting(false)
-            }
-        }
-        .animation(reduceMotion ? nil : Motion.toast, value: data.activeToast)
+    private func show(_ hit: SettingsSearchHit?) {
+        selectedHit = hit
+        guard let hit else { return }
+        if case .mechanism(let item) = hit.kind { open(item, advanced: hit.opensAdvanced) } else { select(hit.pane) }
+    }
+
+    /// Built-in mechanisms have no setting, so they open the list that describes them.
+    private func open(_ item: SettingsMechanism, advanced: Bool) {
+        select(item.kind == .configurable ? item.pane : .mechanismsMap)
+        if advanced { data.advancedPane = item.pane }
     }
 }
 #endif
