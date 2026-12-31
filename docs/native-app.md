@@ -15,6 +15,8 @@ Drag an empty part of the toolbar above the sidebar or chat to move the window.
 With title bar double-click set to Zoom, double-click there to resize or restore the window.
 
 The message field and toolbar share one background in light and dark mode, including during dictation.
+An empty conversation shows a large spinner while loading. Fetching earlier messages shows a small
+spinner above the transcript.
 
 To attach files on Mac, choose **+ → Files**, drag files onto the conversation or directly
 into the message field, or paste them there. Check the attachment chips before sending.

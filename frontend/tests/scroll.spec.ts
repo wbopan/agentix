@@ -27,6 +27,41 @@ test("older autoload @gate", async ({ browser, baseURL }) => {
 test("wheel", async ({ browser, baseURL }) => {
   await runWheelTest(browser, baseURL);
 });
+test("the dock rides the panel's spring, and the Mac shows a ready chat without a fade @gate", async ({ browser, baseURL }) => {
+  const page = await webkitPage(browser, { viewport: { width: 900, height: 700 } });
+  await page.goto(`${baseURL}/index.html?demo=none&platform=mac`, { waitUntil: "networkidle" });
+  await sendDock(page, { height: 120 });
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "setSession", sessionId: "dock-spring", state: "idle", items: [{ id: "a", ord: 1, kind: "agent", text: "Hello" }] });
+  });
+  const curve = () => page.evaluate(() => {
+    const dock = document.getElementById("composer-dock")!;
+    const names = getComputedStyle(dock).transitionProperty.split(",").map((n) => n.trim());
+    const anims = dock.getAnimations().filter((a) => (a as CSSTransition).transitionProperty === "--dock-float-a");
+    return { names, easing: anims.map((a) => a.effect!.getTiming().easing), duration: anims.map((a) => a.effect!.getTiming().duration) };
+  });
+  // The native panel grew by an attachment strip: its own spring, sampled as `linear()`.
+  await sendDock(page, { height: 188, duration: 0.42, spring: true });
+  const spring = await curve();
+  assert(spring.easing.length === 1 && spring.easing[0].startsWith("linear(") && spring.duration[0] === 420,
+    `Panel growth must use --ease-surface: ${JSON.stringify(spring)}`);
+  await page.waitForFunction(() => document.getElementById("composer-dock")!.getAnimations().length === 0, null, { timeout: 3000 });
+  // The keyboard keeps its own curve.
+  await sendDock(page, { height: 500, keyboard: 300, duration: 0.25, keyboardMoving: true });
+  const keyboard = await curve();
+  assert(keyboard.easing.length === 1 && keyboard.easing[0].startsWith("cubic-bezier("),
+    `A keyboard move must use --ease-keyboard: ${JSON.stringify(keyboard)}`);
+  const fade = await page.evaluate(() => {
+    const root = document.getElementById("root")!;
+    const mac = getComputedStyle(root).transitionDuration;
+    document.documentElement.dataset.platform = "ios";
+    const ios = getComputedStyle(root).transitionDuration;
+    document.documentElement.dataset.platform = "mac";
+    return { mac, ios };
+  });
+  assert(fade.mac === "0s" && fade.ios !== "0s", `Only the Mac shows a chat without a fade: ${JSON.stringify(fade)}`);
+  await page.close();
+});
 test("width reflow keeps the reader's first visible block in place after an idle scroll", async ({ browser, baseURL }) => {
   const page = await webkitPage(browser, { viewport: { width: 700, height: 640 } });
   await page.goto(`${baseURL}/index.html?demo=none&platform=mac`, { waitUntil: "networkidle" });
@@ -1054,6 +1089,7 @@ async function runOlderAutoloadTest(browser, baseUrl) {
     out.loadingState = slot().dataset.state;
     out.loadingSlotH = slot().offsetHeight;
     out.spin = getComputedStyle(slot().querySelector(".spinner")).animationName;
+    out.spinWidth = slot().querySelector(".spinner").offsetWidth;
     // The older page arrives while the finger is still down: it waits, nothing on screen moves.
     // The block in the middle of the screen, looked up again each time (a render may replace it).
     const midId = () => {
@@ -1183,6 +1219,7 @@ async function runOlderAutoloadTest(browser, baseUrl) {
   assert(r.midLoads === 0, `scrolling through the middle loads nothing: ${r.midLoads}`);
   assert(r.nearLoads === 1 && r.loadingState === "load", `near the top one request goes out and the spinner waits: ${JSON.stringify(r)}`);
   assert(r.spin === "apple-spin", `the waiting spinner spins: ${r.spin}`);
+  assert(r.spinWidth === 16, `earlier messages should keep the inline spinner: ${r.spinWidth}px`);
   assert(r.loadingSlotH === r.slotH && r.timeoutSlotH === r.slotH, `the slot keeps its height: ${r.slotH}/${r.loadingSlotH}/${r.timeoutSlotH}`);
   assert(!r.heldInDom && Math.abs(r.heldMove) < 1, `older items wait while the finger is down: inDom=${r.heldInDom} moved ${r.heldMove}`);
   assert(r.releasedInDom && Math.abs(r.releasedMove) < 1, `released older items keep the text in place: inDom=${r.releasedInDom} moved ${r.releasedMove}`);
@@ -1663,6 +1700,16 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
     // Let loading placeholder settle past its 1000ms arriveUntil with `.arriving` removed.
     const coldDeadline = performance.now() + 3000;
     while (root.classList.contains("arriving") && performance.now() < coldDeadline) await wait(50);
+    const spinner = root.querySelector(".empty-state > .spinner");
+    const spinnerSize = [spinner?.offsetWidth, spinner?.offsetHeight];
+    const rect = spinner.getBoundingClientRect();
+    const centered = Math.abs(rect.left + rect.right - innerWidth) <= 1 &&
+      Math.abs(rect.top + rect.bottom - (innerHeight - 456)) <= 1;
+    // Interactive dismissal updates the floating controls before the transcript layout settles.
+    window.SwarmChat.receive({ type: "dock", height: 300, keyboard: 180, keyboardMoving: true });
+    const moving = spinner.getBoundingClientRect();
+    const followsDock = Math.abs(moving.top + moving.bottom - (innerHeight - 300)) <= 1;
+    window.SwarmChat.receive({ type: "dock", height: 456, keyboard: 336, settled: true });
     let flashedVisibleBlock = false;
     const mo = new MutationObserver(() => {
       if (root.querySelector("[data-block-id]") && !root.classList.contains("arriving")) {
@@ -1682,8 +1729,12 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
     while (root.classList.contains("arriving") && performance.now() < revDeadline) await wait(50);
     const revealed = !root.classList.contains("arriving");
     const gap = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
-    return { flashedVisibleBlock, arrivingImmediately, revealed, gap };
+    return { flashedVisibleBlock, arrivingImmediately, revealed, gap, spinnerSize, centered, followsDock };
   });
+  assert(placeholderRev.spinnerSize.every(size => size === 32),
+    `empty chat should show a 32px spinner: ${JSON.stringify(placeholderRev.spinnerSize)}`);
+  assert(placeholderRev.centered, "loading spinner should center above the keyboard and composer");
+  assert(placeholderRev.followsDock, "loading spinner should follow the moving keyboard before layout settles");
   assert(!placeholderRev.flashedVisibleBlock && placeholderRev.arrivingImmediately,
     `placeholder -> transcript flashed visible block before .arriving: ${JSON.stringify(placeholderRev)}`);
   assert(placeholderRev.revealed && Math.abs(placeholderRev.gap) <= 2,

@@ -56,7 +56,7 @@ between the two files.
 | Height and layout, panes, drawers, rolling figures | `--t-slow` | `Motion.slow` | 0.3 s |
 | A state mark popping | | `Motion.pop` | spring |
 | Tactile button and row press/release | `--ease-spring-soft` | `Motion.press` (`Motion.pressScale`) | spring (0.22 s, damping 0.72) |
-| Floating surfaces (Command Center, popovers, composer height, chrome pop-in/out) | `--ease-spring` / `--ease-spring-soft` | `Motion.surface` (`Motion.springAnimate`, `Motion.setVisible`) | spring (0.32 s, damping 0.84) |
+| Floating surfaces (Command Center, popovers, composer height, chrome pop-in/out) | `--ease-spring` / `--ease-spring-soft` | `Motion.surface` (`Motion.springAnimate`, `Motion.setVisible`); `--ease-surface` over 0.42 s is the same spring for what hangs above the composer | spring (0.32 s, damping 0.84) |
 | Page transition, old content out (ease-in) | `--t-leave` | `Motion.leave` (`leaveTime`) | 0.15 s |
 | Page transition, new content in (ease-out) | `--t-arrive` | `Motion.arrive` (`arriveTime`) | 0.2 s |
 | Wait before a placeholder (spinner) shows | `--t-wait` | `Motion.wait` | 1 s |
@@ -298,6 +298,8 @@ Use these; do not draw another version. Names are where the one implementation l
   composer buttons, loading placeholders, Wiki and Runtime pages) shares one `.spinner` in `tokens.css`
   matched 1:1 to macOS/iOS's 8-spoke `UIActivityIndicatorView` (`0.8s`, `steps(8)`). Never add a custom
   ring or 12-spoke spinner. The one exception is a working badge, whose state is its rim arc (Avatars).
+  Use a 32 px spinner for an empty chat while it loads and a large native indicator on the main
+  chat's split-view cover. Keep earlier-message loading at 16 px.
 - **Agent marks: one per agent.** An agent's glyph and color come only from
  `AppModel.look(of: conversationID)` (or `looks(of: swarm)` for a whole swarm). The hub picks every
  agent's glyph from its id, name and brief (`autoGlyph` / `rankGlyphs`: 93 glyphs with 92 weighted
@@ -566,6 +568,13 @@ replaces the one-frame swap of builds 281 to 308.
 - **In when ready.** The new content fades in once it is laid out, scrolled to its place and painted
  (`Motion.arrive`, 0.2 s, ease-out). When it is ready before the old one is gone the two overlap,
  which reads as a cross-fade; it never waits for the fade-out to finish.
+- **The Mac switches at once.** Switching chats on the Mac is constant and keyboard-driven, so nothing
+ fades: the transcript shows in the frame it is ready (`html[data-platform="mac"] #root`), pictures
+ page at once in the preview, and picking another trace step swaps the reader. The rules below are
+ for iPhone and iPad.
+- **The composer never animates a switch**, on any platform. Its height, text, attachments, quotes,
+ voice drafts and buttons are the new chat's first look: `ChatWebHost.setSession` holds its motion
+ (`motionHeld`) until the transcript has arrived. The archived banner follows the same rule.
 - **Opacity only.** Nothing slides, scales or settles. Content is laid out while invisible, so no
  layout is ever seen running (no initial layout animation).
 - **Paper between, never black.** What shows between the two is the page's own background
@@ -623,8 +632,9 @@ How to build it (use these, do not write another):
   - External keyboard parity: `⌘+` / `⌘-` / `⌘0` step or reset `Prefs.textScale` (`TextScalePolicy`) across chat and composer on both iPadOS and macOS (and zoom images inside `MediaPreviewSheet`); layered `⌘W` (`SwarmRouting.iosCloseAction`) dismisses modals/Quick Look -> Command Center -> archive member / right-pane subpage -> open split pane without disabling the File > Close menu item.
   - Smart zoom & drag-out: `FilePDFView` configures `PDFZoomPolicy` scale bounds, double-tap smart zoom toggle, and pinch-back-to-fit haptic detent; chat image bubbles (`ChatWebMediaDragDelegate`), `ZoomableImageView`, `FileCapsule` / `FileViewer`, and Overview deliverables drag real image/file payloads across apps (`FileDragProvider`); iOS/iPadOS composer attachment chips support tap/long-press Quick Look (`QLPreviewController`), context menu actions, and drag-out; and iPad glass chrome and composer controls expose native pointer hover effects (`.padHoverHighlight()` / `UIPointerInteraction`).
 - **Full-chain tactile & surface spring motion (2026-12-18, Claude Duet study)**:
- - **Composer chrome & eased height (`Composer.swift`, `ChatWebHost.swift`):** interactive draft growth/shrink, attachment strip toggles, voice bar transitions, and send clear ease the composer height with `Motion.springAnimate` (session switches and keyboard animations stay immediate or follow the keyboard's own curve). Floating and toolbar controls (`ComposerDownButton`, `CompletionMenu`, `errorPill`, `ProgressCapsule`, `continueButton`) animate in and out with `Motion.setVisible` instead of hard `isHidden` snaps, and `CompletionMenu` eases height as filtering narrows results. Every native composer control (`ComposerActionButton`, `ProgressCapsule`, `ModelChipButton`, `ComposerRoundButton`, `ComposerDownButton`) uses `Motion.pressScale` spring highlight feedback, and `ComposerActionButton` transitions its circle fill and springs new glyphs in when swapping between Voice / Send / Stop.
- - **Unified Web send motion (`Composer.swift`, `Web/app.js`, `Web/app.css`):** the native composer eases its draft height shrink with `Motion.springAnimate` while the transcript's `.user-in` bubble drives a single, non-ghosting 280 ms spring height unfold (`growHeight` + top-anchored `.user-in` bloom) paired with frame-locked smooth scroll glide (no decoupled native send-flight duplicate pill). Skipped under Reduce Motion.
+ - **The composer grows from its foot (the user, 2026-12-31).** When a picture, a quote, a recording, an error or a line of text changes its height, the bottom edge and the button row stay put and only the top edge moves, on one spring (`Motion.surface`). The queued messages, the progress card and the jump button ride that edge on the same spring (`dock` with `spring`). While the keyboard moves, the new height joins the keyboard's own animation.
+ - **Composer chrome & eased height (`Composer.swift`, `ChatWebHost.swift`):** interactive draft growth/shrink, attachment strip toggles, voice bar transitions, and send clear ease the composer height with `Motion.surface` (session switches and keyboard animations stay immediate or follow the keyboard's own curve). Floating and toolbar controls (`ComposerDownButton`, `CompletionMenu`, `errorPill`, `ProgressCapsule`, `continueButton`) animate in and out with `Motion.setVisible` instead of hard `isHidden` snaps, and `CompletionMenu` eases height as filtering narrows results. Every native composer control (`ComposerActionButton`, `ProgressCapsule`, `ModelChipButton`, `ComposerRoundButton`, `ComposerDownButton`) uses `Motion.pressScale` spring highlight feedback, and `ComposerActionButton` transitions its circle fill and springs new glyphs in when swapping between Voice / Send / Stop.
+ - **Unified Web send motion (`Composer.swift`, `Web/app.js`, `Web/app.css`):** the native composer eases its draft height shrink with `Motion.surface` while the transcript's `.user-in` bubble drives a single, non-ghosting 280 ms spring height unfold (`growHeight` + top-anchored `.user-in` bloom) paired with frame-locked smooth scroll glide (no decoupled native send-flight duplicate pill). Skipped under Reduce Motion.
  - **Command Center & Overview (`Shortcuts.swift`, `CommandCenter.swift`, `PaneOverviewView.swift`):** `CommandCenter` enters and dismisses with `Motion.surface` scale + opacity and eases its result-list height (`Motion.standard`). `OverviewRowButtonStyle` and tappable web cards/buttons apply subtle spring micro-scale on press. All spring motion respects Reduce Motion.
 - **Swipe to quote**: a block of a
  reply (paragraph, list item, heading, table row, a whole code block, a displayed formula as its

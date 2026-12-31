@@ -309,10 +309,21 @@ final class HostContainerView: UIView {
     func composerChanged(animated: Bool = false) {
         let h = composerTargetHeight
         guard let composerHeight, abs(composerHeight.constant - h) > 0.25 else { return }
-        if animated, !keyboardAnimating, window != nil, !UIAccessibility.isReduceMotionEnabled {
+        if animated, window != nil, !UIAccessibility.isReduceMotionEnabled {
             composerHeight.constant = h
-            Motion.springAnimate(duration: 0.28, damping: 0.88) {
-                self.layoutIfNeeded()
+            // While the keyboard moves (a photo comes in as the picker closes), the new height joins
+            // what is left of that move: the foot rides the keyboard and only the top edge grows.
+            if let left = keyboardAnimationRemaining {
+                UIView.animate(withDuration: left.duration, delay: 0, // design-lint: allow (the keyboard's own timing)
+                               options: UIView.AnimationOptions(rawValue: left.curveRaw << 16)
+                                   .union([.beginFromCurrentState, .allowUserInteraction])) {
+                    self.layoutIfNeeded()
+                }
+            } else {
+                UIView.animate(springDuration: Motion.surfaceResponse, bounce: Motion.surfaceBounce,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.layoutIfNeeded()
+                }
             }
             return
         }
