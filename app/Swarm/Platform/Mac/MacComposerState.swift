@@ -80,6 +80,9 @@ final class MacComposerState {
     var showDown = false
     var downShown = false
     var downBelow: String?
+    /// How far the button's box sits above the foot of its host, which spans the panel's column: it
+    /// rides the panel's top edge on the panel's own spring.
+    var downBottom: CGFloat = 0
     var animateTransitions = false
     var measuredFieldHeight: CGFloat = ComposerMetrics.field
     var textScale: CGFloat = ComposerMetrics.textScale

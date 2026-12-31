@@ -1,4 +1,4 @@
-import { extractSnippet } from "../mirror";
+import { extractSnippet } from "../archive";
 import { person } from "../text";
 import { refuse, type Row } from "./base";
 import type { Board } from "./board";

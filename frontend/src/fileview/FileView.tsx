@@ -91,7 +91,7 @@ function PathStrip({ msg }: { msg: FileMessage }) {
         </span>
       </span>
       <span className="fv-tags">
-        {msg.source === "r2" ? <span className="fv-tag fv-tag-accent">Offline R2</span> : null}
+        {msg.source === "r2" ? <span className="fv-tag fv-tag-accent">Imported attachment</span> : null}
         {msg.archive && msg.member ? <span className="fv-tag">Archive</span> : null}
         {(msg.size || 0) > 0 && !msg.isDir ? <span className="fv-tag">{fmtBytes(msg.size)}</span> : null}
       </span>

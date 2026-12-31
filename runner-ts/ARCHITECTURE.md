@@ -24,7 +24,7 @@ runner.mjs (one Node process)
  ├─ store: sessions, turns, queues, notifications, board directory
  ├─ engines: EnginePool<key> per engine ── unix socket ──> engine host (detached, survives runner restarts)
  │                                                           └─ agy acp | claude-agent-acp | codex-acp
- └─ background tasks: shared sync, R2 state, usage, plugin checks, cost index, uplink, updater (timers, no threads)
+ └─ background tasks: shared sync, usage, plugin checks, cost index, updater (timers, no threads)
 ```
 
 - Engine hosts. Each engine process runs under a detached host (`dist/agyhost.mjs`) that holds its stdio and relays
@@ -52,8 +52,8 @@ runner.mjs (one Node process)
 | `src/transcript/` | `Session` base, commentary/paging/NO_REPLY/midstream-400 | engine-neutral step model and shaping |
 | `src/store/` | `Store` | sessions, send/steer/queue/cancel, models and accounts, pending, board directory, notifications, artifacts |
 | `src/api/` | `Handler` | router `(request) -> response` shared by the HTTP server and the tunnel; SSE |
-| `src/link/` | `link.py`, `uplink.py` | hub socket (`ws`), tunnel, board turns driven by store events, mirror |
-| `src/sync/` | `shared.py`, `state.py`, `services.py` | shared settings, R2 state, container services |
+| `src/link/` | `link.py` | hub socket (`ws`), tunnel, board turns driven by store events |
+| `src/sync/` | `shared.py`, `services.py` | shared settings, container services |
 | `src/usage/` | usage fetchers ×3, `Cost`, timelines, `agentuse.py` | one cached probe per engine, cost and timeline |
 | `src/plugins/` | `pluginstats.py`, settings/plugins/control | plugin inventory, checks, settings |
 | `src/home/` | `home.py`, `wiki.py`, `worktrees.py`, instructions | home seeding, Wiki, worktrees, standing instructions |
@@ -75,7 +75,7 @@ alias, the dead `cancel_first` branch of `drain_idle_queues`.
 
 Legacy:
 - the old `rules()` family (`rule:<name>` keys go through the instruction scanner that already covers them)
-- moving a conversation to another machine or folder (only R2 restore of the same conversation is used)
+- moving a conversation to another machine or folder
 - the Antigravity desktop `app` source and the multi-entry `DIRS`
 - fallbacks for agyhost versions older than the current hello
 - the one-off `stale_hosts` repair
@@ -85,7 +85,7 @@ Legacy:
 Thread workarounds: the loopback HTTP hop and its `request_queue_size`, open-file and body-timeout tuning; the
 condition-variable SSE; the `load_db`/`apply_db` split; busy-wait loops in `ensure_loaded` and host freshness; the
 global spawn lock that serializes every host start behind a fixed 6 s sleep; a thread per turn, per request and per
-hub message; `uplink.py` importing all of `runner.py` in a subprocess every 10 minutes.
+hub message.
 
 Duplicates merged:
 - Claude and Codex transcript classes share one JSONL transcript base and one subagent tailer
@@ -107,4 +107,4 @@ Duplicates merged:
 
 - `npm run check` (`tsc --noEmit && vitest run`) verifies the runner against real files, real Unix/TCP sockets, real
   sandboxes (`bwrap`/`seatbelt`), and real child processes: a fake engine speaking ACP, recorded Claude/Codex/AGY
-  transcripts, R2 state recovery, `SIGUSR1` in-place restart handover, and `./agentix up|down|status`.
+  transcripts, `SIGUSR1` in-place restart handover, and `./agentix up|down|status`.

@@ -4,20 +4,18 @@
 
 import { applyPolicies } from "../policies";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
 import WebSocket from "ws";
 import { type EngineInfo, HubMessage, issueText, type RunnerMessage } from "@agentix/protocol";
 import { type Router } from "../api/router";
 import { hubAddress, machineName, runnerKey } from "../env/identity";
 import { shuttingDown } from "../env/lifecycle";
 import { log, sleep } from "../env/log";
-import { HOME, STATE } from "../env/paths";
+import { STATE } from "../env/paths";
 import { type RunnerEvent } from "../events";
 import { BusyError } from "../store/errors";
 import { type Store } from "../store/index";
 import { servicesConnected, servicesDisconnected, startServices } from "../sync/services";
 import { nudge as nudgeShared } from "../sync/shared";
-import { r2State } from "../sync/state";
 import { type Item } from "../transcript/shape";
 import { sessionInfo } from "../usage/info";
 import {
@@ -45,7 +43,6 @@ import { runTunnelRequest, TunnelWindow } from "./tunnel";
 import { Progress } from "./progress";
 import { BoardTitles } from "./titles";
 import { acknowledgeHandoff } from "./handoff";
-import { runUplink } from "./uplink";
 
 export { stepText };
 
@@ -56,20 +53,15 @@ export interface LinkOptions {
   instance?: string;
   onHandoff?: () => void;
   enableServices?: boolean;
-  enableR2?: boolean;
-  enableMirror?: boolean;
   stateDir?: string;
 }
 
 export class Link {
   readonly machine: string;
   readonly key: string;
-  readonly hubHttpUrl: string;
   readonly hubWsUrl: string;
   readonly instance: string;
   private readonly enableServices: boolean;
-  private readonly enableR2: boolean;
-  private readonly enableMirror: boolean;
   private readonly stateDir: string;
 
   private ws: WebSocket | null = null;
@@ -96,7 +88,6 @@ export class Link {
   private boardCheckScheduled = false;
   private pingTimer: NodeJS.Timeout | null = null;
   private pongTimer: NodeJS.Timeout | null = null;
-  private mirrorTimer: NodeJS.Timeout | null = null;
 
   private reconcileRunning = false;
   private reconcilePending = false;
@@ -110,12 +101,10 @@ export class Link {
     this.onHandoff = opts.onHandoff;
     this.machine = opts.machine ?? machineName();
     this.key = opts.key ?? runnerKey();
-    this.hubHttpUrl = (opts.hubUrl ?? hubAddress()).replace(/\/+$/, "");
-    this.hubWsUrl = wsUrl(this.hubHttpUrl);
+    const hubHttpUrl = (opts.hubUrl ?? hubAddress()).replace(/\/+$/, "");
+    this.hubWsUrl = wsUrl(hubHttpUrl);
     this.instance = opts.instance ?? (process.env.AGENTIX_INSTANCE || "");
     this.enableServices = opts.enableServices ?? true;
-    this.enableR2 = opts.enableR2 ?? true;
-    this.enableMirror = opts.enableMirror ?? true;
     this.stateDir = opts.stateDir ?? STATE;
   }
 
@@ -136,7 +125,6 @@ export class Link {
     }
     if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
     if (this.pongTimer) { clearTimeout(this.pongTimer); this.pongTimer = null; }
-    if (this.mirrorTimer) { clearInterval(this.mirrorTimer); this.mirrorTimer = null; }
     for (const set of this.followWaiters.values()) for (const fn of set) fn();
     this.followWaiters.clear();
     if (keepSocket) return;
@@ -347,30 +335,9 @@ export class Link {
   // ---- Main WebSocket lifecycle -----------------------------------------------------------
 
   async run(): Promise<void> {
-    if (this.enableR2) {
-      const [inPlace, pendingSaves] = r2State.consumeInPlaceRestart();
-      if (inPlace) r2State.skipRestoreInPlace(pendingSaves);
-      else await r2State.restore();
-    }
     if (this.enableServices) startServices();
     this.startEventWatch();
 
-    if (this.enableMirror) {
-      this.mirrorTimer = setInterval(() => {
-        if (!this.store.booting && this.ws && this.ws.readyState === WebSocket.OPEN && !this.halted) {
-          void runUplink(this.store, this.machine, {
-            stateDir: this.stateDir,
-            hubUrl: this.hubHttpUrl,
-            token: this.key,
-          })
-            .then((r) => log("uplink:", JSON.stringify(r)))
-            .catch((e) => log("uplink failed:", e));
-        }
-      }, 600_000);
-      this.mirrorTimer.unref?.();
-    }
-
-    let needCatchUp = false;
     while (!this.halted && !this.handingOff) {
       try {
         const helloMsg = await this.buildHello();
@@ -387,21 +354,15 @@ export class Link {
         ws.send(JSON.stringify(helloMsg));
         log("connected to", this.hubWsUrl);
         if (this.enableServices) servicesConnected();
-        if (needCatchUp && this.enableR2) {
-          needCatchUp = false;
-          void r2State.catchUp().catch((e) => log("r2 catchUp failed", e));
-        }
         this.flushBacklog();
         void this.syncBoardState();
         const reason = await this.driveSocket(ws);
         if (this.halted) break;
         log("connection to hub lost:", reason);
         if (this.enableServices) servicesDisconnected();
-        needCatchUp = true;
       } catch (e: unknown) {
         if (this.halted) break;
         const emsg = e instanceof Error ? e.message : String(e);
-        if (emsg.includes("409")) needCatchUp = true;
         log("hub unreachable:", emsg);
         if (this.enableServices) servicesDisconnected();
       } finally {
@@ -801,7 +762,6 @@ export class Link {
       }
     }
     if (this.halted) return;
-    if (this.enableR2) r2State.save(sid);
     if (!turn || this.own.get(sid) === turn) this.own.delete(sid);
     this.lastEnded.set(sid, performance.now() / 1000);
     this.sendMessage({ type: "own_end", session_id: sid, stop, error });
@@ -916,7 +876,6 @@ export class Link {
     }
     if (this.halted) return;
     log("turn", m.turn, "of", m.agent, stop, error || "", given || stop !== "error" ? "" : "(not given)");
-    if (this.enableR2 && turn.sessionId) r2State.save(turn.sessionId);
     if (this.turns.get(m.agent) === turn) this.turns.delete(m.agent);
     if (turn.sessionId) this.lastEnded.set(turn.sessionId, performance.now() / 1000);
     this.sendMessage({
@@ -932,13 +891,12 @@ export class Link {
 
   // ---- Handoff & environment reconciliation -----------------------------------------------
 
-  async drainTurns(): Promise<number> {
+  async drainTurns(): Promise<void> {
     log("handing off: waiting for", this.turns.size + this.own.size, "turns");
     const deadline = performance.now() + 14 * 60_000;
     while ((this.turns.size || this.own.size) && performance.now() < deadline) {
       await sleep(2000);
     }
-    return Math.max(10_000, deadline - performance.now() + 30_000);
   }
 
   acknowledgeHandoff(): Promise<void> {

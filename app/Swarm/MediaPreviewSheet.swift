@@ -62,6 +62,16 @@ struct MediaPreviewSheet: View {
         return PreviewFilename.suggested(from: raw, draftName: draftName)
     }
 
+    /// iPhone and iPad slide to the next picture; the Mac shows it at once, like Quick Look.
+    private func page(by step: Int) {
+        guard urls.indices.contains(index + step) else { return }
+#if os(macOS)
+        index += step
+#else
+        withAnimation(Motion.standard) { index += step }
+#endif
+    }
+
     private var showsNavArrows: Bool {
 #if os(macOS)
         true
@@ -117,10 +127,10 @@ struct MediaPreviewSheet: View {
                             canPrevious: !capturingRegion && pendingBox == nil && index > 0,
                             canNext: !capturingRegion && pendingBox == nil && index + 1 < urls.count,
                             onPrevious: {
-                                if index > 0 { withAnimation(Motion.standard) { index -= 1 } }
+                                page(by: -1)
                             },
                             onNext: {
-                                if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } }
+                                page(by: 1)
                             }
                         )
                     )
@@ -165,10 +175,10 @@ struct MediaPreviewSheet: View {
                         canPrevious: !capturingRegion && pendingBox == nil && index > 0,
                         canNext: !capturingRegion && pendingBox == nil && index + 1 < urls.count,
                         onPrevious: {
-                            if index > 0 { withAnimation(Motion.standard) { index -= 1 } }
+                            page(by: -1)
                         },
                         onNext: {
-                            if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } }
+                            page(by: 1)
                         }
                     )
                 )
@@ -221,13 +231,13 @@ struct MediaPreviewSheet: View {
             if !capturingRegion, pendingBox == nil, showsNavArrows, urls.count > 1 {
                 HStack {
                     if index > 0 {
-                        navArrow("chevron.left") { withAnimation(Motion.standard) { index -= 1 } }
+                        navArrow("chevron.left") { page(by: -1) }
                             .accessibilityLabel("Previous image")
                             .transition(.opacity)
                     }
                     Spacer()
                     if index + 1 < urls.count {
-                        navArrow("chevron.right") { withAnimation(Motion.standard) { index += 1 } }
+                        navArrow("chevron.right") { page(by: 1) }
                             .accessibilityLabel("Next image")
                             .transition(.opacity)
                     }
@@ -347,9 +357,9 @@ struct MediaPreviewSheet: View {
                         Button("Copy Image") { copy(img) }
                             .keyboardShortcut("c", modifiers: .command)
                     }
-                    Button("Previous") { if index > 0 { withAnimation(Motion.standard) { index -= 1 } } }
+                    Button("Previous") { page(by: -1) }
                         .keyboardShortcut(.leftArrow, modifiers: [])
-                    Button("Next") { if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } } }
+                    Button("Next") { page(by: 1) }
                         .keyboardShortcut(.rightArrow, modifiers: [])
                 }
             }

@@ -206,7 +206,7 @@ it("Link.follow() does not emit premature turn_end while messages remain queued"
 
   const link = new Link(store, router, {
     machine: "m-q", key: "k-q", hubUrl: `http://127.0.0.1:${port}`,
-    stateDir: f.state, enableServices: false, enableR2: false, enableMirror: false,
+    stateDir: f.state, enableServices: false,
   });
   const runP = link.run();
   onTestFinished(async () => { link.halt(); await runP.catch(() => undefined); });

@@ -37,6 +37,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private lazy var voicePreviewFade = IOSVoiceTextFadeController(textView: voicePreview)
     private lazy var textViewFade = IOSVoiceTextFadeController(textView: textView)
     private let attachmentStrip = UIScrollView()
+    private var attachmentStripSeq = 0
     private let toolbar = UIView()
     private let plusButton = UIButton(type: .system)
     private let chipButton = ModelChipButton()
@@ -87,6 +88,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var lastInsert: (location: Int, text: String, composing: Bool)?
     /// Suppresses animated chrome/height transitions during initial setup and screen/session swaps.
     private var suppressChromeAnimation = false
+    /// Held from the tap on another chat until its transcript has arrived (`ChatWebHost.swap`,
+    /// `endSwap`): what reaches the composer meanwhile is the new chat's first look, never a change
+    /// to animate.
+    var motionHeld = false
+    /// The one gate for every animation of the composer.
+    private var canMove: Bool { !motionHeld && !suppressChromeAnimation && window != nil }
     private var showsErrorPill = false
     private var showsProgress = false
     private var showsDownButton = false
@@ -382,7 +389,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// A new screen or chat resets the draft to `draft`; the same chat keeps what is typed.
     func configure(_ next: ComposerConfig, draft: String?) {
         let changed = next.screen != config.screen || next.sessionId != config.sessionId
-        let shouldAnimate = !changed && draft == nil && config.screen != .none && next.screen == config.screen
+        let shouldAnimate = !motionHeld && !changed && draft == nil && config.screen != .none && next.screen == config.screen
         let wasSuppressed = suppressChromeAnimation
         suppressChromeAnimation = !shouldAnimate
         defer { suppressChromeAnimation = wasSuppressed }
@@ -589,7 +596,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let first = fieldHeightCache == 0
         fieldHeightCache = fh
         guard !first else { return }
-        let shouldAnimate = animated && !suppressChromeAnimation && window != nil && !inLayoutSubviews
+        let shouldAnimate = animated && canMove && !inLayoutSubviews
         setNeedsLayout()
         if !shouldAnimate { superview?.setNeedsLayout() }
         if inLayoutSubviews {
@@ -767,14 +774,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard height > 0, !panel.isHidden else {
             if showsCompletion {
                 showsCompletion = false
-                Motion.setVisible(completion, visible: false, offsetY: 6, scale: 0.96, animated: animated && !suppressChromeAnimation && window != nil)
+                Motion.setVisible(completion, visible: false, offsetY: 6, scale: 0.96, animated: animated && canMove)
             } else {
                 completion.isHidden = true
             }
             return
         }
         let targetFrame = CGRect(x: panel.frame.minX, y: bottom - height, width: panel.frame.width, height: height)
-        let canAnimate = animated && !suppressChromeAnimation && window != nil
+        let canAnimate = animated && canMove
         if !showsCompletion {
             showsCompletion = true
             completion.transform = .identity
@@ -793,7 +800,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     /// The container lays the composer out again (its height changed).
     private func relayout(animated: Bool = false) {
-        let shouldAnimate = animated && !suppressChromeAnimation && window != nil
+        let shouldAnimate = animated && canMove
         setNeedsLayout()
         if !shouldAnimate { superview?.setNeedsLayout() }
         onEvent?(.layout(animated: shouldAnimate))
@@ -842,7 +849,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         // Fade in on voice start and fade out when first words arrive; hide immediately when
         // exiting empty voice so "Listening…" never overlaps the restored "Ask anything" label.
         let canAnimate = animated && (shouldShow || voice.phase != .idle)
-            && !suppressChromeAnimation && !PlatformApp.reduceMotion && window != nil
+            && canMove && !PlatformApp.reduceMotion
         if !canAnimate {
             voiceListeningPlaceholder.layer.removeAllAnimations()
             voiceListeningPlaceholder.alpha = shouldShow ? 1 : 0
@@ -900,6 +907,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var fieldHeightCache: CGFloat = 0
 
     func textViewDidChange(_ textView: UITextView) {
+        motionHeld = false
         finishVoiceTextFadeIfNeeded()
         historyIndex = -1
         if textView.markedTextRange == nil {
@@ -1043,6 +1051,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         unique: Bool = false
     ) -> Bool {
         guard config.screen == .chat, !config.readOnly else { return false }
+        motionHeld = false
         if annotations.count >= AnnotationCodec.maxAnnotations {
             showError("Up to \(AnnotationCodec.maxAnnotations) annotations per message", clearAfter: 3)
             return false
@@ -1176,7 +1185,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     private func renderAnnotations(animated: Bool) {
         let show = !annotations.isEmpty && config.screen == .chat && !config.readOnly
-        let canAnimate = animated && !suppressChromeAnimation && window != nil
+        let canAnimate = animated && canMove
         annotationShelf.configure(annotations: show ? annotations : [], thumbs: annotationThumbs)
         let changed = show != showsAnnotationShelf
         if changed {
@@ -1213,6 +1222,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard !config.readOnly, config.screen != .none, voice.phase == .idle else { return }
         let raw = expandMentions(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard AnnotationCodec.canSend(text: raw, attachmentCount: attachments.count, annotations: annotations) else { return }
+        motionHeld = false
         closeComplete()
         mentions = []
         let composed = AnnotationCodec.compose(annotations: annotations, body: raw)
@@ -1240,7 +1250,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     // MARK: Chrome (buttons, error, read only)
 
     private func renderChrome(animated: Bool = true) {
-        let canAnimate = animated && !suppressChromeAnimation && window != nil
+        let canAnimate = animated && canMove
         let progressWasShown = showsProgress
         readOnlyLabel.text = config.readOnlyText.isEmpty ? "Read only: from the Antigravity app" : config.readOnlyText
         let errorNow = errorText
@@ -1303,7 +1313,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private func syncActionButton(animated: Bool = true) {
         let kind = actionKind
         guard displayedAction != kind else { return }
-        let canAnimate = animated && displayedAction != nil && !suppressChromeAnimation && window != nil
+        let canAnimate = animated && displayedAction != nil && canMove
         displayedAction = kind
         let nextContinue = kind == .continueTurn
         let nextAction = !nextContinue
@@ -1401,6 +1411,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     @discardableResult
     func appendAttachments(_ list: [(id: String, attachment: Attachment)]) -> Int {
         guard !list.isEmpty else { return 0 }
+        motionHeld = false
         showError(nil)
         var added = 0
         for entry in list {
@@ -1428,8 +1439,25 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private func renderAttachments(animated: Bool = true) {
         let wasEmpty = attachmentStrip.isHidden
         let isEmpty = attachments.isEmpty
+        let canAnimate = animated && canMove && wasEmpty != isEmpty
+        attachmentStripSeq &+= 1
+        if isEmpty, canAnimate, !PlatformApp.reduceMotion {
+            // The last tiles stay while the panel closes over them, then go.
+            let seq = attachmentStripSeq
+            attachmentStrip.isUserInteractionEnabled = false
+            UIView.animate(withDuration: Motion.leaveTime, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+                self.attachmentStrip.alpha = 0
+            } completion: { [weak self] _ in
+                guard let self, self.attachmentStripSeq == seq else { return }
+                self.attachmentStrip.subviews.forEach { $0.removeFromSuperview() }
+                self.attachmentStrip.isHidden = true
+                self.attachmentStrip.alpha = 1
+            }
+            relayout(animated: true)
+            return
+        }
+        attachmentStrip.isUserInteractionEnabled = true
         attachmentStrip.subviews.forEach { $0.removeFromSuperview() }
-        let canAnimate = animated && !suppressChromeAnimation && window != nil && wasEmpty != isEmpty
         var x: CGFloat = 8
         for (index, att) in attachments.enumerated() {
             let tile: AttachmentTileButton
@@ -1496,6 +1524,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             attachmentStrip.alpha = 1
         } else {
             attachmentStrip.isHidden = false
+            if wasEmpty, panel.bounds.width > 0 {
+                // In place before the panel opens, so the tiles never fly in from an old frame.
+                let m = ComposerMetrics.self
+                UIView.performWithoutAnimation {
+                    attachmentStrip.frame = CGRect(x: m.pad, y: m.pad, width: panel.bounds.width - 2 * m.pad, height: 56 + 12)
+                }
+            }
             if canAnimate {
                 attachmentStrip.alpha = 0
                 Motion.springAnimate(duration: 0.24, damping: 0.86) {
@@ -1857,6 +1892,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private func startVoice(hold: Bool, at point: CGPoint?) {
         guard canStartVoice else { return }
         if !hold { Haptics.voiceStart() }
+        motionHeld = false
         voice.softwareKeyboardAtStart = textView.isFirstResponder && !HardwareKeyboard.isConnected
         closeComplete()
         showError(nil)
@@ -1934,7 +1970,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         releaseHoldLocks()
         if isFirstResponder { resignFirstResponder() }
         if let finalText {
-            if animateVoiceTransition && !suppressChromeAnimation && window != nil {
+            if animateVoiceTransition && canMove {
                 textViewFade.handoff(from: voicePreviewFade, to: finalText, animated: true) {
                     self.applyFinalVoiceTextToEditor(finalText, scrollToCaret: scrollToCaret)
                 }
@@ -1968,7 +2004,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let active = voice.phase != .idle
         let finalizing = voice.phase == .finalizing
         let toggled = active != voiceActiveRendered
-        let canAnimate = toggled && !suppressChromeAnimation && window != nil
+        let canAnimate = toggled && canMove
         voiceActiveRendered = active
         voiceCancel.isHidden = voice.hold
         [voiceCancel, voiceStop, voiceSend].forEach { $0.isEnabled = !finalizing && !voice.hold }
@@ -1988,7 +2024,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             wave.layoutIfNeeded()
             [voiceCancel, voiceStop, voiceSend].forEach { $0.layoutIfNeeded() }
         }
-        if toggled || suppressChromeAnimation {
+        if toggled || !canMove {
             // Keep textView and voicePreview at solid opacity across the mode handoff so settled
             // draft/dictated text never dips; per-range fades and Listening… handle the soft entry/exit.
             Motion.setVisible(textView, visible: !active, offsetY: 0, scale: 1, animated: false)
@@ -2004,7 +2040,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard voice.phase != .idle else {
             voicePreview.attributedText = nil
             voicePreviewFade.reset(settledText: "")
-            syncVoiceListeningPlaceholder(animated: !suppressChromeAnimation)
+            syncVoiceListeningPlaceholder(animated: canMove)
             return
         }
         // Words still being recognized draw like the rest: dictating never changes how the draft looks
@@ -2039,11 +2075,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
         let previousText = voicePreviewFade.currentText
         let nextText = out.string
-        let canAnimate = !suppressChromeAnimation && window != nil
+        let canAnimate = canMove
         voicePreviewFade.transition(from: previousText, to: nextText, animated: canAnimate) {
             self.voicePreview.attributedText = out
         }
-        syncVoiceListeningPlaceholder(animated: !suppressChromeAnimation)
+        syncVoiceListeningPlaceholder(animated: canMove)
         if !hasVoice {
             if voicePreview.bounds.height > 0 {
                 voicePreview.layoutIfNeeded()
@@ -2114,7 +2150,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                     if let path = msg["audioPath"] as? String { voiceRecordings.append(path) }
                     let prev = text
                     let inserted = Self.insertVoiceText(prev, "", finalText).text
-                    let canAnimate = !suppressChromeAnimation && window != nil
+                    let canAnimate = canMove
                     textViewFade.transition(from: prev, to: inserted, animated: canAnimate) {
                         self.settingTextProgrammatically = true
                         self.textView.text = inserted

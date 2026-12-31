@@ -89,7 +89,7 @@ export class CodexSession extends JsonlSession {
   }
 
   // ACP provides evaluated steps even when the JS cell reads them from variables or storage.
-  // Keep this overlay scoped to its prompt. Rollout-backed items own history and mirror sync.
+  // Keep this overlay scoped to its prompt. Rollout-backed items own history.
   notePlan(update: Item): void {
     if (!this.stream) return;
     const entries = update.sessionUpdate === "plan" ? update.entries : update.plan?.entries;

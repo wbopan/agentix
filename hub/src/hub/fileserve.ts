@@ -1,5 +1,6 @@
-// Files an agent linked and a conversation's artifacts: from the machine that has them, else from R2.
+// Files an agent linked and a conversation's artifacts: from the machine that has them, else from disk.
 
+import type { Attachment, ByteRange } from "../disk-bucket";
 import type { Row } from "../board";
 import type { Hub, Target } from "./hub";
 import { artifactDirPrefixes, artifactKeys, hardenFileHeaders, mimeOf } from "../fspage";
@@ -12,7 +13,7 @@ import { sessionItems, sessionOwner } from "./history";
  *  runs on. The app names it (`?machine=`, from the conversation's `X-Agentix-Machine` or a `machine:/path` link)
  *  when it knows; that machine is asked first, then the main one, then each other online one, and the first that
  *  has it answers (`X-Agentix-Machine`). When all runners are offline or answer 404/503/5xx, `~/artifacts/` (and
- *  legacy `~/durable/`) paths fall back directly to the STATE R2 bucket so artifacts stay readable offline. */
+ *  legacy `~/durable/`) paths fall back directly to the local attachment database so artifacts stay readable offline. */
 export async function file(h: Hub, main: Target | undefined, request: Request, url: URL, copied: () => Response): Promise<Response> {
   const named = url.searchParams.get("machine");
   url.searchParams.delete("machine");
@@ -38,7 +39,7 @@ export async function file(h: Hub, main: Target | undefined, request: Request, u
     }
   }
   if (h.env.STATE) {
-    const fallback = await fileFromR2(h, url, range);
+    const fallback = await fileFromDisk(h, url, range);
     if (fallback) {
       if (response) await response.body?.cancel();
       return fallback;
@@ -47,8 +48,8 @@ export async function file(h: Hub, main: Target | undefined, request: Request, u
   return response ?? copied();
 }
 
-/** Offline R2 fallback for `/v1/fs/<~/artifacts/...>` and `/v1/file?path=<~/artifacts/...>` (plus legacy `~/durable/...`). */
-export async function fileFromR2(h: Hub, url: URL, rangeHdr: string | null): Promise<Response | null> {
+/** Local attachment fallback for `/v1/fs/<~/artifacts/...>` and `/v1/file?path=<~/artifacts/...>` (plus legacy `~/durable/...`). */
+async function fileFromDisk(h: Hub, url: URL, rangeHdr: string | null): Promise<Response | null> {
   const bucket = h.env.STATE;
   if (!bucket) return null;
   if (url.pathname.startsWith("/v1/fs/")) {
@@ -56,8 +57,8 @@ export async function fileFromR2(h: Hub, url: URL, rangeHdr: string | null): Pro
     try { decoded = decodeURIComponent(url.pathname.slice("/v1/fs".length)); } catch { return null; }
     const keys = artifactKeys(decoded);
     if (!keys.length) return null;
-    const rangeOpt = parseR2Range(h, rangeHdr);
-    let obj: R2ObjectBody | null = null;
+    const rangeOpt = parseRange(rangeHdr);
+    let obj: Attachment | null = null;
     for (const key of keys) {
       obj = await bucket.get(key, rangeOpt ? { range: rangeOpt } : undefined);
       if (obj) break;
@@ -90,7 +91,7 @@ export async function fileFromR2(h: Hub, url: URL, rangeHdr: string | null): Pro
     if (!raw) return null;
     const keys = artifactKeys(raw);
     if (keys.length) {
-      let obj: R2ObjectBody | null = null;
+      let obj: Attachment | null = null;
       for (const key of keys) {
         obj = await bucket.get(key);
         if (obj) break;
@@ -139,7 +140,7 @@ export async function fileFromR2(h: Hub, url: URL, rangeHdr: string | null): Pro
         });
       }
     }
-    // Directory listing fallback from R2 artifacts/ (and legacy durable/) prefixes.
+    // Directory listing fallback from local artifacts/ (and legacy durable/) prefixes.
     const prefixes = artifactDirPrefixes(raw);
     if (!prefixes.length) return null;
     const cleanRaw = raw.replace(/\/+$/, "");
@@ -147,7 +148,7 @@ export async function fileFromR2(h: Hub, url: URL, rangeHdr: string | null): Pro
     const filesByName = new Map<string, { name: string; path: string; is_dir: boolean; size: number; modified: string; mime: string }>();
     let truncated = false;
     for (const prefix of prefixes) {
-      const page = await bucket.list({ prefix, delimiter: "/", limit: 500, include: ["customMetadata", "httpMetadata"] } as R2ListOptions);
+      const page = await bucket.list({ prefix, delimiter: "/", limit: 500 });
       if (page.truncated) truncated = true;
       for (const p of page.delimitedPrefixes ?? []) {
         const sub = p.slice(prefix.length).replace(/\/$/, "");
@@ -186,7 +187,7 @@ export async function fileFromR2(h: Hub, url: URL, rangeHdr: string | null): Pro
   return null;
 }
 
-export function parseR2Range(h: Hub, hdr: string | null): R2Range | undefined {
+function parseRange(hdr: string | null): ByteRange | undefined {
   if (!hdr || !hdr.startsWith("bytes=")) return undefined;
   const spec = hdr.slice(6).split(",")[0].trim();
   const dash = spec.indexOf("-");
@@ -206,7 +207,7 @@ export function parseR2Range(h: Hub, hdr: string | null): R2Range | undefined {
 }
 
 /** Overview artifacts and controlled brain files: forwards to the owning runner when online, records approvals in
- *  Hub, and falls back directly to R2 artifacts/<key>/ (or legacy durable/<key>/) when the owning machine is offline or returns 404/503. */
+ *  Hub, and falls back to local artifacts/<key>/ (or legacy durable/<key>/) when the owning machine is offline or returns 404/503. */
 export async function sessionArtifacts(h: Hub, request: Request, id: string, parts: string[], url: URL, copied: () => Response): Promise<Response> {
   // POST /v1/sessions/<id>/artifacts/<rel...>/feedback
   if (request.method === "POST" && parts[2] === "artifacts" && parts.length >= 5 && parts[parts.length - 1] === "feedback") {
@@ -242,9 +243,9 @@ export async function sessionArtifacts(h: Hub, request: Request, id: string, par
         const data = await objectOf(response);
         if (data && Array.isArray(data.artifacts)) {
           if (!data.artifacts.length && h.env.STATE) {
-            const r2Arts = await h.artifacts.listArtifacts(id, keys, await sessionItems(h, id));
-            if (r2Arts.length) {
-              return json({ boot: h.events.boot(), seq: h.events.head(), session: id, artifacts: r2Arts });
+            const savedArtifacts = await h.artifacts.listArtifacts(id, keys, await sessionItems(h, id));
+            if (savedArtifacts.length) {
+              return json({ boot: h.events.boot(), seq: h.events.head(), session: id, artifacts: savedArtifacts });
             }
           }
           h.artifacts.mergeApprovals(id, data.artifacts);

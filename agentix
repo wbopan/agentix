@@ -711,7 +711,7 @@ def unexpose():
 
 def up(args):
     if os.environ.get("AGENTIX_STATE") == "r2" or os.environ.get("RUNNER_NO_AGY"):
-        fail("The local Hub needs writable local state. Use the legacy runtime for R2 or inspection mode.")
+        fail("The local Hub needs writable local state. Unset AGENTIX_STATE=r2 and RUNNER_NO_AGY.")
     need_tools()
     # What --expose needs, before anything restarts.
     if args.expose == "cloudflare" and not shutil.which("cloudflared"):

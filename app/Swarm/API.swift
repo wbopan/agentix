@@ -756,7 +756,7 @@ struct API {
         return (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Agentix-Machine")
     }
 
-    /// A file or directory on whichever machine has it (swarmd asks each, with R2 fallback for `~/artifacts/`).
+    /// A file or directory on whichever machine has it (swarmd asks each, with local attachment fallback for `~/artifacts/`).
     func localFile(_ path: String, machine: String? = nil, offset: Int = 0, limit: Int? = nil, tail: Bool = false) async throws -> LocalFile {
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&+=#?")

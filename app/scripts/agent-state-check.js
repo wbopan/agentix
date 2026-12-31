@@ -712,6 +712,25 @@ if (bad) process.exit(1);
   if (!/await load\(\)\s+guard let self, draftID == destination/.test(composerModel)) {
     problems.push("ComposerModel.swift: recheck the destination after loading attachments");
   }
+  // A chat switch shows its composer at once: one gate (`canMove`) for every animation, held from the
+  // tap (`motionHeld`) until the transcript has arrived.
+  for (const [name, code] of [["Composer.swift", src], ["MacComposer.swift", macComposerSrc]]) {
+    if (!/var motionHeld = false/.test(code) || !/private var canMove: Bool \{ !motionHeld && /.test(code) ||
+        (code.match(/!(self\.)?suppressChromeAnimation/g) || []).length !== 1) {
+      problems.push(`${name}: every animation must go through canMove, which motionHeld closes during a chat switch`);
+    }
+  }
+  if ((macComposerSrc.match(/animateTransitions = true/g) || []).length !== 1) {
+    problems.push("MacComposer.swift: set state.animateTransitions from canMove, never to a bare true (voice drafts re-enabled motion on every chat switch)");
+  }
+  if (!/if swapping \{ composer\?\.motionHeld = true \}[\s\S]*configureComposer\(next, draft:/.test(hostSrc) || !hostSrc.includes("func releaseComposerMotion()")) {
+    problems.push("ChatWebHost.swift: setSession must hold the composer's motion before configuring it for another chat, and release it on arrival");
+  }
+  // The toolbar and the placeholders animate on other curves than the panel: they need their own geometry.
+  if (!/\.animation\(standardAnim, value: voiceActive\)\s*(\/\/[^\n]*\s*)*\.geometryGroup\(\)/.test(macViewsSrc) ||
+      !/\.transaction \{ \$0\.animation = nil \}\s*\.geometryGroup\(\)/.test(macViewsSrc)) {
+    problems.push("MacComposerViews.swift: the toolbar and the placeholder need .geometryGroup(), or they drop below the panel and spring back when it grows");
+  }
   const syncCoversStart = hostSrc.indexOf("func syncComposerCovers(");
   if (syncCoversStart < 0) {
     problems.push("ChatWebHost.swift: syncComposerCovers(_:) not found");

@@ -4,13 +4,13 @@ import type { Hub, Target } from "./hub";
 
 /** An imported machine name must not route a local transcript back to an old copy. */
 export function sessionOwner(h: Hub, id: string) {
-  return h.local?.hasTranscript(id) ? h.local.machine : h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
+  return h.local?.hasTranscript(id) ? h.local.machine : h.board.machineOf(id) ?? h.found.get(id) ?? h.archive.owner(id);
 }
 
 export function sessionTargets(h: Hub, id: string) {
   const hint = sessionOwner(h, id);
   if (h.local) return { hint, sockets: [h.local] as Target[] };
-  const order = [...new Set([hint, ...h.mirror.machines(), ...h.runners().map((ws) => h.machine(ws))])];
+  const order = [...new Set([hint, ...h.archive.machines(), ...h.runners().map((ws) => h.machine(ws))])];
   const sockets = order.map((name) => h.live(name ?? undefined)).filter((ws): ws is Target => !!ws);
   return { hint, sockets };
 }
@@ -18,7 +18,7 @@ export function sessionTargets(h: Hub, id: string) {
 /** Overview needs tools and artifact references only. Avoid decoding a whole
  * imported transcript twice or keeping all message text in memory. */
 export async function sessionItems(h: Hub, id: string): Promise<Row[]> {
-  if (!h.local) return h.mirror.sessionItems(id);
+  if (!h.local) return h.archive.sessionItems(id);
   const local = h.local.items(id);
   if (local) return local;
   const selected: Row[] = [];
@@ -34,11 +34,11 @@ export async function sessionItems(h: Hub, id: string): Promise<Row[]> {
 }
 
 export function sessionSummary(h: Hub, id: string): Row | null {
-  return h.local?.summary(id) ?? h.mirror.summary(id);
+  return h.local?.summary(id) ?? h.archive.summary(id);
 }
 
 export async function overviewArtifacts(h: Hub, id: string, imported?: Row[]): Promise<Row[]> {
-  const files = h.local && (h.local.hasTranscript(id) || !h.mirror.owner(id)) ? h.local.artifacts(id) : undefined;
+  const files = h.local && (h.local.hasTranscript(id) || !h.archive.owner(id)) ? h.local.artifacts(id) : undefined;
   if (files?.length) {
     return files.map(file => file.approved ? file : {
       ...file, approved: h.artifacts.peekApproval(id, String(file.relPath), Number(file.mtime)).approved,
@@ -50,7 +50,7 @@ export async function overviewArtifacts(h: Hub, id: string, imported?: Row[]): P
 export function workspaceOf(h: Hub, agent: Row | null | undefined, id: string) {
   const local = h.local?.summary(id);
   const machine = local ? h.local?.machine : agent?.machine || sessionOwner(h, id);
-  const cwd = agent?.cwd || (local ?? h.mirror.summary(id))?.cwd;
+  const cwd = agent?.cwd || (local ?? h.archive.summary(id))?.cwd;
   return { machine: machine ? String(machine) : null, cwd: cwd ? String(cwd) : null };
 }
 

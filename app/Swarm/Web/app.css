@@ -69,6 +69,10 @@
   --dock-dur: 0ms;
   /* UIKit's keyboard curve, close enough for what hangs above the composer. */
   --ease-keyboard: cubic-bezier(.38, .7, .125, 1);
+  /* `Motion.surface` (response .32 s, damping .84) over `Motion.surfaceSettle`: the panel's own
+     spring, for what hangs above it when the panel changes height. */
+  --ease-surface: linear(0, 0.0619, 0.1984, 0.3584, 0.5126, 0.6466, 0.7553, 0.8388, 0.8999, 0.9427, 0.9712, 0.9891, 0.9996, 1.0051, 1.0073, 1.0077, 1.007, 1.0059, 1.0046, 1.0035, 1.0025, 1);
+  --dock-ease: var(--ease-keyboard);
   --composer-mask-fade: 0px;
   --dock-float: 0px;
   --kb-offset: 0px;
@@ -557,6 +561,9 @@ a[href] {
 /* The page transition's second half (DESIGN.md): a chat stays hidden until it sits at its end
    (`arrive()` in app.js), then fades in. Hiding is at once. */
 #root.arriving { opacity: 0; transition: none; }
+/* The Mac shows a chat the moment it is ready, with no fade: switching chats there is a constant,
+   keyboard-driven act. */
+html[data-platform="mac"] #root { transition: none; }
 #root {
   transition: opacity var(--t-arrive) ease-out;
   width: 100%;
@@ -767,6 +774,17 @@ html[data-platform="mac"] .ev-core {
   text-align: center;
   color: var(--ink2);
   padding: 32px 16px;
+}
+/* Center in the space between the toolbar and composer without changing transcript height. */
+html:not([data-mode="artifact"]) .empty-state > .spinner {
+  --dock-float-a: var(--dock-float);
+  transition: --dock-float-a var(--dock-dur) var(--ease-keyboard);
+  position: fixed;
+  top: calc((var(--vp-h, 100dvh) + var(--inset-top) + var(--safe-top) - var(--dock-float-a)) / 2);
+  left: calc(var(--vp-w, 100vw) / 2);
+  translate: -50% -50%;
+  width: 32px;
+  height: 32px;
 }
 .empty-state .empty-title {
   font-size: calc(var(--font-body) + 1px);
@@ -3856,9 +3874,9 @@ html[data-top-fade="off"] .top-fade { display: none; }
   --panel-x-a: var(--panel-x);
   --panel-w-a: var(--panel-w);
   --composer-mask-height-a: var(--composer-mask-height);
-  transition: --dock-float-a var(--dock-dur) var(--ease-keyboard), --kb-offset-a var(--dock-dur) var(--ease-keyboard),
-    --panel-x-a var(--dock-dur) var(--ease-keyboard), --panel-w-a var(--dock-dur) var(--ease-keyboard),
-    --composer-mask-height-a var(--dock-dur) var(--ease-keyboard);
+  transition: --dock-float-a var(--dock-dur) var(--dock-ease), --kb-offset-a var(--dock-dur) var(--dock-ease),
+    --panel-x-a var(--dock-dur) var(--dock-ease), --panel-w-a var(--dock-dur) var(--dock-ease),
+    --composer-mask-height-a var(--dock-dur) var(--dock-ease);
 }
 /* ---- Composer Bottom Background Mask (midline to viewport bottom) ---- */
 
@@ -5021,7 +5039,7 @@ html[data-platform="mac"] .live-area.working-capsule .live-shell {
   overscroll-behavior: contain;
   transform-origin: 80% bottom;
   transition: opacity var(--t-quick) ease-in, transform var(--t-standard) ease-in, display var(--t-standard) allow-discrete,
-    --dock-float-a var(--dock-dur) var(--ease-keyboard), --panel-w-a var(--dock-dur) var(--ease-keyboard);
+    --dock-float-a var(--dock-dur) var(--dock-ease), --panel-w-a var(--dock-dur) var(--dock-ease);
 }
 @supports not (-apple-visual-effect: -apple-system-glass-material) {
   /* The steps card reserves a hairline on each side in its row-height calculation. */

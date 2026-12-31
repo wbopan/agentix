@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as httpsServer } from "node:https";
 import { connect, createServer as tcpServer } from "node:net";
@@ -210,35 +210,11 @@ it.each(["eof", "tls"])("bounds a proxy handshake ending in %s", async mode => {
   await expect(connectViaProxy(proxy, new URL("wss://hub.test"), { timeoutMs: 250 })).rejects.toThrow(mode === "eof" ? /closed/ : /timed out/);
 }, 2000);
 
-it("binds CLI uploads to the manifest version", async () => {
+it.each(["uplink", "state"])("rejects retired %s mode before startup", async mode => {
+  const cmd = mode === "uplink" ? "uplink" : "";
   const f = setup();
-  const dir = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"));
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
-  writeFileSync(join(dir, "chat.jsonl"), JSON.stringify({
-    type: "user", sessionId: "chat", cwd: f.home, timestamp: "2026-01-01T00:00:00Z",
-    message: { role: "user", content: "pending" },
-  }) + "\n");
-  for (const [name, value] of [["machine", "m"], ["runner.key", "tok"]]) {
-    writeFileSync(join(f.home, ".config/agentix", name), value);
-  }
-  const pushes: unknown[] = [];
-  const manifests: string[] = [];
-  const server = createServer(async (req, res) => {
-    if (req.url?.startsWith("/sync/manifest")) {
-      manifests.push(req.url);
-      res.end(JSON.stringify({ versions: { chat: 7 }, stamps: { chat: "v1" }, counts: { chat: 1 } }));
-      return;
-    }
-    const chunks: Buffer[] = [];
-    for await (const data of req) chunks.push(data);
-    pushes.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-    res.end("{}");
-  });
-  const env = { AGENTIX_SWARMD_HTTP: "http://127.0.0.1:" + await listen(server), AGENTIX_RUNNER_URL: "http://127.0.0.1:0" };
-  const child = f.launch([join(dist, "runner.mjs"), "uplink", "m"], env);
+  const child = f.launch([join(dist, "runner.mjs"), ...(cmd ? [cmd, "m"] : [])], cmd ? {} : { AGENTIX_STATE: "r2" });
   await once(child, "exit");
-  expect(child.exitCode, f.output()).toBe(0);
-  expect(manifests).toEqual(["/sync/manifest?versioned=1&machine=m"]);
-  expect(pushes, f.output()).toMatchObject([{ id: "chat", batch: 0, base_version: 7, upload_id: expect.any(String) }]);
+  expect(child.exitCode, f.output()).toBe(2);
+  expect(f.output()).toContain(cmd ? "Unknown runner command" : "Remote state sync has been retired");
 });

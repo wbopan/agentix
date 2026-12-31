@@ -1,7 +1,7 @@
+import { seedObject } from "./history-fixtures";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { request } from "node:http";
 import { createSecureServer } from "node:http2";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,13 +21,13 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-it("persists opaque keys, metadata, range reads, grouped pagination and deletion", async () => {
+it("persists opaque keys, metadata, range reads, grouped pagination across restarts", async () => {
   const dir = temp();
   const bucket = new DiskBucket(dir);
   const meta = { customMetadata: { tag: "x" }, httpMetadata: { contentType: "text/plain" } };
   try {
-    for (const key of ["a/b/c", "a/b/d", "a/c", "a/d/e", "../escape", "outside"]) await bucket.put(key, "abcdef", meta);
-    await bucket.put("empty", "");
+    for (const key of ["a/b/c", "a/b/d", "a/c", "a/d/e", "../escape", "outside"]) seedObject(dir, key, "abcdef", meta);
+    seedObject(dir, "empty", "");
     expect(await (await bucket.get("empty"))!.text()).toBe("");
     const page = await bucket.list({ prefix: "a/", delimiter: "/", limit: 1 });
     expect(page).toMatchObject({ delimitedPrefixes: ["a/b/"], truncated: true, objects: [] });
@@ -44,63 +44,37 @@ it("persists opaque keys, metadata, range reads, grouped pagination and deletion
     expect(await part!.text()).toBe("bc");
     expect(await (await saved.get("a/c", { range: { suffix: 3 } }))!.text()).toBe("def");
     await expect(saved.get("a/c", { range: { offset: 7 } })).rejects.toThrow(RangeError);
-    await saved.delete("a/c");
-    expect(await saved.head("a/c")).toBeNull();
   } finally { saved.close(); }
 });
 
 async function listen() {
-  const host = start({ data: temp(), port: 0, host: "127.0.0.1", token: "single" });
+  const data = temp();
+  const host = start({ data, port: 0, host: "127.0.0.1", token: "single" });
   await once(host.server, "listening");
   const base = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
-  return { host, base };
+  return { host, base, data };
 }
 const auth = (key: string) => ({ Authorization: "Bearer " + key });
 
-it("rejects a slow archive upload that finishes after a newer version", async () => {
-  const { host, base } = await listen();
-  const url = base + "/state/m/conv/s";
-  const headers = auth("single");
-  const put = (version: string) => fetch(url, {
-    method: "PUT", headers: { ...headers, "X-State-Version": version }, body: "v" + version,
-  });
-  try {
-    expect((await put("1")).status).toBe(200);
-    const started = new Promise<void>(resolve => host.server.once("request", req => req.once("data", () => resolve())));
-    const slow = request(url, { method: "PUT", headers: { ...headers, "X-State-Version": "2", "Content-Length": "2" } });
-    const late = once(slow, "response");
-    slow.write("v");
-    await started;
-    expect((await put("3")).status).toBe(200);
-    slow.end("2");
-    const [response] = await late;
-    let body = "";
-    for await (const chunk of response) body += chunk;
-    expect(response.statusCode).toBe(409);
-    expect(JSON.parse(body).version).toBe(3);
-    expect(await (await fetch(url, { headers })).text()).toBe("v3");
-    expect(await (await fetch(base + "/state/m/", { headers })).json()).toMatchObject({ items: [{ version: 3 }] });
-  } finally { await host.close(); }
-});
-
 it("separates runner, app, hub and plugin access and serves scoped HTML grants from disk", async () => {
   for (const key of ["runner", "app", "hub", "plugin"]) vi.stubEnv(key.toUpperCase() + "_KEY", key);
-  const { host, base } = await listen();
+  const { host, base, data } = await listen();
   const file = "/home/ada/artifacts/demo/index.html";
-  const artifact = base + "/state/artifacts/demo/index.html";
+  seedObject(join(data, "state"), "artifacts/demo/index.html", "abcdef", { httpMetadata: { contentType: "text/html" } });
   try {
     expect([host.server.requestTimeout, host.server.keepAliveTimeout, host.server.headersTimeout]).toEqual([0, 65000, 70000]);
     for (const key of ["hub", "app", "runner", "plugin", "single"]) {
       const headers = auth(key);
       expect((await fetch(base + "/api/agents", { headers })).status).toBe(["hub", "app"].includes(key) ? 200 : 401);
-      for (const path of ["/sync/manifest", "/state/artifacts/"]) {
-        expect((await fetch(base + path, { headers })).status).toBe(key === "runner" ? 200 : 401);
-        expect((await fetch(base + path, { headers: { Cookie: "agentix_web=" + key } })).status).toBe(401);
-      }
+      const shared = base + "/sync/shared";
+      expect((await fetch(shared, { headers })).status).toBe(key === "runner" ? 200 : 401);
+      expect((await fetch(shared, { headers: { Cookie: "agentix_web=" + key } })).status).toBe(401);
       expect((await fetch(base + "/mcp/" + key, { method: "POST", body: '{"jsonrpc":"2.0","id":1,"method":"ping"}' })).status)
         .toBe(key === "plugin" ? 200 : 401);
     }
-    expect((await fetch(artifact, { method: "PUT", headers: { ...auth("runner"), "Content-Type": "text/html" }, body: "abcdef" })).status).toBe(200);
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      expect((await fetch(base + "/state/artifacts/demo/index.html", { method, headers: auth("runner") })).status).toBe(404);
+    }
     const raw = await fetch(base + "/v1/fs" + file, { headers: { ...auth("app"), Range: "bytes=1-3" } });
     expect(raw.status).toBe(206);
     expect(raw.headers.get("content-range")).toBe("bytes 1-3/6");
@@ -116,8 +90,6 @@ it("separates runner, app, hub and plugin access and serves scoped HTML grants f
     expect(page.headers.get("content-security-policy")).toBe("sandbox allow-scripts allow-forms");
     expect(await page.text()).toBe("abcdef");
     expect((await fetch(link.replace("/demo/", "/other/"))).status).toBe(403);
-    expect(await (await fetch(artifact, { method: "DELETE", headers: auth("runner") })).json()).toMatchObject({ trashed: true });
-    expect((await fetch(artifact, { headers: auth("runner") })).status).toBe(404);
   } finally { await host.close(); }
 });
 

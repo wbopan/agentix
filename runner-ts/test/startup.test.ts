@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, linkSync, mkdirSync, readFileSync, renameSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, linkSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { buildSync } from "esbuild";
@@ -340,68 +340,6 @@ it("checks a cold recycle source before creating a replacement over HTTP or WebS
   await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
   const disk = JSON.parse(readFileSync(path, "utf8"));
   for (const sid of ["chat-798", "chat-799"]) expect(disk[sid]).toEqual(pending[sid]);
-});
-
-it("keeps the last complete mirror on a locked source and retries after unlock", async () => {
-  const f = setup();
-  const config = join(f.home, ".config/agentix");
-  writeFileSync(join(config, "machine"), "test");
-  writeFileSync(join(config, "runner.key"), "tok");
-  const hub = join(f.home, "hub.cjs");
-  const data = join(f.home, "hub");
-  buildSync({ entryPoints: [resolve(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true, outfile: hub });
-  const n = await port();
-  const url = "http://127.0.0.1:" + n;
-  f.launch([hub, "--port", String(n), "--data", data], { AGENTIX_TOKEN: "tok" });
-  await vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
-  const dir = join(f.home, ".gemini/antigravity-cli/conversations");
-  mkdirSync(dir, { recursive: true });
-  const file = join(dir, "chat.db");
-  const db = new DatabaseSync(file);
-  const mirror = new DatabaseSync(join(data, "hub.db"), { readOnly: true });
-  onTestFinished(() => { db.close(); mirror.close(); });
-  db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)");
-  const add = db.prepare("INSERT INTO steps VALUES (?,14,3,?)");
-  const payload = Buffer.from([0x9a, 1, 4, 0x12, 2, 104, 105]);
-  for (let i = 0; i < 60; i++) add.run(i, payload);
-  const upload = async () => {
-    const proc = f.launch([join(dist, "runner.mjs"), "uplink", "test"], {
-      AGENTIX_SWARMD_HTTP: url, AGENTIX_RUNNER_URL: "http://127.0.0.1:0",
-    });
-    let stdout = "";
-    proc.stdout.on("data", chunk => { stdout += chunk; });
-    await vi.waitFor(() => expect(proc.exitCode, f.output()).toBe(0), { timeout: 8000 });
-    return JSON.parse(stdout.split("done ")[1]);
-  };
-  const snapshot = () => ({
-    version: mirror.prepare("SELECT version FROM mirror_versions WHERE session='chat'").get()?.version,
-    stamp: mirror.prepare("SELECT stamp FROM sessions WHERE id='chat'").get()?.stamp,
-    rows: mirror.prepare("SELECT body FROM items WHERE session='chat' ORDER BY ord").all(),
-  });
-  // A commit can reuse the same pages within one second.
-  utimesSync(file, 1700000000, 1700000000.1);
-  expect(await upload()).toMatchObject({ pushed: 1, items: 60, failed: 0 });
-  const before = snapshot();
-  expect(before.version).toBe(1);
-  expect(before.rows).toHaveLength(60);
-  add.run(60, payload);
-  utimesSync(file, 1700000000, 1700000000.2);
-  db.exec("BEGIN EXCLUSIVE");
-  try {
-    expect(await upload()).toMatchObject({ pushed: 0, failed: 1, skipped: 0 });
-    expect(snapshot()).toEqual(before);
-  } finally { db.exec("ROLLBACK"); }
-  expect(await upload()).toMatchObject({ pushed: 1, failed: 0 });
-  expect(snapshot().rows).toHaveLength(61);
-  expect(snapshot().version).toBe(2);
-  expect(await upload()).toMatchObject({ skipped: 1, failed: 0 });
-  const latest = snapshot();
-  db.exec("ALTER TABLE steps RENAME COLUMN step_payload TO data");
-  expect(await upload()).toMatchObject({ pushed: 0, failed: 1, skipped: 0 });
-  expect(snapshot()).toEqual(latest);
-  db.exec("DELETE FROM steps");
-  expect(await upload()).toMatchObject({ pushed: 0, failed: 1, skipped: 0 });
-  expect(snapshot()).toEqual(latest);
 });
 
 it.each([true, false])("keeps the directory unavailable while a transcript is locked (readOnly=%s)", async readOnly => {

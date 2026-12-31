@@ -1,3 +1,4 @@
+import { seedHistory } from "./history-fixtures";
 import { shouldRecycle } from "../src/board/recycle";
 import { startAgent } from "./fixtures";
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
@@ -172,7 +173,7 @@ describe("Hub /v1/sessions and /v1/meta", () => {
     const owner = b.adopt("local", { session_id: "home-everything-2" });
     b.retireSession("home-everything-3", "local", owner.name);
     await hub.fetch(new Request("https://hub.test/v1/sessions"));
-    hub.mirror.push({ machine: "local", id: "home-everything-4", summary: {}, detail: {}, stamp: "1", first: true, items: [] });
+    seedHistory(hub.board.sql, { machine: "local", id: "home-everything-4", summary: {}, detail: {}, items: [] });
     b.sql.exec("INSERT INTO subscriptions (agent, channel, since, created) VALUES (?, 'everything-5', 0, 1)", owner.name);
     connectRunner("local", { default: true, recycle: 2, message_id: 2, engines: { codex: { default: "m", models: ["m"] } } },
       () => ({ body: { session: { id: "first" } } }));
@@ -813,47 +814,41 @@ describe("Hub WebSocket close resilience", () => {
 
 describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
   async function seedMirrored(hub: Hub, machine: string, id: string, opts: { title?: string; unread?: boolean; worker?: boolean; archived?: boolean } = {}) {
-    const res = await hub.fetch(new Request(`https://hub.test/sync/session?machine=${encodeURIComponent(machine)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        machine,
+    seedHistory(hub.board.sql, {
+      machine,
+      id,
+      summary: {
         id,
-        summary: {
-          id,
-          title: opts.title ?? "Offline Chat",
-          updated: 1000,
-          sort_at: 1000,
-          unread_at: opts.unread ? 1050 : 0,
-          read_at: opts.unread ? 900 : 1000,
-          pinned: false,
-          pinned_at: 0,
-          section: null,
-        },
-        detail: {
-          id,
-          title: opts.title ?? "Offline Chat",
-          updated: 1000,
-          sort_at: 1000,
-          unread_at: opts.unread ? 1050 : 0,
-          read_at: opts.unread ? 900 : 1000,
-          pinned: false,
-          pinned_at: 0,
-          section: null,
-        },
-        archived: opts.archived ?? false,
-        worker: opts.worker ?? false,
-        stamp: "s1",
-        first: true,
-        items: [
-          { id: "m1", ord: 1, kind: "user", text: "first" },
-          { id: "m2", ord: 2, kind: "agent", text: "second" },
-          { id: "m3", ord: 3, kind: "user", text: "third" },
-          { id: "m4", ord: 4, kind: "agent", text: "fourth" },
-        ],
-      }),
-    }));
-    expect(res.status).toBe(200);
+        title: opts.title ?? "Offline Chat",
+        updated: 1000,
+        sort_at: 1000,
+        unread_at: opts.unread ? 1050 : 0,
+        read_at: opts.unread ? 900 : 1000,
+        pinned: false,
+        pinned_at: 0,
+        section: null,
+      },
+      detail: {
+        id,
+        title: opts.title ?? "Offline Chat",
+        updated: 1000,
+        sort_at: 1000,
+        unread_at: opts.unread ? 1050 : 0,
+        read_at: opts.unread ? 900 : 1000,
+        pinned: false,
+        pinned_at: 0,
+        section: null,
+      },
+      archived: opts.archived ?? false,
+      worker: opts.worker ?? false,
+      stamp: "s1",
+      items: [
+        { id: "m1", ord: 1, kind: "user", text: "first" },
+        { id: "m2", ord: 2, kind: "agent", text: "second" },
+        { id: "m3", ord: 3, kind: "user", text: "third" },
+        { id: "m4", ord: 4, kind: "agent", text: "fourth" },
+      ],
+    });
   }
 
   it("falls back to Mirror on GET /v1/sessions/<id> (and pagination/item) when another machine is online and returns 404", async () => {
@@ -1794,21 +1789,14 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     sql.exec("INSERT INTO retired (session, machine, at, agent) VALUES (?, ?, ?, ?)", "S-GONE", "cloud", now - 2000, agentName);
     sql.exec("INSERT INTO retired (session, machine, at, agent) VALUES (?, ?, ?, ?)", "S-PREV-1", "cloud", now - 1000, agentName);
 
-    // Seed offline predecessor into Mirror via the real /sync/session endpoint so offline-machine history still loads seamlessly.
-    const syncRes = await hub.fetch(new Request("https://hub.test/sync/session?machine=mac-off", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        machine: "mac-off",
-        id: "S-OFFLINE",
-        stamp: "st-off-1",
-        first: true,
-        summary: { id: "S-OFFLINE", title: "Lead", working: false, waiting_on_you: false, updated: 1699999000, preview: "offline-mirror-u0" },
-        detail: { id: "S-OFFLINE", title: "Lead", working: false, waiting_on_you: false, updated: 1699999000, preview: "offline-mirror-u0" },
-        items: [{ id: "s0", ord: 0, kind: "user", text: "offline-mirror-u0" }],
-      }),
-    }));
-    expect(syncRes.status).toBe(200);
+    seedHistory(hub.board.sql, {
+      machine: "mac-off",
+      id: "S-OFFLINE",
+      stamp: "st-off-1",
+      summary: { id: "S-OFFLINE", title: "Lead", working: false, waiting_on_you: false, updated: 1699999000, preview: "offline-mirror-u0" },
+      detail: { id: "S-OFFLINE", title: "Lead", working: false, waiting_on_you: false, updated: 1699999000, preview: "offline-mirror-u0" },
+      items: [{ id: "s0", ord: 0, kind: "user", text: "offline-mirror-u0" }],
+    });
 
     // Seed a move step for S-PREV-0 so its boundary event classifies as `moved`, while S-PREV-1 defaults to `recycled`.
     sql.exec(
@@ -1926,23 +1914,17 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     expect(runnerCalls.slice(callsBeforeIso).some((c) => c.includes("S-UNRELATED"))).toBe(false);
 
     // 7) P1-1 regression: an offline predecessor absent from Mirror MUST NOT fall back to the parent session's Mirror page.
-    const syncCur = await hub.fetch(new Request("https://hub.test/sync/session?machine=cloud", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        machine: "cloud",
-        id: "S-CUR",
-        stamp: "st-cur-1",
-        first: true,
-        summary: { id: "S-CUR", title: "Lead", working: false, waiting_on_you: false, updated: 1700000000, preview: "gen2-a1" },
-        detail: { id: "S-CUR", title: "Lead", working: false, waiting_on_you: false, updated: 1700000000, preview: "gen2-a1" },
-        items: [
-          { id: "s0", ord: 0, kind: "user", text: "/recycle" },
-          { id: "s1", ord: 4, kind: "agent", text: "gen2-a1" },
-        ],
-      }),
-    }));
-    expect(syncCur.status).toBe(200);
+    seedHistory(hub.board.sql, {
+      machine: "cloud",
+      id: "S-CUR",
+      stamp: "st-cur-1",
+      summary: { id: "S-CUR", title: "Lead", working: false, waiting_on_you: false, updated: 1700000000, preview: "gen2-a1" },
+      detail: { id: "S-CUR", title: "Lead", working: false, waiting_on_you: false, updated: 1700000000, preview: "gen2-a1" },
+      items: [
+        { id: "s0", ord: 0, kind: "user", text: "/recycle" },
+        { id: "s1", ord: 4, kind: "agent", text: "gen2-a1" },
+      ],
+    });
     // Insert S-OFF-MISSING as the newest retired session on an offline machine NOT present in Mirror.
     sql.exec("INSERT INTO retired (session, machine, at, agent) VALUES (?, ?, ?, ?)", "S-OFF-MISSING", "mac-off", now - 500, agentName);
     const rOffSkip = await hub.fetch(new Request("https://hub.test/v1/sessions/S-CUR?limit=5"));

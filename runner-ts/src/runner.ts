@@ -11,8 +11,6 @@ import { type Router } from "./api/router";
 import { listen, type ApiHandler } from "./api/server";
 import { type EngineProcess } from "./acp/engine";
 import { agyBinary } from "./engines/agy";
-import { claudeAccounts, claudeGateway } from "./engines/claude";
-import { codexAccounts } from "./engines/codex";
 import { machineName } from "./env/identity";
 import { beginShutdown, shuttingDown } from "./env/lifecycle";
 import { acquireRunnerLock, adoptRunnerLock } from "./env/lock";
@@ -28,7 +26,6 @@ import { sandboxBackend, type Backend } from "./sandbox/index";
 import { Store } from "./store/index";
 import { servicesHalt } from "./sync/services";
 import { start as startShared } from "./sync/shared";
-import { r2State } from "./sync/state";
 import { AgentUse } from "./usage/agentuse";
 import { startOauthKeepalive, warmAgyUsage } from "./usage/probes";
 
@@ -52,7 +49,6 @@ export interface StartRunnerOptions {
   runnerLockFd?: number;
   disableLink?: boolean;
   disableShared?: boolean;
-  disableR2?: boolean;
   disableBackground?: boolean;
   hubUrl?: string;
   machine?: string;
@@ -170,21 +166,6 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
       if (opts.runnerKey) store.notifications.pushKey = opts.runnerKey;
       if (opts.machine) store.notifications.pushMachine = opts.machine;
     }
-    if (!opts.disableR2) {
-      r2State.beforeExit.push(async () => {
-        for (const acc of claudeAccounts()) {
-          if (!claudeGateway(acc) && !acc.auth.token_file && acc.auth.dir && existsSync(acc.auth.dir)) {
-            try { await r2State.saveFolder(acc.auth.dir); } catch (e) { log("claude oauth save failed", acc.id, e); }
-          }
-        }
-        for (const acc of codexAccounts()) {
-          if (acc.auth.kind === "codex-oauth-dir" && acc.auth.dir && existsSync(acc.auth.dir)) {
-            try { await r2State.saveFolder(acc.auth.dir, ["auth.json"]); } catch (e) { log("codex oauth save failed", acc.id, e); }
-          }
-        }
-      });
-      r2State.start(store.stateBridge());
-    }
     if (!opts.disableLink) {
       link = startLink(store, router, {
         onHandoff: () => exitAfter(shutdown("handoff", true)),
@@ -193,8 +174,6 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
         hubUrl: opts.hubUrl,
         stateDir,
         enableServices: !opts.disableBackground,
-        enableR2: !opts.disableR2,
-        enableMirror: !opts.disableBackground,
       });
     }
     if (!opts.disableShared) {
@@ -210,8 +189,8 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
   const stop = async (reason: string, full: boolean): Promise<void> => {
     accepting = false;
     const handoff = reason === "handoff" ? link : null;
-    const timeout = handoff ? await handoff.drainTurns() : 90_000;
-    log(`${reason}: detaching engine hosts${full ? " and flushing state" : " (in-place restart)"}`);
+    if (handoff) await handoff.drainTurns();
+    log(`${reason}: detaching engine hosts${full ? " and stopping services" : " (in-place restart)"}`);
     beginShutdown();
     store.events.close();
     store.stopTimers();
@@ -234,15 +213,6 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
       await servicesHalt(true);
     }
 
-    if (!readOnly && r2State.enabled && !opts.disableR2) {
-      if (full) {
-        await r2State.runBeforeExit();
-        if (!await r2State.flush(timeout)) throw new Error("State flush failed");
-      } else {
-        await r2State.abortWaits();
-        if (!r2State.markInPlaceRestart()) throw new Error("In-place restart requires a fresh state restore");
-      }
-    }
     if (!pendingSaved) throw new Error("Pending message save failed");
     await handoff?.acknowledgeHandoff();
   };

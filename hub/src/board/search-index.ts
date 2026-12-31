@@ -1,7 +1,7 @@
 // The FTS table is derived. Keep stable source keys separately because FTS5
 // cannot index its UNINDEXED columns for updates or deletes.
 import type { LocalEngine } from "@agentix/protocol";
-import { messageText } from "../mirror";
+import { messageText } from "../archive";
 import type { Board } from "./board";
 import type { Row } from "./base";
 
@@ -68,14 +68,13 @@ function current(b: Board) {
   return expected === counts.total;
 }
 
-// Use the same projection for initial import and ongoing writes, including
-// mirror replacements. No writes to the source tables during a rebuild.
+// Rebuild the search index without changing the source tables.
 export function installSearch(b: Board) {
   installTriggers(b);
   // Revalidate both the source sessions and any orphaned derived entries.
   b.sql.exec(`INSERT OR IGNORE INTO search_pending
     SELECT session FROM items WHERE ${editable} UNION SELECT scope FROM search_keys WHERE kind='bubble'`);
-  syncMirroredMessages(b);
+  indexImportedMessages(b);
 }
 
 function installTriggers(b: Board) {
@@ -121,7 +120,7 @@ function installTriggers(b: Board) {
   }
 }
 
-// Local files and mirrored sessions use the same visible text. A later
+// Local files and imported sessions use the same visible text. A later
 // successful text edit replaces just its bubble, never a sibling or a message
 // with the same id in another conversation.
 function reconcile(b: Board, id: string, kind: "bubble" | "local", items: Iterable<Row>,
@@ -181,7 +180,7 @@ function reconcile(b: Board, id: string, kind: "bubble" | "local", items: Iterab
   }
 }
 
-function syncMirroredMessages(b: Board) {
+function indexImportedMessages(b: Board) {
   for (const { session } of b.all("SELECT session FROM search_pending")) {
     const rows = b.all(`SELECT id,body FROM items WHERE session=? AND ${editable} ORDER BY ord,id`, session);
     reconcile(b, session, "bubble", rows.map(r => ({ ...JSON.parse(r.body), id: r.id })));
@@ -189,7 +188,7 @@ function syncMirroredMessages(b: Board) {
   b.sql.exec("DELETE FROM search_pending");
 }
 
-// Local transcripts never enter the mirror. A changed file can truncate or
+// Local transcripts never enter the archive. A changed file can truncate or
 // rewrite older items, so reconcile the affected session by stable item id.
 export function syncSearch(b: Board, local?: LocalEngine) {
   const known = new Map(b.all("SELECT id,stamp FROM search_local").map(r => [r.id, r]));
@@ -204,7 +203,7 @@ export function syncSearch(b: Board, local?: LocalEngine) {
   const pending = b.one("SELECT 1 FROM search_pending LIMIT 1");
   if (!changed.length && !known.size && !pending) return;
   const write = () => {
-    if (pending) syncMirroredMessages(b);
+    if (pending) indexImportedMessages(b);
     const exec = (q: string, ...args: unknown[]) => b.sql.exec(q, ...args);
     const clear = (id: string) => {
       exec("DELETE FROM conversation_fts WHERE rowid IN (SELECT doc FROM search_keys WHERE kind='local' AND scope=?)", id);

@@ -1,13 +1,14 @@
-// Offline Overview artifacts from R2 (artifacts/<key>/<relPath>, with legacy durable/<key>/<relPath> read fallback)
+// Offline Overview artifacts from disk (artifacts/<key>/<relPath>, with legacy durable/<key>/<relPath> read fallback)
 // and approval state in Hub SQLite.
 // Keeps the exact JSON shape and security rules of runner.py's /v1/sessions/<id>/(artifacts|brain) endpoints
 // so App Overview stays fast and readable even while a container is restarting or offline.
 
+import type { Attachment, AttachmentStore } from "./disk-bucket";
 import type { Row, Sql } from "./board";
 import { hardenFileHeaders } from "./fspage";
 
-/** Lets go of an R2 object's body that will not be read (a `head` answer, or a test double, has none). */
-export async function dropBody(obj: object): Promise<void> {
+/** Lets go of an attachment's body that will not be read (a `head` answer, or a test double, has none). */
+async function dropBody(obj: object): Promise<void> {
   const body = "body" in obj ? (obj.body as { cancel?: () => Promise<void> } | null | undefined) : undefined;
   await body?.cancel?.();
 }
@@ -96,7 +97,7 @@ export interface ArtifactSummary {
 const EXCLUDED_SEGMENTS = new Set([".git", "node_modules", "scratch", ".system_generated"]);
 const TRANSCRIPT_PATH_RE = /(?:\[[^\]]*\]\(file:\/\/([^)\s]+)\)|~\/artifacts\/([A-Za-z0-9._/-]+)|\/(?:home|Users)\/[^/\s"'`<>)]+\/artifacts\/([A-Za-z0-9._/-]+))/g;
 
-/** Extracts candidate `artifacts/<scope>/<rel>` keys mentioned in mirrored transcript items. */
+/** Extracts candidate `artifacts/<scope>/<rel>` keys mentioned in historical transcript items. */
 export function extractArtifactKeysFromItems(items: Row[]): { scope: string; rel: string; rawPath: string }[] {
   const out: { scope: string; rel: string; rawPath: string }[] = [];
   const seen = new Set<string>();
@@ -224,7 +225,7 @@ export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
 export class Artifacts {
   constructor(
     private sql: Sql,
-    private bucket?: R2Bucket,
+    private bucket?: AttachmentStore,
     private now: () => number = () => Date.now() / 1000,
   ) {
     sql.exec(SCHEMA);
@@ -306,7 +307,7 @@ export class Artifacts {
     }
   }
 
-  private async findObject(keys: string[], rel: string): Promise<{ obj: R2ObjectBody; fullKey: string } | null> {
+  private async findObject(keys: string[], rel: string): Promise<{ obj: Attachment; fullKey: string } | null> {
     if (!this.bucket) return null;
     for (const root of ["artifacts", "durable"]) {
       for (const scope of keys) {
@@ -357,7 +358,7 @@ export class Artifacts {
   async listArtifacts(
     session: string,
     keys: string[],
-    mirrorItems?: Row[],
+    historyItems?: Row[],
     opts?: { readOnly?: boolean },
   ): Promise<ArtifactSummary[]> {
     if (!this.bucket) return [];
@@ -370,7 +371,7 @@ export class Artifacts {
         const prefix = `${root}/${scope}/`;
         let cursor: string | undefined;
         do {
-          const page = await this.bucket.list({ prefix, cursor, include: ["customMetadata", "httpMetadata"] } as R2ListOptions);
+          const page = await this.bucket.list({ prefix, cursor });
           for (const o of page.objects) {
             const rel = o.key.slice(prefix.length);
             if (!rel) continue;
@@ -391,15 +392,14 @@ export class Artifacts {
       }
     }
 
-    // Also resolve any `~/artifacts/<other_scope>/<rel>` files referenced in mirrored transcript items (e.g. ~/artifacts/shared/...).
-    if (mirrorItems?.length) {
-      for (const ref of extractArtifactKeysFromItems(mirrorItems)) {
+    // Also resolve any `~/artifacts/<other_scope>/<rel>` files referenced in historical transcript items (e.g. ~/artifacts/shared/...).
+    if (historyItems?.length) {
+      for (const ref of extractArtifactKeysFromItems(historyItems)) {
         const displayRel = keys.includes(ref.scope) ? ref.rel : `${ref.scope}/${ref.rel}`;
         if (seen.has(displayRel) || seen.has(ref.rel)) continue;
         const fullKey = `artifacts/${ref.scope}/${ref.rel}`;
-        const head = typeof this.bucket.head === "function" ? await this.bucket.head(fullKey) : await this.bucket.get(fullKey);
+        const head = await this.bucket.head(fullKey);
         if (!head) continue;
-        await dropBody(head);
         const meta = this.objectMeta(head);
         if (meta.size > PREVIEW_MAX_BYTES) continue;
         seen.set(displayRel, { fullKey, meta, path: ref.rawPath });
@@ -419,8 +419,8 @@ export class Artifacts {
     return out.slice(0, 50);
   }
 
-  async listResponse(session: string, keys: string[], boot: string, seq: number, mirrorItems?: Row[]): Promise<Response> {
-    const artifacts = await this.listArtifacts(session, keys, mirrorItems);
+  async listResponse(session: string, keys: string[], boot: string, seq: number, historyItems?: Row[]): Promise<Response> {
+    const artifacts = await this.listArtifacts(session, keys, historyItems);
     return Response.json({ boot, seq, session, artifacts });
   }
 

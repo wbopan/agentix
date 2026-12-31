@@ -64,7 +64,7 @@ Fetch the current list from `/v1/sessions` on a `list` event. Engine startup fai
 including initialization and authentication errors, no longer trigger a global refresh.
 
 The local Hub waits for initial session discovery before opening the board listener.
-It fails startup if discovery is still pending after a minute. The loopback CLI can serve
+It fails startup if discovery is still pending after 15 minutes. The loopback CLI can serve
 metadata while history loads. The session list waits for directory discovery. The runner scans
 complete JSONL records past long instruction headers and stops once it finds a visible
 item. It reads the full history when visibility is unclear or pending messages need
@@ -72,7 +72,6 @@ reconciliation. If a locked SQLite database prevents discovery, the runner retur
 HTTP 503 with `Retry-After` for the list and retries in the background. A locked
 conversation does not block reads of other conversations. Previews and sort order
 can change as transcripts load. Opening a conversation loads its history immediately.
-Only a separate runner starts periodic mirroring after its initial scan.
 
 After an OS account change, Antigravity may retain absolute paths in its conversation index.
 For board conversations, the Node runner maps an inaccessible former home or its `workspace`
@@ -97,23 +96,6 @@ The Node runner uses `HTTP_PROXY` for HTTP and WS, `HTTPS_PROXY` for HTTPS and W
 list of hosts or domain suffixes to bypass the proxy, or to `*` for all connections.
 The runner supports HTTP and HTTPS proxies, including credentials in the proxy URL.
 It allows 20 seconds for proxy connection setup, including CONNECT and TLS negotiation.
-
-If you open a conversation while its runner is disconnected, the transcript is read-only.
-When the runner reconnects, the hub tells clients to refresh even if the conversation is idle.
-
-The hub keeps the previous offline transcript visible until the last batch of a mirror update
-commits. A failed batch leaves the previous transcript and its version intact. Both runners
-send an upload ID, a batch number and the version they read from the manifest. The hub
-rejects outdated batches with HTTP 409.
-
-Older runners have no upload IDs. Run only one legacy upload at a time per machine.
-New runners request `/sync/manifest` with `versioned=1`. Once a versioned runner
-reads the manifest or writes a batch, the hub rejects legacy batches for that
-machine, including retries of the first batch. To switch back, let the legacy
-runner start a fresh sync by reading its own manifest. A legacy runner must
-resend a session in full after an interrupted upload or a versioned publication,
-even if the item count stayed the same. After that replacement it can send
-deltas again. Versioned runners still receive the item counts for incremental sync.
 
 ## Board policies
 

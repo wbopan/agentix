@@ -1,4 +1,4 @@
-// The routes: the app's /v1 API, the board's /api, the runners' /sync uplink and the app's stream of changes.
+// The routes: the app's /v1 API, the board's /api, the runners' /sync API and the app's stream of changes.
 
 import { answerDecision, liveDecision } from "../board/decisions";
 import { DecisionAnswer, api as wire, parseOr } from "@agentix/protocol";
@@ -44,7 +44,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     }
     if (request.method === "GET" && parts.length === 2 && parts[0] === "sessions") {
       const limit = url.searchParams.get("limit");
-      const page = h.mirror.page(parts[1], limit ? Number(limit) : null, url.searchParams.get("before"));
+      const page = h.archive.page(parts[1], limit ? Number(limit) : null, url.searchParams.get("before"));
       if (page) return json(page);
     }
     return offline();
@@ -163,7 +163,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     }
     let forwardUrl = url;
     if (request.method === "GET" && parts[0] === "sessions" && parts.length === 3 && parts[2] === "info" && !url.searchParams.has("also")) {
-      const owner = h.board.machineOf(parts[1]) ?? h.found.get(parts[1]) ?? h.mirror.owner(parts[1]);
+      const owner = h.board.machineOf(parts[1]) ?? h.found.get(parts[1]) ?? h.archive.owner(parts[1]);
       const retired72h = h.board.recentRetiredSessions(parts[1], Date.now() - 72 * 3600_000, 12);
       const sameMachine = retired72h
         .filter((r) => !owner || r.machine === owner)
@@ -243,7 +243,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   }
   if (request.method === "GET" && parts.length === 2 && parts[0] === "complete" && parts[1] === "commands") {
     const sid = (url.searchParams.get("session") ?? "").trim();
-    const owner = sid ? (h.board.machineOf(sid) ?? h.found.get(sid) ?? h.mirror.owner(sid)) : undefined;
+    const owner = sid ? (h.board.machineOf(sid) ?? h.found.get(sid) ?? h.archive.owner(sid)) : undefined;
     const targetSock = (owner ? h.live(owner) : undefined) ?? h.mainSocket();
     let commands: Array<Record<string, unknown>> = [];
     if (targetSock) {
@@ -277,7 +277,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   }
   const online = (machine: string) => h.live(machine);
   const socket = h.mainSocket();
-  // `/v1/file`, `/v1/fs/...`, `/v1/archive` also fall back to R2 for `~/artifacts/` (and legacy `~/durable/`) paths when runners are offline.
+  // `/v1/file`, `/v1/fs/...`, `/v1/archive` also fall back to local storage for `~/artifacts/` (and legacy `~/durable/`) paths when runners are offline.
   if (request.method === "GET" && (parts[0] === "file" || parts[0] === "fs" || parts[0] === "archive")) {
     return fileserve.file(h, socket, request, url, copied);
   }
@@ -355,16 +355,6 @@ export async function push(h: Hub, machine: string, input: unknown): Promise<Res
 
 export async function sync(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
   const machine = url.searchParams.get("machine") ?? "";
-  if (request.method === "GET" && parts[0] === "manifest") {
-    return json(h.mirror.beginSync(machine, url.searchParams.get("versioned") === "1"));
-  }
-  if (request.method === "GET" && parts[0] === "census") return json(h.mirror.census());
-  if (request.method === "POST" && (parts[0] === "session" || parts[0] === "session-delta")) {
-    const push = await bodyOf(request, wire.SyncSession);
-    if (push.machine !== machine) return json({ error: "machine mismatch" }, 400);
-    const result = h.mirror.push(push);
-    return result ? json(result) : json({ error: "stale or out-of-order mirror batch" }, 409);
-  }
   if (request.method === "GET" && parts[0] === "shared") return json({ files: h.shared.manifest() });
   if (request.method === "POST" && parts[0] === "shared") {
     const body = await bodyOf(request, wire.SyncShared);

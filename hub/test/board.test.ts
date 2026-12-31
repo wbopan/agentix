@@ -1,3 +1,4 @@
+import { seedHistory } from "./history-fixtures";
 import { SCHEMA } from "../src/board/schema";
 import { boardSnapshot } from "../src/board/recycle";
 import { startAgent } from "./fixtures";
@@ -767,9 +768,9 @@ describe("board", () => {
   });
 });
 
-describe("mirror", () => {
+describe("imported history", () => {
   it("lists and pages conversations the way a runner does", async () => {
-    const { Mirror } = await import("../src/mirror");
+    const { ArchivedSessions } = await import("../src/archive");
     const db = new DatabaseSync(":memory:");
     const sql = {
       exec(query: string, ...bindings: any[]) {
@@ -779,14 +780,15 @@ describe("mirror", () => {
         return { toArray: () => rows as any[] };
       },
     };
-    const mirror = new Mirror(sql);
+    const mirror = new ArchivedSessions(sql);
     const items = [1, 2, 3, 4, 5].map((n) => ({ id: `s${n}`, ord: n * 4, kind: "agent", text: `t${n}` }));
-    const push = (id: string, extra: object, summary: object) => mirror.push({
-      machine: "mac", id, summary: { id, pinned: false, updated: 5, ...summary }, detail: { id, can_send: true }, stamp: "x", first: true, items, ...extra });
-    expect(push("a", {}, { sort_at: 9 })).toEqual({ items: 5 });
-    push("b", {}, { pinned: true });
-    push("c", {}, {});
-    push("d", {}, {});
+    const seed = (id: string, summary: object) => seedHistory(sql, {
+      machine: "mac", id, summary: { id, pinned: false, updated: 5, ...summary }, detail: { id, can_send: true }, items });
+    seed("a", { sort_at: 9 });
+    expect(mirror.sessionItems("a")).toHaveLength(5);
+    seed("b", { pinned: true });
+    seed("c", {});
+    seed("d", {});
     const summaries = mirror.allSummaries();
     expect([...summaries.keys()].sort()).toEqual(["a", "b", "c", "d"]);
     const last = mirror.page("a", 2, null)!;
@@ -796,9 +798,6 @@ describe("mirror", () => {
     expect(mirror.page("a", null, "9")!.session.items.map((i: any) => i.id)).toEqual(["s1", "s2"]);
     expect(mirror.page("a", 2, "nope")!.session.items).toEqual([]);
     expect(mirror.page("zzz", 2, null)).toBeNull();
-    push("a", { items: items.slice(0, 2) }, {});
-    expect(mirror.page("a", null, null)!.session.items).toHaveLength(2);
-    expect(mirror.manifest("mac").a).toBe("x");
   });
 
   it("a conversation that reaches the board by its id is adopted once", () => {

@@ -54,9 +54,9 @@ export async function open(runnerLockFd?: number): Promise<LocalEngine> {
   const machine = machineName();
   if (!machine) throw new Error("Missing local machine identity");
   if (process.env.AGENTIX_STATE === "r2" || process.env.RUNNER_NO_AGY) {
-    throw new Error("Local Hub requires writable local state without R2 sync");
+    throw new Error("Local Hub requires writable local state without remote sync");
   }
-  const runtime = await startRunner({ machine, runnerLockFd, disableLink: true, disableShared: true, disableR2: true });
+  const runtime = await startRunner({ machine, runnerLockFd, disableLink: true, disableShared: true });
   const { store, router } = runtime;
   // Discovery also creates directory placeholders for missing files. A successful
   // read (including an empty transcript) or a live turn supersedes imported data.
@@ -65,7 +65,7 @@ export async function open(runnerLockFd?: number): Promise<LocalEngine> {
     return Boolean(s && (s.dbStamp !== null || s.dbItems.length || s.pending.length || s.turn || s.working));
   }
   store.notifications.pushViaSwarmd = false;
-  const link = new Link(store, router, { machine, enableR2: false, enableMirror: false });
+  const link = new Link(store, router, { machine });
   let unsubscribe: (() => void) | undefined;
   let maintenance: NodeJS.Timeout | undefined;
   function guarded(type: string, work: () => void) {

@@ -76,9 +76,9 @@ struct MacComposerPanelView: View {
                     && state.annotations.isEmpty
                     && state.voicePhase == .idle
                 mainPanel
-                    .opacity(quiet ? 0.68 : 1)
+                    // Only the dimming: the panel's height keeps its own curve, and a chat switch none.
+                    .animation(quickAnim) { $0.opacity(quiet ? 0.68 : 1) }
                     .onHover { hoveringPanel = $0 }
-                    .animation(reduceMotion ? nil : Motion.quick, value: quiet)
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
@@ -125,6 +125,7 @@ struct MacComposerPanelView: View {
                         .padding(.top, max(6, (m.field - m.lineHeight) / 2))
                         .opacity(showPlaceholder ? 1 : 0)
                         .transaction { $0.animation = nil }
+                        .geometryGroup() // stays on the field, see the toolbar
                         .allowsHitTesting(false)
                     let animateListening = !reduceMotion && (showListening || voiceActive)
                     Text("Listening…")
@@ -135,6 +136,7 @@ struct MacComposerPanelView: View {
                         .opacity(showListening ? 1 : 0)
                         .transaction { if !animateListening { $0.animation = nil } }
                         .animation(animateListening ? (showListening ? Motion.arrive : Motion.leave) : nil, value: showListening)
+                        .geometryGroup()
                         .allowsHitTesting(false)
                 }
             }
@@ -153,6 +155,9 @@ struct MacComposerPanelView: View {
             }
             .frame(height: m.toolbar)
             .animation(standardAnim, value: voiceActive)
+            // The buttons swap faster than the panel grows. Without their own geometry they also
+            // moved inside it at that pace: the row dropped below the panel and sprang back up.
+            .geometryGroup()
         }
         .padding(m.pad)
         .glassPanel(panelShape)
@@ -677,13 +682,17 @@ struct MacComposerDownView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Back to bottom")
                 .accessibilityValue(statusLabel(for: below))
+                .padding(MacComposerOverlayMetrics.downPad)
                 .opacity(visible ? 1 : 0)
                 .scaleEffect(visible ? 1 : 0.72)
                 .offset(y: visible ? 0 : 10)
                 .animation(reduceMotion ? nil : (visible ? Motion.surface : Motion.quick), value: visible)
+                .geometryGroup()
+                .padding(.bottom, state.downBottom)
+                .animation(!reduceMotion && state.animateTransitions ? Motion.surface : nil, value: state.downBottom)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }
 }
 

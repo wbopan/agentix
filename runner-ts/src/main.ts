@@ -1,17 +1,14 @@
 // Single entrypoint for the Agentix Node 22 runner bundle (`dist/runner.mjs`).
-// Dispatches subcommands (`sandbox`, `acct`, `headless`, `uplink`, `home`) or starts the runner daemon.
+// Dispatches subcommands (`sandbox`, `acct`, `headless`, `home`) or starts the runner daemon.
 
 import { basename } from "node:path";
 import { acctCli } from "./cli/acct";
-import { machineName } from "./env/identity";
 import { HOME } from "./env/paths";
 import { installEnvProxyFetch } from "./env/proxy";
 import { installHome, personOf } from "./home/home";
-import { runUplink } from "./link/uplink";
 import { loadOverlay } from "./overlay";
 import { runRunner } from "./runner";
 import { sandboxCli } from "./sandbox/cli";
-import { Store } from "./store/index";
 
 async function runAccountCommand(args: string[]): Promise<never> {
   const code = await acctCli(args);
@@ -50,21 +47,6 @@ async function main(): Promise<void> {
   if (cmd === "headless") {
     return runAccountCommand(["run", ...args.slice(1)]);
   }
-  if (cmd === "uplink") {
-    const rest = args.slice(1);
-    const dry = rest.includes("--dry");
-    const machine = rest.find((a) => !a.startsWith("-")) || machineName();
-    if (!machine) {
-      process.stderr.write("usage: runner uplink <machine> [--dry]\n");
-      process.exit(2);
-    }
-    const store = new Store({ readOnly: true });
-    store.catalog();
-    await store.artifacts.scanAll();
-    const res = await runUplink(store, machine, { dry });
-    console.log("done", JSON.stringify(res));
-    process.exit(0);
-  }
   if (cmd === "home") {
     const rest = args.slice(1);
     const getFlag = (name: string) => {
@@ -98,6 +80,14 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
+  if (cmd !== undefined) {
+    process.stderr.write("Unknown runner command\n");
+    process.exit(2);
+  }
+  if (process.env.AGENTIX_STATE === "r2") {
+    process.stderr.write("Remote state sync has been retired. Use local state.\n");
+    process.exit(2);
+  }
   await runRunner();
 }
 
