@@ -231,11 +231,11 @@ rules.image = (tokens, idx, options, env, self) => {
   const fullAttr = displaySrc !== fullSrc ? ` data-full-src="${escapeHtml(fullSrc)}"` : "";
   return `<span class="md-img-frame"><img src="${escapeHtml(displaySrc)}"${fullAttr} alt="${alt}" loading="lazy" data-md-img="1"></span>`;
 };
-rules.fence = (tokens, idx) => {
+rules.fence = (tokens, idx, _options, _env, self) => {
   const t = tokens[idx];
   const code = t.content.replace(/\n$/, "");
   const lang = t.info.trim();
-  if (lang.split(/\s+/)[0].toLowerCase() === "carousel") return renderCarousel(code, render);
+  if (lang.split(/\s+/)[0].toLowerCase() === "carousel") return renderCarousel(code, self === chat.renderer ? renderBubble : render);
   return renderCodeBlock(code, lang);
 };
 rules.table_open = (tokens, idx) => `<div class="md-table-wrap md-cols-${tokens[idx].meta?.cols || 1}"><table>`;

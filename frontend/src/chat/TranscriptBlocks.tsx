@@ -662,8 +662,13 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
       const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since, appState.lang) : "";
       return <WidgetBlock block={block} ctx={env.widgetCtx()} daySep={day} />;
     }
-    case "outputs":
-      return <AttachedOutputs block={block} ctx={env.cardCtx()} />;
+    case "outputs": {
+      const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since, appState.lang) : "";
+      return <>
+        {day ? <div className="time-sep">{day}</div> : null}
+        <AttachedOutputs block={block} ctx={env.cardCtx()} />
+      </>;
+    }
     case "quick-replies":
       return <QuickReplies block={block} />;
     case "board":

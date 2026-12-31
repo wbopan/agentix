@@ -1941,7 +1941,7 @@ async function runUnifiedMotionTest(browser, baseUrl) {
 test("chat omits thematic breaks without shifting historical edits @gate", async ({ page }) => {
   await page.goto("/index.html?platform=ios");
   const result = await page.evaluate(async () => {
-    const bubbles = ["***", "First", "---", "Second", "___\n\n<hr>"];
+    const bubbles = ["***", "First", "---", "Second", "___\n\n<hr>", "> ---"];
     const ids = bubbles.map((_, i) => "msg_" + (i + 1));
     const items = [
       { id: "u", kind: "user", text: "History" },
@@ -1950,9 +1950,9 @@ test("chat omits thematic breaks without shifting historical edits @gate", async
         message_id: "msg_4", text: "Edited\n\n---\n\nMore\n<hr />\nEnd\n\n```\n---\n```",
       } } },
       { id: "a", kind: "tool", tool: { name: "user_message", status: "done", msg: {
-        ids: ["msg_6"], bubbles: ["---"], attached_outputs: [{ kind: "link", ref: "https://example.org" }],
+        ids: ["msg_7"], bubbles: ["---"], attached_outputs: [{ kind: "link", ref: "https://example.org" }],
       } } },
-    ].map((item, ord) => ({ ...item, ord: ord + 1, ts: 1000 + ord }));
+    ].map((item, ord) => ({ ...item, ord: ord + 1, ts: (item.id === "a" ? 87400 : 1000) + ord }));
     window.SwarmChat.receive({ type: "setSession", sessionId: "rules", state: "idle", working: false, items });
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     return {
@@ -1961,6 +1961,9 @@ test("chat omits thematic breaks without shifting historical edits @gate", async
       rules: document.querySelectorAll(".agent-body hr").length,
       code: document.querySelector(".agent-body .md-code")?.textContent,
       outputs: document.querySelectorAll(".att-output-row").length,
+      outputTime: !!document.querySelector('[data-block-type="outputs"] .time-sep'),
+      carousel: window.SwarmMarkdown.renderBubble("~~~carousel\nA\n\n***\n\nB\n~~~"),
+      fenced: window.SwarmMarkdown.renderBubble("---\n~~~yaml\nkey: value\n---\nkey: next\n~~~"),
       documentHtml: window.SwarmMarkdown.render("Edited\n\n---\n\nMore"),
       chatHtml: window.SwarmMarkdown.renderBubble("Edited\n\n---\n\nMore"),
       heading: window.SwarmMarkdown.renderBubble("Title\n---"),
@@ -1968,6 +1971,8 @@ test("chat omits thematic breaks without shifting historical edits @gate", async
       table: window.SwarmMarkdown.renderBubble("| A | B |\n|---|---|\n| 1 | 2 |"),
     };
   });
+  assert(result.outputTime && !result.carousel.includes("<hr") && result.carousel.includes("<p>A</p><p>B</p>") &&
+    result.fenced.split("<pre>").length === 2 && result.fenced.includes("---"), JSON.stringify(result));
   assert(result.chatHtml === "<p>Edited</p><p>More</p>" && result.heading === "<h2>Title</h2>" &&
     result.yaml.includes("---") && result.table.includes("<table>"), JSON.stringify(result));
   assert(result.blocks.join() === "0,1" && result.paragraphs.join() === "First,Edited,More,End" &&

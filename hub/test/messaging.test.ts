@@ -176,7 +176,9 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(splitMessageBubbles("A\n***\nB\n\n___\n\nC", false, 2)).toEqual(["A", "B\n\nC"]);
     expect(splitMessageBubbles("A\n***\nB", false, 1)).toEqual(["A\n\nB"]);
     expect(splitMessageBubbles("---\n\n* * *\n\n<hr>")).toEqual([]);
+    expect(splitMessageBubbles("A\n\n> ---\n>\n> ***\n\nB")).toEqual(["A", "B"]);
     for (const block of [
+      "- Title\n  ---", "> Title\n> ---", "- - ~~~yaml\n    ---\n    key: value\n    ~~~",
       "Title\n---", "| A | B |\n|---|---|\n| x | y |",
       "```yaml\n---\n\n***\n<hr>\n```", "---\ntitle: Example\n\ntags: []\n---",
     ]) {

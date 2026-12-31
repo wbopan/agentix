@@ -1,4 +1,4 @@
-import { frontMatterLength, isDivider, onlyDividers } from "./dividers";
+import { dividerLine, frontMatterLength, isDivider, onlyDividers } from "./dividers";
 import { MAX_BUBBLES } from "./messaging";
 
 const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
@@ -14,7 +14,7 @@ const RULE_NOTE = ", rule boundaries";
 
 export function bubbleCountNote(text: string, count: number): string {
   const lines = text.split(/[\r\n]/);
-  const rules = lines.some(isDivider);
+  const rules = lines.some(dividerLine);
   if (count <= 1) return rules && !onlyDividers(text) ? ` (1 bubble${RULE_NOTE})` : "";
   const hasList = lines.some(line => LIST_LINE_RE.test(line.trimStart()));
   return ` (${count} bubbles${hasList ? LIST_NOTE : ""}${rules ? RULE_NOTE : ""})`;
@@ -38,7 +38,7 @@ export function splitMessageBubbles(
   const omitRules = receipt === undefined || receipt.includes(RULE_NOTE);
   if (hasCard || (!omitRules && limit === 1)) return [text];
   const lines = text.split("\n");
-  const linesHaveRules = omitRules && lines.some(isDivider);
+  const linesHaveRules = omitRules && lines.some(dividerLine);
   const metadata = linesHaveRules ? frontMatterLength(lines) : 0;
 
   // Split on blank lines outside fenced code blocks. Keep indentation for nested lists.
@@ -50,6 +50,14 @@ export function splitMessageBubbles(
   let fence: string | null = null;
   function flush() {
     if (!cur.length) return;
+    // A quote containing only a rule leaves an empty blockquote in the renderer.
+    // Check the whole block so quoted setext headings and code remain intact.
+    if (linesHaveRules && QUOTE_LINE_RE.test(cur[0]) && onlyDividers(cur.join("\n"))) {
+      cur = [];
+      boundary = removed = true;
+      endsInList = false;
+      return;
+    }
     rawBlocks.push({ raw: cur.join("\n").trimEnd(), endsInList, boundary });
     cur = [];
     boundary = false;
@@ -59,9 +67,13 @@ export function splitMessageBubbles(
       cur.push(line);
       continue;
     }
-    const fm = FENCE_RE.exec(line);
+    let opener = line;
+    if (linesHaveRules && !fence && /(?:`{3,}|~{3,})/.test(line)) {
+      while (LIST_LINE_RE.test(opener)) opener = opener.replace(LIST_LINE_RE, "");
+    }
+    const fm = FENCE_RE.exec(opener);
     if (fm) {
-      endsInList = false;
+      if (!fence) endsInList = opener !== line;
       const mark = fm[1];
       if (fence === null) {
         fence = mark;
@@ -78,7 +90,8 @@ export function splitMessageBubbles(
     if (linesHaveRules && fence === null && isDivider(line)) {
       // An unspaced dash underline immediately after prose is a setext heading.
       const prev = cur.at(-1);
-      const underline = /^-{3,}$/.test(line.trim()) && prev && !endsInList &&
+      const underline = /^-{3,}$/.test(line.trim()) && prev &&
+        (!endsInList || /^[ \t]+/.test(line)) &&
         !isStructured(prev) && !HEADING_RE.test(prev) && !isDivider(prev);
       if (!underline) {
         flush();
