@@ -2292,16 +2292,20 @@ describe("auto-resume on restart", () => {
     expect(byName.post.inputSchema.properties).not.toHaveProperty("forward");
     expect(byName.spawn.inputSchema.properties).not.toHaveProperty("cite");
     expect(byName.spawn.inputSchema.properties).not.toHaveProperty("forward");
-    for (const tool of [byName.post, byName.spawn]) {
-      expect(tool.inputSchema.properties.auto_attach).toMatchObject({ type: "boolean", default: true });
-      expect(tool.inputSchema.required).not.toContain("auto_attach");
-      const autoDesc = String((tool.inputSchema.properties.auto_attach as { description?: string }).description ?? "");
-      for (const text of [tool.description, autoDesc]) {
-        expect(text).toContain("omitted/true");
-        expect(text.toLowerCase()).toContain("unpinned");
-        expect(text.toLowerCase()).not.toContain("internal coordination");
-        expect(text.toLowerCase()).not.toContain("internal posts");
-        expect(text.toLowerCase()).not.toContain("internal work");
+    for (const policyDefault of [true, false]) {
+      const policyTools = Object.fromEntries(tools(policyDefault).map(t => [t.name, t]));
+      for (const tool of [policyTools.post, policyTools.spawn]) {
+        expect(tool.inputSchema.properties.auto_attach).toMatchObject({ type: "boolean", default: policyDefault });
+        expect(tool.inputSchema.required).not.toContain("auto_attach");
+        expect(tool.description).toContain("With auto-attach enabled");
+        const autoDesc = String((tool.inputSchema.properties.auto_attach as { description?: string }).description ?? "");
+        for (const text of [tool.description, autoDesc]) {
+          expect(text).not.toContain("omitted/true");
+          expect(text.toLowerCase()).not.toContain("internal coordination");
+          expect(text.toLowerCase()).not.toContain("internal posts");
+          expect(text.toLowerCase()).not.toContain("internal work");
+          expect(text.toLowerCase()).not.toContain("so recipients reply directly");
+        }
       }
     }
     expect(byName.post.inputSchema.properties.context_message_ids).toMatchObject({ type: "array" });
