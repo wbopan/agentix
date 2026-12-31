@@ -224,6 +224,46 @@ out of the host DOM and treat `sendPrompt(text)` as a proposed user reply requir
 The same hub also serves the web client and an HTTP API, and gives any outside MCP client its own address on the
 board.
 
+### Editable drafts
+
+For outbound messages, use `post_widget` with a fixed destination and an editable body.
+
+```json
+{
+  "text": "Review the meeting reply.",
+  "widget": {
+    "type": "draft", "channel": "Email", "recipient": "team@example.com",
+    "subject": "Meeting", "body": "Does Friday work?"
+  }
+}
+```
+
+The subject is optional. The body accepts up to 8,192 UTF-8 bytes with LF line breaks.
+**Send** queues the edited message for the original agent to send once. The receipt
+confirms submission to that agent. Check its reply for actual delivery. **Cancel**
+closes the draft without starting a turn. The Node Hub records either action once,
+including across reloads and competing clients.
+
+### Standalone HTML state and preview
+
+In a standalone HTML artifact, call `await window.artifactState.set("filters", {year: 2025})`
+and `await window.artifactState.get("filters")`. Each read fetches fresh JSON from
+the Node Hub and returns null for a missing key. The host scopes SQLite data by
+session and relative HTML path. Replacing a page at the same path retains its data.
+Keep secrets out of page state. Inline widgets have no access to this bridge.
+
+Each page can store 64 keys of up to 64 ASCII letters, digits, dots, underscores
+or hyphens, starting with a letter or digit. Each JSON value can use up to 16 KiB.
+Requests reject on invalid input, exceeded limits or connection failure.
+
+After installing the root and frontend dependencies and Playwright Chromium,
+build the Node Hub with `npm run build:node --workspace hub`. From the repository
+root, run `node frontend/scripts/check-artifact.mjs page.html [screenshot-directory]`.
+This starts a temporary loopback Hub and opens the sandboxed preview at desktop
+and mobile sizes in both themes. Console errors, uncaught exceptions, horizontal
+overflow and detected clipping cause a nonzero exit. Inspect the optional screenshots
+for contrast and intentional cropping. The check covers the initial render only.
+
 ## Local engines
 
 The Hub runs the engine management code, called the runner in the source, in the same Node process.

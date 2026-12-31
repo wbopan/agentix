@@ -106,11 +106,34 @@ export function byteText(limit: number) {
     .describe("Nonempty text, up to " + limit + " UTF-8 bytes.");
 }
 
-export const Widget = z.strictObject({
+const draftBody = z.string().min(1).max(8192).refine(s => !!s.trim() && !/[\r\x00]/.test(s) && utf8Bytes(s) <= 8192,
+  "Use nonempty LF text up to 8192 UTF-8 bytes.");
+const heading = z.string().trim().min(1).max(256).regex(/^[^\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+$/);
+export const Draft = z.strictObject({
+  type: z.literal("draft"), channel: heading, recipient: heading, subject: heading.optional(), body: draftBody,
+});
+export type Draft = z.infer<typeof Draft>;
+const id = z.string().regex(/^msg_[1-9]\d*$/);
+export const DraftRequest = z.discriminatedUnion("action", [
+  z.strictObject({ id, action: z.literal("read") }),
+  z.strictObject({ id, action: z.literal("send"), body: draftBody }),
+  z.strictObject({ id, action: z.literal("cancel") }),
+]);
+export type DraftRequest = z.infer<typeof DraftRequest>;
+export type DraftView = Draft & { owner: string; status: "open" | "submitted" | "cancelled" };
+
+const RenderedWidget = z.strictObject({
   type: z.enum(["ui-card", "visualize"]),
   widget_code: byteText(64 * 1024),
 }).refine(w => w.type !== "ui-card" || validCardMarkup(w.widget_code),
   "Expected one balanced <ui-card> with supported ui-* elements and quoted data attributes.");
+
+// Keep the published tool schema flat for engines without union support.
+export const Widget = z.strictObject({
+  ...Draft.partial().shape, type: z.enum(["ui-card", "visualize", "draft"]),
+  widget_code: byteText(64 * 1024).optional(),
+}).refine(w => (w.type === "draft" ? Draft : RenderedWidget).safeParse(w).success,
+  "Drafts require channel, recipient and body with optional subject. Other widgets require valid widget_code.");
 export type Widget = z.infer<typeof Widget>;
 
 export const LastMessage = z.boolean().optional().describe("Set true on the final reply to close the turn after parallel calls finish.");
@@ -122,3 +145,14 @@ export const PostWidget = z.strictObject({
   notify: z.boolean().optional(),
 });
 export type PostWidget = z.infer<typeof PostWidget>;
+
+// Keep the serialized JSON bounded before parsing nested values.
+export const ArtifactStateRequest = z.strictObject({
+  session: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,199}$/),
+  path: z.string().max(512).regex(/\.html?$/i).refine(path =>
+    path.split("/").every(part => part.trim() === part && !!part && part !== "." && part !== ".." &&
+      !/[\\:%?#\x00-\x1f\x7f]/.test(part))),
+  key: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/),
+  json: z.string().refine(s => utf8Bytes(s) <= 16384).optional(),
+});
+export type ArtifactStateRequest = z.infer<typeof ArtifactStateRequest>;

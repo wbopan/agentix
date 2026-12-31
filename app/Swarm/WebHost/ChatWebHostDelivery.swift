@@ -647,6 +647,17 @@ extension ChatWebHost {
                 reportedContentHeight = CGFloat(max(0, h))
             }
 #endif
+        case "localRequest":
+            guard let route = body["route"] as? String, ["drafts", "artifact-state"].contains(route),
+                  let payload = body["payload"] as? String, let requestId = body["requestId"] as? String,
+                  let api = apiProvider?() else { return }
+            Task { @MainActor [weak self] in
+                let data = try? await api.postRaw("/v1/" + route, body: Data(payload.utf8), timeout: 12)
+                self?.webView.callAsyncJavaScript(
+                    "window.dispatchEvent(new CustomEvent('localResult', {detail: {requestId, data}}))",
+                    arguments: ["requestId": requestId, "data": data.flatMap { String(data: $0, encoding: .utf8) } ?? ""],
+                    in: nil, in: .page, completionHandler: nil)
+            }
         case "decisionAnswer":
             guard let id = body["id"] as? String, id.range(of: "^msg_[1-9][0-9]*$", options: .regularExpression) != nil,
                   let payload = body["payload"] as? String, let requestId = body["requestId"] as? String,

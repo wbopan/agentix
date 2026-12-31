@@ -1,6 +1,7 @@
 // From the repository root after building the frontend and hub (build:node):
 // node frontend/tests/decision-loopback.mjs
 import assert from "node:assert/strict";
+import { checkLocalCards } from "./local-cards.mjs";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -205,6 +206,7 @@ try {
   assert.equal(board.agent("lead").turn_outcome, "answered");
   await finish("lead");
   console.log("PASS validation, concurrent answers, terminal decision and widget MCP receipts");
+  await checkLocalCards({ board, startTurn, finish, turns, call, show, headers, base });
 } finally {
   await browser?.close();
   runner.close();

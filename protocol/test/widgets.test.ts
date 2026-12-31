@@ -68,3 +68,13 @@ it("accepts rich decision details on the live surface", () => {
   expect(SendMessage.parse({ text: "Choose", decision_ids: ["msg_1"] }).decision_ids).toEqual(["msg_1"]);
   expect(CloseDecision.safeParse({ message_id: "msg_1", withdraw: true, chose: 0 }).success).toBe(false);
 });
+
+it("keeps draft text intact and rejects missing, oversized and mixed widget fields", () => {
+  const draft = { type: "draft", channel: "Email", recipient: "team@example.com", body: "  Hello\n  " };
+  const parse = (patch: object) => PostWidget.safeParse({ text: "Review", widget: { ...draft, ...patch } });
+  expect(parse({}).data?.widget).toEqual(draft);
+  for (const patch of [{ channel: "" }, { recipient: "x\ny" }, { body: " " }, { body: "€".repeat(2731) },
+    { widget_code: "<svg/>" }, { type: "visualize", widget_code: "<svg/>" }]) {
+    expect(parse(patch).success).toBe(false);
+  }
+});
