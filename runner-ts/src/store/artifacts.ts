@@ -6,7 +6,6 @@ import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 import { artifactKind, isoUtc, legacyDurableToArtifacts, parseArtifactMetadata } from "../api/local-files";
 import { readJson, writeJsonAtomic } from "../env/fsx";
 import { AGY_CLI, ARTIFACTS, expandHome, HOME, STATE } from "../env/paths";
-import { r2State } from "../sync/state";
 import { type Session } from "../transcript/session";
 import { type Item } from "../transcript/shape";
 import { validSid, withinDir } from "../transcript/text";
@@ -411,7 +410,6 @@ export class ArtifactsManager {
       this.sentSnap.set(sid, snap);
       if (quiet || (prev === undefined && !arts.length)) continue;
       this.host.emit("artifacts", { session: sid, artifacts: arts });
-      try { r2State.syncArtifacts(this.artifactKeyFor(sid)); } catch { /* ignore */ }
     }
   }
 

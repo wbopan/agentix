@@ -752,8 +752,7 @@ struct NetworkServicesPane: View {
 
         SettingsGuardsDisclosure(items: [
             SettingsGuardItem(id: "net-canary", name: "Plugin canary health probe interval", value: "\(pluginCheckMin)m / 90d"),
-            SettingsGuardItem(id: "net-r2", name: "R2 state backup & artifacts cap", value: "50 MB cap"),
-            SettingsGuardItem(id: "net-mirror", name: "Offline transcript mirror", value: "Active"),
+            SettingsGuardItem(id: "net-history", name: "Imported transcripts", value: "Read-only"),
             SettingsGuardItem(id: "net-sse", name: "SSE (boot, seq) incremental resume", value: "45s / 70s"),
             SettingsGuardItem(id: "net-rest", name: "Stalled HTTP/2 REST pool rotation", value: "Auto"),
         ])

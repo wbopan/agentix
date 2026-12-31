@@ -32,8 +32,7 @@ import { PluginStats } from "../src/plugins/pluginstats";
 import { getControl, writeControl } from "../src/plugins/settings";
 import { reclaim } from "../src/sandbox/index";
 import { Store } from "../src/store/index";
-import { tar, untar, untarGzip } from "../src/sync/moving";
-import { safeArtifactTarget } from "../src/sync/state";
+import { untar, untarGzip } from "../src/api/tar";
 import { Telemetry } from "../src/telemetry";
 import { AgentUse, canonicalJson } from "../src/usage/agentuse";
 
@@ -81,7 +80,7 @@ function buildTinyZip(filename: string, rawCompressed: Buffer, method: number, u
   return Buffer.concat([lfh, nameBuf, rawCompressed, cdh, nameBuf, eocd]);
 }
 
-describe("security defenses (P0-6, P1-11, P1-12, P1-15, P1-16, P1-17)", () => {
+describe("security defenses (P0-6, P1-11, P1-12, P1-16, P1-17)", () => {
   it("blocks GNU tar leading-dash option injection and enforces maxOutputLength on zip/gzip bombs (P0-6)", () => {
     const dir = makeTemp();
     const marker = join(dir, "pwned");
@@ -106,22 +105,10 @@ describe("security defenses (P0-6, P1-11, P1-12, P1-15, P1-16, P1-17)", () => {
     expect(() => archiveInfo(zipPath, "big.txt")).toThrow(/maxOutputLength|length|buffer/i);
   });
 
-  it("blocks symlink parent write escape in safeArtifactTarget even when target file does not yet exist (P1-15)", () => {
-    const dir = makeTemp();
-    const root = join(dir, "artifacts");
-    const outside = join(dir, "outside");
-    mkdirSync(join(root, "scope1"), { recursive: true });
-    mkdirSync(outside, { recursive: true });
-    symlinkSync(outside, join(root, "scope1", "escape"));
-
-    // Target file 'newfile.txt' does NOT exist yet, but its parent is a symlink outside root!
-    expect(safeArtifactTarget(root, "scope1/escape/newfile.txt")).toBeNull();
-    // Normal path inside root still resolves safely
-    expect(safeArtifactTarget(root, "scope1/sub/ok.txt")).toBe(join(root, "scope1", "sub", "ok.txt"));
-  });
-
   it("validates untar bounds and rejects truncated/invalid PAX sizes (P1-17)", () => {
-    const validTar = tar([{ name: "hello.txt", data: Buffer.from("world") }]);
+    const dir = makeTemp();
+    writeFileSync(join(dir, "hello.txt"), "world");
+    const validTar = execFileSync("tar", ["--format=ustar", "-cf", "-", "-C", dir, "hello.txt"]);
     expect(untar(validTar)[0].data.toString("utf8")).toBe("world");
     // Truncate payload mid-entry
     const truncated = validTar.subarray(0, 513);

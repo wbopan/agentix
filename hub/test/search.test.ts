@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { seedHistory, seedItems } from "./history-fixtures";
 import { once } from "node:events";
 import { expect, it, onTestFinished } from "vitest";
 import { start } from "../src/node";
@@ -92,7 +93,7 @@ it("repairs derived search drift and follows edits, recent activity and recycled
   expect(await search("oldmarker", "&source=body")).toEqual([]);
 });
 
-it("indexes the visible bubbles of offline conversations across incremental sync and restart", async () => {
+it("indexes the visible bubbles of offline conversations across database changes and restart", async () => {
   const data = mkdtempSync(join(tmpdir(), "hub-mirror-"));
   const open = async () => {
     const host = start({ data, host: "127.0.0.1", port: 0, token: "test" });
@@ -106,13 +107,6 @@ it("indexes the visible bubbles of offline conversations across incremental sync
   });
   const base = () => "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
   const headers = { Authorization: "Bearer test", "Content-Type": "application/json" };
-  const sync = async (id: string, first: boolean, items: object[], removed_ids: string[] = []) => {
-    const r = await fetch(base() + "/sync/session?machine=m1", {
-      method: "POST", headers, body: JSON.stringify({ machine: "m1", id, detail: { id }, summary: { title: id, updated: 100 },
-        stamp: "s", first, items, removed_ids }),
-    });
-    expect(r.status, await r.text()).toBe(200);
-  };
   const hits = async (q: string, source = "body") => {
     const r = await fetch(base() + "/v1/search?" + new URLSearchParams({ q, source }), { headers });
     expect(r.status).toBe(200);
@@ -121,7 +115,8 @@ it("indexes the visible bubbles of offline conversations across incremental sync
   const tool = (ord: number, name: string, msg: object, status = "done") =>
     ({ id: String(ord), ord, kind: "tool", tool: { name, status, msg } });
   const edit = (ord: number, text: string) => tool(ord, "update_message", { message_id: "msg_99", text });
-  await sync("history", true, [
+  const seed = (id: string, items: object[]) => seedHistory(host.hub.board.sql, { machine: "m1", id, detail: { id }, summary: { title: id, updated: 100 }, items });
+  seed("history", [
     tool(1, "user_message", { ids: [], head_id: "", bubbles: ["standalonehit"] }),
     tool(2, "user_message", { ids: ["msg_98", "msg_99"], head_id: "msg_98", bubbles: ["stable", "oldone"] }),
     edit(3, "newone"),
@@ -131,8 +126,8 @@ it("indexes the visible bubbles of offline conversations across incremental sync
     expect.soft(await hits("oldone", source)).toEqual([]);
     expect.soft(await hits("newone", source)).toMatchObject([{ id: "history", source_id: "2" }]);
   }
-  await sync("other", true, [tool(1, "user_message", { headId: "msg_99", bubbles: ["elsewhere"] })]);
-  await sync("history", false, [edit(4, "latest"), tool(5, "update_message", { message_id: "msg_99" }),
+  seed("other", [tool(1, "user_message", { headId: "msg_99", bubbles: ["elsewhere"] })]);
+  seedItems(host.hub.board.sql, "history", [edit(4, "latest"), tool(5, "update_message", { message_id: "msg_99" }),
     tool(6, "update_message", { messageId: "msg_99", text: "failededit" }, "failed")]);
   expect(await hits("newone")).toEqual([]);
   expect(await hits("latest")).toMatchObject([{ id: "history" }]);
@@ -142,9 +137,9 @@ it("indexes the visible bubbles of offline conversations across incremental sync
   await host.close();
   host = await open();
   expect(await hits("latest")).toMatchObject([{ id: "history" }]);
-  await sync("history", false, [], ["4"]);
+  host.hub.board.sql.exec("DELETE FROM items WHERE session='history' AND id='4'");
   expect(await hits("latest")).toEqual([]);
   expect(await hits("newone")).toMatchObject([{ id: "history" }]);
-  await sync("history", true, []);
+  host.hub.board.sql.exec("DELETE FROM items WHERE session='history'");
   expect(await hits("newone")).toEqual([]);
 });

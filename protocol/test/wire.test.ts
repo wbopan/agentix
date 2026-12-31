@@ -37,21 +37,6 @@ describe("app request bodies", () => {
       expect(schema.parse({ attachments: files }).attachments).toEqual([{ data: "AA==" }, { data: "" }]);
     }
   });
-  it("rejects partial or inconsistent upload identifiers", () => {
-    const base = { machine: "m", id: "s", summary: {}, detail: {}, items: [], first: true, stamp: "" };
-    expect(api.SyncSession.safeParse(base).success).toBe(true);
-    expect(api.SyncSession.safeParse({ ...base, upload_id: "u", base_version: 0, batch: 0 }).success).toBe(true);
-    for (const fields of [
-      { batch: 0 }, { upload_id: "u" }, { upload_id: "u", batch: 0 }, { base_version: 0 },
-      { upload_id: "u", batch: 1, base_version: 0 }, { upload_id: "u", batch: -1, base_version: 0 },
-      { first: true, stamp: "s1", removed_ids: ["x"] },
-      { first: false, stamp: "", removed_ids: ["x"] },
-      { first: false, stamp: "s1", removed_ids: [""] },
-    ]) {
-      expect(api.SyncSession.safeParse({ ...base, ...fields }).success).toBe(false);
-    }
-    expect(api.SyncSession.safeParse({ ...base, first: false, stamp: "s1", removed_ids: ["x"] }).success).toBe(true);
-  });
   it("names the push device device_id, as the app sends it", () => {
     const body = api.PushDevice.parse({ device_id: "d1", token: "t", platform: "ios", env: "production" });
     expect(body.device_id).toBe("d1");

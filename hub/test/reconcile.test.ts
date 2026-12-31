@@ -1,8 +1,8 @@
+import { seedHistory, seedObject } from "./history-fixtures";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -29,27 +29,11 @@ it("reconciles independent source bytes, references and retired mirrors against 
   try {
     await once(host.server, "listening");
     try {
-      void host.hub.board;
-      void host.hub.mirror;
       host.hub.events.boot();
-      const port = (host.server.address() as AddressInfo).port;
-      const r = await fetch("http://127.0.0.1:" + port + "/state/" + key, {
-        method: "PUT", body: "new", headers: { Authorization: "Bearer test", "X-Artifact-Sha256": hash("old") },
-      });
-      expect(r.status).toBe(200);
-      const base = "http://127.0.0.1:" + port;
-      const headers = { Authorization: "Bearer test" };
-      const sync = await fetch(base + "/sync/session?machine=previous", {
-        method: "POST", headers, body: JSON.stringify({ machine: "previous", id: "chat", stamp: "done",
-          summary: {}, detail: {}, upload_id: "first", batch: 0, base_version: 0, first: true, items: [{ id: "i" }] }),
-      });
-      expect(await sync.json()).toEqual({ items: 1 });
-      expect(await (await fetch(base + "/sync/manifest?machine=previous&versioned=1", { headers })).json())
-        .toMatchObject({ stamps: { chat: "done" }, counts: { chat: 1 } });
-      expect((await fetch(base + "/state/" + archive, {
-        method: "PUT", headers: { ...headers, "X-State-Version": "42", "X-State-Meta": metadata.customMetadata.meta },
-        body: Buffer.alloc(1048577),
-      })).status).toBe(200);
+      seedObject(join(data, "state"), key, "new", { customMetadata: { sha256: hash("old") } });
+      seedObject(join(data, "state"), archive, Buffer.alloc(1048577), metadata);
+      seedHistory(host.hub.board.sql, { machine: "previous", id: "chat", stamp: "done", summary: {}, detail: {}, items: [{ id: "i" }] });
+      host.hub.board.sql.exec("INSERT INTO mirror_uploads VALUES ('chat','previous','first',0,1,'done')");
       const db = new DatabaseSync(join(data, "hub.db"));
       try {
         db.exec(`

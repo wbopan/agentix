@@ -19,7 +19,6 @@ import { AGY_CLI, STATE } from "../env/paths";
 import { Events } from "../events";
 import { getAppPrefs } from "../plugins/settings";
 import { housekeeping as sandboxHousekeeping, type Backend } from "../sandbox/index";
-import { type StateStoreBridge } from "../sync/state";
 import { Telemetry } from "../telemetry";
 import { Session, type AcpHostView, type SessionHostBridge } from "../transcript/session";
 import { type Item } from "../transcript/shape";
@@ -67,16 +66,14 @@ import {
 } from "./hosts";
 import { NotificationManager } from "./notifications";
 import {
-  buildAgyEnginesMeta, buildClaudeEnginesMeta, buildCodexEnginesMeta, buildOrgBlob,
-  claudeDefaultForAccount, claudeModelsForAccount, loadStoreCaches, restoreStoreOrg,
+  buildAgyEnginesMeta, buildClaudeEnginesMeta, buildCodexEnginesMeta,
+  claudeDefaultForAccount, claudeModelsForAccount, loadStoreCaches,
   saveStoreBoardSessions, saveStoreOrg, type AgySessionRec, type ClaudeSessionRec,
   type CodexSessionRec, type EngineMetaEntry, type OrgSessionRec,
 } from "./persist";
 
 export type { AgySessionRec, ClaudeSessionRec, CodexSessionRec, OrgSessionRec };
 import {
-  exportConversation,
-  importConversation,
   switchAgyAccount,
   switchClaudeAccount,
   switchCodexAccount,
@@ -326,8 +323,6 @@ export class Store {
 
   saveBoardSessions(): void { saveStoreBoardSessions(this); }
   saveOrg(): void { saveStoreOrg(this); }
-  orgBlob(): Buffer { return buildOrgBlob(this); }
-  restoreOrg(org: unknown): void { restoreStoreOrg(this, org); }
 
   wake(): void {
     const fn = this.wakeResolver;
@@ -960,35 +955,5 @@ export class Store {
 
   switchCodexAccount(s: Session, engine: string): Promise<boolean> {
     return switchCodexAccount(this, s, engine);
-  }
-
-  exportConversation(s: Session): Promise<Buffer> {
-    return exportConversation(this, s);
-  }
-
-  importConversation(
-    sid: string,
-    blob: Buffer,
-    opts?: { cwd?: string | null; engine?: string | null; agent?: string | null; restore?: boolean },
-  ): Promise<Record<string, unknown>> {
-    return importConversation(this, sid, blob, opts);
-  }
-
-  // ---- R2State bridge ---------------------------------------------------------------------
-
-  stateBridge(): StateStoreBridge {
-    const self = this;
-    return {
-      get: (sid) => {
-        try { return self.get(sid); } catch (error) {
-          if (error instanceof NotFoundError) return null;
-          throw error;
-        }
-      },
-      exportConversation: (s) => self.exportConversation(s as Session),
-      importConversation: (sid, blob, opts) => self.importConversation(sid, blob, { restore: opts.restore }),
-      orgBlob: () => self.orgBlob(),
-      restoreOrg: (org) => self.restoreOrg(org),
-    };
   }
 }

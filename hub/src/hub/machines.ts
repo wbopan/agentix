@@ -90,8 +90,8 @@ export async function notificationState(h: Hub, url: URL): Promise<Response> {
  *  the one with the most conversations first. A CodeLab container also says `always_on` but holds a few
  *  conversations and is suspended at times; the first bug report after 2026-12-03 landed on it. */
 export function liveRunners(h: Hub): [string, Target][] {
-  // The mirror lists the machines by how many conversations each has.
-  const names = [...new Set([...h.mirror.machines(), ...h.runners().map((ws) => h.machine(ws))])];
+  // The archive lists the machines by how many conversations each has.
+  const names = [...new Set([...h.archive.machines(), ...h.runners().map((ws) => h.machine(ws))])];
   const live = names.map((name) => [name, h.live(name)] as [string, Target | undefined]).filter((e): e is [string, Target] => !!e[1]);
   return keepersFirst(live, ([, ws]) => h.alwaysOn(ws));
 }

@@ -267,7 +267,7 @@ export async function adoptConversation(h: Hub, ask: { conversation_id?: string;
     return a?.session_id === sid ? a : undefined;
   }
   if (!create) return undefined;
-  const machine = found?.machine ?? h.mirror.owner(sid) ?? "external";
+  const machine = found?.machine ?? h.archive.owner(sid) ?? "external";
   const made = h.board.adopt(machine, { session_id: sid, cwd: found?.cwd ?? undefined, engine: found?.engine ?? undefined, model: found?.model ?? undefined });
   return h.board.agent(made.name);
 }

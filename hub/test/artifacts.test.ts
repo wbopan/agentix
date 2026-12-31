@@ -1,4 +1,4 @@
-// @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
+import type { AttachmentStore } from "../src/disk-bucket";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Artifacts, PREVIEW_MAX_BYTES } from "../src/artifacts";
@@ -65,11 +65,11 @@ function makeBucket() {
       return { objects, truncated: false };
     },
   };
-  return { r2: r2 as unknown as R2Bucket, kept, putFile };
+  return { r2: r2 as unknown as AttachmentStore, kept, putFile };
 }
 
 describe("Artifacts offline Overview & approvals", () => {
-  it("lists, reads details, and serves raw files from R2 matching runner schema", async () => {
+  it("lists, reads details, and serves raw files from disk matching runner schema", async () => {
     const sql = makeSql();
     const { r2, putFile } = makeBucket();
     const artifacts = new Artifacts(sql, r2, () => 1733285000);
@@ -195,14 +195,14 @@ describe("Hub offline Overview integration & prompts", () => {
     return { hub, sockets, putFile };
   }
 
-  it("serves offline Overview from R2 and records online proceed approvals in Hub DO", async () => {
+  it("serves offline Overview from disk and records online proceed approvals in the Hub", async () => {
     const { hub, sockets, putFile } = makeHub();
     // Register conversation on the board under a cloud agent
     const adopted = hub.board.adopt("cloud", { session_id: "sess-1", cwd: "/home/ada" });
     expect(adopted.name).toBeTruthy();
     putFile(`artifacts/${adopted.name}/spec.md`, "# Design Spec\nReady", { mtime: "1733280100", sha256: "abc" }, "text/markdown; charset=utf-8");
 
-    // 1) Machine "cloud" is offline -> GET /v1/sessions/sess-1/artifacts, detail, brain all succeed from R2
+    // 1) Machine "cloud" is offline -> GET /v1/sessions/sess-1/artifacts, detail, brain all succeed from disk
     const listRes = await hub.fetch(new Request("https://x/v1/sessions/sess-1/artifacts"));
     expect(listRes.status).toBe(200);
     const listJson = await listRes.json() as any;
@@ -256,18 +256,18 @@ describe("Hub offline Overview integration & prompts", () => {
     expect(fbRes.status).toBe(200);
     expect((await fbRes.json() as any).artifact.approved).toBe(true);
 
-    // Online runner returning 404 on /brain/spec.md falls back to R2 seamlessly
+    // Online runner returning 404 on /brain/spec.md falls back to disk seamlessly
     const fbRaw = await hub.fetch(new Request("https://x/v1/sessions/sess-1/brain/spec.md"));
     expect(fbRaw.status).toBe(200);
     expect(await fbRaw.text()).toBe("# Design Spec\nReady");
 
-    // Machine goes offline again -> approval recorded in Hub DO survives!
+    // Machine goes offline again -> approval recorded in the Hub survives!
     sockets.length = 0;
     const afterOffline = await (await hub.fetch(new Request("https://x/v1/sessions/sess-1/artifacts"))).json() as any;
     expect(afterOffline.artifacts[0].approved).toBe(true);
     expect(afterOffline.artifacts[0].approvedAt).toBe(1733289999);
 
-    // Offline /v1/file and /v1/fs fall back directly to R2 for ~/artifacts/ AND legacy ~/durable/ paths and directories.
+    // Offline /v1/file and /v1/fs fall back directly to disk for ~/artifacts/ AND legacy ~/durable/ paths and directories.
     const scope = encodeURIComponent(adopted.name);
     for (const dirName of ["artifacts", "durable"]) {
       const fileRes = await hub.fetch(new Request(`https://x/v1/file?path=%2Fhome%2Fada%2F${dirName}%2F${scope}%2Fspec.md`));

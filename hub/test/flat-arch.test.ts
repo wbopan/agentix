@@ -5,7 +5,7 @@ import { startAgent } from "./fixtures";
 import { Board } from "../src/board";
 import { Hub } from "../src/hub";
 import * as sessions from "../src/hub/sessions";
-import { Mirror } from "../src/mirror";
+import { ArchivedSessions } from "../src/archive";
 import { RESERVED, uniqueName } from "../src/text";
 
 function makeSql() {
@@ -24,7 +24,7 @@ function makeSql() {
 
 function makeBoard(configuredRepos: string[] = ["infra"]) {
   const { db, sql } = makeSql();
-  const mirror = new Mirror(sql);
+  new ArchivedSessions(sql);
   const sent: any[] = [];
   const named: any[] = [];
   const pinEvents: number[] = [];
@@ -48,7 +48,7 @@ function makeBoard(configuredRepos: string[] = ["infra"]) {
   const end = (agent: string, stop = "end_turn", error?: string) =>
     board.receive("cloud", { type: "turn_end", agent, turn: board.agent(agent)!.turn, stop, error });
   const tick = (ms: number) => { clock += ms; };
-  return { db, sql, mirror, board, sent, named, pinEvents, online, engines, call, end, alarms, tick, now: () => clock };
+  return { db, sql, board, sent, named, pinEvents, online, engines, call, end, alarms, tick, now: () => clock };
 }
 
 function makeHub() {

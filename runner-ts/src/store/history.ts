@@ -68,7 +68,7 @@ function firstAgyMessage(s: Session, path: string): Item | undefined {
 
 // A newly created DB may not have tables yet. Older schemas can have a
 // steps table without step_payload. Only a normal SQLite read can prove
-// either is empty. This is a directory check, never a mirror stamp.
+// either is empty. This is a directory check.
 function emptyAgyHistory(path: string): boolean {
   try {
     const [empty, immutable] = withDbInfo(path, db => {

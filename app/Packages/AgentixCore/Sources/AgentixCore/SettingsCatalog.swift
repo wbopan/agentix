@@ -1100,11 +1100,11 @@ public enum SettingsCatalog {
             keywords: ["drive", "rclone", "fuse", "mount", "storage", "云盘", "挂载"]
         ),
         SettingsMechanism(
-            number: 37, id: "r2-state-backup", title: "R2 State Backup & Offline Mirror",
-            summary: "Backs up service state, OAuth, and artifacts up to 50 MB while serving offline transcripts from mirror.",
-            domain: .sandboxNetwork, pane: .network, kind: .builtInGuard, scope: .runnerHost,
-            defaultSummary: "50 MB cap",
-            keywords: ["r2", "backup", "mirror", "offline", "artifacts", "备份", "离线"]
+            number: 37, id: "imported-history", title: "Imported History",
+            summary: "Reads imported transcripts and attachments from local storage when the originals are unavailable.",
+            domain: .sandboxNetwork, pane: .network, kind: .builtInGuard, scope: .boardWide,
+            defaultSummary: "Read-only",
+            keywords: ["history", "offline", "artifacts", "attachments"]
         ),
         SettingsMechanism(
             number: 38, id: "versioned-configs-history", title: "Versioned Configs & 50-Version Rollback",

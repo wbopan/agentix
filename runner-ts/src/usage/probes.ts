@@ -2,7 +2,7 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { type Account } from "../engines/accounts";
@@ -14,7 +14,6 @@ import { baseEnv } from "../engines/common";
 import { readJson, writeJsonAtomic } from "../env/fsx";
 import { log } from "../env/log";
 import { expandHome, HOME, isMac, STATE } from "../env/paths";
-import { r2State } from "../sync/state";
 
 const execFileAsync = promisify(execFile);
 
@@ -382,7 +381,6 @@ async function claudeRenewLogin(acc: Account, staleAccess: string): Promise<bool
   const fresh = String((await claudeCredentials(acc.auth.dir)).accessToken || "");
   const ok = Boolean(fresh) && fresh !== staleAccess;
   log("claude login renewal", acc.id, ok ? "renewed" : "unchanged", detail);
-  if (ok && r2State.enabled && acc.auth.dir) void r2State.saveFolder(acc.auth.dir).catch(e => log("oauth save failed", acc.id, e));
   return ok;
 }
 
@@ -664,22 +662,8 @@ export function startOauthKeepalive(): () => void {
         const access = String(creds.accessToken || "");
         if (access && creds.refreshToken && claudeLoginExpired(creds)) await claudeRenew(acc, access);
       }
-      if (r2State.enabled) {
-        for (const acc of claudeAccounts()) {
-          if (!claudeGateway(acc) && !acc.auth.token_file && acc.auth.dir && existsSync(acc.auth.dir) && statSync(acc.auth.dir).isDirectory()) {
-            await r2State.saveFolder(acc.auth.dir).catch((e) => log("claude oauth save failed", acc.id, e));
-          }
-        }
-      }
       for (const acc of codexAccounts()) {
         if (acc.auth.kind === "codex-gateway-token") await syncGatewayToken(acc);
-      }
-      if (r2State.enabled) {
-        for (const acc of codexAccounts()) {
-          if (acc.auth.kind === "codex-oauth-dir" && acc.auth.dir && existsSync(acc.auth.dir) && statSync(acc.auth.dir).isDirectory()) {
-            await r2State.saveFolder(acc.auth.dir, ["auth.json"]).catch((e) => log("codex oauth save failed", acc.id, e));
-          }
-        }
       }
     } catch (e) {
       log("oauth keepalive failed", e);

@@ -1,8 +1,5 @@
-// Real-behavior tests for shutdown/handoff flushes (P0-5), services.saveFolders serialization & tick() guard,
-// SIGUSR1 vs SIGTERM runner lifecycle, Link.follow() consecutive rest timing (P1-4), and custom Claude gateway switch (P1-5).
-
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -14,7 +11,6 @@ import { PluginStats } from "../src/plugins/pluginstats";
 import { startRunner } from "../src/runner";
 import { Store } from "../src/store/index";
 import { Supervisor } from "../src/sync/services";
-import { R2State } from "../src/sync/state";
 import { AgentUse } from "../src/usage/agentuse";
 
 const temps: string[] = [];
@@ -30,30 +26,14 @@ afterEach(() => {
   }
 });
 
-describe("shutdown, R2 flush, services serialization, and Link follow/gateway switch", () => {
-  it("Supervisor.halt(true) serializes after an in-flight periodic save and always runs post-stop upload (P0-5)", async () => {
+describe("shutdown, service lifecycle, and Link follow/gateway switch", () => {
+  it("Supervisor.halt(true) stops the running service once across concurrent shutdowns", async () => {
     const dir = makeTemp();
     const cfgPath = join(dir, "environment.json");
-    const svcState = join(dir, "svc-state");
-    mkdirSync(svcState, { recursive: true });
-    writeFileSync(join(svcState, "data.txt"), "v1");
     writeFileSync(
       cfgPath,
-      JSON.stringify({ services: [{ name: "echo-svc", command: "sleep 30", state: svcState }] }),
+      JSON.stringify({ services: [{ name: "echo-svc", command: "sleep 30" }] }),
     );
-
-    const calls: string[] = [];
-    let releaseFirst!: () => void;
-    const firstBlocked = new Promise<void>((r) => { releaseFirst = r; });
-
-    const fakeState = {
-      saveFolder: async (folder: string) => {
-        calls.push(`start:${folder}`);
-        if (calls.length === 1) await firstBlocked;
-        calls.push(`end:${folder}`);
-        return true;
-      },
-    } as unknown as R2State;
 
     const sup = new Supervisor({
       configPath: cfgPath,
@@ -61,72 +41,14 @@ describe("shutdown, R2 flush, services serialization, and Link follow/gateway sw
       drivePidPath: join(dir, "drive.pid"),
       procMounts: join(dir, "no-mounts"),
       startAfterMs: 0,
-      saveEveryMs: 0,
-      state: fakeState,
     });
     sup.connected();
-    await sup.tick(); // starts service and kicks off background saveFolders()
-    expect(calls[0]).toBe(`start:${svcState}`);
-
-    // Now call halt(true) WHILE the first periodic save is still in flight!
-    const halting = sup.halt(true);
-    await new Promise((r) => setTimeout(r, 40));
-    releaseFirst();
-    await halting;
-
-    // Must have completed the first save AND run a second post-stop save after stopping the service!
-    expect(calls).toEqual([`start:${svcState}`, `end:${svcState}`, `start:${svcState}`, `end:${svcState}`]);
-
+    await sup.tick();
+    expect(sup.procs.size).toBe(1);
+    await Promise.all([sup.halt(true), sup.halt(true)]);
     // Subsequent tick() after halt(true) must be a no-op (never restarts services).
     await sup.tick();
     expect(sup.procs.size).toBe(0);
-  });
-
-  it("R2State.runBeforeExit() awaits async OAuth hooks and flush(ms) uploads to real HTTP endpoint (P0-5)", async () => {
-    const dir = makeTemp();
-    const oauthDir = join(dir, "claude-oauth");
-    mkdirSync(oauthDir, { recursive: true });
-    writeFileSync(join(oauthDir, ".credentials.json"), JSON.stringify({ ok: true }));
-
-    const puts: string[] = [];
-    const srv = createServer((req: IncomingMessage, res: ServerResponse) => {
-      const chunks: Buffer[] = [];
-      req.on("data", (c) => chunks.push(c));
-      req.on("end", () => {
-        if (req.method === "GET" && (req.url || "").includes("/state/index")) {
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ keys: {} }));
-          return;
-        }
-        if (req.method === "PUT") puts.push(req.url || "");
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true }));
-      });
-    });
-    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
-    const port = (srv.address() as { port: number }).port;
-
-    try {
-      const r2 = new R2State({
-        enabled: true,
-        stateDir: join(dir, "state"),
-        artifactsDir: join(dir, "artifacts"),
-        baseUrl: () => `http://127.0.0.1:${port}`,
-        key: () => "k",
-        machine: () => "m1",
-      });
-      await r2.restore();
-      r2.beforeExit.push(async () => {
-        await new Promise((r) => setTimeout(r, 30));
-        await r2.saveFolder(oauthDir);
-      });
-      await r2.runBeforeExit();
-      const flushed = await r2.flush(10_000);
-      expect(flushed).toBe(true);
-      expect(puts.some((u) => u.includes("/files/"))).toBe(true);
-    } finally {
-      await new Promise<void>((r) => srv.close(() => r()));
-    }
   });
 
   it("Link handles custom claude-* gateway engine names for in-place switch and does not prematurely end follow() on rapid events (P1-4, P1-5)", async () => {
@@ -160,8 +82,6 @@ describe("shutdown, R2 flush, services serialization, and Link follow/gateway sw
       hubUrl: `http://127.0.0.1:${port}`,
       stateDir,
       enableServices: false,
-      enableR2: false,
-      enableMirror: false,
     });
     const runP = link.run();
     for (let i = 0; i < 40 && !received.some((m) => m.type === "hello"); i++) {
@@ -263,7 +183,6 @@ describe("shutdown, R2 flush, services serialization, and Link follow/gateway sw
       skipLock: true,
       disableLink: true,
       disableShared: true,
-      disableR2: true,
       disableBackground: true,
       runnerKey: "k-test",
       machine: "isolated-test",

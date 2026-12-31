@@ -3,11 +3,10 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer } from "ws";
-import { tarGzip } from "../src/sync/moving";
 import { listen, setup, wait } from "./cli-fixture";
 
 describe("local history", () => {
-  it.each(["remote", "pending", "restart"])("preserves other state on %s recovery", async mode => {
+  it("leaves old sync state untouched and keeps edits local through a handoff", async () => {
     const f = setup();
     const dir = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"));
     mkdirSync(dir, { recursive: true });
@@ -16,31 +15,18 @@ describe("local history", () => {
     writeFileSync(local, transcript);
     writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home, created: 1 } }));
     writeFileSync(join(f.state, "r2-versions.json"), '{"conv/chat":{"pending":true}}');
-    writeFileSync(join(f.state, "in-place-restart.json"), JSON.stringify({
-      ts: Date.now() / 1000, pending_saves: ["chat"], machine_restored: mode === "restart", artifacts_restored: true,
-    }));
-    const overlay = join(f.home, "overlay.mjs");
-    writeFileSync(overlay, "export default { syncConversations: false };");
-    const folder = join(f.home, "service");
-    const archive = tarGzip([{ name: "files/cursor", data: Buffer.from("saved") }]);
     const requests: string[] = [];
     const server = createServer((req, res) => {
-      requests.push(req.method + " " + req.url);
+      requests.push(new URL(req.url!, "http://hub.test").pathname);
       req.resume();
-      if (req.url === "/state/m1/files" + folder) {
-        res.end(archive);
-        return;
-      }
-      const items = req.url === "/state/m1/" ? [{ key: "files" + folder, version: 1 }] : [];
-      if (items.length && mode === "remote") items.push({ key: "conv/remote", version: 2 });
-      res.end(JSON.stringify({ items, files: {} }));
+      res.end("{}");
     });
     const hub = "http://127.0.0.1:" + await listen(server);
     const ws = new WebSocketServer({ server });
     onTestFinished(() => { ws.close(); });
     const frames: string[] = [];
     ws.on("connection", peer => peer.on("message", data => frames.push(JSON.parse(String(data)).type)));
-    const { child, base } = await f.runner(hub, { AGENTIX_STATE: "r2", AGENTIX_RUNNER_OVERLAY: overlay });
+    const { child, base } = await f.runner(hub);
     await vi.waitFor(() => expect(frames, f.output()).toContain("hello"), wait);
     mkdirSync(join(f.home, "artifacts/demo"), { recursive: true });
     writeFileSync(join(f.home, "artifacts/demo/item.txt"), "example");
@@ -48,13 +34,9 @@ describe("local history", () => {
     expect(edit.status).toBe(200);
     for (const peer of ws.clients) peer.send('{"type":"handoff"}');
     await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), wait);
-    expect(requests.filter(r => r.includes("/conv/"))).toEqual([]);
-    expect(requests.includes("GET /state/m1/")).toBe(mode !== "restart");
-    expect(requests.includes("GET /state/artifacts/")).toBe(mode !== "restart");
-    expect(requests).toEqual(expect.arrayContaining([
-      "PUT /state/m1/org", "PUT /state/artifacts/demo/item.txt",
-    ]));
-    if (mode !== "restart") expect(readFileSync(join(folder, "cursor"), "utf8")).toBe("saved");
+    expect(requests.filter(path => /^\/(state\/|sync\/(manifest|session|census))/.test(path))).toEqual([]);
+    expect(readFileSync(join(f.state, "r2-versions.json"), "utf8")).toBe('{"conv/chat":{"pending":true}}');
+    expect(readFileSync(join(f.home, "artifacts/demo/item.txt"), "utf8")).toBe("example");
     expect(readFileSync(local, "utf8")).toBe(transcript);
     expect(frames).toContain("handed_off");
     expect(child.exitCode, f.output()).toBe(0);

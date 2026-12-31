@@ -89,7 +89,7 @@ export function sameOrigin(request: Request, url: URL): boolean {
 }
 
 /** Authorizes an API or runner request. Returns null when allowed, or a 401/403 Response when refused.
- *  Runners (`/exec/`, `/sync/`, `/state/`) pass `allowCookie: false` and must send a Bearer token.
+ *  Runners (`/exec/`, `/sync/`) pass `allowCookie: false` and must send a Bearer token.
  *  Cookie-authenticated writes and WebSocket upgrades must pass `sameOrigin`. */
 export function authorizeApi(
   request: Request,

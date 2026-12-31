@@ -2,6 +2,7 @@
 // routes and helpers live beside it: routes.ts (/v1, /api, /sync), sessions.ts (conversations), fileserve.ts (files
 // and artifacts), machines.ts (asking every runner), mcp.ts (the agentix MCP endpoint), relay.ts (HTTP over a socket).
 
+import type { AttachmentStore } from "../disk-bucket";
 import { type LocalEngine, HubMessage, type BoardMessage, PoliciesConfig, policyDefaults, RunnerMessage, issueText } from "@agentix/protocol";
 import { Artifacts } from "../artifacts";
 import { BADGE_COLORS } from "../badges";
@@ -9,7 +10,7 @@ import { reservationID } from "../board/home";
 import { installSearch, syncSearch } from "../board/search-index";
 import { Board, Refusal, type Row } from "../board";
 import { GITHUB_PATH, githubWebhook } from "../github";
-import { Mirror } from "../mirror";
+import { ArchivedSessions } from "../archive";
 import { Shared } from "../shared";
 import { AppState } from "../appstate";
 import { Pusher, type PushPost } from "../push";
@@ -50,11 +51,7 @@ export class Hub {
   }
 
   board: Board;
-  private mirrorStore?: Mirror;
-  get mirror(): Mirror {
-    const storage = this.ctx.storage;
-    return (this.mirrorStore ??= new Mirror(storage.sql, storage.transactionSync?.bind(storage)));
-  }
+  readonly archive: ArchivedSessions;
   shared!: Shared;
   appStateStore?: AppState;
 
@@ -122,7 +119,7 @@ export class Hub {
 
   artifactsStore?: Artifacts;
 
-  /** Offline Overview artifacts from R2 and approval state in SQLite (src/artifacts.ts). */
+  /** Offline Overview artifacts from disk and approval state in SQLite (src/artifacts.ts). */
   get artifacts(): Artifacts {
     return (this.artifactsStore ??= new Artifacts(this.ctx.storage.sql, this.env.STATE));
   }
@@ -147,7 +144,7 @@ export class Hub {
     return out;
   }
 
-  constructor(readonly ctx: DurableObjectState, readonly env: { GITHUB_WEBHOOK_SECRET?: string; APNS?: string; pushPost?: PushPost; STATE?: R2Bucket; APNS_TOPIC?: string; EXPLICIT_MESSAGING?: string } = {}) {
+  constructor(readonly ctx: DurableObjectState, readonly env: { GITHUB_WEBHOOK_SECRET?: string; APNS?: string; pushPost?: PushPost; STATE?: AttachmentStore; APNS_TOPIC?: string; EXPLICIT_MESSAGING?: string } = {}) {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.board = new Board(ctx.storage.sql, {
       transaction: ctx.storage.transactionSync?.bind(ctx.storage),
@@ -175,7 +172,7 @@ export class Hub {
         this.broadcastEvent({ type: "pins" });
       },
     }, Date.now);
-    void this.mirror;
+    this.archive = new ArchivedSessions(ctx.storage.sql);
     const setupSearch = () => installSearch(this.board);
     if (this.board.link.transaction) this.board.link.transaction(setupSearch);
     else setupSearch();
@@ -245,7 +242,7 @@ export class Hub {
    *  stays on (its runner's hello says `always_on`), else any connected machine. */
   mainSocket(): Target | undefined {
     if (this.local) return this.local;
-    const names = [...new Set([...this.mirror.machines(), ...this.runners().map((ws) => this.machine(ws))])];
+    const names = [...new Set([...this.archive.machines(), ...this.runners().map((ws) => this.machine(ws))])];
     const sockets = names.map((name) => this.live(name)).filter((ws): ws is Target => !!ws);
     const alwaysOn = (ws: Target) => this.alwaysOn(ws);
     return sockets.find(alwaysOn) ?? sockets[0];
@@ -417,7 +414,7 @@ export class Hub {
         relay.follow(this, ws);
         ws.serializeAttachment({ ...this.state(ws), ready: true, helloAt: Date.now() } satisfies RunnerState);
         // An idle runner can resume from the same cursor without sending any state changes.
-        // Invalidate cached mirror details only once it can answer the clients' reloads.
+        // Invalidate cached transcript details only once it can answer the clients' reloads.
         if (this.events.takeOfflineReads(machine)) this.broadcastEvent({ type: "reset", boot: this.events.boot() });
       }
       this.receive(machine, message);
@@ -456,7 +453,7 @@ export class Hub {
     // The name doubles as a chat channel, and the placeholder id is a real routing key.
     const free = uniqueName(name || "everything", candidate => {
       const sid = reservationID(candidate);
-      return this.board.machineOf(sid) !== undefined || this.mirror.owner(sid) !== undefined ||
+      return this.board.machineOf(sid) !== undefined || this.archive.owner(sid) !== undefined ||
         !!this.board.one(`SELECT 1 FROM (SELECT ? AS candidate) WHERE
           EXISTS (SELECT 1 FROM agents WHERE name = candidate OR channel = candidate)
           OR EXISTS (SELECT 1 FROM posts WHERE channel = candidate)

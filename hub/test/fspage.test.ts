@@ -1,3 +1,4 @@
+import type { AttachmentStore } from "../src/disk-bucket";
 import { describe, expect, it } from "vitest";
 import { FS_COOKIE, fsPage, mintCap } from "../src/fspage";
 
@@ -16,7 +17,7 @@ function bucket(files: Record<string, { body: string; contentType?: string }> = 
         customMetadata: {},
       };
     },
-  } as unknown as R2Bucket;
+  } as unknown as Pick<AttachmentStore, "get">;
 }
 
 /** A stand-in Hub: records what was asked of `/v1/fs` and answers from a table of files per machine. */
@@ -155,7 +156,7 @@ describe("/__fs/<machine>/<path>", () => {
     expect(answer.headers.get("Location")).toBe("/__fs/cloud/home/ada/artifacts/memory-polish/");
   });
 
-  it("serves ~/artifacts and legacy ~/durable files from R2 when the machine is offline", async () => {
+  it("serves ~/artifacts and legacy ~/durable files from disk when the machine is offline", async () => {
     const offline = async () => new Response(JSON.stringify({ error: "机器离线" }), { status: 503, headers: { "Content-Type": "application/json" } });
     const kept = {
       APP_KEY,
@@ -171,21 +172,21 @@ describe("/__fs/<machine>/<path>", () => {
     expect(answer.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
     expect(await answer.text()).toBe("<html>kept</html>");
 
-    // Legacy ~/durable/ chat link resolves seamlessly to R2 artifacts/!
+    // Legacy ~/durable/ chat link resolves seamlessly to disk artifacts/!
     const legacyLink = await call("https://hub.test/__fs/cloud/home/ada/durable/memory-polish/wiki-ui-mockups.html", {
       cookie: `${FS_COOKIE}=${APP_KEY}`, env: kept, hub: offline,
     });
     expect(legacyLink.status).toBe(200);
     expect(await legacyLink.text()).toBe("<html>kept</html>");
 
-    // Legacy R2 durable/ object is still served for both ~/artifacts/ and ~/durable/ links.
+    // Legacy durable/ object is still served for both ~/artifacts/ and ~/durable/ links.
     const legacyObj = await call("https://hub.test/__fs/cloud/home/ada/durable/old-thread/legacy.html", {
       cookie: `${FS_COOKIE}=${APP_KEY}`, env: kept, hub: offline,
     });
     expect(legacyObj.status).toBe(200);
     expect(await legacyObj.text()).toBe("<html>legacy</html>");
 
-    // A file R2 kept without a content type is typed from its extension.
+    // A file stored without a content type is typed from its extension.
     const img = await call("https://hub.test/__fs/cloud/home/ada/artifacts/memory-polish/img/a.png", {
       cookie: `${FS_COOKIE}=${APP_KEY}`, env: kept, hub: offline,
     });
@@ -206,7 +207,7 @@ describe("/__fs/<machine>/<path>", () => {
     expect(zip.headers.get("X-Content-Type-Options")).toBe("nosniff");
   });
 
-  it("falls back to R2 on a 404 too, and on a Mac path", async () => {
+  it("falls back to disk on a 404 too, and on a Mac path", async () => {
     const kept = { APP_KEY, HUB_KEY, STATE: bucket({ "artifacts/memory-polish/a.html": { body: "mac", contentType: "text/html" } }) };
     const gone = async () => new Response("not found\n", { status: 404 });
     const answer = await call("https://hub.test/__fs/home-mac/Users/ada/artifacts/memory-polish/a.html", {
@@ -216,12 +217,12 @@ describe("/__fs/<machine>/<path>", () => {
     expect(await answer.text()).toBe("mac");
   });
 
-  it("keeps the runner's 404 for a file outside ~/artifacts, and for one R2 does not have", async () => {
+  it("keeps the runner's 404 for a file outside ~/artifacts, and for one missing from disk", async () => {
     const gone = async () => new Response("not found\n", { status: 404 });
     expect((await call("https://hub.test/__fs/cloud/home/ada/workspace/x.html", { cookie: `${FS_COOKIE}=${APP_KEY}`, hub: gone })).status).toBe(404);
     const kept = { APP_KEY, HUB_KEY, STATE: bucket({}) };
     expect((await call(`https://hub.test${page}`, { cookie: `${FS_COOKIE}=${APP_KEY}`, env: kept, hub: gone })).status).toBe(404);
-    // `~/artifacts/<file>` with no scope folder is not an R2 key.
+    // `~/artifacts/<file>` with no scope folder is not an attachment key.
     expect((await call("https://hub.test/__fs/cloud/home/ada/artifacts/loose.html", { cookie: `${FS_COOKIE}=${APP_KEY}`, hub: gone })).status).toBe(404);
   });
 });
@@ -310,7 +311,7 @@ describe("/__fs/c/<cap>/<machine>/<path>: a page's folder without a cookie", () 
     expect(folder.headers.get("Location")).toBe(`/__fs/c/${cap}/cloud/home/ada/artifacts/demo/sub/`);
   });
 
-  it("serves a kept ~/artifacts file from R2 under the grant when the machine is offline", async () => {
+  it("serves a kept ~/artifacts file from disk under the grant when the machine is offline", async () => {
     const offline = async () => new Response("offline", { status: 503 });
     const kept = { APP_KEY, HUB_KEY, STATE: bucket({ "artifacts/demo/app.js": { body: "kept", contentType: "text/javascript" } }) };
     const location = (await call(openURL("cloud", "/home/ada/artifacts/demo/index.html"), { env: kept })).headers.get("Location")!;

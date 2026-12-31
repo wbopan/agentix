@@ -21,14 +21,13 @@
 // not connected." (app-bugs#118). Only file:// pages moved here: `http://localhost:<port>` still goes through
 // the ports site.
 //
-// A file under `~/artifacts/<scope>/<rel>` (or legacy `~/durable/<scope>/<rel>`) is also in the STATE bucket
-// as `artifacts/<scope>/<rel>` (with legacy `durable/<scope>/<rel>` fallback, src/state.ts), so it is served
-// from R2 when its machine is offline or no longer has it.
+// Restored attachments may use either artifacts/ or the older durable/ prefix.
 
+import type { Attachment, AttachmentStore } from "./disk-bucket";
 import { matchesKey, safeEqual } from "./web";
 
 export interface FsEnv {
-  STATE?: R2Bucket;
+  STATE?: Pick<AttachmentStore, "get">;
   APP_KEY?: string;
   HUB_KEY?: string;
 }
@@ -249,7 +248,7 @@ async function open(env: FsEnv, url: URL): Promise<Response> {
   });
 }
 
-/** Candidate R2 keys (`artifacts/<scope>/<rel>`, then legacy `durable/<scope>/<rel>`) for a path under `~/artifacts/` (or legacy `~/durable/`). */
+/** Candidate attachment keys (`artifacts/<scope>/<rel>`, then legacy `durable/<scope>/<rel>`) for a path under `~/artifacts/` (or legacy `~/durable/`). */
 export function artifactKeys(path: string): string[] {
   const m = ARTIFACT_PATH.exec(path);
   if (!m) return [];
@@ -257,7 +256,7 @@ export function artifactKeys(path: string): string[] {
   return rel.includes("/") ? [`artifacts/${rel}`, `durable/${rel}`] : [];
 }
 
-/** Candidate R2 directory prefixes (`artifacts/.../`, then legacy `durable/.../`) for a directory path under `~/artifacts/` (or legacy `~/durable/`). */
+/** Candidate attachment directory prefixes (`artifacts/.../`, then legacy `durable/.../`) for a directory path under `~/artifacts/` (or legacy `~/durable/`). */
 export function artifactDirPrefixes(path: string): string[] {
   const clean = path.replace(/\/+$/, "");
   if (ARTIFACT_ROOT.test(clean)) return ["artifacts/", "durable/"];
@@ -267,10 +266,10 @@ export function artifactDirPrefixes(path: string): string[] {
   return rel ? [`artifacts/${rel}/`, `durable/${rel}/`] : ["artifacts/", "durable/"];
 }
 
-async function fromR2(env: FsEnv, path: string): Promise<Response | null> {
+async function fromDisk(env: FsEnv, path: string): Promise<Response | null> {
   const keys = artifactKeys(path);
   if (!keys.length || !env.STATE) return null;
-  let o: R2ObjectBody | null = null;
+  let o: Attachment | null = null;
   for (const key of keys) {
     o = await env.STATE.get(key);
     if (o) break;
@@ -282,7 +281,7 @@ async function fromR2(env: FsEnv, path: string): Promise<Response | null> {
   return new Response(o.body, { headers });
 }
 
-/** The file on `<machine>`: its runner answers, and R2 covers a `~/artifacts/` (or legacy `~/durable/`) file whose machine is away. */
+/** The file on `<machine>`: its runner answers, and local storage covers a `~/artifacts/` (or legacy `~/durable/`) file whose machine is away. */
 async function serve(request: Request, env: FsEnv, url: URL, hub: (request: Request) => Promise<Response>): Promise<Response> {
   const capped = CAP_ROUTE.exec(url.pathname);
   const m = capped ? [capped[0], capped[4], capped[5]] : /^\/__fs\/([^/]+)(\/.*)$/.exec(url.pathname);
@@ -329,7 +328,7 @@ async function read(
 
   const decoded = decodeURIComponent(path);
   if (answer.status === 404 || answer.status === 503 || answer.status >= 500) {
-    const kept = await fromR2(env, decoded);
+    const kept = await fromDisk(env, decoded);
     if (kept) {
       await answer.body?.cancel();
       return request.method === "HEAD" ? bodyless(kept) : kept;

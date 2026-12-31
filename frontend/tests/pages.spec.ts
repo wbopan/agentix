@@ -1004,13 +1004,13 @@ async function runFileViewerTest(browser, baseUrl) {
     return {
       h1: document.querySelector(".fv-md-article h1")?.textContent?.trim(),
       hasTable: Boolean(document.querySelector(".fv-md-article table")),
-      hasR2: document.querySelector(".fv-tag-accent")?.textContent?.trim(),
+      attachmentLabel: document.querySelector(".fv-tag-accent")?.textContent?.trim(),
       overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
       docTextWrap: docCS?.textWrap || null,
       state: window.SwarmFileView.getState(),
     };
   });
-  if (mdCheck.h1 !== "Rubric Title" || !mdCheck.hasTable || mdCheck.hasR2 !== "Offline R2" || mdCheck.overflow || mdCheck.state.mode !== "preview" || mdCheck.docTextWrap !== "pretty") {
+  if (mdCheck.h1 !== "Rubric Title" || !mdCheck.hasTable || mdCheck.attachmentLabel !== "Imported attachment" || mdCheck.overflow || mdCheck.state.mode !== "preview" || mdCheck.docTextWrap !== "pretty") {
     throw new Error(`fileviewer markdown preview failed: ${JSON.stringify(mdCheck)}`);
   }
 

@@ -1,14 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { symlinkSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { symlinkSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { gunzipSync } from "node:zlib";
 import { buildSync } from "esbuild";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { seedWiki } from "../src/home/home";
-import { R2State } from "../src/sync/state";
 import { dist, listen, node, port, setup, wait } from "./cli-fixture";
 
 it("survives connect-and-close probes during a turn", async () => {
@@ -285,80 +283,20 @@ it("backs off after 409 and 503 upgrades and sends hello on reconnect", async ()
   expect(attempts[2] - attempts[0]).toBeGreaterThan(5000);
 });
 
-it.each([200, 503])("waits for the final PUT across repeated signals, HTTP %i", async status => {
-  const f = setup();
-  let uploading = false;
-  const srv = createServer((req, res) => {
-    req.resume();
-    if (req.method === "PUT" && req.url?.endsWith("/test/x.txt")) {
-      uploading = true;
-      setTimeout(() => res.writeHead(status).end("{}"), 500);
-    } else res.end('{"items":[],"keys":{}}');
-  });
-  const ws = new WebSocketServer({ server: srv });
-  onTestFinished(() => { ws.close(); });
-  const { child } = await f.runner("http://127.0.0.1:" + await listen(srv), { AGENTIX_STATE: "r2" });
-  await vi.waitFor(() => expect(f.output()).toContain("connected to ws"), wait);
-  mkdirSync(join(f.home, "artifacts/test"), { recursive: true });
-  writeFileSync(join(f.home, "artifacts/test/x.txt"), "payload");
-  child.kill("SIGTERM");
-  await vi.waitFor(() => expect(uploading, f.output()).toBe(true), wait);
-  child.kill("SIGINT");
-  await delay(100);
-  expect(child.exitCode, f.output()).toBeNull();
-  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(status === 200 ? 0 : 1), wait);
-  if (status === 503) {
-    expect(f.output()).toContain("HTTP 503 putting artifact test/x.txt");
-    expect(f.output()).not.toContain("[object Object]");
-  }
-});
-
 it("does not acknowledge a failed WebSocket handoff", async () => {
   const f = setup();
-  let failed = false;
-  const srv = createServer((req, res) => {
-    req.resume();
-    if (req.method === "PUT") {
-      failed = true;
-      res.writeHead(503);
-    }
-    res.end('{"items":[]}');
-  });
+  mkdirSync(join(f.state, "pending.json"));
+  const srv = createServer((req, res) => res.end("{}"));
   const ws = new WebSocketServer({ server: srv });
   onTestFinished(() => { ws.close(); });
   const frames: string[] = [];
   ws.on("connection", peer => peer.on("message", data => frames.push(String(data))));
-  const { child } = await f.runner("http://127.0.0.1:" + await listen(srv), { AGENTIX_STATE: "r2" });
+  const { child } = await f.runner("http://127.0.0.1:" + await listen(srv));
   await vi.waitFor(() => expect(frames.some(frame => frame.includes('"hello"'))).toBe(true), wait);
-  mkdirSync(join(f.home, "artifacts/test"), { recursive: true });
-  writeFileSync(join(f.home, "artifacts/test/x.txt"), "payload");
   for (const peer of ws.clients) peer.send(JSON.stringify({ type: "handoff" }));
   await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(1), wait);
-  expect(failed).toBe(true);
+  expect(f.output()).toContain("pending save failed");
   expect(frames.join("")).not.toContain("handed_off");
-});
-
-it("reports an expired flush deadline and allows a later successful drain", async () => {
-  const f = setup();
-  let release!: () => void;
-  const blocked = new Promise<void>(resolve => { release = resolve; });
-  const srv = createServer(async (req, res) => {
-    req.resume();
-    await blocked;
-    res.end("{}");
-  });
-  const url = "http://127.0.0.1:" + await listen(srv);
-  const artifactsDir = join(f.home, "artifacts");
-  mkdirSync(join(artifactsDir, "test"), { recursive: true });
-  writeFileSync(join(artifactsDir, "test/x.txt"), "payload");
-  const state = new R2State({ enabled: true, stateDir: f.state, artifactsDir, baseUrl: () => url, key: () => "tok", machine: () => "m1" });
-  state.syncArtifacts(null);
-  try {
-    expect(await state.flush(100)).toBe(false);
-  } finally {
-    release();
-  }
-  expect(await state.flush(5000)).toBe(true);
 });
 
 it.each(["resume", "prompt"])("delivers once across SIGUSR1 during %s", async phase => {
@@ -460,14 +398,11 @@ it("keeps an unconfirmed delivery on disk until the successor receives hello", a
   ]);
 });
 
-it.each([200, 503])("seals ingress and finishes one handoff after HTTP %i state listing", async status => {
+it("persists local changes and finishes one handoff", async () => {
   const f = setup();
   writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
-  const puts: string[] = [];
   const srv = createServer((req, res) => {
     req.resume();
-    if (req.method === "GET" && req.url === "/state/m1/") res.statusCode = status;
-    if (req.method === "PUT") puts.push(req.url!);
     res.end('{"items":[]}');
   });
   const ws = new WebSocketServer({ server: srv });
@@ -478,17 +413,15 @@ it.each([200, 503])("seals ingress and finishes one handoff after HTTP %i state 
     frames.push(type);
     if (type === "handed_off") peer.close(1000);
   }));
-  const { child, post } = await f.runner("http://127.0.0.1:" + await listen(srv), { AGENTIX_STATE: "r2" });
+  const { child, post } = await f.runner("http://127.0.0.1:" + await listen(srv));
   await vi.waitFor(() => expect(frames).toContain("hello"), wait);
   expect((await post("/v1/sessions/chat/organize", { title: "changed" })).status).toBe(200);
   expect(readFileSync(join(f.state, "organize.json"), "utf8")).toContain("changed");
   for (const peer of ws.clients) peer.send('{"type":"handoff"}');
   await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), { timeout: 8000 });
   expect.soft(frames.filter(t => t === "hello")).toHaveLength(1);
-  expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(status === 200 ? 1 : 0);
-  if (status === 200) expect(puts).toContain("/state/m1/org");
-  else expect(puts).toEqual([]);
-  expect(child.exitCode, f.output()).toBe(status === 200 ? 0 : 1);
+  expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(1);
+  expect(child.exitCode, f.output()).toBe(0);
 });
 
 it("keeps guard usage JSON clean with an overlay and an isolated read-only runner", async () => {
@@ -576,329 +509,4 @@ it.each([
     expect(c).toMatchObject({ pid, params: { sessionId } });
     expect(JSON.stringify(c.params.prompt)).toContain("once");
   }
-});
-
-it.each(["list", "file", "known", "delayed", "success"])("gates artifact deletion and handoff on restore (%s)", async mode => {
-  const f = setup();
-  const requests: string[] = [];
-  const path = "/state/artifacts/demo/x.txt";
-  if (["known", "delayed", "success"].includes(mode)) {
-    writeFileSync(join(f.state, "r2-versions.json"), JSON.stringify({ "artifacts/demo/x.txt": { sha256: "old" } }));
-  }
-  const srv = createServer((req, res) => {
-    req.resume();
-    requests.push(req.method + " " + req.url);
-    if (req.url === "/state/artifacts/") {
-      if (mode === "list") res.writeHead(503);
-      res.end('{"items":[{"key":"demo/x.txt"}]}');
-    } else if (req.url === path && req.method === "GET") {
-      if (mode !== "success") res.writeHead(503);
-      if (mode === "delayed") setTimeout(() => res.end("restored"), 550);
-      else res.end("restored");
-    } else res.end('{"items":[]}');
-  });
-  const ws = new WebSocketServer({ server: srv });
-  onTestFinished(() => { ws.close(); });
-  const frames: string[] = [];
-  ws.on("connection", peer => peer.on("message", data => frames.push(JSON.parse(String(data)).type)));
-  const { child } = await f.runner("http://127.0.0.1:" + await listen(srv), { AGENTIX_STATE: "r2" });
-  await vi.waitFor(() => expect(frames).toContain("hello"), wait);
-  await vi.waitFor(() => expect(requests).toContain("GET " + (mode === "list" ? "/state/artifacts/" : path)), wait);
-  for (const peer of ws.clients) peer.send('{"type":"handoff"}');
-  await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), wait);
-  expect.soft(requests).not.toContain("DELETE " + path);
-  expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(mode === "success" ? 1 : 0);
-  expect(child.exitCode, f.output()).toBe(mode === "success" ? 0 : 1);
-  if (mode === "success") expect(readFileSync(join(f.home, "artifacts/demo/x.txt"), "utf8")).toBe("restored");
-});
-
-it.each(["machine", "list", "file", "legacy", "success"])("validates SIGUSR1 recovery before handoff (%s)", async mode => {
-  const f = setup();
-  const marker = join(f.state, "in-place-restart.json");
-  const machine = "/state/m1/";
-  const list = "/state/artifacts/";
-  const file = list + "demo/x.txt";
-  const failed = mode === "machine" ? machine : mode === "list" ? list : file;
-  writeFileSync(join(f.state, "r2-versions.json"), JSON.stringify({ "artifacts/demo/x.txt": { sha256: "old" } }));
-  const requests: string[] = [];
-  const srv = createServer((req, res) => {
-    req.resume();
-    requests.push(req.method + " " + req.url);
-    if (req.method === "GET" && req.url === failed && mode !== "success") res.writeHead(503);
-    if (req.url === file) res.end("content");
-    else if (req.url === list) res.end('{"items":[{"key":"demo/x.txt"}]}');
-    else res.end('{"items":[]}');
-  });
-  const hub = "http://127.0.0.1:" + await listen(srv);
-  const ws = new WebSocketServer({ server: srv });
-  onTestFinished(() => { ws.close(); });
-  const frames: string[] = [];
-  ws.on("connection", peer => peer.on("message", data => frames.push(JSON.parse(String(data)).type)));
-  const old = await f.runner(hub, { AGENTIX_STATE: "r2" });
-  await vi.waitFor(() => {
-    expect(frames, f.output()).toContain("hello");
-    expect(requests).toContain("GET " + failed);
-    if (mode === "success") expect(readFileSync(join(f.home, "artifacts/demo/x.txt"), "utf8")).toBe("content");
-  }, wait);
-  old.child.kill("SIGUSR1");
-  await vi.waitFor(() => expect(old.child.exitCode, f.output()).toBe(mode === "success" ? 0 : 1), wait);
-  const recorded = JSON.parse(readFileSync(marker, "utf8"));
-  if (mode === "success") expect(recorded).toMatchObject({ machine_restored: true, artifacts_restored: true });
-  else expect(recorded[mode === "machine" ? "machine_restored" : "artifacts_restored"]).toBe(false);
-  if (mode === "legacy") {
-    writeFileSync(marker, JSON.stringify({ ts: recorded.ts, pid: recorded.pid, pending_saves: ["pending-chat"] }));
-  }
-  const cut = requests.length;
-  const next = await f.runner(hub, { AGENTIX_STATE: "r2" });
-  await vi.waitFor(() => expect(frames.filter(t => t === "hello"), f.output()).toHaveLength(2), wait);
-  for (const peer of ws.clients) peer.send('{"type":"handoff"}');
-  await vi.waitFor(() => expect(next.child.exitCode, f.output()).not.toBeNull(), { timeout: 8000 });
-  const after = requests.slice(cut);
-  expect.soft(requests).not.toContain("DELETE " + file);
-  if (mode === "success") {
-    expect(after).not.toContain("GET " + machine);
-    expect(after).not.toContain("GET " + list);
-  } else {
-    expect.soft(after).toContain("GET " + failed);
-    if (mode === "machine") expect.soft(after).not.toContain("PUT " + machine + "org");
-  }
-  expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(mode === "success" ? 1 : 0);
-  expect(next.child.exitCode, f.output()).toBe(mode === "success" ? 0 : 1);
-});
-
-it.each(["org", "artifact", "retry", "signal"])("checks pending writes after in-place SIGUSR1 restart (%s)", async mode => {
-  const f = setup();
-  writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
-  const org = "/state/m1/org";
-  const file = "/state/artifacts/demo/new.txt";
-  const puts: string[] = [];
-  let failing = "";
-  const srv = createServer((req, res) => {
-    const chunks: Buffer[] = [];
-    req.on("data", chunk => chunks.push(chunk));
-    req.on("end", () => {
-      if (req.method === "PUT") {
-        puts.push(req.url + " " + Buffer.concat(chunks).toString());
-        if (req.url === failing) res.statusCode = 503;
-      }
-      res.end('{"items":[]}');
-    });
-  });
-  const hub = "http://127.0.0.1:" + await listen(srv);
-  const ws = new WebSocketServer({ server: srv });
-  onTestFinished(() => { ws.close(); });
-  const frames: string[] = [];
-  ws.on("connection", peer => peer.on("message", data => {
-    const type = JSON.parse(String(data)).type;
-    frames.push(type);
-    if (type === "handed_off") peer.close(1000);
-  }));
-  const old = await f.runner(hub, { AGENTIX_STATE: "r2" });
-  await vi.waitFor(() => {
-    expect(frames).toContain("hello");
-    expect(readFileSync(join(f.state, "r2-versions.json"), "utf8")).toContain('"org"');
-  }, wait);
-  old.child.kill("SIGUSR1");
-  await vi.waitFor(() => expect(old.child.exitCode, f.output()).toBe(0), wait);
-  const { child, base } = await f.runner(hub, { AGENTIX_STATE: "r2" });
-  await vi.waitFor(() => expect(frames.filter(t => t === "hello")).toHaveLength(2), wait);
-  expect(f.output()).toContain("skipping blocking R2 restore");
-  const rename = async (title: string) => {
-    const res = await fetch(base + "/v1/sessions/chat/organize", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }),
-    });
-    expect(res.status, f.output()).toBe(200);
-    await vi.waitFor(() => expect(puts.some(p => p.startsWith(org) && p.includes(title)), f.output()).toBe(true), wait);
-  };
-  failing = mode === "artifact" ? file : org;
-  await rename("first-edit");
-  if (mode === "artifact") {
-    mkdirSync(join(f.home, "artifacts/demo"), { recursive: true });
-    writeFileSync(join(f.home, "artifacts/demo/new.txt"), "upload");
-  } else {
-    await vi.waitFor(() => expect(f.output()).toContain("HTTP 503 putting org"), wait);
-    if (mode === "retry") {
-      failing = "";
-      await rename("second-edit");
-    }
-  }
-  if (mode === "signal") child.kill("SIGTERM");
-  else for (const peer of ws.clients) peer.send('{"type":"handoff"}');
-  await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), { timeout: 8000 });
-  if (mode === "artifact") expect(puts).toContain(file + " upload");
-  expect.soft(frames.filter(t => t === "hello")).toHaveLength(2);
-  expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(mode === "retry" ? 1 : 0);
-  expect(child.exitCode, f.output()).toBe(mode === "retry" ? 0 : 1);
-});
-
-describe("legacy pending conversations", () => {
-  it.each(["no-versions", "rejected", "empty"])("recovers after a cold restore (%s)", async mode => {
-    const f = setup();
-    const transcript = JSON.stringify({ type: "user", message: { role: "user", content: "local edit" } });
-    if (mode !== "empty") {
-      const dir = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"));
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "chat.jsonl"), transcript + "\n");
-      writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
-    }
-    if (mode === "rejected") writeFileSync(join(f.state, "r2-versions.json"), "{}");
-    writeFileSync(join(f.state, "in-place-restart.json"), JSON.stringify({
-      ts: Date.now() / 1000, pid: 1, pending_saves: ["chat"],
-    }));
-    const requests: string[] = [];
-    const uploads: Buffer[] = [];
-    const srv = createServer((req, res) => {
-      requests.push(req.method + " " + req.url);
-      const chunks: Buffer[] = [];
-      req.on("data", chunk => chunks.push(chunk));
-      req.on("end", () => {
-        if (req.method === "PUT" && req.url === "/state/m1/conv/chat") {
-          uploads.push(Buffer.concat(chunks));
-          if (mode === "rejected") res.statusCode = 503;
-        }
-        res.end('{"items":[]}');
-      });
-    });
-    const hub = "http://127.0.0.1:" + await listen(srv);
-    const ws = new WebSocketServer({ server: srv });
-    onTestFinished(() => { ws.close(); });
-    const frames: string[] = [];
-    ws.on("connection", peer => peer.on("message", data => {
-      const type = JSON.parse(String(data)).type;
-      frames.push(type);
-    }));
-    const { child } = await f.runner(hub, { AGENTIX_STATE: "r2" });
-    await vi.waitFor(() => expect(frames).toContain("hello"), wait);
-    for (const peer of ws.clients) peer.send('{"type":"handoff"}');
-    await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), wait);
-    expect(requests).toContain("GET /state/m1/");
-    expect(uploads, mode + f.output()).toHaveLength(mode === "empty" ? 0 : 1);
-    if (mode !== "empty") {
-      expect(requests.indexOf("GET /state/m1/")).toBeLessThan(requests.indexOf("PUT /state/m1/conv/chat"));
-      expect(gunzipSync(uploads[0]).includes(transcript)).toBe(true);
-    }
-    expect(frames.filter(t => t === "handed_off")).toHaveLength(mode === "rejected" ? 0 : 1);
-    expect(child.exitCode, f.output()).toBe(mode === "rejected" ? 1 : 0);
-  });
-});
-
-describe("overlapping archives", () => {
-  it.each(["legacy", "restart", "conflict", "remote", "longer-remote", "fast-race"])("reconciles the transcript before import (%s)", async mode => {
-    const f = setup();
-    const dir = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"));
-    const local = join(dir, "chat.jsonl");
-    const catalog = join(f.state, "claude.json");
-    const versions = join(f.state, "r2-versions.json");
-    const marker = join(f.state, "in-place-restart.json");
-    const line = (content: string) => JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n";
-    const original = line("original");
-    const remote = original + (["conflict", "longer-remote"].includes(mode) ? line("remote edit") : "");
-    const edited = original + line("local edit");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(local, remote);
-    writeFileSync(catalog, JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
-    const mark = () => writeFileSync(marker, JSON.stringify({ ts: Date.now() / 1000, pending_saves: ["chat"] }));
-    mark();
-    const uploads: Buffer[] = [];
-    const writes: string[] = [];
-    const key = "/state/m1/conv/chat";
-    let offline = false;
-    let downloads = 0;
-    const srv = createServer((req, res) => {
-      const chunks: Buffer[] = [];
-      req.on("data", chunk => chunks.push(chunk));
-      req.on("end", () => {
-        if (req.url === "/state/m1/") {
-          if (offline) res.statusCode = 503;
-          res.end(JSON.stringify({ items: uploads.length ? [{ key: "conv/chat", version: 1 }] : [] }));
-        } else if (req.url === key && req.method === "GET") {
-          downloads++;
-          res.end(uploads[0]);
-        } else {
-          if (req.url === key && req.method === "PUT") {
-            uploads.push(Buffer.concat(chunks));
-            writes.push(String(req.headers["x-state-version"]));
-            if (mode === "fast-race" && writes.length === 2) {
-              res.writeHead(409).end('{"version":2}');
-              return;
-            }
-          }
-          res.end('{"items":[],"files":{}}');
-        }
-      });
-    });
-    const hub = "http://127.0.0.1:" + await listen(srv);
-    const ws = new WebSocketServer({ server: srv });
-    onTestFinished(() => { ws.close(); });
-    const frames: string[] = [];
-    ws.on("connection", peer => peer.on("message", data => frames.push(JSON.parse(String(data)).type)));
-    const run = async (restart = false) => {
-      frames.length = 0;
-      const { child } = await f.runner(hub, { AGENTIX_STATE: "r2" });
-      await vi.waitFor(() => expect(frames, f.output()).toContain("hello"), wait);
-      if (restart) child.kill("SIGUSR1");
-      else for (const peer of ws.clients) peer.send('{"type":"handoff"}');
-      await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), wait);
-      return child.exitCode;
-    };
-    expect(await run(), f.output()).toBe(0);
-    expect(writes).toEqual(["1"]);
-    expect(gunzipSync(uploads[0]).includes(remote)).toBe(true);
-    if (mode === "fast-race") {
-      writeFileSync(marker, JSON.stringify({
-        ts: Date.now() / 1000, machine_restored: true, artifacts_restored: true, pending_saves: ["chat"],
-      }));
-      writeFileSync(local, edited);
-      expect.soft(await run()).toBe(1);
-      expect.soft(frames).not.toContain("handed_off");
-      expect.soft(readFileSync(local, "utf8")).toBe(edited);
-      expect(writes).toEqual(["1", "2"]);
-      return;
-    }
-    renameSync(versions, versions + ".seed");
-    mark();
-    if (mode === "remote") {
-      renameSync(local, local + ".seed");
-      renameSync(catalog, catalog + ".seed");
-    } else writeFileSync(local, mode === "longer-remote" ? original : edited);
-    if (mode === "restart") {
-      offline = true;
-      expect(await run(true)).toBe(1);
-      expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({ machine_restored: false, pending_saves: ["chat"] });
-      offline = false;
-    }
-    const conflict = mode === "conflict";
-    const keep = mode === "legacy" || mode === "restart";
-    for (let i = 0; i < (conflict ? 2 : 1); i++) {
-      const code = await run();
-      expect.soft(code, f.output()).toBe(conflict ? 1 : 0);
-      expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(conflict ? 0 : 1);
-      expect.soft(readFileSync(local, "utf8")).toBe(keep || conflict ? edited : remote);
-      expect.soft(writes).toEqual(keep ? ["1", "2"] : ["1"]);
-      if (keep) expect(gunzipSync(uploads[1]).includes(edited)).toBe(true);
-    }
-    expect(downloads).toBe(conflict ? 2 : 1);
-  });
-});
-
-it("carries legacy pending saves through a failed restore and another restart", async () => {
-  const f = setup();
-  const marker = join(f.state, "in-place-restart.json");
-  writeFileSync(join(f.state, "r2-versions.json"), "{}");
-  writeFileSync(marker, JSON.stringify({ ts: Date.now() / 1000, pid: 1, pending_saves: ["pending-chat"] }));
-  const srv = createServer((req, res) => {
-    req.resume();
-    if (req.url === "/state/m1/") res.writeHead(503);
-    res.end('{"items":[]}');
-  });
-  const ws = new WebSocketServer({ server: srv });
-  onTestFinished(() => { ws.close(); });
-  const { child } = await f.runner("http://127.0.0.1:" + await listen(srv), { AGENTIX_STATE: "r2" });
-  await vi.waitFor(() => expect(f.output()).toContain("connected to ws"), wait);
-  child.kill("SIGUSR1");
-  await vi.waitFor(() => expect(child.exitCode).not.toBeNull(), wait);
-  expect.soft(child.exitCode).toBe(1);
-  expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({
-    machine_restored: false, pending_saves: ["pending-chat"],
-  });
 });

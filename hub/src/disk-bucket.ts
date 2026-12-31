@@ -1,20 +1,19 @@
-// Store opaque object names as database keys. A replacement publishes bytes and metadata atomically,
-// and even a decoded traversal or symlink name can never address a host file.
+// Historical attachment keys are opaque. Only the requested bytes are read from SQLite.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+export type AttachmentStore = Pick<DiskBucket, "head" | "get" | "list">;
+export type Attachment = NonNullable<Awaited<ReturnType<DiskBucket["get"]>>>;
+export type ByteRange = { offset: number; length?: number } | { suffix: number };
+type ListOptions = { prefix?: string; delimiter?: string; cursor?: string; limit?: number };
+
 const fields = "key, uploaded, metadata, length(body) AS size";
 function describe(row: Record<string, unknown>) {
-  const metadata: { customMetadata?: Record<string, string>; httpMetadata?: R2HTTPMetadata } = JSON.parse(String(row.metadata));
+  const metadata: { customMetadata?: Record<string, string>; httpMetadata?: { contentType?: string } } = JSON.parse(String(row.metadata));
   return { key: String(row.key), uploaded: new Date(Number(row.uploaded)), size: Number(row.size), ...metadata };
 }
 
-export class StaleArchive extends Error {
-  constructor(readonly version: number) { super("older than what is kept"); }
-}
-
-/** The R2 operations used by the Hub. Range reads and listings leave unrelated bytes on disk. */
 export class DiskBucket {
   private db: DatabaseSync;
 
@@ -27,26 +26,6 @@ export class DiskBucket {
 
   close() { this.db.close(); }
 
-  async put(key: string, data: ReadableStream | ArrayBuffer | Uint8Array | string,
-            options: { customMetadata?: Record<string, string>; httpMetadata?: R2HTTPMetadata } = {}) {
-    const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(await new Response(data).arrayBuffer());
-    const uploaded = Date.now();
-    const metadata = JSON.stringify({ customMetadata: options.customMetadata, httpMetadata: options.httpMetadata });
-    // The preflight HEAD in state.ts can be stale by the time a streamed upload finishes.
-    // Compare archive versions in the write itself. Unversioned artifacts replace normally.
-    const version = options.customMetadata?.version;
-    const result = this.db.prepare(`INSERT INTO objects VALUES(?,?,?,coalesce(?,zeroblob(0)))
-      ON CONFLICT(key) DO UPDATE SET uploaded=excluded.uploaded, metadata=excluded.metadata, body=excluded.body
-      WHERE ? IS NULL OR CAST(coalesce(json_extract(objects.metadata, '$.customMetadata.version'), 0) AS REAL) < ?`)
-      .run(key, uploaded, metadata, bytes, version ?? null, Number(version ?? 0));
-    if (!result.changes) throw new StaleArchive(Number(this.lookup(key)?.customMetadata?.version));
-    return describe({ key, uploaded, metadata, size: bytes.length });
-  }
-
-  async delete(key: string) {
-    this.db.prepare("DELETE FROM objects WHERE key=?").run(key);
-  }
-
   private lookup(key: string) {
     const row = this.db.prepare(`SELECT ${fields} FROM objects WHERE key=?`).get(key);
     return row ? describe(row) : null;
@@ -54,7 +33,7 @@ export class DiskBucket {
 
   async head(key: string) { return this.lookup(key); }
 
-  async get(key: string, options?: { range?: R2Range }) {
+  async get(key: string, options?: { range?: ByteRange }) {
     const obj = this.lookup(key);
     if (!obj) return null;
     const range = options?.range;
@@ -69,7 +48,7 @@ export class DiskBucket {
       text: () => response.text(), arrayBuffer: () => response.arrayBuffer() };
   }
 
-  async list({ prefix = "", delimiter, cursor, limit = 1000 }: R2ListOptions = {}) {
+  async list({ prefix = "", delimiter, cursor, limit = 1000 }: ListOptions = {}) {
     const objects: ReturnType<typeof describe>[] = [];
     const delimitedPrefixes = new Set<string>();
     let last = cursor;
