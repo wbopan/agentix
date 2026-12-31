@@ -17,6 +17,11 @@ extension Color {
     static let accentSoft = Color.accentColor.opacity(0.14)
     /// Borderless neutral capsule fill for the Agent Card action dock (calm neutral grays, matching `ComposerFill`).
     static let pillFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.048), dark: PlatformColor(white: 1, alpha: 0.085)))
+#if os(macOS)
+    /// Laid over the glass of the Mac column header bars: the gray of `toolsCanvas` in light mode,
+    /// so white controls stand out, and nothing in dark mode, where the canvas is already the same.
+    static let headerWash = Color(platform: .dynamic(light: PlatformColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 0.8), dark: .clear))
+#endif
     static let cardHairline = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.085), dark: PlatformColor(white: 1, alpha: 0.09)))
     /// Grouped list surface inside Overview (`Files`, `References`): subtle recessed well on macOS
     /// and Settings-style elevated card on iOS (`#1C1C1E` over OLED black / `#F2F2F7` on light).

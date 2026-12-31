@@ -50,9 +50,9 @@ struct ChatHeaderMoreButton: View {
 
 /// A conversation's header: the agent's avatar beside a plain title label in the toolbar row (used
 /// as the main chat title on iPhone/iPad/Mac and for worker titles in the right pane and iPhone
-/// drawer). On iPhone, setting `phoneGlassCapsule: true` wraps the centered title in a light
-/// floating Liquid Glass capsule (tap opens Agent Detail; long-press opens `AgentMenu`),
-/// keeping the narrow 3-item navigation bar uncrowded.
+/// drawer). `glassCapsule: true` frames it in a Liquid Glass capsule, the style of the main chat
+/// title and the right pane's worker title. On iPhone the capsule also takes a long press for
+/// `AgentMenu` (`longPressMenu`), keeping the narrow 3-item navigation bar uncrowded.
 struct ChatHeader: View {
     let title: String
     var conversationID: String? = nil
@@ -71,8 +71,9 @@ struct ChatHeader: View {
     /// The pane's worker titles pass their bar's sizes; the chat's header uses the defaults.
     var height: CGFloat = Self.height
     var fontSize: CGFloat? = nil
-    /// Floating iPhone title capsule with tap-to-detail and long-press `AgentMenu`.
-    var phoneGlassCapsule = false
+    /// Frames the title in the Liquid Glass capsule of its neighbors in the bar.
+    var glassCapsule = false
+    var longPressMenu = false
     var onTap: (() -> Void)? = nil
 
     var body: some View {
@@ -89,13 +90,13 @@ struct ChatHeader: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .padding(.horizontal, phoneGlassCapsule ? 14 : 6)
+        .padding(.horizontal, glassCapsule ? 14 : 6)
         .frame(height: height)
 
         if let onTap {
             let button = Button(action: onTap) {
                 Group {
-                    if phoneGlassCapsule {
+                    if glassCapsule {
                         content
                             .glassControl(.capsule)
                     } else {
@@ -109,7 +110,7 @@ struct ChatHeader: View {
             .accessibilityLabel(title)
             .accessibilityHint("Open agent details")
 
-            if phoneGlassCapsule, let conversationID, !conversationID.hasPrefix("new-") {
+            if longPressMenu, let conversationID, !conversationID.hasPrefix("new-") {
 #if os(iOS)
                 button
                     .contentShape(.contextMenuPreview, Capsule())
@@ -131,7 +132,8 @@ struct ChatHeader: View {
 
 #if os(macOS)
 /// Native macOS standard column titlebar backdrop shared by the main chat column and the right
-/// pane (`SwarmPane`): edge-to-edge in-window translucent glass (`MacHeaderGlass`) and a crisp
+/// pane (`SwarmPane`): edge-to-edge in-window translucent glass (`MacHeaderGlass`) under the light
+/// gray `Color.headerWash`, against which a white hovered capsule shows, and a crisp
 /// 0.5 pt bottom hairline so both columns stay pixel-aligned. Non-interactive so `TitlebarBackground`
 /// owns window dragging and double-click zoom, while interactive controls live in native toolbar items.
 struct MacChatHeaderBar: View {
@@ -145,6 +147,7 @@ struct MacChatHeaderBar: View {
         if height > 0 {
             VStack(spacing: 0) {
                 MacHeaderGlass()
+                    .overlay(Color.headerWash)
                     .frame(height: height)
                 Rectangle()
                     .fill(Color.cardHairline)

@@ -433,13 +433,53 @@ final class OverviewTests: XCTestCase {
                     rightOverhead: margin
                 )
                 XCTAssertTrue(plan.showCounts)
-                XCTAssertEqual(1120 - margin - plan.trailingWidth - width, 659)
+                // The Picker's middle stays on the pane's middle (1120 - 477 / 2) as counts change.
+                XCTAssertEqual(1120 - margin - plan.trailingWidth - width / 2, 881.5, accuracy: 1)
             }
         }
         // A real change to toolbar margins must still be applied.
         XCTAssertEqual(OverviewToolbarLayout.measuredRightOverhead(
             windowWidth: 1120, pickerMaxX: 942, trailingWidth: 162, previous: overhead
         ), 16)
+    }
+
+    /// Window-space distance from the split divider to the Picker: the fixed spacer plus the empty
+    /// leading item, which an OS with wider hidden-item margins draws that much wider.
+    private func splitLeading(_ plan: OverviewToolbarLayout.Plan, rightOverhead: CGFloat) -> CGFloat {
+        OverviewToolbarLayout.fixedSpacer + plan.leadingWidth + rightOverhead - OverviewToolbarLayout.baseRightOverhead
+    }
+
+    func testOverviewToolbarCentersThePickerInThePane() {
+        let tabs: [OverviewFilter] = [.all, .files, .scheduled]
+        func plan(_ pane: CGFloat, width: CGFloat, overhead: CGFloat) -> OverviewToolbarLayout.Plan {
+            OverviewToolbarLayout.resolve(
+                paneWidth: pane, isFullWidthOverlay: false, filters: tabs, filesCount: 9, scheduledCount: 1,
+                measuredWithCountsWidth: width, rightOverhead: overhead
+            )
+        }
+        for overhead in [OverviewToolbarLayout.baseRightOverhead, OverviewToolbarLayout.defaultRightOverhead] {
+            for pane in stride(from: CGFloat(510), through: 900, by: 0.25) {
+                for width in [CGFloat(291), 297.5] {
+                    let p = plan(pane, width: width, overhead: overhead)
+                    let midX = splitLeading(p, rightOverhead: overhead) + p.pickerWidth / 2
+                    XCTAssertEqual(midX, floor(pane) / 2, accuracy: 1)
+                    XCTAssertEqual(p.trailingWidth, floor(p.trailingWidth))
+                }
+            }
+            // Too narrow to center: the trailing controls keep their room and the Picker moves left,
+            // never past Overview's 16 pt content margin.
+            let narrow = plan(420, width: 291, overhead: overhead)
+            XCTAssertEqual(narrow.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
+            let leading = splitLeading(narrow, rightOverhead: overhead)
+            XCTAssertGreaterThanOrEqual(leading, OverviewToolbarLayout.splitLeadingInset)
+            XCTAssertLessThan(leading + narrow.pickerWidth / 2, 210)
+        }
+        // A pane over the whole window centers in the window, not in what the window buttons leave.
+        let overlay = OverviewToolbarLayout.resolve(
+            paneWidth: 760, centerSpan: 900, isFullWidthOverlay: true, filters: tabs, filesCount: 9, scheduledCount: 1,
+            measuredWithCountsWidth: 291, rightOverhead: OverviewToolbarLayout.baseRightOverhead
+        )
+        XCTAssertEqual(OverviewToolbarLayout.baseRightOverhead + overlay.trailingWidth + 291 / 2, 450, accuracy: 1)
     }
 
     func testOverviewToolbarLayoutResponsiveTiersAndWidthInvariants() {
@@ -474,7 +514,7 @@ final class OverviewTests: XCTestCase {
             XCTAssertEqual(wide.pickerWidth, 297, accuracy: 0.001)
             XCTAssertGreaterThanOrEqual(wide.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
             XCTAssertEqual(
-                OverviewToolbarLayout.splitLeadingInset + wide.pickerWidth + wide.trailingWidth + rightOverhead,
+                splitLeading(wide, rightOverhead: rightOverhead) + wide.pickerWidth + wide.trailingWidth + rightOverhead,
                 420,
                 accuracy: 0.001
             )
@@ -498,7 +538,7 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(medium.pickerWidth, 262.5, accuracy: 0.001)
         XCTAssertGreaterThanOrEqual(medium.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
         XCTAssertEqual(
-            OverviewToolbarLayout.splitLeadingInset + medium.pickerWidth + medium.trailingWidth + OverviewToolbarLayout.baseRightOverhead,
+            splitLeading(medium, rightOverhead: OverviewToolbarLayout.baseRightOverhead) + medium.pickerWidth + medium.trailingWidth + OverviewToolbarLayout.baseRightOverhead,
             380,
             accuracy: 0.001
         )
@@ -532,7 +572,7 @@ final class OverviewTests: XCTestCase {
             XCTAssertTrue(narrowTwo.showCounts)
             XCTAssertGreaterThanOrEqual(narrowTwo.trailingWidth, OverviewToolbarLayout.minTrailingWidth)
             XCTAssertEqual(
-                OverviewToolbarLayout.splitLeadingInset + narrowTwo.pickerWidth + narrowTwo.trailingWidth + rightOverhead,
+                splitLeading(narrowTwo, rightOverhead: rightOverhead) + narrowTwo.pickerWidth + narrowTwo.trailingWidth + rightOverhead,
                 300,
                 accuracy: 0.001
             )
@@ -551,7 +591,7 @@ final class OverviewTests: XCTestCase {
         XCTAssertTrue(overlay274.showInToolbar)
         XCTAssertTrue(overlay274.showCounts)
         XCTAssertEqual(
-            OverviewToolbarLayout.overlayLeadingBase + 4 + overlay274.pickerWidth + overlay274.trailingWidth,
+            OverviewToolbarLayout.overlayLeadingBase + 4 + overlay274.leadingWidth + overlay274.pickerWidth + overlay274.trailingWidth,
             544,
             accuracy: 0.001
         )
@@ -567,7 +607,12 @@ final class OverviewTests: XCTestCase {
         )
         XCTAssertTrue(overlay270.showInToolbar)
         XCTAssertTrue(overlay270.showCounts)
-        XCTAssertEqual(overlay270.trailingWidth, overlay274.trailingWidth - 16, accuracy: 0.001)
+        // Each of the three hidden-background items (`<`, the leading room, the trailing controls) is 8 pt wider.
+        XCTAssertEqual(
+            overlay270.leadingWidth + overlay270.trailingWidth,
+            overlay274.leadingWidth + overlay274.trailingWidth - 24,
+            accuracy: 0.001
+        )
 
         // Live right-overhead measurement handles both macOS 27.4 (8 pt) and macOS 27.0 (16 pt)
         // and rejects transient out-of-range frames.

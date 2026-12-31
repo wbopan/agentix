@@ -1029,7 +1029,8 @@ struct ChatView: View {
             ChatHeader(
                 title: title,
                 conversationID: sessionID,
-                phoneGlassCapsule: !nav.split && !sessionID.hasPrefix("new-"),
+                glassCapsule: !sessionID.hasPrefix("new-"),
+                longPressMenu: !nav.split,
                 onTap: openAgentDetail
             )
             .frame(maxWidth: 360)
@@ -1049,6 +1050,7 @@ struct ChatView: View {
                     avatarSize: MacChatHeaderBar.avatarSize,
                     height: PaneSafariBar.circleSize,
                     fontSize: MacChatHeaderBar.titleSize,
+                    glassCapsule: !sessionID.hasPrefix("new-"),
                     onTap: openAgentDetail
                 )
                 .frame(maxWidth: macHeaderTitleMaxWidth, alignment: .leading)
