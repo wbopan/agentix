@@ -194,6 +194,7 @@ export function recentRetiredSessions(b: Board, sessionId: string, sinceMs: numb
 /** Upcoming scheduled check-ins (`later`) and active channel subscriptions (`subscriptions`)
  *  for the agent owning `sessionId`, surfaced on `GET /v1/sessions/<id>/info`. */
 export function triggersFor(b: Board, sessionId: string): {
+  activeTriggers?: number;
   scheduledWakes: { id: number; at: number; channel: string; title: string; sender: string; selfWake: boolean }[];
   subscriptions: { channel: string; sender: string; once: boolean; created: number }[];
 } {
@@ -228,7 +229,9 @@ export function triggersFor(b: Board, sessionId: string): {
     once: Number(r.once) === 1,
     created: Math.round(Number(r.created) / 1000),
   }));
-  return { scheduledWakes, subscriptions };
+  const activeTriggers = b.one(`SELECT (SELECT count(*) FROM routines WHERE agent=? AND enabled=1)
+    + (SELECT count(*) FROM webhooks WHERE agent=? AND enabled=1) AS n`, agentName, agentName)!.n;
+  return { scheduledWakes, subscriptions, activeTriggers };
 }
 
 /** Ordered lineage of retired predecessor sessions belonging to `sessionId`'s agent, newest-retired first.

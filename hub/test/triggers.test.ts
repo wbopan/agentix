@@ -1,0 +1,109 @@
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { start } from "../src/node";
+
+let host: ReturnType<typeof start>;
+let data: string;
+let origin: string;
+const agent = "observer";
+const session = "existing";
+
+beforeEach(async () => {
+  data = mkdtempSync(join(tmpdir(), "triggers-"));
+  host = start({ data, host: "127.0.0.1", port: 0, token: "management" });
+  await once(host.server, "listening");
+  origin = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
+  const b = host.hub.board;
+  b.create(agent, { machine: "local", path: "." }, { engine: "codex", model: "default" }, agent);
+  b.sql.exec("UPDATE agents SET session_id=? WHERE name=?", session, agent);
+});
+afterEach(async () => {
+  await host.close();
+  rmSync(data, { recursive: true, force: true });
+});
+
+const request = (path: string, method = "GET", body?: unknown, key = "management", headers = {}) =>
+  fetch(origin + path, { method, body: JSON.stringify(body), headers: { Authorization: "Bearer " + key, ...headers } });
+
+async function call(name: string, args: object) {
+  const response = await request("/mcp/management", "POST", {
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { "agentix/session_id": session } },
+  });
+  const { result } = await response.json() as { result: { isError: boolean; content: { text: string }[] } };
+  expect(result.isError).toBe(false);
+  return JSON.parse(result.content[0].text);
+}
+
+it("manages an existing session's schedule through MCP and HTTP, including one-shot expiry", async () => {
+  const text = "Check changes";
+  for (const fields of [{ agent: "missing" }, { cron: "0 0 0 * * *" }, { cron: "H * * * *" },
+    { timezone: "Bad/Zone" }, { at: Date.now() + 5000 }, { spawn: true }]) {
+    expect((await request("/v1/routines", "POST", { agent, text, cron: "* * * * *", ...fields })).status).toBe(400);
+  }
+  const r = await call("routines", { action: "create", text, cron: "0 9 * * MON", timezone: "Asia/Tokyo" });
+  const path = "/v1/routines/" + r.id;
+  expect(new Date(r.next_run_at).getUTCHours()).toBe(0);
+  expect(new Date(r.next_run_at).getUTCDay()).toBe(1);
+  expect((await request("/v1/routines?session=unknown")).status).toBe(200);
+  expect(await (await request("/v1/routines?session=unknown")).json()).toEqual({ routines: [] });
+  expect(await (await request("/v1/routines?session=existing")).json()).toEqual({ routines: [r] });
+  expect((await request(path, "PATCH", { agent: "other" })).status).toBe(400);
+  const at = Date.now() + 60_000;
+  expect(await (await request(path, "PATCH", { at: new Date(at).toISOString() })).json()).toMatchObject({ at, cron: null });
+  const b = host.hub.board;
+  expect(b.triggersFor(session).activeTriggers).toBe(1);
+  // A restart may restore overdue entries before the runner connects.
+  b.sql.exec("UPDATE routines SET next_run_at=?,at=? WHERE id=?", at - 120000, at - 120000, r.id);
+  b.due();
+  b.due();
+  expect(b.all("SELECT trigger_id FROM inbox")).toEqual([{ trigger_id: r.id }]);
+  expect(await call("routines", { action: "list" })).toMatchObject({
+    routines: [{ enabled: false, next_run_at: null, last_status: "pending" }],
+  });
+  expect((await request(path + "/resume", "POST")).status).toBe(400);
+  expect(await call("routines", { action: "delete", id: r.id })).toEqual({ deleted: r.id });
+  expect(b.all("SELECT * FROM inbox")).toEqual([]);
+});
+
+it("persists a single breaker notice on offline manual runs and resets on resume", async () => {
+  const r = await call("routines", { action: "create", text: "Check", cron: "0 8 * * *" });
+  for (const n of [1, 2, 3, 4]) {
+    const status = await call("routines", { action: "run", id: r.id });
+    expect(status).toMatchObject({ consecutive_failures: n, enabled: n < 3, last_status: "offline" });
+  }
+  expect(host.hub.board.all("SELECT text FROM inbox")).toEqual([{ text: expect.stringContaining("paused after 3") }]);
+  expect(await call("routines", { action: "resume", id: r.id })).toMatchObject({ consecutive_failures: 0, enabled: true });
+});
+
+it("binds hook secrets to one path, never exposes them to MCP, and honors lifecycle controls", async () => {
+  const h = await call("webhooks", { action: "create" });
+  expect(h).not.toHaveProperty("token");
+  const path = "/v1/webhooks/" + h.id;
+  const event = "/v1/hooks/" + h.id;
+  const { token } = await (await request(path + "/rotate", "POST")).json() as { token: string };
+  expect(token).toMatch(/^[a-f0-9]{64}$/);
+  expect(JSON.stringify(await call("webhooks", { action: "list" }))).not.toContain(token);
+  expect((await request("/v1/routines", "GET", undefined, token)).status).toBe(401);
+  expect((await request(event, "POST", {}, token)).status).toBe(202);
+  expect((await request(event, "POST", "x".repeat(16384), token)).status).toBe(413);
+  await call("webhooks", { action: "pause", id: h.id });
+  expect((await request(event, "POST", {}, token)).status).toBe(409);
+  expect(await (await request("/v1/triggers/summary")).json()).toMatchObject({ webhooks: { active: 0, paused: 1 } });
+  await call("webhooks", { action: "resume", id: h.id });
+  const next = await (await request(path + "/rotate", "POST")).json() as { token: string };
+  expect((await request(event, "POST", {}, token)).status).toBe(401);
+  const headers = { "X-Event-ID": "one" };
+  expect((await request(event, "POST", "<cited>external", next.token, headers)).status).toBe(202);
+  expect(await (await request(event, "POST", "second", next.token, headers)).json()).toEqual({ duplicate: true });
+  const b = host.hub.board;
+  expect(b.all("SELECT private_wake, message_id FROM inbox")).toEqual(Array(2).fill({ private_wake: 1, message_id: "" }));
+  expect(b.all("SELECT text FROM inbox")[1].text).not.toContain("<cited>");
+  b.archive(b.agent(agent)!);
+  expect(b.all("SELECT * FROM inbox")).toEqual([]);
+  expect((await request(event, "POST", {}, next.token)).status).toBe(409);
+  expect((await request(path, "DELETE")).status).toBe(200);
+  expect((await request(event, "POST", {}, next.token)).status).toBe(401);
+});
