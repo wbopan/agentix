@@ -2,7 +2,8 @@ import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import WebSocket from "ws";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { start } from "../src/node";
 
 let host: ReturnType<typeof start>;
@@ -106,4 +107,96 @@ it("binds hook secrets to one path, never exposes them to MCP, and honors lifecy
   expect((await request(event, "POST", {}, next.token)).status).toBe(409);
   expect((await request(path, "DELETE")).status).toBe(200);
   expect((await request(event, "POST", {}, next.token)).status).toBe(401);
+});
+
+async function runner() {
+  const ws = new WebSocket(origin.replace("http:", "ws:") + "/exec/local", {
+    headers: { Authorization: "Bearer management" },
+  });
+  const wakes: { turn: number; text: string; session_id: string }[] = [];
+  ws.on("message", raw => {
+    const frame = JSON.parse(String(raw));
+    if (frame.type === "send") wakes.push(frame);
+  });
+  await once(ws, "open");
+  ws.send(JSON.stringify({ type: "hello", engines: {}, busy: [] }));
+  await vi.waitFor(() => expect(host.hub.board.link.connected("local")).toBe(true));
+  return {
+    wakes,
+    async wake(index: number) {
+      await vi.waitFor(() => expect(wakes[index]?.session_id).toBe(session), { timeout: 2500 });
+      return wakes[index];
+    },
+    async end(turn: number, undelivered = false) {
+      ws.send(JSON.stringify({ type: "turn_end", agent, turn, stop: "error", undelivered, error: "Runner is handing off" }));
+      await vi.waitFor(() => {
+        const current = host.hub.board.agent(agent)!;
+        expect(!current.working || current.turn > turn).toBe(true);
+      });
+    },
+  };
+}
+
+it.each(["event", "alert"])("retries an undelivered %s with its private trigger identity", async kind => {
+  const b = host.hub.board;
+  let id: string;
+  if (kind === "event") {
+    const hook = await (await request("/v1/webhooks", "POST", { agent })).json() as { id: string; token: string };
+    id = hook.id;
+    expect((await request("/v1/hooks/" + id, "POST", "payload", hook.token)).status).toBe(202);
+  } else {
+    const r = await call("routines", { action: "create", text: "Check", cron: "0 8 * * *" });
+    for (let i = 0; i < 3; i++) await call("routines", { action: "run", id: r.id });
+    id = "alert:" + r.id;
+  }
+  const peer = await runner();
+  const first = await peer.wake(0);
+  await peer.end(first.turn, true);
+  expect(b.all("SELECT trigger_id,private_wake FROM inbox")).toEqual([{ trigger_id: id, private_wake: 1 }]);
+  expect(b.agent(agent)!.retry_at).toBeGreaterThan(0);
+  b.sql.exec("UPDATE agents SET retry_at=1 WHERE name=?", agent);
+  b.due();
+  const retry = await peer.wake(1);
+  expect(retry.text).toBe(first.text);
+  expect(JSON.parse(b.agent(agent)!.taken).trigger_id).toBe(id);
+  expect(b.all("SELECT * FROM inbox")).toEqual([]);
+});
+
+it.each(["delete", "resume"])("drops queued breaker notices on %s", async action => {
+  const r = await call("routines", { action: "create", text: "Check", cron: "0 8 * * *" });
+  for (let i = 0; i < 3; i++) await call("routines", { action: "run", id: r.id });
+  await call("routines", { action, id: r.id });
+  expect(host.hub.board.all("SELECT trigger_id FROM inbox")).toEqual([]);
+  expect((await runner()).wakes).toHaveLength(0);
+});
+
+it("rejects schedule replacement in flight and rearms a finished one-shot explicitly", async () => {
+  const peer = await runner();
+  const r = await call("routines", { action: "create", text: "First", at: Date.now() + 250 });
+  const path = "/v1/routines/" + r.id;
+  const first = await peer.wake(0);
+  expect((await request(path, "PATCH", { at: Date.now() + 500, enabled: true, text: "Second" })).status).toBe(400);
+  await peer.end(first.turn);
+  const at = Date.now() + 800;
+  expect(await (await request(path, "PATCH", { at })).json()).toMatchObject({ enabled: false, next_run_at: null });
+  expect(await (await request(path, "PATCH", { at, enabled: true, text: "Second" })).json()).toMatchObject({ enabled: true, next_run_at: at });
+  expect((await peer.wake(1)).text).toContain("Second");
+});
+
+it("keeps a one-shot due during an undelivered manual run", async () => {
+  const peer = await runner();
+  const at = Date.now() + 800;
+  const r = await call("routines", { action: "create", text: "Due", at });
+  const path = "/v1/routines/" + r.id;
+  await request(path + "/run", "POST");
+  const first = await peer.wake(0);
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(at), { timeout: 2500 });
+  const b = host.hub.board;
+  b.due();
+  expect(b.one("SELECT enabled,next_run_at FROM routines")).toEqual({ enabled: 1, next_run_at: at });
+  await peer.end(first.turn, true);
+  expect((await peer.wake(1)).text).toContain("Due");
+  expect(b.one("SELECT enabled,next_run_at,consecutive_failures FROM routines")).toEqual({
+    enabled: 0, next_run_at: null, consecutive_failures: 1,
+  });
 });

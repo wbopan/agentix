@@ -60,9 +60,13 @@ const SEARCH_SCHEMA = `CREATE VIRTUAL TABLE IF NOT EXISTS conversation_fts USING
   body, source UNINDEXED, source_id UNINDEXED, session UNINDEXED, agent UNINDEXED,
   channel UNINDEXED, sender UNINDEXED, ts UNINDEXED, tokenize='trigram')`;
 
+// A manual run may span a one-shot deadline. Leave that deadline intact and
+// re-arm it on completion instead of spinning on a past-due alarm.
+export const SCHEDULED = "enabled=1 AND next_run_at IS NOT NULL AND (at IS NULL OR last_status IS NOT 'pending')";
+
 // The Node host restores the same deadlines the board uses. Receipts are
 // passively pruned, and must never schedule a wake of their own.
-export const ALARM_TIMES = `SELECT next_run_at AS at FROM routines WHERE enabled=1 AND next_run_at IS NOT NULL
+export const ALARM_TIMES = `SELECT next_run_at AS at FROM routines WHERE ${SCHEDULED}
   UNION ALL SELECT at FROM later UNION ALL SELECT expires FROM ci_watches
   UNION ALL SELECT retry_at FROM agents WHERE retry_at > 0
   UNION ALL SELECT holding_due FROM agents WHERE holding_due > 0`;

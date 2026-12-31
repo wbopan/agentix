@@ -3,6 +3,7 @@ import { api, parseOr, Routine, Webhook } from "@agentix/protocol";
 import { CronExpressionParser } from "cron-parser/dist/CronExpressionParser.js";
 import type { Board } from "./board";
 import { refuse, type Row } from "./base";
+import { SCHEDULED } from "./schema";
 import { reserved } from "./home";
 
 export type Kind = "routines" | "webhooks";
@@ -43,8 +44,17 @@ function result(b: Board, id: string, status: string) {
   b.sql.exec(`UPDATE routines SET last_status=?, consecutive_failures=?,
     enabled=CASE WHEN ? THEN 0 ELSE enabled END, next_run_at=CASE WHEN ? THEN NULL ELSE next_run_at END WHERE id=?`,
     status, failures, trip, trip, id);
+  if (!trip && row.at && row.enabled && row.next_run_at) b.link.alarm?.(row.next_run_at);
   if (failures === 3) enqueue(b, row.agent, "alert:" + id,
     `Routine ${id} paused after 3 consecutive failures (last: ${status}). Check the cause before resuming.`);
+}
+
+// A deletion or resume may race a runner's negative acknowledgement.
+export function retryableTrigger(b: Board, id: string) {
+  if (id.startsWith("alert:")) {
+    return !!b.one("SELECT 1 FROM routines WHERE id=? AND enabled=0 AND consecutive_failures>=3", id.slice(6));
+  }
+  return id.startsWith("h_") && !!b.one("SELECT 1 FROM webhooks WHERE id=?", id);
 }
 
 export function activeTrigger(a: Row): string {
@@ -82,7 +92,7 @@ function run(b: Board, row: Row, scheduled: boolean) {
 }
 
 export function runDue(b: Board, now: number) {
-  for (const r of b.all("SELECT * FROM routines WHERE enabled=1 AND next_run_at<=? ORDER BY next_run_at", now)) run(b, r, true);
+  for (const r of b.all(`SELECT * FROM routines WHERE ${SCHEDULED} AND next_run_at<=? ORDER BY next_run_at`, now)) run(b, r, true);
 }
 
 function token() {
@@ -111,7 +121,7 @@ export function manage(b: Board, kind: Kind, raw: Row, caller?: string) {
     b.atomic(() => {
       if (!routine) b.sql.exec("DELETE FROM webhook_receipts WHERE hook=?", id);
       b.sql.exec(`DELETE FROM ${kind} WHERE id=?`, id);
-      b.sql.exec("DELETE FROM inbox WHERE trigger_id=?", id);
+      b.sql.exec("DELETE FROM inbox WHERE trigger_id IN (?,?)", id, "alert:" + id);
     });
     return { deleted: id };
   }
@@ -139,6 +149,9 @@ export function manage(b: Board, kind: Kind, raw: Row, caller?: string) {
     }
     b.sql.exec("UPDATE webhooks SET enabled=? WHERE id=?", Number(enabled), id);
   } else {
+    if (old?.last_status === "pending" && (cmd.at || cmd.cron || cmd.timezone)) {
+      refuse("Wait for the pending run to finish before replacing its schedule");
+    }
     if (cmd.cron && cmd.at) refuse("Specify only one schedule");
     const text = cmd.text ?? old?.text ?? refuse("Missing text");
     const cron = cmd.cron ?? (cmd.at ? null : old?.cron ?? null);
@@ -151,10 +164,13 @@ export function manage(b: Board, kind: Kind, raw: Row, caller?: string) {
     if (at && (enabled || cmd.at) && (at <= now || !Number.isFinite(new Date(at).getTime()))) refuse("Set a future timestamp");
     const due = cron ? next(cron, zone, now) : at;
     const deadline = enabled ? (old?.enabled && !cmd.cron && !cmd.at && !cmd.timezone ? old.next_run_at : due) : null;
-    b.sql.exec(`INSERT INTO routines(id,agent,text,cron,at,timezone,enabled,next_run_at) VALUES(?,?,?,?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET text=excluded.text,cron=excluded.cron,at=excluded.at,timezone=excluded.timezone,
-      consecutive_failures=CASE WHEN enabled=0 AND excluded.enabled=1 THEN 0 ELSE consecutive_failures END,
-      enabled=excluded.enabled,next_run_at=excluded.next_run_at`, id, owner, text, cron, at, zone, Number(enabled), deadline);
+    b.atomic(() => {
+      b.sql.exec(`INSERT INTO routines(id,agent,text,cron,at,timezone,enabled,next_run_at) VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET text=excluded.text,cron=excluded.cron,at=excluded.at,timezone=excluded.timezone,
+        consecutive_failures=CASE WHEN enabled=0 AND excluded.enabled=1 THEN 0 ELSE consecutive_failures END,
+        enabled=excluded.enabled,next_run_at=excluded.next_run_at`, id, owner, text, cron, at, zone, Number(enabled), deadline);
+      if (enabled && !old?.enabled) b.sql.exec("DELETE FROM inbox WHERE trigger_id=?", "alert:" + id);
+    });
     if (deadline) b.link.alarm?.(deadline);
   }
   return project(read());
