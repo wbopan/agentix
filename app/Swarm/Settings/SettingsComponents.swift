@@ -25,22 +25,51 @@ extension SettingsPaneTint {
     }
 }
 
-/// Classic Apple Settings colored rounded icon square (`Corner.icon(size)` with white SF Symbol).
+/// A pane's icon: a white symbol on a colored square, as in System Settings, or the engine's own logo on the
+/// background its app icon has.
 struct SettingsIconSquare: View {
-    let symbol: String
-    let tint: Color
+    let pane: SettingsPane
     var size: CGFloat = isMac ? 20 : 28
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Corner.icon(size), style: .continuous)
         ZStack {
-            RoundedRectangle(cornerRadius: Corner.icon(size), style: .continuous)
-                .fill(tint.gradient)
-            Image(systemName: symbol)
-                .font(.system(size: size * 0.56, weight: .semibold))
-                .foregroundStyle(.white)
+            switch pane {
+            case .antigravity:
+                shape.fill(.white)
+                mark("brand-antigravity-color")
+            case .claude:
+                shape.fill(Color.engineClaude)
+                mark(EngineKind.claude.brand).foregroundStyle(.white)
+            case .codex:
+                shape.fill(.white)
+                mark(EngineKind.codex.brand).foregroundStyle(.black)
+            default:
+                shape.fill(pane.tint.color.gradient)
+                // Sized by its box, not by a font: symbols of one font size differ a lot in width.
+                Image(systemName: pane.symbol)
+                    .resizable()
+                    .scaledToFit()
+                    .fontWeight(.medium)
+                    .foregroundStyle(.white)
+                    .frame(width: size * 0.6, height: size * 0.56)
+            }
+        }
+        .overlay {
+            // White tiles need an edge on a light sidebar.
+            if pane == .antigravity || pane == .codex {
+                shape.strokeBorder(.black.opacity(0.12), lineWidth: 0.5)
+            }
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
+    }
+
+    private func mark(_ name: String) -> some View {
+        Image(name)
+            .resizable()
+            .scaledToFit()
+            .frame(width: size * 0.66, height: size * 0.66)
     }
 }
 

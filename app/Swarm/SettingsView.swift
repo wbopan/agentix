@@ -624,7 +624,7 @@ struct SettingsView: View {
                                         Label {
                                             Text(pane.title)
                                         } icon: {
-                                            SettingsIconSquare(symbol: pane.symbol, tint: pane.tint.color, size: 28)
+                                            SettingsIconSquare(pane: pane, size: 28)
                                         }
                                     }
                                 }
@@ -704,7 +704,7 @@ struct SettingsView: View {
                         if case .mechanism(let item) = hit.kind { open(item) } else { path = [hit.pane] }
                     } label: {
                         HStack(spacing: 12) {
-                            SettingsIconSquare(symbol: hit.pane.symbol, tint: hit.pane.tint.color, size: 26)
+                            SettingsIconSquare(pane: hit.pane, size: 26)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(hit.title)
                                     .foregroundStyle(.primary)
@@ -870,7 +870,7 @@ struct MacSettingsWindow: View {
                         Text(hit.subtitle).font(.subheadline).foregroundStyle(.secondary)
                     }
                 } icon: {
-                    SettingsIconSquare(symbol: hit.pane.symbol, tint: hit.pane.tint.color)
+                    SettingsIconSquare(pane: hit.pane)
                 }
                 .tag(hit)
             }
@@ -885,7 +885,7 @@ struct MacSettingsWindow: View {
                             Label {
                                 Text(entry.title)
                             } icon: {
-                                SettingsIconSquare(symbol: entry.symbol, tint: entry.tint.color)
+                                SettingsIconSquare(pane: entry)
                             }
                             .tag(entry)
                         }
