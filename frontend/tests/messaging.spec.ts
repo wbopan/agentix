@@ -1104,6 +1104,76 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     assert(tallBar.top >= 0 && tallBar.bottom <= 680 && tallBar.right <= vw,
       `Tall 70-line code block hover bar (${vw}x680) must stay visible inside viewport: ${JSON.stringify(tallBar)}`);
   }
+
+  // Stationary pointer + wheel scroll in 440x680: scrolling across paragraphs and across bubbles
+  // without moving the mouse must update the active unit and switch the newly hovered bubble into .is-rail.
+  await page.setViewportSize({ width: 440, height: 680 });
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-wheel-scroll", state: "idle", working: false, hasOlder: false, look, members,
+      items: [
+        {
+          id: "ws-a1", ord: 1, kind: "agent", ts: nowSec - 90,
+          text: Array.from({ length: 10 }, (_, i) => `Paragraph ${i + 1} with enough words to make a steady vertical block for scrolling.`).join("\n\n"),
+        },
+        { id: "ws-u1", ord: 2, kind: "user", ts: nowSec - 60, text: "Next message please" },
+        {
+          id: "ws-a2", ord: 3, kind: "agent", ts: nowSec - 30,
+          text: Array.from({ length: 10 }, (_, i) => `Second bubble paragraph ${i + 1} with enough words to fill the narrow pane cleanly.`).join("\n\n"),
+        },
+      ],
+    });
+  }, { look, members, nowSec });
+  await flush();
+  await page.mouse.move(180, 120);
+  await page.mouse.wheel(0, -4000);
+  await page.waitForTimeout(100);
+  await page.evaluate(() => { window.scrollTo(0, 0); });
+  await flush();
+  await page.mouse.move(180, 120);
+  const beforeWheelText = await page.evaluate(() =>
+    document.querySelector<HTMLElement>('[data-block-id="ws-a1"] .hover-unit-active')?.textContent?.slice(0, 24) || "",
+  );
+  await page.mouse.wheel(0, 220);
+  await page.waitForTimeout(60);
+  await flush();
+  const scrollSameBubble = await page.evaluate(() => {
+    const active = document.querySelector<HTMLElement>('[data-block-id="ws-a1"] .hover-unit-active');
+    const bar = document.querySelector<HTMLElement>('[data-block-id="ws-a1"] .msg-hover-bar')!;
+    const br = bar.getBoundingClientRect();
+    const ar = active ? active.getBoundingClientRect() : null;
+    return {
+      activeText: active?.textContent?.slice(0, 24) || "",
+      inRange: Boolean(ar && ar.top <= 148 && ar.bottom >= 92),
+      rail: bar.classList.contains("is-rail"),
+      right: Math.round(br.right),
+    };
+  });
+  assert(
+    Boolean(scrollSameBubble.activeText) && scrollSameBubble.activeText !== beforeWheelText &&
+      scrollSameBubble.inRange && scrollSameBubble.rail && scrollSameBubble.right <= 440,
+    `Stationary-pointer wheel scroll across paragraphs must update unit & rail: before=${beforeWheelText} after=${JSON.stringify(scrollSameBubble)}`,
+  );
+  for (let i = 0; i < 6; i++) {
+    const wsA2Top = await page.evaluate(() => document.querySelector<HTMLElement>('[data-block-id="ws-a2"]')!.getBoundingClientRect().top);
+    if (wsA2Top <= 60) break;
+    await page.mouse.wheel(0, Math.min(300, Math.round(wsA2Top - 20)));
+    await page.waitForTimeout(60);
+    await flush();
+  }
+  const scrollNextBubble = await page.evaluate(() => {
+    const active = document.querySelector<HTMLElement>('[data-block-id="ws-a2"] .hover-unit-active');
+    const bar = document.querySelector<HTMLElement>('[data-block-id="ws-a2"] .msg-hover-bar')!;
+    const br = bar.getBoundingClientRect();
+    return {
+      hasActive: Boolean(active),
+      rail: bar.classList.contains("is-rail"),
+      right: Math.round(br.right),
+      top: Math.round(br.top),
+    };
+  });
+  assert(scrollNextBubble.hasActive && scrollNextBubble.rail && scrollNextBubble.right <= 440 && scrollNextBubble.top >= 0,
+    `Stationary-pointer wheel scroll across bubbles must activate .is-rail on new bubble: ${JSON.stringify(scrollNextBubble)}`);
   await page.setViewportSize({ width: 1120, height: 860 });
 
   // iPad independent centered reading column (640px stage, 100% AI bubbles with zero horizontal
@@ -2503,7 +2573,7 @@ test("status prose before indented Markdown stays outside code and metadata @gat
   const pre = page.locator(".agent-body pre code");
   await pre.first().waitFor();
   assert(await pre.count() === 1 && await pre.textContent() === "key: value\n---\n***\n---", "fenced source was split or modified");
-  await page.locator('[data-hover-action="copy"]').evaluate(button => button.click());
+  await page.locator('[data-block-id="m"] [data-hover-action="copy"]').evaluate(button => button.click());
   const copied = await page.evaluate(() => window.__swarmSent.find(m => m.action === "copyText")?.text);
   assert(copied === prefix + code, JSON.stringify(copied));
   const html = await page.evaluate(prefix => [

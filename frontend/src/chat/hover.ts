@@ -701,16 +701,80 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
     positionAgentBubble(agentBubble, unit, isMultiUnit);
   }
 
-  function refreshFromPointer(): void {
-    if (!hasPointer || !currentBubble || !currentBubble.isConnected || !isMacChat()) return;
-    if (!currentBubble.classList.contains("agent-bubble")) return;
-    const body = currentBubble.querySelector<HTMLElement>(":scope > .agent-body");
-    if (!body) return;
-    const hit = document.elementFromPoint(lastPointerX, lastPointerY);
-    if (hit && hit.closest(".msg-hover-bar")) return;
-    const unit = resolveAgentUnit(hit && body.contains(hit) ? hit : null, body, lastPointerY);
-    applyAgentUnit(currentBubble, body, unit);
-    if (unit) aimAnchor = { x: lastPointerX, y: lastPointerY, bubble: currentBubble, unit };
+  function syncFromPointer(): void {
+    if (!isMacChat()) {
+      if (highlightedUnit && !highlightedUnit.isConnected) clearHighlight();
+      return;
+    }
+    const docEl = document.documentElement;
+    if (docEl.classList.contains("is-selecting") || docEl.classList.contains("has-selection")) {
+      clearAim();
+      clearHighlight();
+      return;
+    }
+    if (!hasPointer) {
+      if (!currentBubble || !currentBubble.isConnected) {
+        if (highlightedUnit && !highlightedUnit.isConnected) clearHighlight();
+        return;
+      }
+      if (currentBubble.classList.contains("agent-bubble")) {
+        const body = currentBubble.querySelector<HTMLElement>(":scope > .agent-body");
+        if (!body) return;
+        const unit = activeUnitByBubble.get(currentBubble) || null;
+        applyAgentUnit(currentBubble, body, unit && unit.isConnected && body.contains(unit) ? unit : null);
+      } else if (currentBubble.classList.contains("user-bubble")) {
+        positionUserBubble(currentBubble);
+      }
+      return;
+    }
+
+    const hit = document.elementFromPoint(lastPointerX, lastPointerY) as HTMLElement | null;
+    if (!hit) {
+      if (currentBubble) clear();
+      return;
+    }
+    const onBar = hit.closest<HTMLElement>(".msg-hover-bar");
+    if (onBar) {
+      const owner = onBar.closest<HTMLElement>(".agent-bubble, .user-bubble");
+      if (owner && owner.classList.contains("agent-bubble")) {
+        currentBubble = owner;
+        const body = owner.querySelector<HTMLElement>(":scope > .agent-body");
+        if (!body) return;
+        let unit = activeUnitByBubble.get(owner) || null;
+        if (!unit || !unit.isConnected || !body.contains(unit)) {
+          unit = resolveAgentUnit(null, body, lastPointerY);
+        }
+        applyAgentUnit(owner, body, unit);
+      } else if (owner && owner.classList.contains("user-bubble")) {
+        clearHighlight();
+        currentBubble = owner;
+        positionUserBubble(owner);
+      }
+      return;
+    }
+
+    const agentBubble = hit.closest<HTMLElement>(".transcript-blocks .agent-bubble");
+    if (agentBubble) {
+      clearAim();
+      currentBubble = agentBubble;
+      const body = agentBubble.querySelector<HTMLElement>(":scope > .agent-body");
+      if (!body) return;
+      const unit = resolveAgentUnit(hit, body, lastPointerY);
+      applyAgentUnit(agentBubble, body, unit);
+      if (unit) aimAnchor = { x: lastPointerX, y: lastPointerY, bubble: agentBubble, unit };
+      return;
+    }
+
+    const userBubble = hit.closest<HTMLElement>(".transcript-blocks .user-bubble");
+    if (userBubble) {
+      clearAim();
+      clearHighlight();
+      currentBubble = userBubble;
+      positionUserBubble(userBubble);
+      return;
+    }
+
+    if (currentBubble) clear();
   }
 
   function isAimingAtBar(
@@ -734,27 +798,7 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
   }
 
   function refresh(): void {
-    if (!currentBubble || !currentBubble.isConnected || !isMacChat()) {
-      if (highlightedUnit && !highlightedUnit.isConnected) clearHighlight();
-      return;
-    }
-    const docEl = document.documentElement;
-    if (docEl.classList.contains("is-selecting") || docEl.classList.contains("has-selection")) {
-      clearHighlight();
-      return;
-    }
-    if (currentBubble.classList.contains("agent-bubble")) {
-      const body = currentBubble.querySelector<HTMLElement>(":scope > .agent-body");
-      if (!body) return;
-      let unit = activeUnitByBubble.get(currentBubble) || null;
-      if (!unit || !unit.isConnected || !body.contains(unit)) {
-        const hit = hasPointer ? document.elementFromPoint(lastPointerX, lastPointerY) : null;
-        unit = resolveAgentUnit(hit && body.contains(hit) ? hit : null, body, hasPointer ? lastPointerY : undefined);
-      }
-      applyAgentUnit(currentBubble, body, unit);
-    } else if (currentBubble.classList.contains("user-bubble")) {
-      positionUserBubble(currentBubble);
-    }
+    syncFromPointer();
   }
 
   function handlePointerMove(e: PointerEvent): void {
@@ -822,7 +866,7 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
         aimTimer = window.setTimeout(() => {
           aimTimer = null;
           aimAnchor = null;
-          refreshFromPointer();
+          syncFromPointer();
         }, AIM_SETTLE_MS);
         return;
       }
@@ -873,11 +917,7 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
     if (userBubble) positionUserBubble(userBubble);
   });
   window.addEventListener("scroll", () => {
-    if (!currentBubble || !currentBubble.isConnected) {
-      if (highlightedUnit && !highlightedUnit.isConnected) clearHighlight();
-      return;
-    }
-    refresh();
+    syncFromPointer();
   }, { passive: true });
   window.addEventListener("resize", () => {
     refresh();
