@@ -328,21 +328,11 @@ private extension View {
 }
 #endif
 
-/// The trailing `Advanced…` button that ends a pane, and the sheet with its rarely changed settings.
-/// `SettingsData.advancedPane` drives it so a search hit can open the sheet that holds the setting.
-struct SettingsAdvancedSection<Content: View>: View {
-    @Environment(AppModel.self) private var model
+/// The trailing `Advanced…` button that ends a pane. The sheet itself belongs to the Settings window
+/// (`settingsSheets`), so a search hit can open it before this row has scrolled into view.
+struct SettingsAdvancedButton: View {
     let pane: SettingsPane
     let data: SettingsData
-    let onRestore: () -> Void
-    @ViewBuilder var content: Content
-
-    private var isPresented: Binding<Bool> {
-        Binding(
-            get: { data.advancedPane == pane },
-            set: { data.advancedPane = $0 ? pane : nil }
-        )
-    }
 
     var body: some View {
 #if os(macOS)
@@ -359,25 +349,34 @@ struct SettingsAdvancedSection<Content: View>: View {
 
     private var button: some View {
         Button("Advanced…") { data.advancedPane = pane }
-            .sheet(isPresented: isPresented) {
-                sheet.environment(model)
-            }
     }
+}
 
-    @ViewBuilder private var sheet: some View {
+/// The frame of an `Advanced…` sheet: rarely changed settings, `Restore Defaults` and `Done`.
+struct SettingsAdvancedSheet<Content: View>: View {
+    let data: SettingsData
+    let onRestore: () -> Void
+    @ViewBuilder var content: Content
+
+    var body: some View {
 #if os(macOS)
         VStack(spacing: 0) {
+            // As tall as its rows, until a long list of plugins or folders has to scroll.
             Form { content }
                 .formStyle(.grouped)
-                .scrollDisabled(true)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 460)
                 .fixedSize(horizontal: false, vertical: true)
+                .settingsToast(data.activeToast)
+            Divider()
             HStack {
                 Button("Restore Defaults", action: onRestore)
                 Spacer()
                 Button("Done") { data.advancedPane = nil }
                     .keyboardShortcut(.defaultAction)
             }
-            .padding([.horizontal, .bottom], 20)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
         .frame(width: 480)
         .closesOnEscape { data.advancedPane = nil }
@@ -395,7 +394,86 @@ struct SettingsAdvancedSection<Content: View>: View {
                 }
             }
         }
+        .settingsToast(data.activeToast)
 #endif
+    }
+}
+
+/// Single sheet presentation item for the Settings window so instruction editing and Advanced sheets never stack
+/// sibling `.sheet` modifiers on the same view.
+private enum SettingsWindowSheet: Identifiable {
+    case rule(InstructionRuleItem)
+    case advanced(SettingsPane)
+
+    var id: String {
+        switch self {
+        case .rule(let rule): "rule:\(rule.id)"
+        case .advanced(let pane): "adv:\(pane.rawValue)"
+        }
+    }
+}
+
+extension View {
+    /// Shows either the instruction editor or the `Advanced…` sheet of `SettingsData.advancedPane` over the whole Settings window.
+    func settingsSheets(
+        _ data: SettingsData,
+        editingRule: Binding<InstructionRuleItem?>,
+        model: AppModel
+    ) -> some View {
+        let activeSheet = Binding<SettingsWindowSheet?>(
+            get: {
+                if let rule = editingRule.wrappedValue { return .rule(rule) }
+                if let pane = data.advancedPane { return .advanced(pane) }
+                return nil
+            },
+            set: { next in
+                if next == nil {
+                    editingRule.wrappedValue = nil
+                    data.advancedPane = nil
+                }
+            }
+        )
+        return sheet(item: activeSheet) { item in
+            Group {
+                switch item {
+                case .rule(let rule):
+                    SettingsInstructionEditorSheet(rule: rule) { updated in
+                        data.applySavedInstruction(updated)
+                    }
+                case .advanced(let pane):
+                    switch pane {
+                    case .antigravity: AntigravityAdvanced(data: data)
+                    case .claude: ClaudeCodeAdvanced(data: data)
+                    case .codex: CodexAdvanced(data: data)
+                    case .coordination: CoordinationAdvanced(data: data)
+                    case .environment: EnvironmentAdvanced(data: data)
+                    case .voice: VoiceInputAdvanced(data: data)
+                    default: EmptyView()
+                    }
+                }
+            }
+            .environment(model)
+        }
+    }
+
+    /// A short message at the bottom edge. Every sheet needs its own: the window's is behind it.
+    func settingsToast(_ message: String?) -> some View {
+        overlay(alignment: .bottom) {
+            if let message {
+                Text(message)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassPanel(.capsule)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(Motion.quick, value: message)
     }
 }
 
@@ -405,8 +483,10 @@ struct SettingsAdvancedSection<Content: View>: View {
 struct SettingsCustomWordsRow: View {
     let words: [String]
     let editable: Bool
+    let toast: String?
     let onAdd: ([String]) -> Void
     let onRemove: (String) -> Void
+    let onReset: () -> Void
 
     @State private var editing = false
 
@@ -418,8 +498,9 @@ struct SettingsCustomWordsRow: View {
                     Button("Edit…") { editing = true }
                 }
             }
+            .settingsReset(!words.isEmpty, onReset)
             .sheet(isPresented: $editing) {
-                SettingsCustomWordsSheet(words: words, onAdd: onAdd, onRemove: onRemove)
+                SettingsCustomWordsSheet(words: words, toast: toast, onAdd: onAdd, onRemove: onRemove)
             }
         } else {
             SettingsValueRow("Custom words", value: words.isEmpty ? "None" : "\(words.count)")
@@ -430,6 +511,7 @@ struct SettingsCustomWordsRow: View {
 private struct SettingsCustomWordsSheet: View {
     @Environment(\.dismiss) private var dismiss
     let words: [String]
+    let toast: String?
     let onAdd: ([String]) -> Void
     let onRemove: (String) -> Void
 
@@ -438,13 +520,17 @@ private struct SettingsCustomWordsSheet: View {
     var body: some View {
 #if os(macOS)
         VStack(spacing: 0) {
-            form.formStyle(.grouped)
+            form
+                .formStyle(.grouped)
+                .settingsToast(toast)
+            Divider()
             HStack {
                 Spacer()
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
-            .padding([.horizontal, .bottom], 20)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
         .frame(width: 420, height: 380)
         .closesOnEscape { dismiss() }
@@ -459,6 +545,7 @@ private struct SettingsCustomWordsSheet: View {
                     }
                 }
         }
+        .settingsToast(toast)
 #endif
     }
 

@@ -84,12 +84,9 @@ struct VoiceInputPane: View {
     private var voiceInputs: VoiceInputDeviceManager { VoiceInputDeviceManager.shared }
 
     @AppStorage(Prefs.sendAudioAttachment) private var sendAudioAttachment = SettingsDefaults.sendAudioAttachment
-    @AppStorage(Prefs.voiceKeepCancelledSeconds) private var keepCancelledSeconds = SettingsDefaults.voiceKeepCancelledSeconds
-    @AppStorage(Prefs.voiceTextFade) private var voiceTextFade = SettingsDefaults.voiceTextFade
     @AppStorage(Prefs.voiceSpeechGain) private var voiceSpeechGain = SettingsDefaults.voiceSpeechGain
     @AppStorage(Prefs.holdSpaceToDictate) private var holdSpaceToDictate = SettingsDefaults.holdSpaceToDictate
     @AppStorage(Prefs.holdSpaceDelayMs) private var holdSpaceDelayMs = SettingsDefaults.holdSpaceDelayMs
-    @AppStorage(Prefs.unfocusedEnterToSend) private var unfocusedEnterToSend = SettingsDefaults.unfocusedEnterToSend
     @AppStorage(Prefs.hapticsEnabled) private var hapticsEnabled = SettingsDefaults.hapticsEnabled
 
     var body: some View {
@@ -122,33 +119,7 @@ struct VoiceInputPane: View {
         }
 #endif
 
-        SettingsAdvancedSection(pane: .voice, data: data, onRestore: restoreAdvanced) {
-            Section {
-                Picker("Keep cancelled recordings", selection: $keepCancelledSeconds) {
-                    Text("Never").tag(0)
-                    Text("10 seconds or longer").tag(10)
-                    Text("15 seconds or longer").tag(15)
-                    Text("30 seconds or longer").tag(30)
-                }
-                .settingsReset(keepCancelledSeconds != SettingsDefaults.voiceKeepCancelledSeconds) {
-                    keepCancelledSeconds = SettingsDefaults.voiceKeepCancelledSeconds
-                }
-                SettingsToggleRow("Fade in dictated text", isOn: $voiceTextFade, defaultValue: SettingsDefaults.voiceTextFade)
-            } header: {
-                Text("Dictation")
-            } footer: {
-                SettingsFootnote("A kept recording comes back as a draft.")
-            }
-#if os(macOS)
-            Section {
-                SettingsToggleRow("Return sends from anywhere", isOn: $unfocusedEnterToSend, defaultValue: SettingsDefaults.unfocusedEnterToSend)
-            } header: {
-                Text("Keyboard")
-            } footer: {
-                SettingsFootnote("Press Return outside a text field to send a ready draft.")
-            }
-#endif
-        }
+        SettingsAdvancedButton(pane: .voice, data: data)
     }
 
     private var dictationSection: some View {
@@ -191,6 +162,7 @@ struct VoiceInputPane: View {
             SettingsCustomWordsRow(
                 words: p.asrHotwords ?? [],
                 editable: data.policiesBackendAvailable,
+                toast: data.activeToast,
                 onAdd: { added in
                     data.savePolicy(model) { pol in
                         var next = pol.asrHotwords ?? []
@@ -205,8 +177,47 @@ struct VoiceInputPane: View {
                         let next = (pol.asrHotwords ?? []).filter { $0 != word }
                         pol.asrHotwords = next.isEmpty ? nil : next
                     }
-                }
+                },
+                onReset: { data.savePolicy(model) { $0.asrHotwords = nil } }
             )
+        }
+    }
+}
+
+/// Cancelled recordings, the text fade and the Return shortcut.
+struct VoiceInputAdvanced: View {
+    let data: SettingsData
+    @AppStorage(Prefs.voiceKeepCancelledSeconds) private var keepCancelledSeconds = SettingsDefaults.voiceKeepCancelledSeconds
+    @AppStorage(Prefs.voiceTextFade) private var voiceTextFade = SettingsDefaults.voiceTextFade
+    @AppStorage(Prefs.unfocusedEnterToSend) private var unfocusedEnterToSend = SettingsDefaults.unfocusedEnterToSend
+
+    var body: some View {
+        SettingsAdvancedSheet(data: data, onRestore: restoreAdvanced) {
+            Section {
+                Picker("Keep cancelled recordings", selection: $keepCancelledSeconds) {
+                    Text("Never").tag(0)
+                    Text("10 seconds or longer").tag(10)
+                    Text("15 seconds or longer").tag(15)
+                    Text("30 seconds or longer").tag(30)
+                }
+                .settingsReset(keepCancelledSeconds != SettingsDefaults.voiceKeepCancelledSeconds) {
+                    keepCancelledSeconds = SettingsDefaults.voiceKeepCancelledSeconds
+                }
+                SettingsToggleRow("Fade in dictated text", isOn: $voiceTextFade, defaultValue: SettingsDefaults.voiceTextFade)
+            } header: {
+                Text("Dictation")
+            } footer: {
+                SettingsFootnote("A kept recording comes back as a draft.")
+            }
+#if os(macOS)
+            Section {
+                SettingsToggleRow("Return sends from anywhere", isOn: $unfocusedEnterToSend, defaultValue: SettingsDefaults.unfocusedEnterToSend)
+            } header: {
+                Text("Keyboard")
+            } footer: {
+                SettingsFootnote("Press Return outside a text field to send a ready draft.")
+            }
+#endif
         }
     }
 

@@ -31,7 +31,7 @@ struct EnvironmentSandboxPane: View {
             Section { SettingsLoadingRow() }
         }
 
-        advanced
+        SettingsAdvancedButton(pane: .environment, data: data)
     }
 
     private func field(_ title: String, _ key: String, _ env: RuntimeEnvConfig) -> some View {
@@ -250,15 +250,21 @@ struct EnvironmentSandboxPane: View {
             }
         }
     }
+}
 
-    private var advanced: some View {
+/// Sandbox and disk cleanup.
+struct EnvironmentAdvanced: View {
+    @Environment(AppModel.self) private var model
+    let data: SettingsData
+
+    var body: some View {
         let p = data.policies
         let d = data.policiesDefaults
         let cacheHours = p.effectiveBuildCacheIdleHours(defaults: d)
         let diskPercent = p.effectiveDiskHighWaterPercent(defaults: d)
         let uploadDays = p.effectiveUploadDays(defaults: d)
 
-        return SettingsAdvancedSection(pane: .environment, data: data, onRestore: restoreAdvanced) {
+        SettingsAdvancedSheet(data: data, onRestore: restoreAdvanced) {
             Section {
                 if let sandbox = data.config.value?.runtime?.sandbox {
                     Picker("Sandbox", selection: Binding(

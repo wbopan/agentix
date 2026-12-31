@@ -10,12 +10,6 @@ struct AntigravityEnginePane: View {
     let data: SettingsData
     let onEditRule: (InstructionRuleItem) -> Void
 
-    /// Antigravity's own settings, reported by the runner with their labels.
-    private static let ownKeys: Set<String> = [
-        "agentMode", "toolPermission", "artifactReviewPolicy",
-        "useG1Credits", "allowNonWorkspaceAccess", "enableTerminalSandbox",
-    ]
-
     var body: some View {
         let p = data.policies
         let d = data.policiesDefaults
@@ -51,17 +45,56 @@ struct AntigravityEnginePane: View {
             onEditRule: onEditRule
         )
 
-        advanced
+        SettingsAdvancedButton(pane: .antigravity, data: data)
     }
 
-    private var advanced: some View {
+    @ViewBuilder
+    private func modelRows(setting: AgySetting, families: [ModelFamily]) -> some View {
+        let family = families.first { $0.variants.contains { $0.value == setting.choice } }
+        let effort = family?.variants.first { $0.value == setting.choice }?.effort
+
+        Picker("Default model", selection: Binding(
+            get: { family?.name ?? "" },
+            set: { name in
+                if let f = families.first(where: { $0.name == name }) {
+                    data.save(model, setting.key, f.closest(to: effort).value)
+                }
+            }
+        )) {
+            ForEach(families, id: \.name) { Text($0.name).tag($0.name) }
+        }
+
+        if let family, family.variants.contains(where: { $0.effort != nil }) {
+            Picker("Default effort", selection: Binding(
+                get: { setting.choice },
+                set: { data.save(model, setting.key, $0) }
+            )) {
+                ForEach(family.variants, id: \.value) { Text(ModelFamily.effortLabel($0.effort)).tag($0.value) }
+            }
+            .disabled(family.variants.count < 2)
+        }
+    }
+}
+
+/// Compaction, the settings Antigravity reports itself, and its trusted folders.
+struct AntigravityAdvanced: View {
+    @Environment(AppModel.self) private var model
+    let data: SettingsData
+
+    /// Antigravity's own settings, reported by the runner with their labels.
+    private static let ownKeys: Set<String> = [
+        "agentMode", "toolPermission", "artifactReviewPolicy",
+        "useG1Credits", "allowNonWorkspaceAccess", "enableTerminalSandbox",
+    ]
+
+    var body: some View {
         let p = data.policies
         let d = data.policiesDefaults
         let compacts = p.effectiveAgyCompactEnabled(defaults: d)
         let own = (data.config.value?.settings ?? []).filter { Self.ownKeys.contains($0.key) }
         let trusted = data.config.value?.trusted ?? []
 
-        return SettingsAdvancedSection(pane: .antigravity, data: data, onRestore: {
+        SettingsAdvancedSheet(data: data, onRestore: {
             data.savePolicy(model) {
                 $0.agyCompactEnabled = nil
                 $0.agyCompactTokens = nil
@@ -119,33 +152,6 @@ struct AntigravityEnginePane: View {
                     ForEach(trusted, id: \.self) { Text($0).textSelection(.enabled) }
                 }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func modelRows(setting: AgySetting, families: [ModelFamily]) -> some View {
-        let family = families.first { $0.variants.contains { $0.value == setting.choice } }
-        let effort = family?.variants.first { $0.value == setting.choice }?.effort
-
-        Picker("Default model", selection: Binding(
-            get: { family?.name ?? "" },
-            set: { name in
-                if let f = families.first(where: { $0.name == name }) {
-                    data.save(model, setting.key, f.closest(to: effort).value)
-                }
-            }
-        )) {
-            ForEach(families, id: \.name) { Text($0.name).tag($0.name) }
-        }
-
-        if let family, family.variants.contains(where: { $0.effort != nil }) {
-            Picker("Default effort", selection: Binding(
-                get: { setting.choice },
-                set: { data.save(model, setting.key, $0) }
-            )) {
-                ForEach(family.variants, id: \.value) { Text(ModelFamily.effortLabel($0.effort)).tag($0.value) }
-            }
-            .disabled(family.variants.count < 2)
         }
     }
 }
@@ -249,20 +255,28 @@ struct ClaudeCodeEnginePane: View {
             onEditRule: onEditRule
         )
 
-        advanced
+        SettingsAdvancedButton(pane: .claude, data: data)
     }
+}
 
-    private var advanced: some View {
+/// Compaction, dialog timeout and the plugins gateways may use.
+struct ClaudeCodeAdvanced: View {
+    @Environment(AppModel.self) private var model
+    let data: SettingsData
+
+    var body: some View {
         let p = data.policies
         let d = data.policiesDefaults
         let dialogMin = p.effectiveClaudeDialogMinutes(defaults: d)
         let plugins = data.config.value?.runtime?.gatewayPlugins ?? []
 
-        return SettingsAdvancedSection(pane: .claude, data: data, onRestore: {
+        SettingsAdvancedSheet(data: data, onRestore: {
+            // The plugin list comes from the runner. While it is missing, keep a choice the user cannot see here.
+            let listsPlugins = !plugins.isEmpty
             data.savePolicy(model) {
                 $0.claudeCompactTokens = nil
                 $0.claudeDialogMinutes = nil
-                $0.gatewayPlugins = nil
+                if listsPlugins { $0.gatewayPlugins = nil }
             }
         }) {
             Section {
@@ -387,10 +401,16 @@ struct CodexEnginePane: View {
             onEditRule: onEditRule
         )
 
-        advanced
+        SettingsAdvancedButton(pane: .codex, data: data)
     }
+}
 
-    private var advanced: some View {
+/// Compaction, instruction limits and sign-in upkeep.
+struct CodexAdvanced: View {
+    @Environment(AppModel.self) private var model
+    let data: SettingsData
+
+    var body: some View {
         let p = data.policies
         let d = data.policiesDefaults
         let docBytes = p.effectiveCodexProjectDocBytes(defaults: d)
@@ -398,7 +418,7 @@ struct CodexEnginePane: View {
         let refresh = p.effectiveCodexRefreshHours(defaults: d)
         let cooldown = p.effectiveCodexCooldownSeconds(defaults: d)
 
-        return SettingsAdvancedSection(pane: .codex, data: data, onRestore: {
+        SettingsAdvancedSheet(data: data, onRestore: {
             data.savePolicy(model) {
                 $0.codexCompactTokens = nil
                 $0.codexProjectDocBytes = nil

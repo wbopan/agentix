@@ -641,7 +641,7 @@ struct SettingsView: View {
                     SettingsPaneContent(
                         pane: pane,
                         data: data,
-                        onOpen: open,
+                        onOpen: { open($0, advanced: $0.opensAdvanced()) },
                         onEditRule: { rule in editingRule = rule }
                     )
                 }
@@ -663,28 +663,8 @@ struct SettingsView: View {
                 }
             }
         }
-        .sheet(item: $editingRule) { rule in
-            SettingsInstructionEditorSheet(rule: rule) { updated in
-                data.applySavedInstruction(updated)
-            }
-            .environment(model)
-        }
-        .overlay(alignment: .bottom) {
-            if let toast = data.activeToast {
-                Text(toast)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .glassPanel(.capsule)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
-                    .transition(.opacity)
-                    .allowsHitTesting(false)
-            }
-        }
-        .animation(Motion.quick, value: data.activeToast)
+        .settingsSheets(data, editingRule: $editingRule, model: model)
+        .settingsToast(data.activeToast)
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
     }
@@ -701,7 +681,7 @@ struct SettingsView: View {
                 ForEach(searchHits) { hit in
                     Button {
                         searchQuery = ""
-                        if case .mechanism(let item) = hit.kind { open(item) } else { path = [hit.pane] }
+                        if case .mechanism(let item) = hit.kind { open(item, advanced: hit.opensAdvanced) } else { path = [hit.pane] }
                     } label: {
                         HStack(spacing: 12) {
                             SettingsIconSquare(pane: hit.pane, size: 26)
@@ -724,9 +704,9 @@ struct SettingsView: View {
         }
     }
 
-    private func open(_ item: SettingsMechanism) {
+    private func open(_ item: SettingsMechanism, advanced: Bool) {
         path = [item.kind == .configurable ? item.pane : .mechanismsMap]
-        if item.opensAdvanced { data.advancedPane = item.pane }
+        if advanced { data.advancedPane = item.pane }
     }
 
     private func trailing(_ pane: SettingsPane) -> String {
@@ -844,12 +824,7 @@ struct MacSettingsWindow: View {
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 720, idealWidth: 780, minHeight: 520, idealHeight: 680)
-        .sheet(item: $editingRule) { rule in
-            SettingsInstructionEditorSheet(rule: rule) { updated in
-                data.applySavedInstruction(updated)
-            }
-            .environment(model)
-        }
+        .settingsSheets(data, editingRule: $editingRule, model: model)
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
         .background {
@@ -900,29 +875,14 @@ struct MacSettingsWindow: View {
             SettingsPaneContent(
                 pane: pane,
                 data: data,
-                onOpen: open,
+                onOpen: { open($0, advanced: $0.opensAdvanced()) },
                 onEditRule: { editingRule = $0 }
             )
         }
         .formStyle(.grouped)
         .id(pane)
         .navigationTitle(pane.title)
-        .overlay(alignment: .bottom) {
-            if let toast = data.activeToast {
-                Text(toast)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .glassPanel(.capsule)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
-                    .transition(.opacity)
-                    .allowsHitTesting(false)
-            }
-        }
-        .animation(Motion.quick, value: data.activeToast)
+        .settingsToast(data.activeToast)
     }
 
     private func select(_ next: SettingsPane) {
@@ -933,13 +893,13 @@ struct MacSettingsWindow: View {
     private func show(_ hit: SettingsSearchHit?) {
         selectedHit = hit
         guard let hit else { return }
-        if case .mechanism(let item) = hit.kind { open(item) } else { select(hit.pane) }
+        if case .mechanism(let item) = hit.kind { open(item, advanced: hit.opensAdvanced) } else { select(hit.pane) }
     }
 
     /// Built-in mechanisms have no setting, so they open the list that describes them.
-    private func open(_ item: SettingsMechanism) {
+    private func open(_ item: SettingsMechanism, advanced: Bool) {
         select(item.kind == .configurable ? item.pane : .mechanismsMap)
-        if item.opensAdvanced { data.advancedPane = item.pane }
+        if advanced { data.advancedPane = item.pane }
     }
 }
 #endif

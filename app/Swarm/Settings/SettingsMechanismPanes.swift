@@ -157,10 +157,16 @@ struct CoordinationPane: View {
             SettingsFootnote("When an agent hands work to another, your original words go with it.")
         }
 
-        advanced
+        SettingsAdvancedButton(pane: .coordination, data: data)
     }
+}
 
-    private var advanced: some View {
+/// Reply reminders, wake loops and batched updates.
+struct CoordinationAdvanced: View {
+    @Environment(AppModel.self) private var model
+    let data: SettingsData
+
+    var body: some View {
         let p = data.policies
         let d = data.policiesDefaults
         let bounceMax = p.effectiveReplyGateUserBounceMax(defaults: d)
@@ -168,7 +174,7 @@ struct CoordinationPane: View {
         let quietMin = p.effectiveHoldingQuietMinutes(defaults: d)
         let maxMin = p.effectiveHoldingMaxMinutes(defaults: d)
 
-        return SettingsAdvancedSection(pane: .coordination, data: data, onRestore: restoreAdvanced) {
+        SettingsAdvancedSheet(data: data, onRestore: restoreAdvanced) {
             Section {
                 SettingsPolicyIntRow(
                     title: "Remind agents that did not reply",

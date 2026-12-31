@@ -786,7 +786,36 @@ public struct SettingsMechanism: Identifiable, Hashable, Sendable {
         "streaming-asr-fallback", "unfocused-enter-send",
     ]
 
-    public var opensAdvanced: Bool { Self.advancedIDs.contains(id) }
+    /// Some mechanisms have settings on both sides of the button. These words name the ones on the other side
+    /// from where the mechanism itself opens.
+    private static let otherSideTerms: [String: [String]] = [
+        "explicit-reply-gate": ["progress", "nudge", "进度提醒", "提醒"],
+        "streaming-asr-fallback": ["voice", "asr", "dictation", "streaming", "语音", "听写"],
+        "antigravity-policies": [
+            "mode", "plan", "review", "credits", "outside", "workspace", "access", "terminal", "sandbox", "trusted",
+        ],
+        "custom-gateway-slots": ["plugin", "plugins", "allowlists"],
+        "haptics-shortcuts": ["fade", "fade-in", "淡入"],
+    ]
+
+    /// Specific words that keep a default-Advanced mechanism on the Advanced side even alongside broad domain words.
+    private static let keepAdvancedTerms: [String: [String]] = [
+        "streaming-asr-fallback": ["cancel", "cancelled", "draft", "fallback", "pcm", "retention", "兜底"],
+    ]
+
+    /// Whether the setting is behind its pane's `Advanced…` button. A search passes its query, since the words
+    /// say which setting of a mechanism the user is after.
+    public func opensAdvanced(for query: String = "") -> Bool {
+        let isAdvanced = Self.advancedIDs.contains(id)
+        guard let terms = Self.otherSideTerms[id] else { return isAdvanced }
+        let tokens = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init).filter { $0.count >= 2 }
+        if isAdvanced, let keep = Self.keepAdvancedTerms[id],
+           tokens.contains(where: { token in keep.contains { $0.hasPrefix(token) } }) {
+            return true
+        }
+        let namesOtherSide = tokens.contains { token in terms.contains { $0.hasPrefix(token) } }
+        return isAdvanced != namesOtherSide
+    }
 
     public init(
         number: Int,
@@ -825,6 +854,8 @@ public struct SettingsSearchHit: Identifiable, Hashable, Sendable {
     public let pane: SettingsPane
     public let valueBadge: String?
     public let kind: Kind
+    /// The matching setting is in the pane's `Advanced…` sheet.
+    public let opensAdvanced: Bool
 
     public init(
         id: String,
@@ -832,7 +863,8 @@ public struct SettingsSearchHit: Identifiable, Hashable, Sendable {
         subtitle: String,
         pane: SettingsPane,
         valueBadge: String? = nil,
-        kind: Kind
+        kind: Kind,
+        opensAdvanced: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -840,6 +872,7 @@ public struct SettingsSearchHit: Identifiable, Hashable, Sendable {
         self.pane = pane
         self.valueBadge = valueBadge
         self.kind = kind
+        self.opensAdvanced = opensAdvanced
     }
 }
 
@@ -1272,7 +1305,8 @@ public enum SettingsCatalog {
                     subtitle: item.pane.title,
                     pane: item.pane,
                     valueBadge: item.defaultSummary,
-                    kind: .mechanism(item)
+                    kind: .mechanism(item),
+                    opensAdvanced: item.opensAdvanced(for: q)
                 ))
             }
         }
