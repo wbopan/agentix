@@ -8,6 +8,7 @@ export interface PinAnchor {
 
 export interface PinState {
   anchors: PinAnchor[];
+  readingFold: boolean;
   y: number;
 }
 
@@ -46,8 +47,21 @@ export function gapAbove(el: HTMLElement): number {
   return el.previousElementSibling && parent ? parseFloat(getComputedStyle(parent).rowGap) || 0 : 0;
 }
 
+// One projection block can span several viewports. Track the first visible card
+// inside it, or the following content when the reader sees only a folding tail.
+export function readerFoldAnchor(blocks: HTMLElement[], folds: ReadonlyMap<HTMLElement, unknown>): HTMLElement {
+  const block = blocks[0];
+  const cards = Array.from(block.querySelectorAll<HTMLElement>(".live-decision, .widget-draft"));
+  for (const card of cards) {
+    const rect = card.getBoundingClientRect();
+    if (rect.bottom > 0 && (rect.top >= 0 || !folds.has(card))) return card;
+  }
+  return cards.length && blocks[1] ? blocks[1] : block;
+}
+
 export function layoutDocTop(el: HTMLElement): number {
   const parent = el.offsetParent as HTMLElement | null;
+  if (parent && el.classList.contains("live-decision")) return layoutDocTop(parent) + el.offsetTop;
   if (parent && parent.classList.contains("transcript-blocks")) {
     return parent.getBoundingClientRect().top + window.scrollY + el.offsetTop;
   }

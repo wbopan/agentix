@@ -11,11 +11,13 @@ const decision = {
 };
 
 type Kind = "direct" | "projection" | "draft";
-async function setup(page: Page, kind: Kind, middle: boolean, closed = false) {
+async function setup(page: Page, kind: Kind, middle: boolean, closed = false, count = 1, details = false) {
   let status = closed ? (kind === "draft" ? "submitted" : "answered_tap") : "open";
+  const cards = Array.from({ length: count }, (_, i) => ({ ...decision, ...(details && { see_more: "More details. ".repeat(242) }), message_id: "msg_" + (i + 1), status: "open" }));
   await page.route("**/v1/decisions/*", route => {
     if (route.request().method() === "POST") status = "answered_tap";
-    return route.fulfill({ json: [{ ...decision, status, ...(status === "answered_tap" && { chose: 0, answer_message_id: "child#4" }) }] });
+    return route.fulfill({ json: cards.map((card, i) => i === 0 && status === "answered_tap"
+      ? { ...card, status, chose: 0, answer_message_id: "child#4" } : card) });
   });
   await page.route("**/v1/drafts", route => {
     const { action } = route.request().postDataJSON();
@@ -23,9 +25,9 @@ async function setup(page: Page, kind: Kind, middle: boolean, closed = false) {
     return route.fulfill({ json: { owner: "writer", channel: "Email", recipient: "team@example.com", body: "Review", status } });
   });
   await page.goto("/index.html?demo=none");
-  const id = kind === "direct" ? "msg_1" : "msg_2";
+  const id = kind === "direct" ? "msg_1" : "msg_9";
   const msg = { ids: [id], head_id: id, bubbles: ["Review"],
-    ...(kind === "draft" ? { widget: { type: "draft" } } : { decision_ids: ["msg_1"] }),
+    ...(kind === "draft" ? { widget: { type: "draft" } } : { decision_ids: cards.map(card => card.message_id) }),
     ...(kind === "direct" && { card: decision.card, card_design: decision.card_design }) };
   const items = Array.from({ length: middle ? 51 : 26 }, (_, ord) =>
     ord === 25 ? { id: "card", ord, kind: "tool", tool: { name: "user_message", status: "done", msg } }
@@ -34,16 +36,26 @@ async function setup(page: Page, kind: Kind, middle: boolean, closed = false) {
     window.SwarmChat.receive({ type: "init", platform: "mac", lang: "en", theme: "light" });
     window.SwarmChat.receive({ type: "setSession", sessionId: "one", state: "idle", items });
   }, items);
-  return items;
+  if (middle) {
+    await page.waitForSelector("#root:not(.arriving)");
+    const block = page.locator('[data-block-id="card:card"], [data-block-id="card:widget"]');
+    await page.mouse.wheel(0, await block.evaluate(el => Math.floor(el.getBoundingClientRect().top - 160)));
+    await page.waitForFunction(() => !window.SwarmChat.getState().stickToBottom);
+    await expect(block).toBeInViewport();
+  }
+  return { items, closeFirst: () => { status = "answered_tap"; } };
 }
 
 const selector = ".live-decision, .widget-draft";
+// Reuse a browser per engine. Concurrent cold launches can starve the compositor
+// while another case is measuring real requestAnimationFrame intervals.
+base.describe.configure({ mode: "default" });
+base.use({ viewport: { width: 600, height: 720 } });
 for (const browserName of ["chromium", "webkit"] as const) base.describe(browserName, () => {
-  const test = base.extend({ page: async ({ playwright, baseURL }, use) => {
-    const browser = await playwright[browserName].launch();
-    try { await use(await browser.newPage({ baseURL, viewport: { width: 600, height: 720 } })); }
-    finally { await browser.close(); }
-  } });
+  const test = base.extend({ browserName });
+  test.beforeEach(async ({ browser }) => {
+    expect(browser.browserType().name()).toBe(browserName);
+  });
   test("history, chat switches and pagination render receipts without folding @gate", async ({ page }) => {
     await page.addInitScript(() => {
       const inspect = () => {
@@ -54,7 +66,7 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       };
       requestAnimationFrame(inspect);
     });
-    const items = await setup(page, "direct", false, true);
+    const { items } = await setup(page, "direct", false, true);
     const card = page.locator(selector);
     await expect(card).toContainText("child#4");
     const session = (sessionId: string, rows: typeof items) => page.evaluate(({ sessionId, rows }) =>
@@ -79,15 +91,61 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     expect(await card.evaluate(el => el.getAnimations().length)).toBe(0);
   });
 
+  for (const scenario of ["stacked decisions", "keyboard motion", "expanded details"]) {
+    test(`keep visible content anchored during a fold with ${scenario} @gate`, async ({ page }) => {
+      const stack = scenario === "stacked decisions";
+      const details = scenario === "expanded details";
+      const { closeFirst } = await setup(page, "projection", true, false, stack ? 3 : 1, details);
+      const first = page.locator(".live-decision").first();
+      await expect(first.locator(".icard-radio")).toHaveCount(2);
+      if (details) await first.locator("summary").click();
+      await page.waitForTimeout(250);
+      const bottom = await first.evaluate(el => Math.ceil(el.getBoundingClientRect().bottom));
+      await page.mouse.wheel(0, bottom - (details ? 300 : -32));
+      await page.waitForTimeout(450); // let wheel momentum settle before the remote update
+      const anchor = page.locator(stack ? '[data-card-msg="msg_3"]' : '[data-block-id="u28"]');
+      await expect(anchor).toBeInViewport();
+      if (details) {
+        await expect(first.locator("summary")).not.toBeInViewport();
+        await expect(first.locator(".icard-radio").first()).toBeInViewport();
+      } else {
+        await expect(first).not.toBeInViewport();
+        closeFirst();
+      }
+      const frames = await anchor.evaluate(async (anchor, scenario) => {
+        const box = document.querySelector(".live-decision")!;
+        const start = performance.now();
+        let moving = false;
+        const samples = [];
+        do {
+          const height = box.getBoundingClientRect().height;
+          samples.push([height, anchor.getBoundingClientRect().top]);
+          if (samples.length === 1) {
+            if (scenario === "expanded details") box.querySelector("button")!.click();
+            else window.SwarmChat.receive({ type: "decisionChanged", id: "msg_1" });
+          }
+          if (scenario === "keyboard motion" && !moving && height < samples[0][0] - 5 && box.getAnimations().length) {
+            moving = true;
+            const dock = { type: "dock", height: 290, keyboard: 210 };
+            window.SwarmChat.receive({ ...dock, duration: 0.25, keyboardMoving: true });
+            setTimeout(() => window.SwarmChat.receive({ ...dock, settled: true }), 250);
+          }
+          // Sample after the transcript's scroll frame has applied its pin.
+          await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        } while (performance.now() - start < 850);
+        return { samples, moving };
+      }, scenario);
+      await expect(first).toContainText("child#4");
+      expect(frames.moving).toBe(scenario === "keyboard motion");
+      const tops = frames.samples.map(([, y]) => y);
+      expect(Math.max(...tops) - Math.min(...tops), JSON.stringify(frames.samples)).toBeLessThanOrEqual(2);
+    });
+  }
+
   for (const [kind, middle] of [["direct", false], ["projection", true], ["draft", false], ["draft", true]] as const) {
     test(`${kind} live fold at ${middle ? "middle" : "bottom"} @gate`, async ({ page }) => {
       await setup(page, kind, middle);
       const card = page.locator(selector);
-      if (middle) {
-        await page.mouse.wheel(0, -250);
-        await page.waitForFunction(() => !window.SwarmChat.getState().stickToBottom);
-        await page.locator('[data-block-id="card:card"], [data-block-id="card:widget"]').evaluate(el => el.scrollIntoView({ block: "center" }));
-      }
       const button = card.getByRole("button", { name: kind === "draft" ? (middle ? "Cancel" : "Send") : /First/ });
       await expect(button).toBeInViewport();
       await page.waitForFunction(middle => middle || Math.abs(document.documentElement.scrollHeight - innerHeight - scrollY) <= 1, middle);
@@ -98,7 +156,8 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
         const frames: number[][] = [];
         function frame() {
           const rect = box.getBoundingClientRect();
-          frames.push([rect.height, scrollY, rect.top, document.documentElement.scrollHeight - innerHeight - scrollY]);
+          frames.push([rect.height, scrollY, rect.top, document.documentElement.scrollHeight - innerHeight - scrollY,
+            Math.round(performance.now() - start), Number(box.getAnimations()[0]?.currentTime ?? -1)]);
           if (frames.length === 1) button.click();
           if (performance.now() - start < 850) requestAnimationFrame(frame);
           else resolve(frames);

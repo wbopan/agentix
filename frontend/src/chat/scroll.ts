@@ -2,7 +2,7 @@
 // back-to-bottom navigation state, composer state sync, and drag-and-drop file forwarding.
 import { installFileDropForwarder } from "./drop";
 import { L as LBase } from "./format";
-import { layoutDocTop, motionMs, type FoldAnchor, type PinState } from "./motion";
+import { layoutDocTop, motionMs, readerFoldAnchor, type FoldAnchor, type PinState } from "./motion";
 import type { AppState, DockState, ProgressRow } from "./types";
 
 export interface ScrollDeps {
@@ -49,6 +49,7 @@ export function createScrollController(deps: ScrollDeps) {
   interface BottomJump { start: number; end: number; gap: number; force: boolean }
   let bottomJump: BottomJump | null = null;
 
+  const folds = new Map<HTMLElement, { animation: Animation; height: number }>();
   let pin: PinState | null = null;
   let foldAnchor: FoldAnchor | null = null;
   let floorEl: HTMLDivElement | null = null;
@@ -225,17 +226,21 @@ export function createScrollController(deps: ScrollDeps) {
   }
 
   function pinBlock(): void {
+    if (pin?.readingFold && folds.size && !stickToBottom && pin.anchors[0].el.isConnected &&
+        !readerScrolling(performance.now())) return;
     pin = null;
     if (appState.screen !== "chat" || !deps.getTranscriptEl()) return;
     const anchors = deps.visiblePinAnchors(stickToBottom);
     if (anchors.length) {
-      const y = window.scrollY;
-      pin = { anchors: anchors.map((el) => ({ el, top: layoutDocTop(el) })), y };
+      const readingFold = !stickToBottom && folds.size > 0;
+      if (readingFold) anchors[0] = readerFoldAnchor(anchors, folds);
+      pin = { anchors: anchors.map((el) => ({ el, top: layoutDocTop(el) })), y: window.scrollY, readingFold };
     }
   }
 
   function holdPin(now: number, lost: boolean): void {
-    if (!pin || touching || (settling(now) && !lost)) return;
+    // Keyboard layout can defer bottom following, but only the reader should interrupt a fold pin.
+    if (!pin || touching || (!lost && (pin.readingFold ? readerScrolling(now) : settling(now)))) return;
     const anchor = pin.anchors.find((a) => a.el.isConnected && !a.el.classList.contains("leaving") && !a.el.classList.contains("kept"));
     if (!anchor) return;
     const docTop = layoutDocTop(anchor.el);
@@ -252,14 +257,13 @@ export function createScrollController(deps: ScrollDeps) {
     if (Math.abs(want - window.scrollY) >= 0.5) setScroll(want);
   }
 
-  const folds = new Map<HTMLElement, { animation: Animation; height: number }>();
-
   function trackCardFold(el: HTMLElement, animation: Animation, duration: number, y: number): void {
     deps.trackHeightAnim(animation, duration);
-    folds.set(el, { animation, height: el.offsetHeight });
     // Measuring the compact layout can clamp scrollY. Restore it before the first paint
     // with the backwards-filled animation in place, then let layout track the bottom.
     if (window.scrollY < y) setScroll(y);
+    folds.set(el, { animation, height: el.offsetHeight });
+    if (!stickToBottom) pinBlock();
     followBottom(duration + 110);
   }
 
