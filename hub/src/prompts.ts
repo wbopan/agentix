@@ -287,7 +287,7 @@ export function tools(autoAttach = true) {
   ),
   tool(
     "report_issue",
-    "Report a broken task, tool, credential, or environment problem noticed during a run. Groups duplicates by component and summary and posts new issues to the `issues` channel without waking anyone. Returns a fixed acknowledgement so you can continue or stop without waiting for a reply.",
+    "Report a broken task, tool, credential, or environment problem noticed during a run. Groups duplicates by component and summary. New issues have no direct recipients and wake only explicit `issues` channel subscribers. Returns a fixed acknowledgement so you can continue or stop without waiting for a reply.",
     {
       component: str("The affected component, tool, or subsystem (e.g. `runner`, `git`, `mcp:calendar`)."),
       summary: str("One-line description of what broke."),

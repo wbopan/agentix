@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS user_messages (
 CREATE INDEX IF NOT EXISTS user_messages_agent ON user_messages (agent, seq);
 CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq);
 CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, silent INTEGER NOT NULL DEFAULT 0, chat_batch INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, silent INTEGER NOT NULL DEFAULT 0, channel_only INTEGER NOT NULL DEFAULT 0, chat_batch INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS posts_channel ON posts (channel, n);
 CREATE INDEX IF NOT EXISTS posts_sender ON posts (sender);
 CREATE TABLE IF NOT EXISTS mentions (name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (name, seq)) WITHOUT ROWID;
@@ -211,6 +211,7 @@ export function migrate(sql: Sql, now = Date.now()): void {
       AND p.cite != '' AND p.cite_items != '' AND item.type = 'object' AND item.value ->> '$.from' = ?
       AND item.value ->> '$.text' != '' AND item.value ->> '$.ref' != ''`, person.id);
   addCol("posts", "silent", "INTEGER NOT NULL DEFAULT 0");
+  addCol("posts", "channel_only", "INTEGER NOT NULL DEFAULT 0");
   // chat_batch is zero for ordinary posts, -1 while a reply is open and positive in release order.
   addCol("posts", "chat_batch", "INTEGER NOT NULL DEFAULT 0");
   addCol("subscriptions", "chat_after", "INTEGER NOT NULL DEFAULT 0");

@@ -112,10 +112,10 @@ export class Board {
   subsOf(agent: string): Row[] {
     return this.all("SELECT * FROM subscriptions WHERE agent = ? ORDER BY created, channel, sender", agent);
   }
-  private matchingSubscribers(channel: string, sender: string, exclude: Set<string>): string[] {
+  private matchingSubscribers(channel: string, sender: string, exclude: Set<string>, channelOnly = false): string[] {
     const rows = this.all(
-      "SELECT DISTINCT agent FROM subscriptions WHERE chat_only = 0 AND (channel = ? OR channel = '*') AND (sender = '' OR sender = ?) ORDER BY agent",
-      channel, sender,
+      "SELECT DISTINCT agent FROM subscriptions WHERE chat_only = 0 AND (channel = ? OR (channel = '*' AND ? = 0)) AND (sender = '' OR sender = ?) ORDER BY agent",
+      channel, channelOnly ? 1 : 0, sender,
     );
     return rows.map((r) => String(r.agent)).filter((name) => !exclude.has(name));
   }
@@ -184,16 +184,17 @@ export class Board {
   // Posts and waking -----------------------------------------------------------------------------
 
   /** Appends a post and wakes whoever it is addressed to, and whoever subscribes to it. An @name in the text
-   *  calls nobody. When `silent` is true, records the post without mentions, broadcast, or waking any subscriber.
+   *  calls nobody. Channel-only posts skip broadcast and wildcard subscriptions, including on replay.
    *  Returns its number in the channel, each addressee's state before waking, and any subscribers woken. */
-  post(sender: string, channel: string, title: string, text: string, to: string[], self = false, cited?: ResolvedContext, silent = false): { seq: number; to?: Record<string, string>; sub?: string[] } {
+  post(sender: string, channel: string, title: string, text: string, to: string[], self = false, cited?: ResolvedContext, delivery: "normal" | "silent" | "channel" = "normal"): { seq: number; to?: Record<string, string>; sub?: string[] } {
     const n = this.head(channel) + 1;
+    const channelOnly = delivery === "channel";
     const citeText = cited?.cite ?? "";
     const citeRef = cited?.citeRef ?? "";
     const citeItems = cited?.items?.length ? JSON.stringify(cited.items) : "";
     const seq: number = this.one(
-      "INSERT INTO posts (channel, n, sender, title, text, cite, cite_ref, cite_items, ts, silent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
-      channel, n, sender, title, text, citeText, citeRef, citeItems, this.now(), silent ? 1 : 0,
+      "INSERT INTO posts (channel, n, sender, title, text, cite, cite_ref, cite_items, ts, silent, channel_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
+      channel, n, sender, title, text, citeText, citeRef, citeItems, this.now(), delivery === "silent" ? 1 : 0, channelOnly ? 1 : 0,
     )!.seq;
     if (cited) {
       for (const item of cited.items) {
@@ -202,12 +203,12 @@ export class Board {
     }
     this.sql.exec("UPDATE agents SET last_post = ? WHERE name = ?", seq, sender);
     this.touch(sender, channel);
-    if (silent) return { seq: n };
+    if (delivery === "silent") return { seq: n };
     const states: Record<string, string> = {};
     const wake: string[] = [];
     const ids = to.map((t) => t.replace(/^@/, "").trim()).filter(Boolean).map((t) => this.find(t)?.name ?? t);
     const explicit = new Set(ids);
-    if (ablation.has("broadcast")) {
+    if (!channelOnly && ablation.has("broadcast")) {
       for (const r of this.all("SELECT agent FROM seen WHERE channel = ? AND agent NOT IN (?, ?) ORDER BY agent", channel, sender, person.id)) ids.push(String(r.agent));
     }
     for (const name of new Set(ids)) {
@@ -224,7 +225,7 @@ export class Board {
     }
     const timer = self && wake.length === 1 && wake[0] === sender;
     if (timer) this.sql.exec("UPDATE posts SET silent = 1 WHERE seq = ?", seq);
-    const subWake = timer ? [] : this.matchingSubscribers(channel, sender, new Set([sender, ...wake]));
+    const subWake = timer ? [] : this.matchingSubscribers(channel, sender, new Set([sender, ...wake]), channelOnly);
     // Defer only the wake for an ordinary report to the automatic follower. Another trigger
     // can still deliver this direct mention immediately. Cited user requests always wake now.
     if (!self && !cited && wake.length) {
@@ -232,7 +233,7 @@ export class Board {
         WHERE a.name = ? AND a.working != 0 AND s.agent = a.spawned_by AND s.channel = ? AND s.chat_only = 1`,
         sender, channel)?.agent;
       if (owner && wake.includes(owner) && states[owner] === "idle" &&
-          !this.matchingSubscribers(channel, sender, new Set()).includes(owner)) {
+          !this.matchingSubscribers(channel, sender, new Set(), channelOnly).includes(owner)) {
         states[owner] = "deferred";
         wake.splice(wake.indexOf(owner), 1);
       }
@@ -442,6 +443,7 @@ export class Board {
         "NOT (p.sender = ? AND EXISTS (SELECT 1 FROM mentions m WHERE m.name = ? AND m.seq = p.seq))"];
       const args: unknown[] = [s.since, name, person.id, name];
       if (s.channel !== "*") { where.push("p.channel = ?"); args.push(s.channel); }
+      else where.push("p.channel_only = 0");
       if (s.sender) { where.push("p.sender = ?"); args.push(s.sender); }
       const rows = this.all(`SELECT p.seq FROM posts p WHERE ${where.join(" AND ")} ORDER BY p.seq LIMIT ?`, ...args, PAGE + 1);
       for (const row of rows) ids.add(row.seq);
@@ -537,7 +539,7 @@ export class Board {
       for (const s of prevSubs) {
         const matched = batch.filter((p) => p.chat_batch ? matchesChat(s, p) :
           !s.chat_only && !Number(p.silent)
-          && (p.channel === s.channel || s.channel === "*")
+          && (p.channel === s.channel || (s.channel === "*" && !p.channel_only))
           && (!s.sender || s.sender === p.sender)
           && p.seq > s.since
           && p.sender !== name

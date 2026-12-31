@@ -991,6 +991,39 @@ describe("MCP explicit messaging _meta forwarding", () => {
     expect(hub.board.agent("lead")).toMatchObject({ turn, working: 0, turn_nudge_count: 0 });
   });
 
+  it("delivers a new MCP report_issue to an issues subscriber without waking it again for a duplicate", async () => {
+    const { hub, connectRunner } = makeHub();
+    const engine = connectRunner("cloud", { engines: { "claude-code": { default: "opus", models: ["opus"] } } }, () => ({ body: {} }));
+    for (const name of ["reporter", "triage"]) {
+      startAgent(hub.board, { name, text: "go", model: "claude-code/opus" });
+      engine.receive({ type: "session", agent: name, session_id: "sess-" + name });
+    }
+    const finishTriage = () => {
+      const agent = hub.board.agent("triage")!;
+      hub.board.call(agent, "no_reply_needed", { reason: "nothing_to_add" });
+      engine.receive({ type: "turn_end", agent: "triage", turn: agent.turn, stop: "end_turn" });
+      expect(hub.board.agent("triage")!.working).toBe(0);
+    };
+    const call = async (id: number, session: string, name: string, args: Record<string, unknown>) => {
+      const response = await hub.fetch(new Request("https://hub.test/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Agentix-Session": session },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+      }));
+      expect(await response.json()).toMatchObject({ result: { isError: false } });
+    };
+    await call(0, "sess-reporter", "report_issue", { component: "runner", summary: "earlier failure" });
+    await call(1, "sess-triage", "subscribe", { channel: "issues" });
+    finishTriage();
+    const before = engine.turns.length;
+    const issue = { component: "calendar", summary: "expired session" };
+    await call(2, "sess-reporter", "report_issue", issue);
+    expect(engine.turns.slice(before)).toMatchObject([{ agent: "triage", text: expect.stringContaining(issue.summary) }]);
+    finishTriage();
+    await call(3, "sess-reporter", "report_issue", issue);
+    expect(engine.turns).toHaveLength(before + 1);
+  });
+
   it("forwards _meta['claude/endTurn']=true on send_message(last_message=true) and no_reply_needed, and omits it on interim or errors", async () => {
     const { hub, connectRunner } = makeHub();
     connectRunner("cloud", { messaging: 2, engines: { "claude-code": { default: "opus", models: ["opus"] } } }, () => ({ body: { ok: true } }));
