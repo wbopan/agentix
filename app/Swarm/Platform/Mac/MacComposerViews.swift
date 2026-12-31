@@ -138,7 +138,6 @@ struct MacComposerPanelView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .background(Color(platform: ComposerFill.field), in: fieldShape)
             .clipShape(fieldShape)
 
             Spacer().frame(height: m.rowGap)
