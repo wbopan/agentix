@@ -142,8 +142,7 @@ struct MembersView: View {
                             popCommitSeq &+= 1
                             let seq = popCommitSeq
                             let expectedPane = shown
-                            let expectedScope = scopeID
-                            let expectedStack = nav.phoneStack
+                            let expectedScope = nav.active
                             if reduceMotion {
                                 var quiet = Transaction()
                                 quiet.disablesAnimations = true
@@ -155,15 +154,16 @@ struct MembersView: View {
                                 withAnimation(Nav.slide) {
                                     popDragOffset = width
                                 } completion: {
-                                    guard popCommitSeq == seq,
-                                          nav.drawer == .swarm,
-                                          scopeID == expectedScope,
-                                          nav.pane == expectedPane,
-                                          nav.phoneStack == expectedStack else { return }
+                                    guard popCommitSeq == seq else { return }
                                     var quiet = Transaction()
                                     quiet.disablesAnimations = true
                                     withTransaction(quiet) {
-                                        nav.finishPhonePop(animated: false)
+                                        if nav.drawer == .swarm,
+                                           nav.active == expectedScope,
+                                           nav.pane == expectedPane,
+                                           nav.phoneStack.last == expectedPane {
+                                            nav.finishPhonePop(animated: false)
+                                        }
                                         popDragOffset = 0
                                     }
                                 }
