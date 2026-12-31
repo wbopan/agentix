@@ -62,7 +62,13 @@ export async function serveFile(path: string, st: BigIntStats, contentType: stri
   const cache = o.cache === undefined ? "private, max-age=3600" : o.cache;
   const etag = fileEtag(st, o.thumb);
   const common = (extra: Record<string, string>) => ({ ...(cache ? { "Cache-Control": cache } : {}), ETag: etag, ...extra });
-  if (etagMatches(headers["if-none-match"], etag)) return { status: 304, headers: common({}), body: Buffer.alloc(0) };
+  if (etagMatches(headers["if-none-match"], etag)) {
+    // Preserve representation metadata for the Hub's encoding decision without reading the file.
+    // Raster thumbnails may have a different type and size from the source.
+    const metadata = o.thumb && contentType.startsWith("image/") && contentType !== "image/svg+xml"
+      ? common({}) : common({ "Content-Type": contentType, "Content-Length": String(st.size) });
+    return { status: 304, headers: metadata, body: Buffer.alloc(0) };
+  }
   const total = Number(st.size);
   const range = o.thumb ? "" : (headers["range"] ?? "").trim();
   if (range.startsWith("bytes=")) {
@@ -90,5 +96,9 @@ export async function serveFile(path: string, st: BigIntStats, contentType: stri
   o.signal?.throwIfAborted();
   const data = preview ?? readFileSync(path);
   const type = preview ? "image/jpeg" : contentType;
-  return { status: 200, headers: { "Content-Type": type, ...securityHeaders(type, o), "Accept-Ranges": "bytes", ...common({}) }, body: data };
+  return {
+    status: 200,
+    headers: { "Content-Type": type, "Content-Length": String(data.length), ...securityHeaders(type, o), "Accept-Ranges": "bytes", ...common({}) },
+    body: data,
+  };
 }

@@ -111,7 +111,8 @@ it("serves files through the real Node Hub and Link", async () => {
   const router = buildRouter({ store, pluginStats, agentUse, startedAt: Date.now() / 1000, readOnly: true });
   const link = new Link(store, router, { machine: "test-box", key: "test", hubUrl,
     enableServices: false, enableR2: false, enableMirror: false, stateDir: state });
-  const request = (path, headers = {}) => fetch(hubUrl + path, {
+  const request = (path, headers = {}, method = "GET") => fetch(hubUrl + path, {
+    method,
     headers: { Authorization: "Bearer test", ...headers }, signal: AbortSignal.timeout(5000),
   });
   const get = (name, headers) => request("/v1/fs" + root + "/" + name, headers);
@@ -170,6 +171,17 @@ it("serves files through the real Node Hub and Link", async () => {
     expect.soft(cached.status).toBe(304);
     expect(cached.headers.get("etag")).toBe(tag);
     expect.soft((await cached.arrayBuffer()).byteLength).toBe(0);
+    const preview = "/__fs/test-box" + root + "/small.txt";
+    const encoding = { "Accept-Encoding": "gzip" };
+    const page = await request(preview, encoding);
+    expect(page.headers.get("content-encoding")).toBe("gzip");
+    expect(page.headers.get("etag")).toMatch(/^W\//);
+    expect(await page.text()).toBe(text);
+    const head = await request(preview, encoding, "HEAD");
+    expect(head.status).toBe(200);
+    expect(head.headers.get("etag")).toBe(page.headers.get("etag"));
+    expect(head.headers.get("content-encoding")).toBeNull();
+    expect((await head.arrayBuffer()).byteLength).toBe(0);
     const [thumb, duplicate] = await Promise.all([
       get("test.png?thumb=1", { "If-None-Match": tag }),
       get("test.png?thumb=1"),

@@ -27,6 +27,11 @@ To listen on your local network instead, use `--host 0.0.0.0` and open `http://<
 > Anyone with the address and its token can reach your agents, and through them your machine. Do not share either,
 > and prefer Tailscale over a public tunnel. See [SECURITY.md](../SECURITY.md).
 
+The Node hub uses gzip for JSON, HTML and other text responses from 1 KiB to 8 MiB when the client accepts it.
+Larger responses stream without compression to bound memory use.
+If you run a reverse proxy, preserve `Accept-Encoding`, `Content-Encoding` and `Vary`. Leave buffering and
+compression off for the live event stream at `/v1/events`.
+
 ## Native app
 
 There is also a native client for iPhone, iPad and Mac. See [Native app](native-app.md).

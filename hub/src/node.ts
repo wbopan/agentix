@@ -22,6 +22,8 @@ import { DatabaseSync } from "node:sqlite";
 import { WebSocketServer, type WebSocket as NodeSocket } from "ws";
 import { ensureAlarm, restoreAlarm, sqlOver } from "./node-db";
 import { Hub } from "./hub";
+import { etagMatches } from "./artifacts";
+import { reply } from "./node-reply";
 import { feedResponse } from "./feed";
 import { setPerson } from "./text";
 import { setAblation } from "./ablation";
@@ -291,19 +293,6 @@ function toRequest(req: http.IncomingMessage, base: string, signal?: AbortSignal
   return new Request(url, init);
 }
 
-async function reply(res: http.ServerResponse, answer: Response): Promise<void> {
-  const headers: Record<string, string> = {};
-  // The Hub rewrites some runner answers (a conversation's page, src/hub.ts) and keeps the runner's Content-Length,
-  // which Workers ignores; here Node would cut the body short or the browser would refuse it. Node counts it itself.
-  answer.headers.forEach((value, key) => { if (key !== "content-length") headers[key] = value; });
-  res.writeHead(answer.status, headers);
-  if (!answer.body) return void res.end();
-  const stream = Readable.fromWeb(answer.body as import("node:stream/web").ReadableStream<Uint8Array>);
-  res.on("close", () => stream.destroy());
-  stream.on("error", () => res.end());
-  stream.pipe(res);
-}
-
 export interface HostOptions {
   local?: LocalEngine;
   credentials?: NodeJS.ProcessEnv;
@@ -330,8 +319,8 @@ function assetFrom(root: string) {
     try { stat = fs.statSync(full); } catch { return new Response("not found\n", { status: 404 }); }
     if (!stat.isFile()) return new Response("not found\n", { status: 404 });
     const etag = `"${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
-    const headers = { "Content-Type": mimeOf(full), ETag: etag, "Cache-Control": "no-cache" };
-    if (request.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers });
+    const headers = { "Content-Type": mimeOf(full), "Content-Length": String(stat.size), ETag: etag, "Cache-Control": "no-cache" };
+    if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
     return new Response(request.method === "HEAD" ? null : fs.readFileSync(full), { headers });
   };
 }
@@ -432,7 +421,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
       })
       .catch((e) => {
         console.error("request failed", req.method, safePath(req.url), e);
-        if (!res.headersSent) res.writeHead(500, { "Content-Type": "text/plain" });
+        if (!res.headersSent) res.writeHead(500, { "Content-Type": "text/plain", Vary: "Accept-Encoding" });
         res.end("internal error\n");
       });
   });
