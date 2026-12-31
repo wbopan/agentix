@@ -32,7 +32,9 @@ directly above the selection. On Mac, double-click a word to reply to it. The ca
 word as you scroll while it stays in view. You can start typing or dictate with the
 microphone button, `⌘D`, or by holding Spacebar (release to finish) right away while `⌘C` still
 copies the selected text; press Return or click the up-arrow submit button to add the quote and
-note as a capsule above the message field without losing your place. Holding Spacebar also starts
+note as a capsule above the message field without losing your place. During dictation, click Stop
+to keep the transcript open for editing. Clicking the up arrow while recording waits for the final
+transcript and adds the note to the composer. Holding Spacebar also starts
 voice dictation when no input is focused or when the main composer is empty, and routes directly to
 the `Reply` capsule whenever one is visible. Triple-click a paragraph or drag across messages to
 include replies, card text, and tables while preserving code indentation; sender labels,

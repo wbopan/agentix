@@ -108,7 +108,7 @@ final class InlineVoiceSession {
         return ctrl
     }
 
-    private func handleEvent(_ msg: [String: Any]) {
+    func handleEvent(_ msg: [String: Any]) {
         switch msg["kind"] as? String {
         case "partial":
             guard phase != .idle else { return }
@@ -179,31 +179,27 @@ final class InlineReplyVoiceHandle {
     let id = UUID()
     var surface: Surface
     var isFocused: () -> Bool
-    var isRecording: () -> Bool
-    var isActive: () -> Bool
+    let voice: InlineVoiceSession
     var toggleVoice: () -> Void
     var startVoice: () -> Void
-    var stopVoice: (_ commitOnFinal: Bool) -> Void
-    var cancelVoice: () -> Void
+
+    func isRecording() -> Bool { voice.phase == .recording }
+    func isActive() -> Bool { voice.isActive }
+    func stopVoice(_ commitOnFinal: Bool) { voice.stop(commitOnFinal: commitOnFinal) }
+    func cancelVoice() { voice.cancel() }
 
     init(
         surface: Surface = .pane,
         isFocused: @escaping () -> Bool = { false },
-        isRecording: @escaping () -> Bool,
-        isActive: @escaping () -> Bool,
+        voice: InlineVoiceSession,
         toggleVoice: @escaping () -> Void,
-        startVoice: @escaping () -> Void,
-        stopVoice: @escaping (_ commitOnFinal: Bool) -> Void,
-        cancelVoice: @escaping () -> Void
+        startVoice: @escaping () -> Void
     ) {
         self.surface = surface
         self.isFocused = isFocused
-        self.isRecording = isRecording
-        self.isActive = isActive
+        self.voice = voice
         self.toggleVoice = toggleVoice
         self.startVoice = startVoice
-        self.stopVoice = stopVoice
-        self.cancelVoice = cancelVoice
     }
 }
 
@@ -251,7 +247,7 @@ struct InlineReplyBar: View {
 #if os(iOS)
         isTouch ? 36 : 30
 #else
-        micSize
+        micSize + 4
 #endif
     }
 
@@ -294,7 +290,9 @@ struct InlineReplyBar: View {
         let placeholderAlignment: Alignment = .topLeading
 #else
         let rowAlignment: VerticalAlignment = .center
-        let rowSpacing: CGFloat = 4
+        // Include the old gaps in the labels. Unclaimed mouse-downs on the floating bar
+        // can reach WKWebView and dismiss the selection before the button sees mouse-up.
+        let rowSpacing: CGFloat = 0
         let placeholderAlignment: Alignment = .leading
 #endif
         HStack(alignment: rowAlignment, spacing: rowSpacing) {
@@ -397,16 +395,14 @@ struct InlineReplyBar: View {
                     }
                 }
                 .opacity(isFinalizing && !isFinalizingStop ? 0.38 : 1)
-#if os(iOS)
                 .frame(width: buttonHitWidth, height: barHeight)
                 .hitArea(.rect)
-#else
-                .frame(width: micSize, height: micSize)
-                .hitArea(.circle)
-#endif
             }
             .buttonStyle(.plain)
             .disabled(isFinalizing)
+#if os(macOS)
+            .allowsHitTesting(!isFinalizing)
+#endif
             .help(voice.errorMessage ?? (isRecording ? "Stop voice input" : "Voice input"))
             .accessibilityLabel(isRecording ? "Stop voice input" : "Voice input")
 
@@ -433,20 +429,21 @@ struct InlineReplyBar: View {
                     .frame(width: submitSize, height: submitSize)
                 }
                 .opacity(isFinalizing && !isFinalizingSend ? 0.38 : 1)
-#if os(iOS)
                 .frame(width: buttonHitWidth, height: barHeight)
-                .hitArea(.rect)
-#else
-                .frame(width: submitSize, height: submitSize)
-                .hitArea(.circle)
+#if os(macOS)
+                .padding(.trailing, 3)
 #endif
+                .hitArea(.rect)
             }
             .buttonStyle(.plain)
             .disabled(isFinalizing)
+#if os(macOS)
+            .allowsHitTesting(!isFinalizing)
+#endif
             .accessibilityLabel("Submit reply")
         }
-        .padding(.trailing, isTouch ? 2 : 5)
 #if os(iOS)
+        .padding(.trailing, isTouch ? 2 : 5)
         .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: max(barHeight, maxHeight))
         .replyCapsuleChrome(
             cornerRadius: InlineReplyLayout.cornerRadius(isTouch: isTouch),
@@ -454,6 +451,10 @@ struct InlineReplyBar: View {
         )
 #else
         .frame(height: barHeight)
+        .background {
+            // Also consume clicks on the chrome and on disabled controls during finalization.
+            Color.hitFill.clipShape(.capsule).contentShape(.capsule).onTapGesture {}
+        }
         .replyCapsuleChrome()
 #endif
     }
