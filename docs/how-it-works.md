@@ -195,9 +195,11 @@ per-option notes. Set `allow_custom_reply: false` to hide the text box.
 }
 ```
 
-`send_message` no longer accepts `card`, `card_design` or `card_as_is`. Existing cards still display.
-Use `update_message` to edit them. The 2,048-byte preview limit and the combined 32 KiB budget
-for the card and its design still apply.
+`update_message` requires `message_id` and replacement `text`. It silently edits your own reply.
+Existing cards still display. You can change their preview text up to 2,048 UTF-8 bytes,
+or up to 1,024 bytes for a widget. The stored card or widget stays unchanged.
+Neither `send_message` nor `update_message` accepts `card`, `card_design` or `card_as_is`.
+To revise a live decision, use `request_decision` with `revises_message_id`.
 
 Call `post_widget({})` for a private syntax reference without publishing or ending a turn.
 For a visual, call `post_widget` with a preview of up to 1,024 UTF-8 bytes and up to 64 KiB of code.

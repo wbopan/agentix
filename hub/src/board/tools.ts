@@ -9,8 +9,9 @@ import { widgetReference } from "../card-schemas";
 import { closeDecision, prepareDecisions } from "./decisions";
 import { CHAT_GRACE } from "./chat";
 import type { Board } from "./board";
-import { splitMessageBubbles, bubbleCountNote, PostWidget, LiveRequestDecision, AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign, EditableCardDesign } from "@agentix/protocol";
+import { bubbleCountNote, PostWidget, LiveRequestDecision, AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "../badges";
+import { splitMessageBubbles } from "../messages";
 import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
 import { AGENTS_DEFAULT_LIMIT, END_TURN_META, LAST_STEP, PAGE, READ_POST_CHARS, READ_TOTAL_CHARS, RECENT_ACTIVE_MS, Refusal, SYSTEM, integer, integers, list, oneLine, refuse, type CitedItem, type ResolvedContext, type Row, type ToolResult, type ToolReturn } from "./base";
 import * as format from "./format";
@@ -190,12 +191,9 @@ export function nextUserMessageSeq(b: Board): number {
 }
 
 export function createTools(b: Board) {
-  function send(me: Row, args: Row, widget?: PostWidget["widget"], checkDensity = true): ToolReturn {
+  function send(me: Row, args: Row, widget?: PostWidget["widget"]): ToolReturn {
     const text = String(args.text ?? "").trim();
     if (!text) refuse("text is required");
-    const card = cardOf(args.card);
-    const cardDesign = designOf(args.card_design);
-    checkCard(card, cardDesign, text, args.card_as_is, checkDensity);
     const attached = parseOr(AttachedOutputsInput, args.attached_outputs, refuse);
     const suggested = normalizeSuggestedReplies(args.suggested_replies);
     const lastMessage = args.last_message === true;
@@ -215,7 +213,7 @@ export function createTools(b: Board) {
     }
 
     const storeDecisions = prepareDecisions(b, me, args);
-    const bubbles = splitMessageBubbles(text, Boolean(card || widget), b.policies.maxBubbles);
+    const bubbles = splitMessageBubbles(text, Boolean(args.card || widget), b.policies.maxBubbles);
     if (!bubbles.length && attached.length) bubbles.push(text); // Keep the attachment editable.
     if (!bubbles.length) refuse("Include text beyond horizontal rules or attach an output");
     const baseSeq = nextUserMessageSeq(b);
@@ -238,8 +236,8 @@ export function createTools(b: Board) {
           JSON.stringify(isFirst ? refIds : []),
           JSON.stringify(isLast ? suggested : []),
           JSON.stringify(isLast ? attached : []),
-          isLast && card ? JSON.stringify(card) : "",
-          isLast && cardDesign ? JSON.stringify(cardDesign) : "",
+          isLast && args.card ? JSON.stringify(args.card) : "",
+          isLast && args.card_design ? JSON.stringify(args.card_design) : "",
           widget ? JSON.stringify(widget) : "",
           isLast && lastMessage ? 1 : 0,
           notify,
@@ -280,7 +278,13 @@ export function createTools(b: Board) {
 
   return {
     close_decision: (me: Row, args: Row) => closeDecision(b, me, args),
-    request_decision: (me: Row, args: Row) => send(me, parseOr(LiveRequestDecision, args, refuse), undefined, false),
+    request_decision: (me: Row, args: Row) => {
+      const decision = parseOr(LiveRequestDecision, args, refuse);
+      const card = parseOr(Card, decision.card, refuse);
+      const card_design = parseOr(CardDesign, decision.card_design, refuse);
+      if (!cardFitsBudget(card, card_design)) refuse(`card and card_design combined must be at most ${MAX_CARD_BYTES} bytes`);
+      return send(me, { ...decision, card, card_design });
+    },
     post_widget: (me: Row, args: Row) => {
       if (!Object.keys(args).length) return widgetReference;
       const { widget, ...message } = parseOr(PostWidget, args, refuse);
@@ -333,32 +337,19 @@ export function createTools(b: Board) {
 
     update_message: (me: Row, args: Row): string => {
       for (const key of Object.keys(args)) {
-        if (!["message_id", "text", "card", "card_design", "card_as_is"].includes(key)) refuse(`update_message does not accept ${key}`);
+        if (key !== "message_id" && key !== "text") refuse(`update_message does not accept ${key}`);
       }
       const messageId = String(args.message_id ?? "").trim();
       if (!messageId) refuse("message_id is required");
-      const existing = b.one("SELECT * FROM user_messages WHERE id = ?", messageId) ?? refuse(`no message with id "${messageId}"`);
+      const text = typeof args.text === "string" ? args.text.trim() : "";
+      if (!text) refuse("text must be a non-empty string");
+      const existing = b.one("SELECT agent, card <> '' AS has_card, widget <> '' AS has_widget FROM user_messages WHERE id = ?", messageId)
+        ?? refuse(`no message with id "${messageId}"`);
       if (String(existing.agent) !== String(me.name)) refuse(`message "${messageId}" does not belong to @${me.name}`);
       if (b.one("SELECT 1 FROM decisions WHERE message_id=?", messageId)) refuse("Use revises_message_id to replace a decision");
-      if (args.text === undefined && args.card === undefined && args.card_design === undefined) {
-        refuse("provide at least one of text, card, or card_design to update");
-      }
-      const nextText = args.text !== undefined ? String(args.text).trim() : String(existing.text);
-      if (!nextText) refuse("text cannot be empty");
-      const nextCard: Card | undefined = args.card !== undefined ? cardOf(args.card) : (existing.card ? JSON.parse(String(existing.card)) : undefined);
-      const nextDesign: CardDesign | undefined = args.card_design !== undefined
-        ? parseOr(EditableCardDesign.nullable(), args.card_design, refuse) ?? undefined
-        : (existing.card_design ? JSON.parse(String(existing.card_design)) : undefined);
-      if (existing.widget && (nextCard || nextDesign || utf8Bytes(nextText) > 1024)) refuse("Widgets only support preview edits up to 1024 bytes");
-      checkCard(nextCard, nextDesign, nextText, args.card_as_is, args.card !== undefined);
-      b.sql.exec(
-        "UPDATE user_messages SET text = ?, card = ?, card_design = ?, updated_at = ? WHERE id = ?",
-        nextText,
-        nextCard ? JSON.stringify(nextCard) : "",
-        nextDesign ? JSON.stringify(nextDesign) : "",
-        b.now(),
-        messageId,
-      );
+      if (existing.has_widget && utf8Bytes(text) > 1024) refuse("Widgets only support preview edits up to 1024 bytes");
+      if (existing.has_card && utf8Bytes(text) > MAX_CARD_TEXT_BYTES) refuse(`text must be at most ${MAX_CARD_TEXT_BYTES} UTF-8 bytes when card is set`);
+      b.sql.exec("UPDATE user_messages SET text = ?, updated_at = ? WHERE id = ?", text, b.now(), messageId);
       return `Updated ${messageId}.`;
     },
 
@@ -942,41 +933,6 @@ export function createTools(b: Board) {
       return `Recorded (issues#${made.seq}). No reply will arrive during this run.`;
     },
   };
-}
-
-
-/** A card as the agent gave it (its blocks stored unchanged), once the protocol accepts it. */
-function cardOf(raw: unknown): Card | undefined {
-  if (raw === undefined || raw === null) return undefined;
-  const card = parseOr(Card, raw, refuse);
-  return { ...card, blocks: (raw as Card).blocks };
-}
-
-function designOf(raw: unknown): CardDesign | undefined {
-  return raw === undefined || raw === null ? undefined : parseOr(CardDesign, raw, refuse);
-}
-
-/** A card and its design fit their byte budget, and the text beside a card stays short. */
-function checkCard(card: Card | undefined, design: CardDesign | undefined, text: string, asIs: unknown, checkDensity = true): void {
-  if (asIs !== undefined && typeof asIs !== "boolean") refuse("card_as_is must be boolean");
-  if (!card && (design || asIs)) refuse("card_design and card_as_is require a card");
-  if (!cardFitsBudget(card, design)) refuse(`card and card_design combined must be at most ${MAX_CARD_BYTES} bytes`);
-  if (card && utf8Bytes(text) > MAX_CARD_TEXT_BYTES) refuse(`text must be at most ${MAX_CARD_TEXT_BYTES} UTF-8 bytes when card is set`);
-  if (!card) return;
-  const blocks = card.blocks.filter(b => b.type !== "divider");
-  const buttons = blocks.flatMap(b => b.type === "actions" ? b.elements : []);
-  if (buttons.length && design?.options) {
-    const options = design.options;
-    if (buttons.length !== options.length || buttons.some((b, i) => String(b.id).trim() !== options[i].id || String(b.label).trim() !== options[i].label)) {
-      refuse("card actions must match design options in order, id and label");
-    }
-  }
-  if (!checkDensity || asIs) return;
-  const reasons = [];
-  if (blocks.length > 5) reasons.push("more than five content blocks");
-  if (blocks.filter(b => ["fields", "columns", "table", "progress", "route"].includes(b.type)).length > 1) reasons.push("multiple data blocks");
-  if (blocks.some(b => b.type === "section" && String(b.text).length > 240)) reasons.push("section over 240 characters");
-  if (reasons.length) refuse("Dense card (" + reasons.join(", ") + "). Simplify it or retry with card_as_is=true after review.");
 }
 
 /** The glyph (`shape`) and color given to `update`, as the app stores them; an empty string goes back to automatic. */

@@ -576,21 +576,14 @@ struct FloatingRegionNoteBar: View {
         let handle = voiceHandle ?? InlineReplyVoiceHandle(
             surface: surface,
             isFocused: { isInputFocused },
-            isRecording: { voice.phase == .recording },
-            isActive: { voice.isActive },
+            voice: voice,
             toggleVoice: { voice.toggle(currentText: note) },
-            startVoice: { voice.start(currentText: note) },
-            stopVoice: { commitOnFinal in voice.stop(commitOnFinal: commitOnFinal) },
-            cancelVoice: { voice.cancel() }
+            startVoice: { voice.start(currentText: note) }
         )
         handle.surface = surface
         handle.isFocused = { isInputFocused }
-        handle.isRecording = { voice.phase == .recording }
-        handle.isActive = { voice.isActive }
         handle.toggleVoice = { voice.toggle(currentText: note) }
         handle.startVoice = { voice.start(currentText: note) }
-        handle.stopVoice = { commitOnFinal in voice.stop(commitOnFinal: commitOnFinal) }
-        handle.cancelVoice = { voice.cancel() }
         voiceHandle = handle
         nav.registerInlineReply(handle)
     }
@@ -1408,21 +1401,14 @@ struct InlineReplyAnchor: View {
         let handle = voiceHandle ?? InlineReplyVoiceHandle(
             surface: surface,
             isFocused: { isInputFocused },
-            isRecording: { voice.phase == .recording },
-            isActive: { voice.isActive },
+            voice: voice,
             toggleVoice: { voice.toggle(currentText: note) },
-            startVoice: { voice.start(currentText: note) },
-            stopVoice: { commitOnFinal in voice.stop(commitOnFinal: commitOnFinal) },
-            cancelVoice: { voice.cancel() }
+            startVoice: { voice.start(currentText: note) }
         )
         handle.surface = surface
         handle.isFocused = { isInputFocused }
-        handle.isRecording = { voice.phase == .recording }
-        handle.isActive = { voice.isActive }
         handle.toggleVoice = { voice.toggle(currentText: note) }
         handle.startVoice = { voice.start(currentText: note) }
-        handle.stopVoice = { commitOnFinal in voice.stop(commitOnFinal: commitOnFinal) }
-        handle.cancelVoice = { voice.cancel() }
         voiceHandle = handle
         if let onRegisterVoiceHandle {
             onRegisterVoiceHandle(handle)
