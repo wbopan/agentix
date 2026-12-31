@@ -1,4 +1,4 @@
-// Run with node --test frontend/tests/check-artifact.test.mjs after build:node.
+// Run with node --test frontend/scripts/check-artifact.test.mjs after build:node.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const script = fileURLToPath(new URL("../scripts/check-artifact.mjs", import.meta.url));
+const script = fileURLToPath(new URL("./check-artifact.mjs", import.meta.url));
 const cases = [
   ["responsive", '<h1>Order details</h1><div style="overflow:auto"><div style="width:800px;text-align:right"><button>Submit</button></div></div>'],
   ["fixed", '<header style="position:fixed;top:0;left:0;width:680px;display:flex;justify-content:space-between"><strong>Order details</strong><button>Submit</button></header>', "offscreen BUTTON", true],
