@@ -837,20 +837,20 @@ struct API {
             var events = 0
             var connected = false
             let timing = NetworkTiming(req)
+            var received: URLResponse?
             func finish(_ how: String, _ error: Error?) {
                 var data: [String: Any] = ["ended": how, "events": events, "connected": connected,
                                            "max_gap_ms": (maxGap * 1000).rounded()]
-                if let error {
-                    data["error"] = String(describing: error).prefix(300).description
-                    if let u = error as? URLError { data["code"] = u.code.rawValue }
-                }
+                data["code"] = (error as? URLError)?.code.rawValue
+                data["status"] = (received as? HTTPURLResponse)?.statusCode
                 if let timing {
-                    Telemetry.log("network", ms: Date().timeIntervalSince(start) * 1000, timing.fields(response: nil, error: error))
+                    Telemetry.log("network", ms: Date().timeIntervalSince(start) * 1000, timing.fields(response: received, error: error))
                 }
                 Telemetry.log("sse_end", ms: Date().timeIntervalSince(start) * 1000, data)
             }
             do {
                 let (bytes, response) = try await session.bytes(for: req, delegate: timing)
+                received = response
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                     throw APIError.status(http.statusCode, "")
                 }

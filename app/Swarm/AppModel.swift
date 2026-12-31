@@ -578,6 +578,8 @@ final class AppModel {
     @ObservationIgnored var replayGate: ReplayGate?
     @ObservationIgnored var openedUnread = Set<String>()
     @ObservationIgnored var resumeRefresh: Task<Void, Never>?
+    @ObservationIgnored var sidebarSync: Task<Void, Never>?
+    @ObservationIgnored var sidebarDirty = false
     @ObservationIgnored var listFetchGeneration: UInt64 = 0
     @ObservationIgnored var appliedListFetchGeneration: UInt64 = 0
     @ObservationIgnored var sharedPrefs: [String: PrefValue] = [:]

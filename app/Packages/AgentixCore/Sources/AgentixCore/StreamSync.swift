@@ -92,8 +92,11 @@ public struct StreamWatermarks: Equatable, Sendable {
     }
 
     /// Decides how to handle a `reset` SSE event relative to the current boot and snapshot watermark.
-    public func shouldHandleReset(eventBoot: String?, currentBoot: String, seq: Int?) -> ResetAction {
+    public func shouldHandleReset(eventBoot: String?, currentBoot: String, seq: Int?, requestedSince: Int? = nil) -> ResetAction {
         if let eventBoot, !eventBoot.isEmpty, eventBoot == currentBoot, let seq {
+            // A Hub restored under the same boot can have a lower head than our request.
+            // Compare against the sent cursor, never against a concurrent list response.
+            if let requestedSince, seq < requestedSince { return .reloadAndResetWatermarks }
             if let mark = listSeq, seq < mark { return .ignore }
             return .reloadKeepingWatermarks
         }

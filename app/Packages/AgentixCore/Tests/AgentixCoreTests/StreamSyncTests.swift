@@ -188,6 +188,13 @@ struct StreamSyncTests {
 
 @Suite("Mobile snapshots")
 struct MobileSnapshotTests {
+    @Test func restoreBehindRequestResetsButConcurrentListDoesNot() {
+        let wm = StreamWatermarks(listSeq: 250, detailSeq: ["chat": 220])
+        #expect(wm.shouldHandleReset(eventBoot: "a", currentBoot: "a", seq: 100, requestedSince: 220) == .reloadAndResetWatermarks)
+        #expect(wm.shouldHandleReset(eventBoot: "a", currentBoot: "a", seq: 240, requestedSince: 220) == .ignore)
+        #expect(wm.shouldHandleReset(eventBoot: "a", currentBoot: "a", seq: 250, requestedSince: 220) == .reloadKeepingWatermarks)
+    }
+
     @Test func directoryIsBoundToTheRequestSnapshot() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
