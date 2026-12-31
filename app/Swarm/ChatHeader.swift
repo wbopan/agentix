@@ -160,10 +160,11 @@ struct MacChatHeaderBar: View {
         if height > 0 {
             LinearGradient(stops: [
                 .init(color: .paper, location: 0),
-                .init(color: .paper, location: 0.3),
-                .init(color: .paper.opacity(0.86), location: 0.5),
-                .init(color: .paper.opacity(0.5), location: 0.72),
-                .init(color: .paper.opacity(0.16), location: 0.88),
+                // Nearly solid through the row's middle: text passing beside the title must not read.
+                .init(color: .paper, location: 0.42),
+                .init(color: .paper.opacity(0.95), location: 0.55),
+                .init(color: .paper.opacity(0.66), location: 0.74),
+                .init(color: .paper.opacity(0.25), location: 0.9),
                 .init(color: .paper.opacity(0), location: 1),
             ], startPoint: .top, endPoint: .bottom)
             .frame(height: height + Self.contentRoom)
