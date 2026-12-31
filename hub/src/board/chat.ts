@@ -41,8 +41,17 @@ export function nextChat(b: Board, name: string, subs: Row[], pending: Set<numbe
   }
   if (!batches.size) return [];
   const ids = [...batches].sort((a, b) => a - b).slice(0, PAGE);
-  return b.all("SELECT * FROM posts WHERE chat_batch > 0 AND chat_batch IN (SELECT value FROM json_each(?))", JSON.stringify(ids))
+  const rows = b.all("SELECT * FROM posts WHERE chat_batch > 0 AND chat_batch IN (SELECT value FROM json_each(?))", JSON.stringify(ids))
     .filter(p => pending.has(p.seq) || eligible.some(s => matchesChat(s, p)));
+  // Only surface IDs attached to this delivery. A newer turn may still be private.
+  for (const row of rows) {
+    if (!/^msg_[1-9]\d*$/.test(row.title)) continue;
+    if (b.one("SELECT 1 FROM decisions WHERE message_id=? AND owner=? AND status='open'", row.title, row.sender)) {
+      row.open_decision = row.title;
+    }
+    row.title = "";
+  }
+  return rows;
 }
 
 /** Make replies eligible before posting an error so a direct error report and its partial work travel together. */

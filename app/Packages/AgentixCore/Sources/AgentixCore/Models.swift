@@ -334,6 +334,7 @@ public struct MediaItem: Codable, Identifiable, Hashable, Sendable {
 
 /// One entry of a transcript: a message, a thought, a tool step, a note.
 public struct Item: Codable, Identifiable, Hashable, Sendable {
+    public var messageId: String?
     public var id: String
     public var ord: Double
     public var kind: String

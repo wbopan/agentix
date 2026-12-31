@@ -186,7 +186,7 @@ import "../fileview/main";
     resolveMediaUrl,
     cachedImgDims,
     attSingleBox,
-    localCardChoices,
+    localCardChoices, postToSwift,
   });
 
   const widgetCtx = (): WidgetRenderCtx => ({
@@ -489,6 +489,9 @@ import "../fileview/main";
         scroll.syncVisualViewport();
         break;
 
+      case "decisionChanged":
+        window.dispatchEvent(new CustomEvent("decisionChanged", { detail: msg.id }));
+        break;
       case "hardwareKeyboard": scroll.setHardwareKeyboard(Boolean(msg.connected)); break;
       case "setTheme": applyTheme(String(msg.theme || "auto")); break;
       case "setWindowActive":

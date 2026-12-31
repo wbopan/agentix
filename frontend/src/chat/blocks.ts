@@ -326,7 +326,7 @@ export function buildBlocks(
               headId: msg.headId || item.id,
               bubbleIdx: bi,
               bubbleCount: bubbles.length,
-              lastMessage: msg.lastMessage && bi === bubbles.length - 1 && !card && !widget,
+              lastMessage: msg.lastMessage && bi === bubbles.length - 1 && !card && !widget && !msg.live,
             });
           }
           if (msg.attachedOutputs.length) {
@@ -340,7 +340,7 @@ export function buildBlocks(
               outputs: msg.attachedOutputs,
             });
           }
-          if (card) {
+          if (card || msg.live) {
             let receipt: CardReceipt | null = null;
             for (const cid of targetIds.concat(msg.headId ? [msg.headId] : [])) {
               const committed = cardReceipts.get(cid);
@@ -367,7 +367,8 @@ export function buildBlocks(
               explicit: true,
               headId: msg.headId || item.id,
               msgId: cardMsgId,
-              card,
+              card: card ?? undefined,
+              liveDecision: msg.live,
               cardDesign,
               receipt,
               lastMessage: msg.lastMessage && !widget,

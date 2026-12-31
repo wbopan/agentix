@@ -4,6 +4,8 @@ import { conversationMessages, expandedStep } from "./conversation";
 import { progress } from "./runner";
 import { manage } from "./triggers";
 import { watchCI } from "./ci";
+import { widgetReference } from "../card-schemas";
+import { closeDecision, prepareDecisions } from "./decisions";
 import { CHAT_GRACE } from "./chat";
 import type { Board } from "./board";
 import { bubbleCountNote, PostWidget, LiveRequestDecision, AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign, EditableCardDesign } from "@agentix/protocol";
@@ -201,6 +203,7 @@ export function createTools(b: Board) {
       }
     }
 
+    const storeDecisions = prepareDecisions(b, me, args);
     const bubbles = splitMessageBubbles(text, Boolean(card || widget), b.policies.maxBubbles);
     const baseSeq = nextUserMessageSeq(b);
     const headId = `msg_${baseSeq}`;
@@ -208,30 +211,34 @@ export function createTools(b: Board) {
     const ts = b.now();
     const ids: string[] = [];
 
-    for (let i = 0; i < bubbles.length; i += 1) {
-      const seq = baseSeq + i;
-      const id = `msg_${seq}`;
-      ids.push(id);
-      const isFirst = i === 0;
-      const isLast = i === bubbles.length - 1;
-      b.sql.exec(
-        `INSERT INTO user_messages (id, seq, agent, channel, head_id, seq_in_batch, text, referenced_agent_ids, suggested_replies, attached_outputs, card, card_design, widget, last_message, notify, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id, seq, me.name, channel, headId, i, bubbles[i],
-        JSON.stringify(isFirst ? refIds : []),
-        JSON.stringify(isLast ? suggested : []),
-        JSON.stringify(isLast ? attached : []),
-        isLast && card ? JSON.stringify(card) : "",
-        isLast && cardDesign ? JSON.stringify(cardDesign) : "",
-        widget ? JSON.stringify(widget) : "",
-        isLast && lastMessage ? 1 : 0,
-        notify,
-        ts + i * 60,
-        ts + i * 60,
-      );
-    }
+    b.atomic(() => {
+      for (let i = 0; i < bubbles.length; i += 1) {
+        const seq = baseSeq + i;
+        const id = `msg_${seq}`;
+        ids.push(id);
+        const isFirst = i === 0;
+        const isLast = i === bubbles.length - 1;
+        b.sql.exec(
+          `INSERT INTO user_messages (id, seq, agent, channel, head_id, seq_in_batch, text, referenced_agent_ids, suggested_replies, attached_outputs, card, card_design, widget, last_message, notify, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, seq, me.name, channel, headId, i, bubbles[i],
+          JSON.stringify(isFirst ? refIds : []),
+          JSON.stringify(isLast ? suggested : []),
+          JSON.stringify(isLast ? attached : []),
+          isLast && card ? JSON.stringify(card) : "",
+          isLast && cardDesign ? JSON.stringify(cardDesign) : "",
+          widget ? JSON.stringify(widget) : "",
+          isLast && lastMessage ? 1 : 0,
+          notify,
+          ts + i * 60,
+          ts + i * 60,
+        );
+      }
 
-    b.recordChat(String(me.name), channel, text, [person.id]);
+      storeDecisions(ids[ids.length - 1]);
+      b.recordChat(String(me.name), channel, text, [person.id], undefined, args.card_design ? headId : "");
+    });
+    if (args.revises_message_id) b.link.onDecisionChanged?.(args.revises_message_id);
     const nextOutcome = lastMessage ? "answered" : (me.turn_outcome === "answered" ? "answered" : "interim_sent");
     const closedTurn = lastMessage ? (Number(me.turn) || 0) : (Number(me.closed_turn) || 0);
     const wasLegacy = Number(me.messaging_active) !== 1;
@@ -259,13 +266,15 @@ export function createTools(b: Board) {
   }
 
   return {
+    close_decision: (me: Row, args: Row) => closeDecision(b, me, args),
     request_decision: (me: Row, args: Row) => send(me, parseOr(LiveRequestDecision, args, refuse), undefined, false),
     post_widget: (me: Row, args: Row) => {
+      if (!Object.keys(args).length) return widgetReference;
       const { widget, ...message } = parseOr(PostWidget, args, refuse);
       return send(me, message, widget);
     },
     send_message: (me: Row, args: Row): ToolReturn => {
-      const allowed = new Set(["text", "last_message", "referenced_agent_ids", "suggested_replies", "attached_outputs", "notify"]);
+      const allowed = new Set(["text", "decision_ids", "last_message", "referenced_agent_ids", "suggested_replies", "attached_outputs", "notify"]);
       for (const key of Object.keys(args)) {
         if (!allowed.has(key)) refuse(`send_message does not accept ${key}`);
       }
@@ -317,6 +326,7 @@ export function createTools(b: Board) {
       if (!messageId) refuse("message_id is required");
       const existing = b.one("SELECT * FROM user_messages WHERE id = ?", messageId) ?? refuse(`no message with id "${messageId}"`);
       if (String(existing.agent) !== String(me.name)) refuse(`message "${messageId}" does not belong to @${me.name}`);
+      if (b.one("SELECT 1 FROM decisions WHERE message_id=?", messageId)) refuse("Use revises_message_id to replace a decision");
       if (args.text === undefined && args.card === undefined && args.card_design === undefined) {
         refuse("provide at least one of text, card, or card_design to update");
       }

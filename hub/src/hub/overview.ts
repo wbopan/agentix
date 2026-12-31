@@ -53,7 +53,7 @@ function findLatestTitledPosts(h: Hub, agentNames: string[]): Map<string, { titl
        SELECT sender, max(seq) AS max_seq
        FROM posts
        WHERE sender IN (SELECT value FROM json_each(?))
-         AND title != ''
+         AND title != '' AND chat_batch = 0
        GROUP BY sender
      ) latest ON p.sender = latest.sender AND p.seq = latest.max_seq`,
     JSON.stringify(agentNames),
@@ -67,10 +67,8 @@ function findLatestTitledPosts(h: Hub, agentNames: string[]): Map<string, { titl
 }
 
 /**
- * Returns the subset of `agentNames` that currently have at least one unanswered interactive
- * action card sent within the last 24h (after the user's latest reply mentioning that agent in its
- * channel). Unbounded by the 12-message deliverable window so follow-up notes never silently dismiss
- * a fresh card, while stale >24h cards expire naturally instead of pinning old tracks forever.
+ * Within the configured expiry window, live decisions have independent status.
+ * Only legacy cards infer an answer from the latest reply to that agent.
  */
 function findPendingCardAgents(h: Hub, agentNames: string[], nowMs: number): Set<string> {
   const out = new Set<string>();
@@ -80,17 +78,18 @@ function findPendingCardAgents(h: Hub, agentNames: string[], nowMs: number): Set
     `SELECT um.agent, um.card, um.card_design
      FROM user_messages um
      JOIN agents a ON a.name = um.agent
+     LEFT JOIN decisions d ON d.message_id = um.id
      WHERE um.card != ''
        AND um.created_at >= ?
        AND um.agent IN (SELECT value FROM json_each(?))
-       AND um.created_at > COALESCE((
+       AND (d.status = 'open' OR (d.status IS NULL AND um.created_at > COALESCE((
          SELECT max(p.ts)
          FROM posts p
          JOIN mentions m ON m.seq = p.seq
          WHERE p.channel = COALESCE(NULLIF(a.channel, ''), a.name)
            AND p.sender = ?
            AND m.name = a.name
-       ), 0)`,
+       ), 0)))`,
     minCreatedAt,
     JSON.stringify(agentNames),
     person.id,
@@ -603,10 +602,10 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     let latestTitledPostTsMs = 0;
     let latestPostTsMs = 0;
     if (row.last_post) {
-      const lp = h.board.one("SELECT title, text, ts FROM posts WHERE seq = ?", row.last_post);
+      const lp = h.board.one("SELECT title, chat_batch, ts FROM posts WHERE seq = ?", row.last_post);
       if (lp) {
         latestPostTsMs = Number(lp.ts) || 0;
-        const rawTitle = cleanLine(lp.title);
+        const rawTitle = lp.chat_batch === 0 ? cleanLine(lp.title) : "";
         if (rawTitle) {
           latestPostTitle = rawTitle;
           latestTitledPostTsMs = latestPostTsMs;

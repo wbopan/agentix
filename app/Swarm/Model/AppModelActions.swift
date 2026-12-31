@@ -74,6 +74,7 @@ extension AppModel {
     }
 
     func handleConnectionRecovered() {
+        NotificationCenter.default.post(name: .agentixDecisionChanged, object: nil)
         wakeSendRetries()
         flushRetryableUnsent()
     }
