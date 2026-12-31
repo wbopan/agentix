@@ -798,6 +798,12 @@ public struct SettingsMechanism: Identifiable, Hashable, Sendable {
         "haptics-shortcuts": ["fade", "fade-in", "淡入"],
     ]
 
+    /// Multi-word phrases naming settings on the other side when single words are ambiguous (e.g. "tool permission"
+    /// lives in Antigravity Advanced while "agy permission" points to the main pane's review switch).
+    private static let otherSidePhrases: [String: [String]] = [
+        "antigravity-policies": ["tool permission"],
+    ]
+
     /// Specific words that keep a default-Advanced mechanism on the Advanced side even alongside broad domain words.
     private static let keepAdvancedTerms: [String: [String]] = [
         "streaming-asr-fallback": ["cancel", "cancelled", "draft", "fallback", "pcm", "retention", "兜底"],
@@ -813,7 +819,9 @@ public struct SettingsMechanism: Identifiable, Hashable, Sendable {
            tokens.contains(where: { token in keep.contains { $0.hasPrefix(token) } }) {
             return true
         }
+        let normalized = tokens.joined(separator: " ")
         let namesOtherSide = tokens.contains { token in terms.contains { $0.hasPrefix(token) } }
+            || (Self.otherSidePhrases[id]?.contains { normalized.contains($0) } ?? false)
         return isAdvanced != namesOtherSide
     }
 

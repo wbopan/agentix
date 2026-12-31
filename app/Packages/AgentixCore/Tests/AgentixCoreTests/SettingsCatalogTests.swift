@@ -301,6 +301,8 @@ final class SettingsCatalogTests: XCTestCase {
         let cases: [(query: String, id: String, pane: SettingsPane, advanced: Bool)] = [
             ("credits", "antigravity-policies", .antigravity, true),
             ("trusted", "antigravity-policies", .antigravity, true),
+            ("tool permission", "antigravity-policies", .antigravity, true),
+            ("Tool Permission", "antigravity-policies", .antigravity, true),
             ("agy permission", "antigravity-policies", .antigravity, false),
             ("gateway plugin", "custom-gateway-slots", .claude, true),
             ("gateway allowlist", "custom-gateway-slots", .claude, true),
