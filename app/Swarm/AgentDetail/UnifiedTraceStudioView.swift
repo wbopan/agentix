@@ -116,7 +116,7 @@ struct UnifiedTraceStudioView: View {
         let bgCount = model.details[id]?.state.backgroundTasks?.count ?? 0
         let wakeCount = info?.triggers?.scheduledWakes.count ?? 0
         let subCount = info?.triggers?.subscriptions.count ?? 0
-        let triggerCount = bgCount + wakeCount + subCount
+        let triggerCount = bgCount + wakeCount + subCount + (info?.triggers?.activeTriggers ?? 0)
 
         return ModalInspectorHeader {
             HStack(spacing: ui(10)) {
@@ -240,7 +240,7 @@ struct UnifiedTraceStudioView: View {
                         TriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun)
                             .padding(16)
                     }
-                    .frame(width: ui(350), height: triggerCount > 0 ? ui(320) : ui(140))
+                    .frame(width: ui(350), height: ui(320))
                     .background(Color.paper)
                     .environment(model)
                 }

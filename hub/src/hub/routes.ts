@@ -14,9 +14,18 @@ import * as machines from "./machines";
 import * as overview from "./overview";
 import * as relay from "./relay";
 import * as sessions from "./sessions";
+import { hook, hookPath, triggers } from "./triggers";
 import { parseHistoryItemId } from "./sessions";
 
 export async function v1(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
+  if (request.method === "GET" && url.pathname === "/v1/triggers/summary") {
+    const counts = (table: "webhooks" | "routines") => h.board.one(
+      `SELECT count(*) FILTER (WHERE enabled=1) AS active, count(*) FILTER (WHERE enabled=0) AS paused FROM ${table}`);
+    return json({ routines: counts("routines"), webhooks: counts("webhooks") });
+  }
+  if (hookPath.test(url.pathname)) return hook(h, request, parts[1]);
+  if (parts[0] === "hooks") return json({ error: "Unknown webhook" }, 404);
+  if (parts[0] === "routines" || parts[0] === "webhooks") return triggers(h, request, parts[0], parts, url);
   const copied = (): Response => {
     if (request.method === "GET" && parts.length === 1 && parts[0] === "sessions") {
       return json(sessions.buildSessionList(h, [], [], h.events.head()));

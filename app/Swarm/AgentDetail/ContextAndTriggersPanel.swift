@@ -356,6 +356,38 @@ struct TriggersPanel: View {
     let info: SessionInfo?
     var dismissAndRun: ((@escaping @MainActor () -> Void) -> Void)? = nil
 
+    private struct Trigger: Decodable, Identifiable, Sendable {
+        let id: String
+        let enabled: Bool
+        let text: String?
+        let cron: String?
+        let timezone: String?
+        let at: Double?
+        let lastStatus: String?
+        let nextRunAt: Double?
+        let lastReceivedAt: Double?
+
+        var path: String { text == nil ? "/v1/webhooks/\(id)" : "/v1/routines/\(id)" }
+        var expired: Bool { at.map { $0 / 1000 <= Date.now.timeIntervalSince1970 } ?? false }
+        var detail: String {
+            if text == nil {
+                let received = lastReceivedAt.map { "Received " + stamp($0) } ?? "No events yet"
+                return received + (lastStatus.map { "\nLast " + $0 } ?? "")
+            }
+            let schedule = cron.map { $0 + " " + (timezone ?? "UTC") } ?? "Once"
+            let next = nextRunAt.map { "\nNext " + stamp($0) } ?? ""
+            return schedule + next + (lastStatus.map { "\nLast " + $0 } ?? "")
+        }
+        private func stamp(_ ms: Double) -> String {
+            Date(timeIntervalSince1970: ms / 1000).formatted(date: .abbreviated, time: .shortened)
+        }
+    }
+
+    private struct Routines: Decodable, Sendable { let routines: [Trigger] }
+    private struct Hooks: Decodable, Sendable { let webhooks: [Trigger] }
+    @State private var triggers: [Trigger] = []
+    @State private var failure: String?
+    @State private var busy = false
     @State private var showAllSubs = false
 
     var body: some View {
@@ -364,10 +396,11 @@ struct TriggersPanel: View {
         let subs = info?.triggers?.subscriptions ?? []
         let visibleSubs = showAllSubs ? subs : Array(subs.prefix(3))
         let hiddenSubCount = max(0, subs.count - visibleSubs.count)
-        let isEmpty = bgTasks.isEmpty && wakes.isEmpty && subs.isEmpty
+        let isEmpty = bgTasks.isEmpty && wakes.isEmpty && subs.isEmpty && triggers.isEmpty && failure == nil && !busy
 
         let summaryText: String = {
             var parts: [String] = []
+            if !triggers.isEmpty { parts.append("\(triggers.count) configured") }
             if !bgTasks.isEmpty { parts.append("\(bgTasks.count) running") }
             if !wakes.isEmpty { parts.append("\(wakes.count) check-in\(wakes.count == 1 ? "" : "s")") }
             if !subs.isEmpty { parts.append("\(subs.count) sub\(subs.count == 1 ? "" : "s")") }
@@ -376,7 +409,7 @@ struct TriggersPanel: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Active & Upcoming")
+                Text("Triggers")
                     .font(.ui(size: 12, weight: .semibold))
                     .foregroundStyle(Color.ink2)
                 Spacer(minLength: 8)
@@ -386,6 +419,16 @@ struct TriggersPanel: View {
                     .foregroundStyle(Color(.tertiaryLabel))
             }
 
+            if triggers.contains(where: { $0.lastStatus == "pending" }) && failure == nil {
+                Button("Refresh") { Task { await loadTriggers() } }.disabled(busy)
+            }
+            if let failure {
+                Text(failure).font(.caption).foregroundStyle(.secondary)
+                Button("Retry") { Task { await loadTriggers() } }
+            }
+            ForEach(triggers) { trigger in
+                triggerRow(trigger).disabled(busy)
+            }
             if isEmpty {
                 HStack(spacing: 10) {
                     triggerIconTile {
@@ -474,6 +517,51 @@ struct TriggersPanel: View {
                 }
                 .background(Color.pillFill, in: .rect(cornerRadius: Corner.block))
             }
+        }
+        .task(id: id) { await loadTriggers() }
+    }
+
+    private func triggerRow(_ item: Trigger) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(item.text ?? "Webhook " + String(item.id.prefix(10)))
+                .font(.subheadline.weight(.medium)).lineLimit(2)
+            Text(item.detail).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Toggle(item.enabled ? "Active" : (item.expired ? "Ended" : "Paused"), isOn: Binding(
+                    get: { item.enabled },
+                    set: { value in
+                        Task { await loadTriggers(action: item.path + (value ? "/resume" : "/pause")) }
+                    }
+                ))
+                .toggleStyle(.switch)
+                .disabled(item.expired)
+                if item.text != nil {
+                    Spacer()
+                    Button("Run Now") { Task { await loadTriggers(action: item.path + "/run") } }
+                        .disabled(item.lastStatus == "pending")
+                }
+            }
+            .controlSize(.small)
+        }
+        .padding(12)
+        .background(Color.pillFill, in: .rect(cornerRadius: Corner.block))
+    }
+
+    private func loadTriggers(action: String? = nil) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        var query = URLComponents()
+        query.queryItems = [URLQueryItem(name: "session", value: id)]
+        let suffix = "?" + (query.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+        do {
+            if let action { try await model.api.post(action) }
+            let schedules: Routines = try await model.api.get("/v1/routines" + suffix)
+            let hooks: Hooks = try await model.api.get("/v1/webhooks" + suffix)
+            triggers = schedules.routines + hooks.webhooks
+            failure = nil
+        } catch {
+            if !Task.isCancelled { failure = error.localizedDescription }
         }
     }
 

@@ -7,7 +7,6 @@ import { stripHiddenBlocks, wrapHandoff } from "../messages";
 import { channelOf, engineFamily, parseModel, person, sameEngineFamily, uniqueName } from "../text";
 import { PAGE, RETIRED_PER_AGENT_MAX, SUB_LOOP_WINDOW, SYSTEM, oneLine, refuse, type EngineInfo, type Link, type PeerAgent, type ReservedUserChat, type ResolvedContext, type Row, type Sql, type ToolResult, type TurnTarget, type UserRecyclePlan } from "./base";
 import * as lifecycle from "./lifecycle";
-import { CI_PREFIX } from "./ci";
 import { flushIdle, matchesChat, nextChat, releaseChat } from "./chat";
 import { ALARM_TIMES, SCHEMA, migrate } from "./schema";
 import { wakeHeader, type WakeKind } from "./wake";
@@ -17,6 +16,7 @@ import * as look from "./look";
 import * as pins from "./pins";
 import * as recycle from "./recycle";
 import * as runner from "./runner";
+import * as triggers from "./triggers";
 import * as tools from "./tools";
 import * as views from "./views";
 
@@ -38,7 +38,7 @@ export class Board {
     this.atomic(() => migrate(sql, now()));
   }
 
-  private atomic<T>(run: () => T): T { return this.link.transaction ? this.link.transaction(run) : run(); }
+  atomic<T>(run: () => T): T { return this.link.transaction ? this.link.transaction(run) : run(); }
 
   /** The agent's badge look, chosen from its id, name, brief and pinned siblings the first time it needs one. */
   private glyphOf(name: string): Row {
@@ -346,6 +346,7 @@ export class Board {
     const now = this.now();
     this.sql.exec("DELETE FROM ci_watches WHERE expires<=?", now);
     this.sql.exec("DELETE FROM ci_receipts WHERE expires<=?", now);
+    triggers.runDue(this, now);
     const chatAt = flushIdle(this, now);
     const rows = this.all("SELECT * FROM later WHERE at <= ? ORDER BY at, id", now);
     for (const p of rows) {
@@ -478,13 +479,7 @@ export class Board {
     if (!a || a.archived_at || a.working || this.userRecycling.has(name) || !this.link.connected(a.machine)) return;
     // Backing off after an undelivered turn: due() sends it again when the time comes.
     if (Number(a.retry_at) > this.now()) return;
-    // Deliver direct input first. CI and scheduled wakes must not inherit a user's message id.
-    const inbox = this.all("SELECT id, text, message_id, private_wake FROM inbox WHERE agent = ? ORDER BY id", name);
-    const nonTimers = inbox.filter(d => !d.private_wake);
-    const input = nonTimers.filter(d => !String(d.text).startsWith(CI_PREFIX));
-    const privateWake = inbox.length > 0 && !nonTimers.length;
-    const ciWake = nonTimers.length > 0 && !input.length;
-    const direct = privateWake ? inbox : ciWake ? nonTimers : input;
+    const { direct, privateWake, ciWake } = triggers.inputs(this, name);
     // An agent moved to another engine has no conversation there yet: its first turn starts with the handoff.
     const handoff = a.session_id ? null : this.one("SELECT text FROM steps WHERE agent = ? AND key LIKE 'move:%' AND step = (SELECT max(step) FROM steps WHERE agent = ?)", name, name)?.text as string | undefined;
     // A turn cut short by a restart: resume it before anything new arrives.
@@ -626,13 +621,15 @@ export class Board {
         fallbackText = text;
       }
     }
+    const trigger = resumed ? triggers.activeTrigger(a) : !intro && direct[0]?.trigger_id;
+    if (trigger && (!a.session_id || home.reserved(this, a))) return;
     const sendText = triggerRecycle
       ? (wrapRecycleHandoff
         ? `${wrapHandoff(recycle.handoff(this, a, recycleSummary, { silent: true, userMessage: true }))}\n\n${text}`
         : `${recycle.handoff(this, a, recycleSummary, { silent: true })}\n\n---\n\n${text}`)
       : text;
     // The `fresh` ablation: work from the board starts on a new conversation (the runner reports its id as usual).
-    const fresh = ablation.has("fresh") && !resumed && !(direct.length && !directIsSystem && !intro);
+    const fresh = !trigger && ablation.has("fresh") && !resumed && !(direct.length && !directIsSystem && !intro);
     const firstHome = home.reserved(this, a);
     const homeInstruction = firstHome && home.homeRole();
     const startNewSession = fresh || triggerRecycle || !a.session_id || firstHome;
@@ -647,12 +644,14 @@ export class Board {
       ...(startNewSession && a.display_name ? { title: a.display_name } : {}),
       by: resumed ? "runner" : direct.length && !directIsSystem && !intro ? null : "board",
     });
+    if (!sent && trigger && !intro) triggers.deliveryFailed(this, direct[0]);
     if (!sent) return;
     if (triggerRecycle && a.session_id) {
       // Keep the old session intact until the runner confirms the new session via `session(recycled_from)`.
       this.sql.exec("UPDATE agents SET recycle_pending = ? WHERE name = ?", recycleSummary, name);
     }
     const taken = {
+      ...(trigger ? { trigger_id: trigger } : {}),
       delivered: a.delivered,
       subs: takenSubs,
       chatIds,

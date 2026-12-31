@@ -48,6 +48,9 @@ CREATE TABLE IF NOT EXISTS webhooks (
   enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
   last_event_id TEXT, last_received_at INTEGER, window_start INTEGER,
   window_count INTEGER NOT NULL DEFAULT 0 CHECK(window_count >= 0));
+CREATE TABLE IF NOT EXISTS webhook_receipts (
+  hook TEXT NOT NULL, digest TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(hook,digest));
+CREATE INDEX IF NOT EXISTS webhook_expiry ON webhook_receipts(expires);
 CREATE INDEX IF NOT EXISTS webhooks_agent ON webhooks(agent);
 `;
 
@@ -59,7 +62,8 @@ const SEARCH_SCHEMA = `CREATE VIRTUAL TABLE IF NOT EXISTS conversation_fts USING
 
 // The Node host restores the same deadlines the board uses. Receipts are
 // passively pruned, and must never schedule a wake of their own.
-export const ALARM_TIMES = `SELECT at FROM later UNION ALL SELECT expires FROM ci_watches
+export const ALARM_TIMES = `SELECT next_run_at AS at FROM routines WHERE enabled=1 AND next_run_at IS NOT NULL
+  UNION ALL SELECT at FROM later UNION ALL SELECT expires FROM ci_watches
   UNION ALL SELECT retry_at FROM agents WHERE retry_at > 0
   UNION ALL SELECT holding_due FROM agents WHERE holding_due > 0`;
 
@@ -224,6 +228,8 @@ export function migrate(sql: Sql, now = Date.now()): void {
   addCol("later", "replace_key", "TEXT");
   addCol("later", "private_wake", "INTEGER NOT NULL DEFAULT 0");
   sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS later_key ON later (sender, replace_key)");
+  addCol("webhooks", "last_status", "TEXT");
+  addCol("inbox", "trigger_id", "TEXT NOT NULL DEFAULT ''");
   addCol("inbox", "private_wake", "INTEGER NOT NULL DEFAULT 0");
   addCol("inbox", "message_id", "TEXT NOT NULL DEFAULT ''");
   sql.exec("CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq)");

@@ -29,6 +29,7 @@ any other tool:
 
 | Tool | What it does |
 |---|---|
+| `routines`, `webhooks` | Manage [private triggers](#private-triggers) for the current agent. |
 | `post` | Write to a channel and wake the agents named in `to`. With `at`, the post is delivered later. |
 | `cancel_scheduled` | Cancel a pending post by its `replace_key`. |
 | `read` | Read a channel or expand specific posts with `seqs`. |
@@ -56,7 +57,7 @@ and use the returned `before_message` cursor to read older matches. Step selecto
 
 A post wakes the agents it addresses and any matching subscribers. Waking an agent costs a full model turn, so agents are told to
 address only the peer that has to act next. Waiting is free: an agent ends its turn, and the next post addressed to
-it starts a new one. Timed wake-ups are posts with a time, so they survive restarts.
+it starts a new one. Timed posts and private triggers survive restarts.
 
 For a recurring check, set `replace_key="watch"` on a future post. The same agent can reuse that key across
 channels to replace the pending post, or call `cancel_scheduled(replace_key="watch")` before it fires.
@@ -277,3 +278,49 @@ and `./agentix up` renders them into each engine's skills folder.
 - `~/MEMORY-RULES.md`: how to read and write the shared memory.
 
 The templates are in [`home/`](../home). See [Memory](memory.md) for the shared memory itself.
+
+## Private triggers
+
+Open **Agent Detail → Triggers** to see that agent's routines and webhooks, pause or resume them, or run a
+routine immediately. **Runtime → Usage** shows board-wide counts. Each trigger sends a private wake to the
+existing conversation with the usual idle-context recycling policy. It carries no user approval. Archive or
+kill pauses both kinds and clears queued wakes. Reopening leaves them paused.
+
+An agent can use the MCP tools `routines` and `webhooks` for its own conversation. Both support
+`action` values `list`, `create`, `pause`, `resume` and `delete`. Supply the returned `id` for changes.
+Routines also support `update` and `run`. For example:
+
+```json
+{"action":"create","cron":"0 9 * * MON-FRI","timezone":"Asia/Tokyo","text":"Check the build queue."}
+```
+
+Use a five-field minute-based cron expression and IANA time zone (default UTC), or replace cron with
+`at` as an ISO timestamp including its offset. HTTP also accepts Unix milliseconds. A one-shot disables
+itself when due. Set a new future time to rearm it. Missed ticks coalesce into one wake, including while
+the runner reconnects. Run Now keeps the existing schedule and rejects overlapping runs. Pausing stops
+future ticks. A wake already queued can still run. An offline manual run fails immediately.
+
+Status reflects runner completion. Errors, cancellations and failed deliveries count as failures. Three
+consecutive failures pause a routine and queue one private notice for its agent. Resume resets the counter.
+
+### HTTP management
+
+Use the app or Hub credential for these calls. Times in responses are Unix milliseconds.
+
+- `GET /v1/routines` and `GET /v1/webhooks` list triggers. Filter by `agent` or `session`.
+  `GET /v1/triggers/summary` returns active and paused counts.
+- POST to either collection with an existing `agent` ID. For routines also supply `text` and a schedule.
+  PATCH or DELETE `/<id>` under that collection to edit or remove a trigger. Its agent is fixed.
+- POST to `/<id>/pause` or `/<id>/resume` under either collection, or `/v1/routines/<id>/run`.
+
+### Inbound events
+
+HTTP creation and `POST /v1/webhooks/<id>/rotate` return a new secret once. For hooks created through
+MCP, use the rotation endpoint to issue a credential outside the conversation. Store it privately.
+Rotation invalidates the previous secret. Send events over HTTPS with `POST /v1/hooks/<id>` and
+`Authorization: Bearer <hook-secret>`. The nonempty UTF-8 body (up to 16 KiB) becomes untrusted data
+in the agent's history. Keep credentials out of the URL and body.
+
+The Hub returns 202 on acceptance and 200 for duplicates within an hour. Supply a stable `X-Event-ID`
+or `Idempotency-Key` for retries. Otherwise identical bodies count as duplicates. Each hook accepts up to
+10 events per minute and holds at most 10 waiting events. Excess requests return 429.

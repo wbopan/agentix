@@ -10,6 +10,7 @@
 // By default one token (AGENTIX_TOKEN, or `<data>/token`, created on first start) stands in for the Worker's keys: runners,
 // the app, the MCP address (/mcp/<token>) and the web client (src/web.ts, files from ../public) all use it.
 
+import { hookPath } from "./hub/triggers";
 import { GITHUB_PATH } from "./github";
 import http from "node:http";
 import fs from "node:fs";
@@ -377,7 +378,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
   const handle = async (request: Request, upgrading: boolean): Promise<Response> => {
     const url = new URL(request.url);
     const p = url.pathname;
-    if (p === GITHUB_PATH && !upgrading) return hub.fetch(asWorkerRequest(request));
+    if ((p === GITHUB_PATH || hookPath.test(p)) && !upgrading) return hub.fetch(asWorkerRequest(request));
     const plugin = /^\/mcp\/([^/]+)$/.exec(p);
     if (plugin) {
       if (upgrading) return new Response("bad request\n", { status: 400 });
