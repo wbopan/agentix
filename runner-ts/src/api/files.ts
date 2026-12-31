@@ -96,5 +96,9 @@ export async function serveFile(path: string, st: BigIntStats, contentType: stri
   o.signal?.throwIfAborted();
   const data = preview ?? readFileSync(path);
   const type = preview ? "image/jpeg" : contentType;
-  return { status: 200, headers: { "Content-Type": type, ...securityHeaders(type, o), "Accept-Ranges": "bytes", ...common({}) }, body: data };
+  return {
+    status: 200,
+    headers: { "Content-Type": type, "Content-Length": String(data.length), ...securityHeaders(type, o), "Accept-Ranges": "bytes", ...common({}) },
+    body: data,
+  };
 }
