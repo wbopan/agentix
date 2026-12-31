@@ -444,10 +444,10 @@ final class OverviewTests: XCTestCase {
         ), 16)
     }
 
-    /// Window-space distance from the split divider to the Picker: the fixed spacer plus the empty
-    /// leading item, which an OS with wider hidden-item margins draws that much wider.
+    /// Window-space distance from the split divider to the Picker: the empty leading item, which an OS with
+    /// wider hidden-item margins draws that much wider, and the Picker's own viewer margin.
     private func splitLeading(_ plan: OverviewToolbarLayout.Plan, rightOverhead: CGFloat) -> CGFloat {
-        OverviewToolbarLayout.fixedSpacer + plan.leadingWidth + rightOverhead - OverviewToolbarLayout.baseRightOverhead
+        plan.leadingWidth + OverviewToolbarLayout.pickerViewerMargin + rightOverhead - OverviewToolbarLayout.baseRightOverhead
     }
 
     func testOverviewToolbarCentersThePickerInThePane() {

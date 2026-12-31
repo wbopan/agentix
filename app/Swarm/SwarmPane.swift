@@ -890,8 +890,6 @@ struct SwarmPane: View {
                                 .padding(.trailing, 4)
                         }
                         .sharedBackgroundVisibility(.hidden)
-                    } else {
-                        ToolbarSpacer(.fixed, placement: .primaryAction)
                     }
                     // Empty room left of the centered Picker. It keeps at least 16 pt right of the
                     // split divider (Overview's horizontal padding) and `ChatHeaderMoreButton`

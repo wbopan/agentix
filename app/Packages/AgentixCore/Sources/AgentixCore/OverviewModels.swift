@@ -971,11 +971,10 @@ public enum OverviewToolbarLayout {
     }
 
     /// Smallest split mode margin from the right pane's left edge (split divider) to the Picker's
-    /// outer Liquid Glass platter, matching Overview's 16 pt horizontal content margin: one
-    /// `ToolbarSpacer(.fixed)` (8 pt) plus at least 8 pt of the empty leading item.
+    /// outer Liquid Glass platter, matching Overview's 16 pt horizontal content margin.
     public static let splitLeadingInset: CGFloat = 16
-    /// Width of one `ToolbarSpacer(.fixed)`.
-    public static let fixedSpacer: CGFloat = 8
+    /// Margin AppKit adds on each side of the Picker's platter inside its toolbar item viewer.
+    public static let pickerViewerMargin: CGFloat = 4
     /// Base right-side AppKit overhead on macOS 27.4+: Picker viewer trailing margin (4 pt) +
     /// window trailing toolbar inset (4 pt). On macOS 27.0, hidden-background `NSToolbarItemViewer`s
     /// add 4 pt on each side (+8 pt total -> 16 pt).
@@ -1119,7 +1118,7 @@ public enum OverviewToolbarLayout {
             // Whole points, so a half-point Picker width never reaches AppKit's rounding boundary.
             let centered = floor(center - pickerWidth / 2 - effectiveRightOverhead)
             let trailing = min(room, max(minTrailingWidth, centered))
-            let base = isFullWidthOverlay ? 0 : splitLeadingInset - fixedSpacer - hiddenItemExtra
+            let base = isFullWidthOverlay ? 0 : splitLeadingInset - pickerViewerMargin - hiddenItemExtra
             return Plan(
                 showInToolbar: true, showCounts: showCounts, pickerWidth: pickerWidth,
                 trailingWidth: trailing, leadingWidth: max(0, base + room - trailing)
