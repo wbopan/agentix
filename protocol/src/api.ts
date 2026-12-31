@@ -132,3 +132,15 @@ export const SyncSession = z.looseObject({
   .refine(p => !p.removed_ids?.length || (Boolean(p.stamp) && !p.first),
     "removed_ids requires an incremental final batch (first=false with non-empty stamp)");
 export type SyncSession = z.infer<typeof SyncSession>;
+
+/** Trigger management. Public status is projected through Routine and Webhook. */
+export const TriggerCommand = z.strictObject({
+  action: z.enum(["list", "create", "update", "pause", "resume", "delete", "run", "rotate"]),
+  id: z.string().min(1).optional(),
+  agent: z.string().trim().min(1).optional(),
+  text: z.string().trim().min(1).max(16000).optional(),
+  cron: z.string().trim().min(1).max(256).optional(),
+  at: z.union([z.iso.datetime({ offset: true }), z.int().positive()]).optional(),
+  timezone: z.string().trim().min(1).max(100).optional(),
+  enabled: z.boolean().optional(),
+});

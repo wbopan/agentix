@@ -2442,6 +2442,7 @@ public struct SessionInfo: Codable, Sendable {
             }
         }
 
+        public var activeTriggers: Int?
         public var scheduledWakes: [ScheduledWake]
         public var subscriptions: [Subscription]
 

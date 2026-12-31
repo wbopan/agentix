@@ -260,6 +260,7 @@ export type Routine = z.infer<typeof Routine>;
 
 // Hook credentials are stored on the hub and excluded from status responses.
 export const Webhook = trigger.extend({
+  last_status: z.string().nullish(),
   last_event_id: z.string().nullable(),
   last_received_at: z.int().nullable(),
   window_start: z.int().nullable(),

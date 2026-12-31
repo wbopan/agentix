@@ -130,6 +130,16 @@ export function tools(autoAttach = true) {
     ["channel", "title", "text"],
     EAGER_META,
   ),
+  tool("routines", "Manage private wakes in your existing session. Create with text and either cron or at. Run executes once without changing the schedule.", {
+    action: { type: "string", enum: ["list", "create", "update", "pause", "resume", "run", "delete"] },
+    id: str("Routine ID for actions other than list and create."),
+    text: str("Wake note."), cron: str("Five-field cron expression."), timezone: str("IANA time zone (default UTC)."),
+    at: str("One-shot ISO timestamp with offset."), enabled: { type: "boolean" },
+  }, ["action"]),
+  tool("webhooks", "Manage inbound events for your existing session. Creation returns the authenticated HTTP route for issuing a secret outside the transcript.", {
+    action: { type: "string", enum: ["list", "create", "pause", "resume", "delete"] },
+    id: str("Webhook ID for actions other than list and create."),
+  }, ["action"]),
   tool(
     "cancel_scheduled",
     "Cancel your pending scheduled post by replace_key across channels. Already delivered or queued wakes are unaffected.",

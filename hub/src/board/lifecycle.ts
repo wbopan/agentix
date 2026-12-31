@@ -68,6 +68,8 @@ function clearWork(b: Board, current: Row, archiving: boolean) {
   const subs = Number(b.one("SELECT count(*) AS n FROM subscriptions WHERE agent = ?", current.name)?.n) || 0;
   const later = Number(b.one("SELECT count(*) AS n FROM later WHERE sender = ?", current.name)?.n) || 0;
   const inbox = Number(b.one("SELECT count(*) AS n FROM inbox WHERE agent = ?", current.name)?.n) || 0;
+  b.sql.exec("UPDATE routines SET enabled=0, next_run_at=NULL, last_status=CASE WHEN last_status='pending' THEN 'cancelled' ELSE last_status END WHERE agent=?", current.name);
+  b.sql.exec("UPDATE webhooks SET enabled=0 WHERE agent=?", current.name);
   b.sql.exec("DELETE FROM ci_watches WHERE agent = ?", current.name);
   // Retain only already-released replies for busy/offline followers. They remain
   // subscription deliveries, never direct mentions or authority to cite the user.

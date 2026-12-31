@@ -2,6 +2,7 @@
 
 import { conversationMessages, expandedStep } from "./conversation";
 import { progress } from "./runner";
+import { manage } from "./triggers";
 import { watchCI } from "./ci";
 import { CHAT_GRACE } from "./chat";
 import type { Board } from "./board";
@@ -342,6 +343,8 @@ export function createTools(b: Board) {
       return refuse("The forward tool was removed. Use post(..., context_message_ids=[...]) or spawn(..., context_message_ids=[...]) instead.");
     },
 
+    routines: (me: Row, args: Row) => JSON.stringify(manage(b, "routines", args, me.name)),
+    webhooks: (me: Row, args: Row) => JSON.stringify(manage(b, "webhooks", args, me.name)),
     cancel_scheduled: (me: Row, args: Row) => {
       const key = parseOr(ScheduleKey, args.replace_key, refuse);
       if (!b.one("SELECT 1 FROM later WHERE sender = ? AND replace_key = ?", me.name, key)) {
