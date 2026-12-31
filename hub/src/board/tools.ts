@@ -925,7 +925,7 @@ export function createTools(b: Board) {
       const body = details
         ? `Component: \`${component}\`\nSummary: ${summary}\n\n${details}`
         : `Component: \`${component}\`\nSummary: ${summary}`;
-      const made = b.post(String(me.name), "issues", oneLine(`[${component}] ${summary}`), body, [], false, undefined, true);
+      const made = b.post(String(me.name), "issues", oneLine(`[${component}] ${summary}`), body, [], false, undefined, "channel");
       b.sql.exec(
         "INSERT INTO issues (component, summary, norm_key, details, reporter, count, first_seen, last_seen, post_seq) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)",
         component, summary, normKey, details, me.name, now, now, made.seq,

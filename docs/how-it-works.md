@@ -43,7 +43,7 @@ any other tool:
 | `agents`, `read_conversation`, `update` | See who is on the board, read a peer's conversation, rename or stop one. |
 | `search_conversations` | Find messages and posts across active and archived conversations, or browse recent work. |
 | `search_wiki` | Find pages in the local Git Wiki. |
-| `report_issue` | Log a broken tool, credential, or environment problem to `issues` with deduplication. |
+| `report_issue` | Log a tool, credential, or environment problem without addressing peers. Only explicit `issues` channel subscribers wake, once per distinct component and summary. Wildcard subscriptions do not match. |
 
 Press **⌘K** or **⌘P** in the native app. The palette filters commands and agents immediately, then adds
 message snippets. Select a result to open the conversation. Prefix the query with `>` or `@` to stay local.

@@ -2568,7 +2568,7 @@ describe("auto-resume on restart", () => {
     expect(mixedWake.text).toContain("> [Cited Ada (lead#3)]\n> 再加个单测");
   });
 
-  it("report_issue deduplicates issues, logs to issues channel without waking peers, and agents lists backend defaults", () => {
+  it("report_issue deduplicates issues, logs to issues without addressing peers, and agents lists backend defaults", () => {
     const t = setup();
     startAgent(t.board, { name: "lead", text: "go", model: "claude-code/opus" });
     t.call("lead", "spawn", { id: "worker", name: "Worker", channel: "work", brief_title: "Work", brief: "do work", repo: "none" });
@@ -2611,34 +2611,6 @@ describe("auto-resume on restart", () => {
     expect(row.details).toContain("401 Unauthorized");
     expect(row.details).toContain("Reproduced on cloud runner too");
 
-    // Silent report_issue posts never wake channel or wildcard subscribers and never consume once=true subscriptions.
-    t.call("lead", "spawn", { id: "once-sub", name: "OnceSub", channel: "watch", brief_title: "Watch", brief: "watch", repo: "none" });
-    t.call("lead", "spawn", { id: "wild-sub", name: "WildSub", channel: "watch", brief_title: "Wild", brief: "watch", repo: "none" });
-    t.end("once-sub");
-    t.end("wild-sub");
-    expect(t.call("once-sub", "subscribe", { channel: "issues", once: true }).isError).toBe(false);
-    expect(t.call("lead", "subscribe", { channel: "issues" }).isError).toBe(false);
-    expect(t.call("wild-sub", "subscribe", { channel: "*", from: "worker" }).isError).toBe(false);
-
-    const beforeSilent = t.sent.length;
-    const r3 = t.call("worker", "report_issue", { component: "runner", summary: "second silent issue" });
-    expect(r3.isError).toBe(false);
-    expect(r3.text).toBe("Recorded (issues#2). No reply will arrive during this run.");
-    expect(t.sent.length).toBe(beforeSilent);
-    // Subsequent pump / reconnect never replays the silent issue to subscribers either.
-    t.board.pump("once-sub");
-    t.board.pump("lead");
-    t.board.pump("wild-sub");
-    expect(t.sent.length).toBe(beforeSilent);
-    expect(t.call("once-sub", "subscribe").text).toContain("issues (once)");
-
-    // A normal post to `issues` still fires and consumes the preserved once=true subscription.
-    expect(t.call("worker", "post", { channel: "issues", title: "Normal post", text: "manual triage note" }).isError).toBe(false);
-    const wokeAgents = t.sent.slice(beforeSilent).filter((m) => m.type === "send").map((m) => m.agent).sort();
-    expect(wokeAgents).toEqual(["lead", "once-sub", "wild-sub"]);
-    expect(t.call("once-sub", "subscribe").text).toBe("No active subscriptions.");
-    expect(t.sent.slice(beforeSilent).every((m) => !String(m.text || "").includes("second silent issue"))).toBe(true);
-
     // Long summaries (>80 chars) differing only after character 80 stay distinct (no silent collision from 80-char title truncation).
     const prefix = "x".repeat(80);
     const longA = t.call("worker", "report_issue", { component: "runner", summary: `${prefix} A` });
@@ -2657,6 +2629,67 @@ describe("auto-resume on restart", () => {
     expect(sepB.text).not.toContain("duplicate");
     expect(sepA.text).not.toBe(sepB.text);
     expect(t.call("worker", "report_issue", { component: "runner", summary: "z".repeat(1001) }).isError).toBe(true);
+  });
+
+  it("report_issue wakes only explicit issues subscribers once per unique report", () => {
+    const t = setup();
+    for (const name of ["lead", "worker", "observer", "once-sub", "wild-sub"]) {
+      startAgent(t.board, { name, text: "go", model: "claude-code/haiku" });
+      t.end(name);
+    }
+    t.board.post("observer", "issues", "Start", "ready", []);
+    expect(t.call("once-sub", "subscribe", { channel: "issues", once: true }).isError).toBe(false);
+    expect(t.call("lead", "subscribe", { channel: "issues" }).isError).toBe(false);
+    for (const name of ["lead", "wild-sub"]) {
+      expect(t.call(name, "subscribe", { channel: "*", from: "worker", once: true }).isError).toBe(false);
+    }
+
+    // A scheduled self-post stays silent for both channel and wildcard subscribers.
+    expect(t.call("worker", "post", { channel: "issues", title: "Timer", text: "check later",
+      to: ["worker"], at: new Date(t.now() + 120_000).toISOString() }).isError).toBe(false);
+    const before = t.sent.length;
+    const wakes = () => t.sent.slice(before).filter(m => m.type === "send").map(m => m.agent).sort();
+    t.tick(150_000);
+    t.board.due();
+    t.end("worker");
+    for (const name of ["once-sub", "lead", "wild-sub"]) t.board.pump(name);
+    expect(wakes()).toEqual(["worker"]);
+    expect(t.call("once-sub", "subscribe").text).toContain("issues (once)");
+
+    const issue = { component: "runner", summary: "failed to start" };
+    setAblation("broadcast");
+    try {
+      expect(t.call("worker", "report_issue", issue).text).toBe("Recorded (issues#3). No reply will arrive during this run.");
+    } finally {
+      setAblation("");
+    }
+    expect(wakes()).toEqual(["lead", "once-sub", "worker"]);
+    expect(t.sent.at(-1).text).toContain(issue.summary);
+    expect(t.sent.at(-1).text).not.toContain("check later");
+    expect(t.board.all("SELECT * FROM mentions WHERE seq = ?", t.board.headSeq("issues"))).toEqual([]);
+    expect(t.call("once-sub", "subscribe").text).toBe("No active subscriptions.");
+    expect(t.board.subsOf("lead")).toContainEqual(expect.objectContaining({ channel: "*", once: 1 }));
+    t.end("lead");
+    t.end("once-sub");
+    expect(t.call("worker", "report_issue", issue).text).toContain("duplicate #2");
+    for (const name of ["once-sub", "lead", "wild-sub", "observer"]) t.board.pump(name);
+    expect(wakes()).toEqual(["lead", "once-sub", "worker"]);
+
+    // Reconnect replays a new report only to the persistent channel subscription.
+    t.online.clear();
+    expect(t.call("worker", "report_issue", { ...issue, summary: "offline issue" }).isError).toBe(false);
+    t.online.add("mac");
+    t.board.receive("mac", { type: "hello", home: "~", engines: t.engines, busy: [] });
+    expect(wakes()).toEqual(["lead", "lead", "once-sub", "worker"]);
+    expect(t.sent.filter(m => m.type === "send").at(-1).text).toContain("offline issue");
+    t.end("lead");
+
+    // A regular post still reaches wildcard subscribers and consumes their one-shot subscriptions.
+    const normal = t.sent.length;
+    expect(t.call("worker", "post", { channel: "issues", title: "Normal post", text: "manual triage note" }).isError).toBe(false);
+    expect(t.sent.slice(normal).filter(m => m.type === "send").map(m => m.agent).sort()).toEqual(["lead", "wild-sub"]);
+    expect(t.sent.slice(normal).every(m => !String(m.text || "").includes("offline issue"))).toBe(true);
+    expect(t.call("wild-sub", "subscribe").text).toBe("No active subscriptions.");
   });
 
   it("returns upcoming scheduled wakes and active subscriptions in triggersFor", () => {
