@@ -314,6 +314,30 @@ struct WindowTopSafeAreaObserver: NSViewRepresentable {
     }
 }
 
+extension OverviewToolbarLayout {
+    /// Start with the viewer margins of the running OS until both toolbar items report.
+    static var initialRightOverhead: CGFloat {
+        if #available(macOS 27.4, *) { return baseRightOverhead }
+        return defaultRightOverhead
+    }
+
+    /// Budget the new labels before the first layout after a count change. The toolbar
+    /// uses equal segments, with a 72 pt minimum for Threads and 23 pt of chrome around
+    /// the widest count label on macOS 27. Live measurements still take precedence.
+    @MainActor static func toolbarTextWidth(
+        filters: [OverviewFilter], filesCount: Int, scheduledCount: Int, showCounts: Bool
+    ) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        var segment: CGFloat = 72
+        for filter in filters where filter != .all {
+            let title = label(for: filter, filesCount: filesCount, scheduledCount: scheduledCount, showCounts: showCounts)
+            let width = (title as NSString).size(withAttributes: [.font: font]).width
+            segment = max(segment, ceil(width * 2) / 2 + 23)
+        }
+        return segment * CGFloat(filters.count)
+    }
+}
+
 /// Reports a toolbar view's committed `NSWindow`-coordinate frame and window width without
 /// affecting layout or hit-testing, so macOS Overview aligns its intrinsic-size Liquid Glass
 /// Picker cleanly inside the right pane across macOS 27.x toolbar viewer margin differences.

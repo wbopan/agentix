@@ -76,6 +76,9 @@ single hyphens between words, and supply its display `name`. Reserved or taken I
 Use `post` to continue the same goal. Choose a new worker for a new goal.
 
 Overview groups threads into **Needs Attention**, **Working**, **Idle** and **Archived**.
+On Mac, the Overview tabs stay aligned with the right pane as counts update. A narrow pane
+hides the counts first, then moves the tabs into the content area.
+
 Idle shows eight rows before expansion. Only an explicit archive moves a thread into the collapsed
 Archived section. During upgrade, old unpinned idle threads without explicit subscriptions, scheduled work or CI watches
 are archived once after 24 hours of inactivity.
