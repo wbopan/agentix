@@ -5887,3 +5887,14 @@ mark.fv-find-hit.cur {
   background: var(--warn);
   color: #fff;
 }
+
+.decision-stack { width: 100%; max-width: 460px; display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.live-decision { overflow-wrap: anywhere; }
+.live-decision .decision-question { font-weight: 600; }
+.live-decision .icard-note-tag { align-self: flex-start; white-space: normal; }
+.live-decision summary, .live-decision button { cursor: pointer; }
+.live-decision textarea {
+  flex: 1; min-width: 0; padding: 8px; border-radius: var(--r-row); resize: vertical;
+  color: var(--ink); background: var(--icard-btn); border: none; font: inherit; user-select: text;
+}
+.live-decision blockquote { white-space: pre-wrap; margin: 8px 0; }

@@ -9,6 +9,10 @@ import AppKit
 import UIKit
 #endif
 
+extension Notification.Name {
+    static let agentixDecisionChanged = Notification.Name("agentixDecisionChanged")
+}
+
 extension AppModel {
     // MARK: SSE Events
 
@@ -51,6 +55,8 @@ extension AppModel {
     ) {
         if e.type != "reset", let s = e.seq, s > seq { seq = s }
         switch e.type ?? "" {
+        case "decision":
+            NotificationCenter.default.post(name: .agentixDecisionChanged, object: e.id)
         case "reset":
             switch watermarks.shouldHandleReset(eventBoot: e.boot, currentBoot: boot, seq: e.seq) {
             case .ignore:

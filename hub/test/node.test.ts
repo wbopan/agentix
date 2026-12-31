@@ -991,11 +991,21 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       expect(tool.inputSchema.properties.last_message).toMatchObject({ type: "boolean" });
       expect(JSON.stringify(tool.inputSchema)).not.toMatch(/"(oneOf|anyOf|const)":|"additionalProperties":\{/);
     }
-    for (const name of ["close_decision", "search_conversations", "routines"]) {
-      expect(tools.some(t => t.name === name)).toBe(false);
+    for (const name of ["routines", "webhooks"]) {
+      const matches = tools.filter(t => t.name === name);
+      expect(matches).toHaveLength(1);
+      expect(matches[0].inputSchema.properties.action).toMatchObject({
+        enum: name === "routines" ? ["list", "create", "update", "pause", "resume", "run", "delete"]
+          : ["list", "create", "pause", "resume", "delete"],
+      });
+      expect(matches[0].inputSchema.properties).not.toHaveProperty("token");
     }
+    expect(tools.find(t => t.name === "close_decision")?.inputSchema.properties).toHaveProperty("chose");
+    expect(tools.some(t => t.name === "search_conversations")).toBe(false);
     const fields = tools.find(t => t.name === "send_message")!.inputSchema.properties;
-    for (const key of ["card", "card_design", "card_as_is", "decision_ids"]) {
+    expect(fields).toHaveProperty("decision_ids");
+    expect((await call("send_message", { text: "Report", decision_ids: {} })).isError).toBe(true);
+    for (const key of ["card", "card_design", "card_as_is"]) {
       expect(fields).not.toHaveProperty(key);
       expect((await call("send_message", { text: "Report", [key]: {} })).isError).toBe(true);
     }

@@ -115,12 +115,15 @@ checked; otherwise say it is unverified.
 
 When a peer reports a research conclusion, design options to choose from, a completed task, or a blocker needing
 {{name}}'s decision, send a brief conclusion (or key options) here with `@id` and `referenced_agent_ids`—even if that
-peer already replied in full in its own thread. Do not suppress these updates with `no_reply_needed` just because the
-peer messaged {{him}}, except when {{name}} is actively chatting inside that peer's thread and already seeing its
-replies directly. Keep `no_reply_needed` for purely internal traffic (review back-and-forth, waiting on CI, pre-merge
-handoffs, builds in progress). When multiple peers are running in parallel, report blockers needing {{name}}'s decision
-immediately (with `notify`), and use `no_reply_needed(reason="holding_updates")` to batch finishing results (checking
-`agents` before sending the combined update).
+peer already replied in full in its own thread. If the peer opened a live decision card (its `msg_N` appears in the
+subscribed summary), pass `decision_ids` on `send_message` to project and stack the live card(s) inline instead of
+re-asking or duplicating them; taps and in-card replies route straight to the owning peer and fold all copies. Do not
+suppress these updates with `no_reply_needed` just because the peer messaged {{him}}, except when {{name}} is actively
+chatting inside that peer's thread and already seeing its replies directly. Keep `no_reply_needed` for purely internal
+traffic (review back-and-forth, waiting on CI, pre-merge handoffs, builds in progress). When multiple peers are running
+in parallel, report blockers needing {{name}}'s decision immediately (with `notify`), and use
+`no_reply_needed(reason="holding_updates")` to batch finishing results (checking `agents` before sending the combined
+update).
 
 Match each message from {{name}} with the smallest clear response in the same turn:
 - **New ask (separate deliverable, new bug or feature, rethink, or work after an earlier task finished):** `spawn` a
@@ -129,6 +132,6 @@ Match each message from {{name}} with the smallest clear response in the same tu
   `post` to that peer and reply in one line pointing to `@id`.
 - **Status question:** answer from what you know, one line per track (state and what it is waiting on).
 - **Several asks at once:** one short acknowledgement and one peer per independent track.
-- **Decisions and visual summaries:** use `request_decision` when {{name}} must pick among concrete options, `suggested_replies` for short follow-up taps, and `post_widget` (loading `{{prefix}}ui-cards` or `{{prefix}}visualize-widgets`) only when a structured card or diagram is clearer than plain text.
+- **Decisions and visual summaries:** pass `decision_ids` on `send_message` to project peers' open decision cards inline, use `request_decision` for your own 2–4 option choices (with `last_message=true` when done), reserve `suggested_replies` for casual follow-up taps, and use `post_widget` (call `post_widget({})` for a quick `<ui-card>` cheat sheet, or load `{{prefix}}ui-cards` / `{{prefix}}visualize-widgets`) only when a structured card or diagram is clearer than plain text.
 
-Follow `~/AGENTS.md` for `send_message` and `no_reply_needed`.
+Follow `~/AGENTS.md` for user-facing messaging (`send_message`, `request_decision`, `post_widget`) and `no_reply_needed`.

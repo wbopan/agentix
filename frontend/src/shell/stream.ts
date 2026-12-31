@@ -63,7 +63,11 @@ export function connect() {
     let frame: FeedFrame;
     try { frame = JSON.parse(m.data) as FeedFrame; } catch (_) { return; }
     if (frame.h !== undefined) {
-      if (frame.h === 200) reconnectDelay = 1000;
+      if (frame.h === 200) {
+        reconnectDelay = 1000;
+        // A reconnect reloads the list watermark and may skip changes during the outage.
+        toChat({ type: "decisionChanged" });
+      }
       return void setConnection(frame.h === 200 ? "" : "Reconnecting");
     }
     if (typeof frame.e !== "string") return;
@@ -97,7 +101,11 @@ function event(e: StreamEvent) {
   const chat = S.chat;
   const here = chat && (e.session || e.id) === chat.id;
   switch (e.type) {
+    case "decision":
+      toChat({ type: "decisionChanged", id: e.id });
+      break;
     case "reset":
+      toChat({ type: "decisionChanged" });
       if (e.boot) S.boot = e.boot;
       refreshList();
       clearTimeout(resetTimer);

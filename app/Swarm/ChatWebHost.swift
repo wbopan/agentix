@@ -411,6 +411,7 @@ final class ChatWebHost {
     }
     var sentDisplay: [String: Double] = [:]
     nonisolated(unsafe) var defaultsObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var decisionObserver: NSObjectProtocol?
     private nonisolated(unsafe) var iconObserver: NSObjectProtocol?
     private nonisolated(unsafe) var voiceDraftsObserver: NSObjectProtocol?
     private var scrollOffsetObservation: NSKeyValueObservation?
@@ -650,6 +651,16 @@ final class ChatWebHost {
         composer?.apiProvider = { [weak self] in self?.apiProvider?() }
         composer?.onEvent = { [weak self] event in self?.handleComposer(event) }
         bridge.host = self
+        decisionObserver = NotificationCenter.default.addObserver(
+            forName: .agentixDecisionChanged, object: nil, queue: .main
+        ) { [weak self] notification in
+            let id = notification.object as? String
+            MainActor.assumeIsolated {
+                var message: [String: Any] = ["type": "decisionChanged"]
+                message["id"] = id
+                self?.deliver(message)
+            }
+        }
         iconObserver = NotificationCenter.default.addObserver(
             forName: IconIndex.didLoadNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -704,6 +715,7 @@ final class ChatWebHost {
         patchTask?.cancel()
         scrollIndicatorRestoreTask?.cancel()
         if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
+        if let decisionObserver { NotificationCenter.default.removeObserver(decisionObserver) }
         if let iconObserver { NotificationCenter.default.removeObserver(iconObserver) }
         if let voiceDraftsObserver { NotificationCenter.default.removeObserver(voiceDraftsObserver) }
 #if os(iOS)
@@ -720,6 +732,7 @@ final class ChatWebHost {
         scrollIndicatorRestoreTask?.cancel()
         scrollIndicatorRestoreTask = nil
         if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver); self.defaultsObserver = nil }
+        if let decisionObserver { NotificationCenter.default.removeObserver(decisionObserver); self.decisionObserver = nil }
         if let iconObserver { NotificationCenter.default.removeObserver(iconObserver); self.iconObserver = nil }
         if let voiceDraftsObserver { NotificationCenter.default.removeObserver(voiceDraftsObserver); self.voiceDraftsObserver = nil }
         scrollOffsetObservation?.invalidate()

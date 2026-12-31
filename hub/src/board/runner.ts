@@ -1,6 +1,7 @@
 // What runners report: hello, sessions, steps and the end of turns, and resuming turns a restart cut short.
 
 import type { HubMessage, BoardMessage, Hello, OwnEnd, TurnEnd } from "@agentix/protocol";
+import { activeTrigger, finishTrigger, retryableTrigger } from "./triggers";
 import type { Board } from "./board";
 import { buildReplyGateBounce, extractSentAtMessageId, stripHiddenBlocks } from "../messages";
 import { cut, person, say } from "../text";
@@ -104,7 +105,9 @@ export function restoreTaken(b: Board, agent: string, raw: unknown): void {
   for (const entry of t.inbox ?? []) {
     const text = typeof entry === "string" ? entry : String(entry?.text ?? "");
     const messageId = typeof entry === "object" && entry ? String(entry.message_id ?? "") : "";
-    b.sql.exec("INSERT INTO inbox (agent, text, message_id, ts, private_wake) VALUES (?, ?, ?, ?, ?)", agent, text, messageId, b.now(), entry?.private_wake ? 1 : 0);
+    // Trigger turns take exactly one private input. Its ID lives on the durable turn snapshot.
+    b.sql.exec("INSERT INTO inbox (agent, text, message_id, ts, private_wake, trigger_id) VALUES (?, ?, ?, ?, ?, ?)",
+      agent, text, messageId, b.now(), entry?.private_wake ? 1 : 0, t.trigger_id ?? "");
   }
 }
 
@@ -122,6 +125,7 @@ export function resumeNotice(reason: "runner_restart" | "agy_restart", attempt: 
 export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart" | "agy_restart"): boolean {
   b.sql.exec("UPDATE agents SET working = 0, stopped_at = 0, turn_message_id = '' WHERE name = ?", a.name);
   if (Number(a.stopped_at) > 0) {
+    finishTrigger(b, activeTrigger(a), "cancelled");
     b.finishChat(a.name);
     b.sql.exec("UPDATE agents SET turn_targets = '[]' WHERE name = ?", a.name);
     return false;
@@ -130,6 +134,7 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
   const recent = parseResumes(a.resumes, now);
   const limit = b.policies.autoResumeMax;
   if (recent.length >= limit) {
+    finishTrigger(b, activeTrigger(a), "interrupted");
     b.sql.exec("UPDATE agents SET turn_outcome = 'failed', resumes = ? WHERE name = ?", JSON.stringify(recent), a.name);
     const why = reason === "agy_restart" ? say("引擎进程重启", "an engine restart") : say("机器或服务重启", "a machine or service restart");
     const msg = limit === 0 ? say(
@@ -308,6 +313,9 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
     if (m.type === "own_end") {
       if (!a.working) return b.finishChat(a.name);
       if (a.working !== 2) return;
+      if (!(m.stop === "error" && isRestartError(m.error))) {
+        finishTrigger(b, activeTrigger(a), m.stop === "error" || m.stop === "cancelled" ? m.stop : "ok");
+      }
       let retrying = false;
       let nudged = false;
       if (m.stop === "error" && isRestartError(m.error)) {
@@ -441,7 +449,10 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
     if (m.turn !== a.turn) return;
     let retrying = false;
     if (m.stop === "cancelled") b.finishChat(a.name);
-    if (m.stop === "error" && m.undelivered && a.taken) {
+    const trigger = activeTrigger(a);
+    // Routine delivery failures count toward the breaker. Accepted events and
+    // breaker notices still need delivery when the runner refused the turn.
+    if (m.stop === "error" && m.undelivered && a.taken && (!trigger || retryableTrigger(b, trigger))) {
       b.sql.exec("UPDATE agents SET working = 0, turn_message_id = '', stopped_at = 0, recycle_pending = '' WHERE name = ?", a.name);
       restoreTaken(b, a.name, a.taken);
       const retries = Number(a.retries) + 1;
@@ -467,6 +478,9 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
         return;
       }
       return;
+    }
+    if (trigger && !(m.stop === "error" && isRestartError(m.error))) {
+      finishTrigger(b, trigger, m.stop === "error" || m.stop === "cancelled" ? m.stop : "ok");
     }
     if (Number(a.retries) || Number(a.retry_at)) b.sql.exec("UPDATE agents SET retries = 0, retry_at = 0 WHERE name = ?", a.name);
     if (m.stop === "error" && isRestartError(m.error)) {

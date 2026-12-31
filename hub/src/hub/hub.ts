@@ -178,6 +178,7 @@ export class Hub implements DurableObject {
       alarm: (at) => {
         ctx.storage.getAlarm().then((set) => (set === null || at < set ? ctx.storage.setAlarm(at) : undefined));
       },
+      onDecisionChanged: id => this.broadcastEvent({ type: "decision", id }),
       onPinsChanged: () => {
         this.broadcastEvent({ type: "pins" });
       },

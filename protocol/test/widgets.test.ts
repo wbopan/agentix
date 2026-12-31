@@ -56,14 +56,14 @@ it.each(["press: pick_1", "copy: 4417#", "prompt: Choose a time ($slot)", "promp
     expect(valid(`<ui-card><ui-button action="${action}">Go</ui-button></ui-card>`)).toBe(true);
   });
 
-it("retains decision details without advertising draft fields to live callers", () => {
+it("accepts rich decision details on the live surface", () => {
   const notes = { pro: "Fast", con: "Cost", warn: "Final" };
   const details = { see_more: "**More**", allow_custom_reply: true, revises_message_id: "msg_1" };
   const input = { ...decision, ...details, options: [{ ...options[0], ...notes }, options[1]], last_message: true };
   const result = RequestDecision.parse(input);
   expect(result).toMatchObject({ ...details, last_message: true });
   expect(CardDesign.parse(result.card_design).options?.[0]).toMatchObject(notes);
-  expect(LiveRequestDecision.safeParse(input).success).toBe(false);
+  expect(LiveRequestDecision.parse(input)).toEqual(result);
   expect(LiveRequestDecision.parse({ ...decision, last_message: true }).last_message).toBe(true);
   expect(SendMessage.parse({ text: "Choose", decision_ids: ["msg_1"] }).decision_ids).toEqual(["msg_1"]);
   expect(CloseDecision.safeParse({ message_id: "msg_1", withdraw: true, chose: 0 }).success).toBe(false);

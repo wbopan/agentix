@@ -8,6 +8,17 @@ struct EnvironmentView: View {
     @AppStorage("environmentTab") private var tab = "usage"
     @State private var store = RuntimeStore()
     @State private var checkAllTask: Task<Void, Never>?
+    private struct TriggerSummary: Decodable, Sendable {
+        struct Count: Decodable, Sendable {
+            let active: Int
+            let paused: Int
+        }
+        let routines: Count
+        let webhooks: Count
+    }
+
+    @State private var summary: TriggerSummary?
+    @State private var summaryFailed = false
     @State private var refreshToken = 0
 
     private var compact: Bool { sizeClass == .compact }
@@ -56,6 +67,16 @@ struct EnvironmentView: View {
                     case "processes":
                         RuntimeProcessesView(store: store)
                     default:
+                        if let summary {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 16) { triggerCounts(summary) }
+                                VStack(alignment: .leading, spacing: 4) { triggerCounts(summary) }
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        } else if summaryFailed {
+                            Text("Trigger counts unavailable").foregroundStyle(.secondary)
+                        }
                         RuntimeUsageView(store: store)
                     }
                 }
@@ -137,6 +158,21 @@ struct EnvironmentView: View {
         }
     }
 
+    @ViewBuilder
+    private func triggerCounts(_ value: TriggerSummary) -> some View {
+        Text("Routines  \(value.routines.active) active, \(value.routines.paused) paused")
+        Text("Webhooks  \(value.webhooks.active) active, \(value.webhooks.paused) paused")
+    }
+
+    private func loadSummary() async {
+        do {
+            summary = try await model.api.get("/v1/triggers/summary")
+            summaryFailed = false
+        } catch {
+            if !Task.isCancelled { summary = nil; summaryFailed = true }
+        }
+    }
+
     private func loadForTab(_ current: String) async {
         let api = model.api
         switch current {
@@ -146,7 +182,9 @@ struct EnvironmentView: View {
         case "processes":
             await store.loadProcesses(api: api)
         default:
+            async let counts: Void = loadSummary()
             await store.loadUsage(api: api)
+            await counts
             if !Task.isCancelled, store.plugins == nil { await store.loadPlugins(api: api) }
         }
     }

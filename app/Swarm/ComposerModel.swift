@@ -172,10 +172,8 @@ enum ComposerMetrics {
 }
 
 /// The composer's grays on the glass: a neutral light gray, no system blue cast (`tertiarySystemFill` made the white composer look dirty).
-/// The field stays a step lighter than the round controls and the progress capsule.
 @MainActor
 enum ComposerFill {
-    static let field = PlatformColor.dynamic(light: PlatformColor.black.withAlphaComponent(0.035), dark: PlatformColor.white.withAlphaComponent(0.07))
     static let control = PlatformColor.dynamic(light: PlatformColor.black.withAlphaComponent(0.05), dark: PlatformColor.white.withAlphaComponent(0.1))
     static let quote = PlatformColor.dynamic(light: .white, dark: PlatformColor.white.withAlphaComponent(0.095))
     static let quoteBorder = PlatformColor.dynamic(light: PlatformColor.black.withAlphaComponent(0.08), dark: PlatformColor.white.withAlphaComponent(0.07))

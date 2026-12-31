@@ -24,6 +24,7 @@ export const SwarmAction = z.discriminatedUnion("action", [
   act("arrived", { sessionId: z.string(), loading: z.boolean() }),
   /** `mode`: the page sends `steer`; native also takes `queue`. Attachments: `{id?, name?, mime?, dataBase64?|data?}`. */
   act("send", { sessionId: z.string().nullable(), text: z.string(), mode: z.enum(["steer", "queue"]), attachments: z.array(loose) }),
+  act("decisionAnswer", { id: z.string(), payload: z.string(), requestId: z.string() }),
   act("stop", { sessionId: z.string().nullable().optional() }),
   act("retry", { itemId: z.string() }),
   act("discard", { itemId: z.string() }),
@@ -206,6 +207,7 @@ export const ChatMessage = z.discriminatedUnion("type", [
   }),
   msg("setFile", { path: z.string(), name: z.string(), size: z.number(), theme: z.string().optional() }),
   msg("fileCommand", { command: z.enum(["toggleMode", "find", "toc", "toggleWrap", "jumpLines", "closeFind"]), lineStart: z.number().optional(), lineEnd: z.number().optional() }),
+  msg("decisionChanged", { id: z.string().optional() }),
   msg("setTheme", { theme: z.string() }),
   msg("setHidden", { hidden: z.boolean() }),
   msg("setWindowActive", { active: z.boolean() }),

@@ -16,6 +16,7 @@ export interface CardRenderCtx {
   cachedImgDims: (url: string) => { w: number; h: number } | null;
   attSingleBox: (w: number, h: number) => { w: number; h: number } | null;
   localCardChoices: Map<string, string>;
+  postToSwift: (message: Record<string, unknown>) => void;
 }
 
 const ATT_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|heic|heif|avif)(?:[?#].*)?$/i;

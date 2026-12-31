@@ -1,5 +1,6 @@
 // What the app reads of the board: agents, posts, channels, peers, a conversation's triggers and recycled lineage.
 
+import { DecisionState } from "@agentix/protocol";
 import type { Board } from "./board";
 import { person, say } from "../text";
 import { LAST_STEP, RETIRED_PER_AGENT_MAX, SYSTEM, WORK, type PeerAgent, type Row } from "./base";
@@ -194,6 +195,7 @@ export function recentRetiredSessions(b: Board, sessionId: string, sinceMs: numb
 /** Upcoming scheduled check-ins (`later`) and active channel subscriptions (`subscriptions`)
  *  for the agent owning `sessionId`, surfaced on `GET /v1/sessions/<id>/info`. */
 export function triggersFor(b: Board, sessionId: string): {
+  activeTriggers?: number;
   scheduledWakes: { id: number; at: number; channel: string; title: string; sender: string; selfWake: boolean }[];
   subscriptions: { channel: string; sender: string; once: boolean; created: number }[];
 } {
@@ -228,7 +230,9 @@ export function triggersFor(b: Board, sessionId: string): {
     once: Number(r.once) === 1,
     created: Math.round(Number(r.created) / 1000),
   }));
-  return { scheduledWakes, subscriptions };
+  const activeTriggers = b.one(`SELECT (SELECT count(*) FROM routines WHERE agent=? AND enabled=1)
+    + (SELECT count(*) FROM webhooks WHERE agent=? AND enabled=1) AS n`, agentName, agentName)!.n;
+  return { scheduledWakes, subscriptions, activeTriggers };
 }
 
 /** Ordered lineage of retired predecessor sessions belonging to `sessionId`'s agent, newest-retired first.
@@ -378,7 +382,10 @@ export function userMessages(b: Board, agent: string, limit = 100): Row[] {
   const a = b.find(agent);
   if (!a) return [];
   const rows = b.all(
-    "SELECT * FROM (SELECT * FROM user_messages WHERE agent = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC",
+    `SELECT u.*, d.*, (SELECT json_group_array(decision_id ORDER BY position)
+       FROM decision_projections WHERE message_id=u.id) AS projections
+     FROM (SELECT * FROM user_messages WHERE agent = ? ORDER BY seq DESC LIMIT ?) u
+     LEFT JOIN decisions d ON u.id=d.message_id ORDER BY u.seq ASC`,
     a.name, Math.max(1, Math.min(limit, 500)),
   );
   return rows.map((r) => ({
@@ -391,6 +398,9 @@ export function userMessages(b: Board, agent: string, limit = 100): Row[] {
     attached_outputs: JSON.parse(String(r.attached_outputs || "[]")),
     card: r.card ? JSON.parse(String(r.card)) : null,
     card_design: r.card_design ? JSON.parse(String(r.card_design)) : null,
+    ...(r.message_id ? { decision: DecisionState.parse(r), see_more: r.see_more ?? undefined,
+      allow_custom_reply: r.allow_custom_reply !== 0 } : {}),
+    ...(r.projections !== "[]" ? { decision_ids: JSON.parse(r.projections) } : {}),
     ...(r.widget ? { widget: JSON.parse(String(r.widget)) } : {}),
     last_message: Boolean(r.last_message),
     notify: Boolean(r.notify),

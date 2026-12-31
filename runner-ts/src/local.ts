@@ -7,6 +7,7 @@ import { log } from "./env/log";
 import { Link } from "./link/index";
 import { KEEP_HEADERS } from "./link/tunnel";
 import { startRunner } from "./runner";
+import type { Store } from "./store/index";
 import { dropMidTurnNoReply, type Item } from "./transcript/shape";
 import { sensitiveFile } from "./transcript/tool-io";
 import { withinDir } from "./transcript/text";
@@ -28,6 +29,24 @@ function overviewItem(item: Item, cwd: string | null): Item {
     if (path && !sensitiveFile.test(path)) return { ...slim, tool: { name: tool.name, path } };
   } catch { /* A truncated arguments preview is not a path. */ }
   return slim;
+}
+
+export function waitForSessionDirectory(store: Store): Promise<void> {
+  if (!store.booting) return Promise.resolve();
+  // Large histories and busy engine databases can delay the initial scan for minutes.
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      stop();
+      reject(new Error("Session directory did not become ready"));
+    }, 900_000);
+    const stop = store.events.on(() => {
+      if (!store.booting) {
+        clearTimeout(timer);
+        stop();
+        resolve();
+      }
+    });
+  });
 }
 
 export async function open(runnerLockFd?: number): Promise<LocalEngine> {
@@ -54,20 +73,7 @@ export async function open(runnerLockFd?: number): Promise<LocalEngine> {
     catch (error) { log("local callback failed", type, error); }
   }
   try {
-    // The first scan can span multiple ticks (including a temporarily busy engine DB).
-    if (store.booting) await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        stop();
-        reject(new Error("Session directory did not become ready"));
-      }, 60_000);
-      const stop = store.events.on(() => {
-        if (!store.booting) {
-          clearTimeout(timer);
-          stop();
-          resolve();
-        }
-      });
-    });
+    await waitForSessionDirectory(store);
     const pending: RunnerMessage[] = [];
     let deliver = (msg: RunnerMessage) => { pending.push(msg); };
     const hello = await link.prepareLocal(msg => deliver(msg));

@@ -553,7 +553,7 @@ if (bad) process.exit(1);
 
 // Composer: the progress capsule lays out its checklist and tally by hand (a
 // UIButton.Configuration in the fixed 68×38 frame drew the "1" over the checklist), and the field
-// keeps its own fill apart from the panel on every device.
+// shares the panel background on every device.
 {
   const src = fs.readFileSync(swiftPath("Composer.swift"), "utf8");
   const controlsSrc = fs.readFileSync(swiftPath("Composer/IOSComposerControls.swift"), "utf8");
@@ -637,15 +637,22 @@ if (bad) process.exit(1);
       !iosFinalSlice.includes("exitVoice(finalText:") || !macFinalSlice.includes("exitVoice(finalText:")) {
     problems.push("MacComposer.swift / Composer.swift: voice final must commit combined text atomically in exitVoice(finalText:) before relayout");
   }
-  const fills = src.match(/field\.backgroundColor = [^\n]*/g) || [];
-  if (fills.length !== 1 || !/= ComposerFill\.field$/.test(fills[0])) {
-    problems.push("Composer.swift: the field keeps one ComposerFill.field on every device, at rest and recording");
+  for (const view of ["field", "textView", "voicePreview"]) {
+    const fills = src.match(new RegExp("\\b" + view + "\\.backgroundColor = [^\\n]*", "g")) || [];
+    if (fills.length !== 1 || !/= \.clear$/.test(fills[0])) {
+      problems.push(`Composer.swift: ${view} must stay transparent over the glass panel`);
+    }
+  }
+  const macInput = macViewsSrc.slice(macViewsSrc.indexOf("MacComposerTextField(state:"), macViewsSrc.indexOf("Spacer().frame(height: m.rowGap)"));
+  if (!macInput || macInput.includes(".background") || !macFieldSrc.includes("scroll.drawsBackground = false") ||
+      !macFieldSrc.includes("tv.drawsBackground = false")) {
+    problems.push("MacComposer: keep the input, scroll view and text view transparent over the glass panel");
   }
   // Neutral light grays (the user picked option B, 2026-12-16): no system fills on the composer's chrome.
   if (/\.(tertiary|quaternary|secondary)?[sS]ystemFill\b/.test(composerAll.replace(/\/\/[^\n]*/g, "")) ||
-      !/static let field = PlatformColor\.dynamic\(light: PlatformColor\.black\.withAlphaComponent\(0\.035\), dark: PlatformColor\.white\.withAlphaComponent\(0\.07\)\)/.test(modelSrc) ||
+      /static let field = PlatformColor\.dynamic/.test(modelSrc) ||
       !/static let control = PlatformColor\.dynamic\(light: PlatformColor\.black\.withAlphaComponent\(0\.05\), dark: PlatformColor\.white\.withAlphaComponent\(0\.1\)\)/.test(modelSrc)) {
-    problems.push("ComposerModel.swift: the composer's grays are ComposerFill (neutral 3.5%/5% black, 7%/10% white), never a system fill");
+    problems.push("ComposerModel.swift: the composer's grays are ComposerFill (transparent field, controls at 5% black or 10% white), never a system fill");
   }
   if (!/glass\.isInteractive = interactive/.test(src) || !/updateGlassPress\(\)/.test(src.slice(src.indexOf("func textViewDidBeginEditing"), src.indexOf("func textViewDidBeginEditing") + 200))) {
     problems.push("Composer.swift: the panel's glass must be interactive while the text has no focus");

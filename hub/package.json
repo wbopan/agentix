@@ -25,6 +25,7 @@
   "dependencies": {
     "@agentix/protocol": "*",
     "@cloudflare/containers": "^0.3.7",
+    "cron-parser": "^5.12.1",
     "ws": "^8.23.2"
   }
 }
