@@ -83,6 +83,59 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await expect(page.locator("body")).not.toHaveAttribute("data-unexpected-fold", "yes");
   });
 
+  for (const destination of ["middle", "top", "bottom", "near bottom", "middle with consecutive inputs", "bottom after reversal"]) {
+    test(`a delayed wheel scroll to the ${destination} @gate`, async ({ page }) => {
+      const { items } = await setup(page, "projection", false, false, 3);
+      if (destination === "top") {
+        await page.evaluate(items => {
+          // Keep the transcript long enough to avoid loading history during initial layout.
+          for (let ord = 26; ord <= 50; ord++) items.push({ id: "u" + ord, ord, kind: "user", text: "Message " + ord });
+          window.__swarmSent = [];
+          window.SwarmChat.receive({ type: "setSession", sessionId: "older", state: "idle", items, hasOlder: true });
+        }, items);
+      }
+      await expect(page.locator(".live-decision")).toHaveCount(3);
+      await page.waitForSelector("#root:not(.arriving)");
+      await page.waitForFunction(() => Math.abs(document.documentElement.scrollHeight - innerHeight - scrollY) <= 1);
+      const result = await page.evaluate(async destination => {
+        const scroll = (pixels: number) => new Promise<void>(resolve => {
+          window.addEventListener("scroll", () => resolve(), { once: true });
+          window.scrollBy(0, pixels);
+        });
+        const end = scrollY;
+        const down = destination.includes("bottom");
+        if (down) {
+          window.dispatchEvent(new WheelEvent("wheel", { deltaY: destination === "bottom after reversal" ? -900 : -820 }));
+          await scroll(-820);
+        }
+        const target = destination === "top" ? 0 : down ? end - (destination === "near bottom" ? 20 : 0) : end - 600;
+        const inputs = destination === "middle with consecutive inputs" ? 3 : 1;
+        const deltaY = (target - scrollY) / inputs;
+        for (let i = 0; i < inputs; i++) {
+          window.dispatchEvent(new WheelEvent("wheel", { deltaY }));
+          await scroll(down ? 100 : -100);
+        }
+        // WebKit can deliver the rest of one wheel gesture after the 300 ms input window.
+        await new Promise(resolve => setTimeout(resolve, 400));
+        const before = window.__swarmSent.filter(m => m.action === "loadOlder").length;
+        await scroll(target - scrollY);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return { target, before, actual: scrollY, sticky: window.SwarmChat.getState().stickToBottom,
+          loads: window.__swarmSent.filter(m => m.action === "loadOlder").length };
+      }, destination);
+      expect(result.before).toBe(0);
+      expect(result.actual).toBe(result.target);
+      expect(result.sticky).toBe(destination.includes("bottom"));
+      expect(result.loads).toBe(destination === "top" ? 1 : 0);
+      if (destination.includes("bottom")) {
+        await page.evaluate(() => window.SwarmChat.receive({ type: "patch", sessionId: "one",
+          upsert: [{ id: "next", ord: 26, kind: "user", text: "Next message" }] }));
+        await expect(page.locator('[data-block-id="next"]')).toBeInViewport();
+        await page.waitForFunction(() => Math.abs(document.documentElement.scrollHeight - innerHeight - scrollY) <= 1);
+      }
+    });
+  }
+
   test("reduced motion completes immediately @gate", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await setup(page, "projection", false);
