@@ -1381,6 +1381,26 @@ describe("the person the board works for", () => {
 });
 
 describe("MCP explicit messaging _meta forwarding", () => {
+  it.each([
+    ["request_decision", { question: "Choose", options: [{ label: "A" }, { label: "B" }], recommended: 0, reason: "Cost" }],
+    ["post_widget", { text: "Results", widget: { type: "ui-card", widget_code: "<ui-card>Results</ui-card>" } }],
+  ] as const)("closes a runner turn through MCP %s without a reply gate bounce", async (name, args) => {
+    const { hub, connectRunner } = makeHub();
+    connectRunner("cloud", { always_on: true, default: true, messaging: 2, engines: { "claude-code": { default: "opus", models: ["opus"] } } }, () => ({ body: { ok: true } }));
+    startAgent(hub.board, { name: "lead", text: "hi", model: "claude-code/opus" });
+    hub.board.receive("cloud", { type: "session", agent: "lead", session_id: "sess-lead" });
+    const turn = hub.board.agent("lead")!.turn;
+    const res = await hub.fetch(new Request("https://hub.test/mcp", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Agentix-Session": "sess-lead" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { ...args, last_message: true } } }),
+    }));
+    expect(await res.json()).toMatchObject({ result: { isError: false, _meta: { "claude/endTurn": true } } });
+    expect(hub.board.userMessages("lead")).toMatchObject([{ last_message: true }]);
+    expect(hub.board.agent("lead")).toMatchObject({ turn_outcome: "answered", closed_turn: turn, closed_at: expect.any(Number) });
+    hub.board.receive("cloud", { type: "turn_end", agent: "lead", turn, stop: "end_turn" });
+    expect(hub.board.agent("lead")).toMatchObject({ turn, working: 0, turn_nudge_count: 0 });
+  });
+
   it("forwards _meta['claude/endTurn']=true on send_message(last_message=true) and no_reply_needed, and omits it on interim or errors", async () => {
     const { hub, connectRunner } = makeHub();
     connectRunner("cloud", { always_on: true, default: true, messaging: 2, engines: { "claude-code": { default: "opus", models: ["opus"] } } }, () => ({ body: { ok: true } }));
@@ -1411,7 +1431,10 @@ describe("MCP explicit messaging _meta forwarding", () => {
 
     // Explicit messaging tools are always exposed in tools/list.
     const defaultNames = await listTools(10, "sess-lead");
+    expect(await listTools(11)).toEqual(defaultNames);
     expect(defaultNames).toContain("send_message");
+    expect(defaultNames).toContain("post_widget");
+    expect(defaultNames).toContain("request_decision");
     expect(defaultNames).toContain("no_reply_needed");
     expect(defaultNames).toContain("update_message");
     expect(defaultNames).toContain("report_issue");

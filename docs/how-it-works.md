@@ -123,15 +123,15 @@ checklist and send a reply. Live checklists use the evaluated plan when availabl
 without adding a temporary step to the transcript or obscuring the latest action. History can
 reconstruct literal plans and simple status mappings over literal titles without executing scripts.
 
-Setting `last_message=true` ends the turn. An agent can use `update_message` to edit its own reply or `no_reply_needed` to
+Setting `last_message=true` on `send_message`, `request_decision` or `post_widget` ends the turn. An agent can use `update_message` to edit its own reply or `no_reply_needed` to
 finish without another message. For runner-managed conversations, the hub allows three seconds from the first
 close for parallel calls to arrive. It then rejects all board tools until new input or a wake arrives. This does
 not cancel local commands or tools from other services. See [Evaluation](evaluation.md) for what the recorded steps reveal.
 
 ### Cards and inline visuals
 
-`request_decision` and `post_widget` each publish one interim message. Both return its ID immediately.
-You can continue independent work and post more visuals in the same turn. End the turn as usual.
+`request_decision` and `post_widget` each publish a single message and return its ID immediately.
+Omit `last_message` to continue working. Set it to true to finish without an additional message or `no_reply_needed`.
 A recommendation does not count as approval. A selection arrives as a user reply with the button
 label, action ID and message ID. The transcript uses that reply to show the selection on reload.
 
@@ -150,16 +150,9 @@ For example, call `request_decision` with a question, two to four options, a zer
 }
 ```
 
-For a compact report, pass `card.blocks` to `send_message`. The 2,048-byte preview limit
-counts only `text`. The card and its optional `card_design` share a separate 32 KiB budget.
-The hub flags more than five non-divider blocks, multiple data blocks or a section over
-240 characters. Simplify the card or review it and retry with `card_as_is: true`.
-This leaves structural and byte limits in force. The same checks apply to replacement cards.
-
-For a choice overlay, use `card_design.options` with `id`, `label`, optional `line` and
-`tradeoff`. Set `pick_button_id` to the preferred ID. Use `answers` to request
-`rows` (2–6 options), `chips` (2–3), `one_by_one` (1–3) or `buttons` (2).
-If the card also supplies actions, their IDs and labels must match the options in order.
+`send_message` no longer accepts `card`, `card_design` or `card_as_is`. Existing cards still display.
+Use `update_message` to edit them. The 2,048-byte preview limit and the combined 32 KiB budget
+for the card and its design still apply.
 
 For a visual, call `post_widget` with a preview of up to 1,024 UTF-8 bytes and up to 64 KiB of code.
 

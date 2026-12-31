@@ -56,10 +56,10 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(byName).not.toHaveProperty("react");
     expect(byName).not.toHaveProperty("unreact");
     const smProps = byName.send_message.inputSchema.properties;
-    for (const kept of ["text", "last_message", "referenced_agent_ids", "suggested_replies", "attached_outputs", "card", "card_design", "notify"]) {
+    for (const kept of ["text", "last_message", "referenced_agent_ids", "suggested_replies", "attached_outputs", "notify"]) {
       expect(smProps).toHaveProperty(kept);
     }
-    for (const excluded of ["voice_offer", "decision_ids", "react", "status_nudge"]) {
+    for (const excluded of ["voice_offer", "decision_ids", "react", "status_nudge", "card", "card_design", "card_as_is"]) {
       expect(smProps).not.toHaveProperty(excluded);
     }
     expect(instructions(null)).toContain("send_message(last_message=true)");
@@ -621,8 +621,10 @@ it("validates the final card and overlay together on sends and edits", () => {
   const card = { blocks: [{ type: "actions", elements: options }] };
   const send = (extra: object) => t.call("lead", "send_message", { text: "Choose", ...extra });
   expect(send({ card_design }).isError).toBe(true);
-  expect(send({ card, card_design }).isError).toBe(false);
+  expect(send({ card, card_design }).isError).toBe(true);
+  expect(send({}).isError).toBe(false);
   const edit = (extra: object) => t.call("lead", "update_message", { message_id: "msg_1", ...extra });
+  expect(edit({ card, card_design }).isError).toBe(false);
   expect(edit({ card_design: { ...card_design, options: options.slice().reverse() }, card_as_is: true }).isError).toBe(true);
   expect(t.board.userMessages("lead")[0].card_design).toEqual(card_design);
   const progress = { type: "progress", value: 1 };
@@ -630,9 +632,9 @@ it("validates the final card and overlay together on sends and edits", () => {
   expect(edit({ card: dense }).text).toContain("multiple data blocks");
   expect(edit({ card: dense, card_as_is: true }).isError).toBe(false);
   expect(edit({ text: "New preview" }).isError).toBe(false);
-  expect(send({ card: { blocks: Array(6).fill({ type: "context", text: "detail" }) } }).text).toContain("five content blocks");
-  expect(send({ card: { blocks: Array(13).fill(progress) }, card_as_is: true }).isError).toBe(true);
-  expect(send({ card, card_as_is: "true" }).isError).toBe(true);
+  expect(edit({ card: { blocks: Array(6).fill({ type: "context", text: "detail" }) } }).text).toContain("five content blocks");
+  expect(edit({ card: { blocks: Array(13).fill(progress) }, card_as_is: true }).isError).toBe(true);
+  expect(edit({ card, card_as_is: "true" }).isError).toBe(true);
 });
 
 it("matches normalized option labels and ids against scalar action fields", () => {
@@ -640,7 +642,8 @@ it("matches normalized option labels and ids against scalar action fields", () =
   startAgent(t.board, { name: "lead", text: "Choose", model: "claude-code/opus" });
   const options = [{ id: " a ", label: " First " }, { id: "1", label: "1" }];
   const card = { blocks: [{ type: "actions", elements: [options[0], { id: 1, label: 1 }] }] };
-  expect(t.call("lead", "send_message", { text: "Choose", card, card_design: { options } }).isError).toBe(false);
+  expect(t.call("lead", "send_message", { text: "Choose" }).isError).toBe(false);
+  expect(t.call("lead", "update_message", { message_id: "msg_1", card, card_design: { options } }).isError).toBe(false);
 });
 
 it("authorizes progress on real inputs and emits only successful send receipts", () => {

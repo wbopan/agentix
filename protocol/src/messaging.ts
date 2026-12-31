@@ -4,7 +4,7 @@
 
 import { z } from "zod";
 export { utf8Bytes } from "./widgets";
-import { byteText, utf8Bytes, Widget } from "./widgets";
+import { byteText, LastMessage, utf8Bytes, Widget } from "./widgets";
 
 export const NO_REPLY_REASONS = [
   "nothing_to_add",
@@ -186,7 +186,7 @@ export const CardBlock = z.discriminatedUnion("type", [
 });
 export type CardBlock = z.infer<typeof CardBlock>;
 
-/** An interactive Block-kit card (`send_message.card`): at most 12 blocks, 4 buttons (1 primary) and 1 table. */
+/** An interactive Block-kit card (legacy messages and edits): at most 12 blocks, 4 buttons (1 primary) and 1 table. */
 export const Card = z.object({
   blocks: z.array(CardBlock, { error: "card.blocks must be a non-empty array" })
     .min(1, { error: "card.blocks must be a non-empty array" })
@@ -214,9 +214,15 @@ export type Card = z.infer<typeof Card>;
 
 const choiceId = z.string().trim().regex(/^[A-Za-z0-9_-]{1,40}$/).refine(id => id !== "dismiss", "dismiss is reserved");
 const choiceLabel = z.string().trim().min(1).max(40).regex(/^[^"\r\n]+$/);
+const optionNotes = {
+  pro: byteText(200).optional(),
+  con: byteText(200).optional(),
+  warn: byteText(200).optional(),
+};
 const designOption = z.strictObject({
   id: choiceId.optional(),
   button_id: choiceId.optional(),
+  ...optionNotes,
   label: choiceLabel,
   line: z.string().trim().min(1).max(240).optional(),
   tradeoff: z.string().trim().min(1).max(240).optional(),
@@ -253,32 +259,78 @@ export const CardDesign = z.strictObject({
   });
 export type CardDesign = z.infer<typeof CardDesign>;
 
-/** Both the hub and the transcript reader derive the same ordinary, non-terminal card. */
-export const RequestDecision = z.strictObject({
+const decisionId = z.string().regex(/^msg_[1-9]\d*$/);
+const decisionOption = z.strictObject({
+  id: choiceId.optional(),
+  label: choiceLabel.refine(v => utf8Bytes(v) <= 40, "Option label exceeds 40 bytes"),
+  consequence: byteText(200).optional(),
+});
+const decisionInput = z.strictObject({
+  last_message: LastMessage,
   question: byteText(300),
   context: byteText(1200).optional(),
-  options: z.array(z.strictObject({
-    id: choiceId.optional(),
-    label: choiceLabel.refine(v => utf8Bytes(v) <= 40, "Option label exceeds 40 bytes"),
-    consequence: byteText(200).optional(),
-  })).min(2).max(4),
+  options: z.array(decisionOption).min(2).max(4),
   recommended: z.int().min(0).max(3).describe("Zero-based index into options."),
   reason: byteText(200),
+});
+
+// Keep draft fields off the live MCP surface until the hub can honor them.
+export const RequestDecision = decisionInput.extend({
+  see_more: byteText(8192).optional(),
+  allow_custom_reply: z.boolean().optional(),
+  revises_message_id: decisionId.optional(),
+  options: z.array(decisionOption.extend(optionNotes)).min(2).max(4),
 }).refine(d => d.recommended < d.options.length, "recommended must index an option")
   .refine(d => new Set(d.options.map((o, i) => o.id ?? "opt_" + (i + 1))).size === d.options.length, "Duplicate option id")
   .transform(d => {
-    const options = d.options.map((o, i) => ({
-      id: o.id ?? "opt_" + (i + 1), label: o.label, ...(o.consequence && { line: o.consequence }),
+    const options = d.options.map(({ id, consequence, ...option }, i) => ({
+      ...option, id: id ?? "opt_" + (i + 1), ...(consequence && { line: consequence }),
     }));
     const blocks: CardBlock[] = [];
     if (d.context) blocks.push({ type: "section", text: d.context });
     blocks.push({ type: "section", text: d.question }, { type: "context", text: d.reason });
     return {
-      text: d.question, card: { blocks },
+      text: d.question, card: { blocks }, last_message: d.last_message,
+      see_more: d.see_more, allow_custom_reply: d.allow_custom_reply, revises_message_id: d.revises_message_id,
       card_design: { layout: "decision", options, pick_button_id: options[d.recommended].id },
     };
   });
 export type RequestDecision = z.input<typeof RequestDecision>;
+export const LiveRequestDecision = decisionInput.pipe(RequestDecision);
+
+export const DecisionStatus = z.enum(["open", "answered_tap", "answered_text", "closed_by_agent", "withdrawn", "revised"]);
+export type DecisionStatus = z.infer<typeof DecisionStatus>;
+const choiceIndex = z.int().min(0).max(3);
+export const DecisionState = z.object({
+  message_id: decisionId,
+  owner: z.string().min(1),
+  status: DecisionStatus,
+  chose: choiceIndex.nullable(),
+  answer_message_id: z.string().nullable(),
+  revised_by: decisionId.nullable(),
+});
+export type DecisionState = z.infer<typeof DecisionState>;
+
+export const CloseDecision = z.strictObject({
+  message_id: decisionId,
+  answer_message_id: z.string().trim().min(1).optional(),
+  chose: choiceIndex.optional(),
+  withdraw: z.boolean().optional(),
+}).refine(d => !d.withdraw || (d.chose === undefined && d.answer_message_id === undefined),
+  "A withdrawal cannot record an answer");
+export type CloseDecision = z.infer<typeof CloseDecision>;
+
+const decisionIds = z.array(decisionId).optional();
+export const SendMessage = z.strictObject({
+  text: z.string(),
+  last_message: LastMessage,
+  notify: z.boolean().optional(),
+  referenced_agent_ids: z.array(z.string()).optional(),
+  suggested_replies: z.array(z.string()).optional(),
+  attached_outputs: z.array(AttachedOutput).optional(),
+  decision_ids: decisionIds,
+});
+export type SendMessage = z.infer<typeof SendMessage>;
 
 /** Whether a card and its design together fit MAX_CARD_BYTES. */
 export function cardFitsBudget(card: Card | undefined, design: CardDesign | undefined): boolean {
@@ -298,6 +350,11 @@ export const UserMessage = z.object({
   suggested_replies: z.array(z.string()),
   attached_outputs: z.array(AttachedOutput),
   widget: Widget.optional(),
+  decision: DecisionState.optional(),
+  see_more: z.string().optional(),
+  allow_custom_reply: z.boolean().optional(),
+  revises_message_id: decisionId.optional(),
+  decision_ids: decisionIds,
   card: Card.nullable(),
   card_design: CardDesign.nullable(),
   last_message: z.boolean(),

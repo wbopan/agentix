@@ -5,7 +5,7 @@ import { progress } from "./runner";
 import { watchCI } from "./ci";
 import { CHAT_GRACE } from "./chat";
 import type { Board } from "./board";
-import { bubbleCountNote, PostWidget, RequestDecision, AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
+import { bubbleCountNote, PostWidget, LiveRequestDecision, AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "../badges";
 import { splitMessageBubbles } from "../messages";
 import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
@@ -254,20 +254,21 @@ export function createTools(b: Board) {
         _meta: END_TURN_META,
       };
     }
-    return `Sent interim ${idList}${countNote}. Continue your work and close your turn with send_message(last_message=true) or no_reply_needed.`;
+    return `Sent interim ${idList}${countNote}. Continue your work. Set last_message=true on the final message, decision or widget, or call no_reply_needed.`;
   }
 
   return {
-    request_decision: (me: Row, args: Row) => send(me, parseOr(RequestDecision, args, refuse), undefined, false),
+    request_decision: (me: Row, args: Row) => send(me, parseOr(LiveRequestDecision, args, refuse), undefined, false),
     post_widget: (me: Row, args: Row) => {
       const { widget, ...message } = parseOr(PostWidget, args, refuse);
       return send(me, message, widget);
     },
     send_message: (me: Row, args: Row): ToolReturn => {
-      const allowed = new Set(["text", "last_message", "referenced_agent_ids", "suggested_replies", "attached_outputs", "card", "card_design", "card_as_is", "notify"]);
+      const allowed = new Set(["text", "last_message", "referenced_agent_ids", "suggested_replies", "attached_outputs", "notify"]);
       for (const key of Object.keys(args)) {
         if (!allowed.has(key)) refuse(`send_message does not accept ${key}`);
       }
+      if (args.last_message !== undefined && typeof args.last_message !== "boolean") refuse("last_message must be boolean");
       return send(me, args);
     },
 

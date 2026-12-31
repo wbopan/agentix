@@ -232,3 +232,37 @@ export const SessionOverview = z.object({
   scheduled: z.array(OverviewScheduled),
 });
 export type SessionOverview = z.infer<typeof SessionOverview>;
+
+// An omitted query browses recent conversations. Time filters use Unix milliseconds.
+export const SearchConversations = z.strictObject({
+  query: z.string().trim().min(1).optional(),
+  channel: z.string().trim().min(1).optional(),
+  sender: z.string().trim().min(1).optional(),
+  agent: z.string().trim().min(1).optional(),
+  after: z.int().optional(),
+  before: z.int().optional(),
+  limit: z.int().positive().optional(),
+});
+export type SearchConversations = z.infer<typeof SearchConversations>;
+
+const trigger = z.object({ id: z.string().min(1), agent: z.string().min(1), enabled: z.boolean() });
+export const Routine = trigger.extend({
+  text: z.string().min(1),
+  cron: z.string().trim().min(1).nullable(),
+  at: z.int().nullable(),
+  timezone: z.string().min(1),
+  consecutive_failures: z.int().nonnegative(),
+  last_run_at: z.int().nullable(),
+  last_status: z.string().nullable(),
+  next_run_at: z.int().nullable(),
+}).refine(r => (r.cron === null) !== (r.at === null), "Specify either cron or at");
+export type Routine = z.infer<typeof Routine>;
+
+// Hook credentials are stored on the hub and excluded from status responses.
+export const Webhook = trigger.extend({
+  last_event_id: z.string().nullable(),
+  last_received_at: z.int().nullable(),
+  window_start: z.int().nullable(),
+  window_count: z.int().nonnegative(),
+});
+export type Webhook = z.infer<typeof Webhook>;

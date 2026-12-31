@@ -977,40 +977,45 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
   };
   const call = (name: string, args: object) => rpc("tools/call", { name, arguments: args });
   const widget = { type: "ui-card", widget_code: '<ui-card><ui-meter value="1"></ui-meter></ui-card>' };
+  const dense = { text: "Report", card: { blocks: [{ type: "section", text: "x".repeat(241) }] } };
   const visual = { type: "visualize", widget_code: '<button onclick="sendPrompt(\'More\')">More</button>' };
   const decision = { question: "Which?", options: [{ label: "A" }, { label: "B" }], recommended: 1, reason: "Lower cost" };
   let agent = "";
   try {
     await rpc("initialize", { clientInfo: { name: "demo" } });
     const { tools } = await rpc("tools/list", {});
-    for (const name of ["request_decision", "post_widget"]) {
-      expect(tools.find(t => t.name === name)?._meta).toMatchObject({ "antigravity/alwaysLoad": true });
+    for (const name of ["send_message", "request_decision", "post_widget"]) {
+      const tool = tools.find(t => t.name === name)!;
+      expect(tool._meta).toMatchObject({ "antigravity/alwaysLoad": true });
+      expect(tool.inputSchema.properties.last_message).toMatchObject({ type: "boolean" });
+      expect(JSON.stringify(tool.inputSchema)).not.toMatch(/"(oneOf|anyOf|const)":|"additionalProperties":\{/);
+    }
+    for (const name of ["close_decision", "search_conversations", "routines"]) {
+      expect(tools.some(t => t.name === name)).toBe(false);
     }
     const fields = tools.find(t => t.name === "send_message")!.inputSchema.properties;
-    expect(fields.card).toHaveProperty("properties.blocks.items.type", "object");
-    expect(fields.card).toHaveProperty("properties.blocks.items.properties.type.enum", [
-      "header", "section", "fields", "columns", "table", "progress", "route", "time", "context", "divider", "actions",
-    ]);
-    expect(fields.card).toHaveProperty("properties.blocks.items.properties.elements.items.required", ["id", "label"]);
-    expect(JSON.stringify(fields)).not.toMatch(/"(oneOf|anyOf|const)":|"additionalProperties":\{/);
-    expect(fields.card_design).toHaveProperty("properties.options");
+    for (const key of ["card", "card_design", "card_as_is", "decision_ids"]) {
+      expect(fields).not.toHaveProperty(key);
+      expect((await call("send_message", { text: "Report", [key]: {} })).isError).toBe(true);
+    }
     expect((await call("request_decision", { ...decision, recommended: 2 })).isError).toBe(true);
     expect((await call("post_widget", { text: "x", widget: { ...widget, widget_code: "<ui-card><script></script></ui-card>" } })).isError).toBe(true);
-    expect((await call("post_widget", { text: "x", widget, last_message: true })).isError).toBe(true);
-    const dense = { text: "Report", card: { blocks: [{ type: "section", text: "x".repeat(241) }] } };
-    const warning = await call("send_message", dense);
-    expect(warning.isError).toBe(true);
-    expect(warning.content[0].text).toContain("card_as_is");
-    expect((await call("send_message", { ...dense, text: "x".repeat(2049), card_as_is: true })).isError).toBe(true);
+    expect((await call("post_widget", { text: "x", widget, last_message: "true" })).isError).toBe(true);
     for (const [i, [tool, args]] of ([
       ["request_decision", decision], ["post_widget", { text: "A\n\nB", widget }],
-      ["post_widget", { text: "Details", widget: visual }], ["send_message", { ...dense, card_as_is: true }],
+      ["post_widget", { text: "Details", widget: visual }], ["send_message", { text: dense.text }],
     ] as const).entries()) {
       const res = await call(tool, args);
       expect(res.isError, res.content[0].text).toBe(false);
       expect(res._meta).toBeUndefined();
       expect(res.content[0].text).toContain("Sent interim msg_" + (i + 1));
     }
+    const edit = { ...dense, message_id: "msg_4" };
+    const warning = await call("update_message", edit);
+    expect(warning.isError).toBe(true);
+    expect(warning.content[0].text).toContain("card_as_is");
+    expect((await call("update_message", { ...edit, text: "x".repeat(2049), card_as_is: true })).isError).toBe(true);
+    expect((await call("update_message", { ...edit, card_as_is: true })).isError).toBe(false);
     const text = "Intro\n- item\n\nSummary\n\nNext";
     const sent = await call("send_message", { text });
     expect(sent.content[0].text).toContain("msg_5, msg_6 (2 bubbles, lists grouped)");
@@ -1036,7 +1041,7 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       { id: "msg_1", card_design: { layout: "decision", pick_button_id: "opt_2" } },
       { id: "msg_2", text: "A\n\nB", widget },
       { id: "msg_3", widget: visual },
-      { id: "msg_4", text: "Report" },
+      { id: "msg_4", ...dense },
       { id: "msg_5", text: "Intro\n- item\n\nSummary" },
       { id: "msg_6", text: "Edited" },
       { id: "msg_7" },

@@ -8,6 +8,7 @@ export const tables = [
   "shared", "configs", "config_status", "config_history", "telemetry", "mcp_sessions", "hub_cursors", "hub_meta",
   "hub_events", "sessions", "items", "mirror_versions", "mirror_versioned_writers", "mirror_legacy_reset",
   "mirror_uploads", "mirror_stage", "ci_watches", "ci_receipts",
+  "decisions", "decision_projections", "routines", "webhooks",
 ];
 
 // Older boards can retain the offline machine metadata and two planning tables.
@@ -45,6 +46,8 @@ export function exportPage(request: Request, key: string | undefined, sql: SqlSt
     const counts: Record<string, number> = {};
     for (const { name } of sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")) {
       if (name.startsWith("_cf_") || name.startsWith("sqlite_")) continue;
+      // FTS5 is derived from the exported source rows. Its shadow tables contain binary pages.
+      if (/^conversation_fts(?:_(?:data|idx|content|docsize|config))?$/.test(name)) continue;
       if (!supported(name)) return reply({ error: "unrecognized table", name }, 409);
       counts[name] = Number(sql.exec(`SELECT count(*) AS n FROM "${name}"`).one().n);
     }
