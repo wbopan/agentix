@@ -110,6 +110,7 @@ try {
   const close = (id, patch = {}, who = "child", error = false) =>
     call(who, "close_decision", { message_id: id, ...patch }, error);
   assert.match(await close(ids[0], {}, "child", true), /chose=1/);
+  await startTurn("lead", "Review the remaining choices");
   assert.match(await close(ids[1], {}, "lead", true), /Only @child/);
   console.log("PASS stacked projection, rich details, direct owner wake, both receipts, overwrite and ownership checks");
   await card(source, ids[1]).locator("textarea").fill("A third option");
@@ -117,7 +118,16 @@ try {
   await expect(card(lead, ids[1])).toContainText("Answered in chat");
   await card(lead, ids[1]).locator("a").click();
   await expect(card(lead, ids[1]).locator("blockquote")).toContainText("A third option");
-  const more = [await ask("Prose?"), await ask("Withdraw?"), await ask("Old?"), await ask("New?", { revises_message_id: "msg_6" })];
+  const more = [await ask("Prose?"), await ask("Withdraw?"), await ask("Old?")];
+  const stack = await call("lead", "send_message", { text: "Review", decision_ids: ["msg_6", "msg_4"] });
+  const copy = await show("lead", [stack]);
+  await expect(card(copy, "msg_6")).toContainText("Old?");
+  more.push(await ask("New?", { revises_message_id: "msg_6" }));
+  const stale = await fetch(base + "/v1/decisions/msg_6", { method: "POST", headers, body: JSON.stringify({ chose: 0 }) });
+  assert.equal(stale.status, 400);
+  await expect(card(copy, "msg_8")).toContainText("New?", { timeout: 8000 });
+  await expect(card(copy, "msg_6")).toHaveCount(0);
+  assert.deepEqual(board.userMessages("lead").at(-1).decision_ids, ["msg_8", "msg_4"]);
   const page = await show("child", more);
   await expect(card(page, "msg_6")).toContainText("Superseded");
   await startTurn("child", "Use a different time");
@@ -130,10 +140,23 @@ try {
   await card(page, "msg_5").locator(".icard-radio").first().click();
   await expect(card(page, "msg_5").locator("a")).toContainText("A");
   const before = board.head("child");
-  await close("msg_7", { chose: 0, answer_message_id: ref });
+  await close("msg_8", { chose: 0, answer_message_id: ref });
   assert.equal(board.head("child"), before);
-  await expect(card(page, "msg_7")).toContainText("Agent note");
+  await expect(card(page, "msg_8")).toContainText("Agent note");
+  await expect(card(copy, "msg_8")).toContainText("Agent note");
   console.log("PASS custom reply, prose link, withdrawal and later choice, revision and agent note");
+
+  const originalId = (await ask("First version?")).msg.head_id;
+  const relay = await call("lead", "send_message", { text: "Check", decision_ids: [originalId] });
+  const nextId = (await ask("Second version?", { revises_message_id: originalId })).msg.head_id;
+  const current = await ask("Third version?", {
+    revises_message_id: nextId, options: [{ label: "Wait" }, { label: "Proceed" }],
+  });
+  const replacement = card(await show("lead", [relay]), current.msg.head_id);
+  await replacement.getByText("Proceed", { exact: true }).click({ timeout: 8000 });
+  await expect(replacement.locator("a")).toContainText("Proceed");
+  assert.match(await close(current.msg.head_id, {}, "child", true), /chose=1 \(Proceed\)/);
+  console.log("PASS projected choices follow successive revisions and submit against the current ID");
 
   const latest = await ask("Final?", { allow_custom_reply: false, last_message: true });
   const id = latest.msg.head_id;
@@ -144,7 +167,6 @@ try {
   const responses = await Promise.all([post({ chose: 0 }), post({ chose: 1 })]);
   assert.deepEqual(responses.map(r => r.status).sort(), [200, 400]);
   const widget = { type: "ui-card", widget_code: "<ui-card>Done</ui-card>" };
-  await startTurn("lead", "Show me");
   await call("lead", "post_widget", { text: "Done", widget, last_message: true });
   assert.equal(board.agent("child").turn_outcome, "answered");
   assert.equal(board.agent("lead").turn_outcome, "answered");

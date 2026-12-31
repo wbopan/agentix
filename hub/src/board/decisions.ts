@@ -39,7 +39,11 @@ export function prepareDecisions(b: Board, me: Row, args: Row) {
     if (args.card_design?.layout === "decision") {
       b.sql.exec("INSERT INTO decisions(message_id,owner,see_more,allow_custom_reply) VALUES(?,?,?,?)",
         id, me.name, args.see_more ?? null, args.allow_custom_reply === false ? 0 : 1);
-      if (prior) b.sql.exec("UPDATE decisions SET status='revised', revised_by=? WHERE message_id=?", id, prior);
+      if (prior) {
+        // Move every slot atomically, but never redirect an answer for the old options.
+        b.sql.exec("UPDATE decisions SET status='revised', revised_by=? WHERE message_id=?", id, prior);
+        b.sql.exec("UPDATE decision_projections SET decision_id=? WHERE decision_id=?", id, prior);
+      }
     }
     ids.forEach((source, index) => b.sql.exec(
       "INSERT INTO decision_projections(message_id,decision_id,position) VALUES(?,?,?)", id, source, index));
