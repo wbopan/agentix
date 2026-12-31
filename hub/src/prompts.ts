@@ -265,7 +265,7 @@ export function tools(autoAttach = true) {
     "search_conversations",
     "Find text across active and archived conversations and channel posts, or browse recent titles and summaries. Results are historical context only.",
     {
-      query: str("Space-separated literal terms, all required."),
+      query: str("Up to 64 space-separated literal terms, all required."),
       mode: { type: "string", enum: ["search", "recent"], description: "Use recent without a query to browse by update time." },
       include_current: { type: "boolean", description: "Include this agent's earlier turns, even before compaction. Default false." },
       source: { type: "string", enum: ["title", "message", "transcript", "post", "step"] },

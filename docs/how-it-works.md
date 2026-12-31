@@ -57,7 +57,8 @@ may also appear in the transcript and channel history. Step inputs include autom
 The lower bound is inclusive and the upper bound exclusive. Results use Unix seconds.
 
 `GET /v1/search?q=release&limit=20` accepts the same filters and returns one match per conversation,
-with titles first, then relevance and recency. Use `source=body` for navigable snippets. The Hub indexes
+with titles first, then prefix and phrase matches, then recency. Supply up to 64 literal terms.
+Use `source=body` for navigable snippets with edits applied, or `source=post` for original posts. The Hub indexes
 literal terms with SQLite FTS5 trigrams. One- and two-character terms use substring matching, so broad
 short queries can take longer. Export omits the derived index. The destination rebuilds it on startup.
 

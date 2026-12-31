@@ -473,7 +473,7 @@ export class EngineProcess {
     const sid = callParams?.sessionId;
     // Board wakes and direct messages converge here, after the pinned
     // system context has been loaded. Never change a slash command.
-    let delivery = opts.delivery;
+    // Host receipt precedes engine acceptance. A rejected prompt may be replayed after resume.
     let acknowledge: (() => void) | undefined;
     if (method === "session/prompt" && typeof sid === "string" && Array.isArray(params.prompt) &&
         !params.prompt.some(block => block?.type === "text" && String(block.text).trimStart().startsWith("/"))) {
@@ -485,11 +485,10 @@ export class EngineProcess {
             try { update.accepted(); } catch (e) { log("Wiki cursor unavailable", e); }
             acknowledge = undefined;
           };
-          if (delivery) delivery = { id: delivery.id, accepted: () => { acknowledge?.(); opts.delivery?.accepted?.(); } };
         }
       } catch (e) { log("Wiki changes unavailable", e); }
     }
-    const msg = await c.request(method, callParams, opts.timeoutMs ?? 600_000, delivery);
+    const msg = await c.request(method, callParams, opts.timeoutMs ?? 600_000, opts.delivery);
     if (msg.detached || this.handingOff()) throw new AcpDetached(`${method} handed to the next runner`);
     if (msg.closed) throw new AcpError("agy restarted");
     if (msg.sendError) {
