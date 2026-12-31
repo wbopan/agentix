@@ -1622,7 +1622,7 @@ describe("GET /v1/sessions/:id/overview", () => {
   });
 });
 
-it("marks a decision pending until the user replies to that track", async () => {
+it("keeps each live decision pending until that card receives an answer", async () => {
   const { hub } = makeHub();
   seedAgent(hub, { name: "owner", displayName: "Owner", sessionId: "s-owner", pin: "toplevel" });
   seedAgent(hub, { name: "worker", displayName: "Worker", sessionId: "s-worker", spawnedBy: "owner" });
@@ -1630,8 +1630,21 @@ it("marks a decision pending until the user replies to that track", async () => 
     question: "Choose?", options: [{ label: "A" }, { label: "B" }], recommended: 0, reason: "Cost",
   });
   expect(result.isError).toBe(false);
-  const status = async () => (await overview.sessionOverview(hub, "s-owner")).tracks.find(t => t.name === "worker")?.status;
+  const track = async () => (await overview.sessionOverview(hub, "s-owner")).tracks.find(t => t.name === "worker");
+  const status = async () => (await track())?.status;
+  expect((await track())?.summary).toBe("Choose?");
   expect(await status()).toBe("needs_input");
-  hub.board.recordChat(person.id, "worker", 'Pressed the button "A" (action_id: opt_1) on card msg_1.', ["worker"]);
+  const answer = async (id: string) => {
+    const response = await hub.fetch(new Request("https://hub.test/v1/decisions/" + id, {
+      method: "POST", body: JSON.stringify({ chose: 0 }),
+    }));
+    expect(response.status).toBe(200);
+  };
+  expect(hub.board.call(hub.board.agent("worker")!, "request_decision", {
+    question: "Next?", options: [{ label: "C" }, { label: "D" }], recommended: 1, reason: "Time",
+  }).isError).toBe(false);
+  await answer("msg_2");
+  expect(await status()).toBe("needs_input");
+  await answer("msg_1");
   expect(await status()).not.toBe("needs_input");
 });

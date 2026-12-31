@@ -146,7 +146,8 @@ The author can call `close_decision` with the decision's `message_id` and the us
 `chose` as a zero-based index. This records an agent note without granting approval
 or waking anyone. Omitting both fields withdraws the card while allowing a later user
 response. A user answer cannot be overwritten. To replace an open card, pass its ID
-as `revises_message_id` to a new `request_decision`.
+as `revises_message_id` to a new `request_decision`. Existing projections keep the
+same position and show the new options. An answer sent to the old ID is rejected.
 
 For example, call `request_decision` with a question, two to four options, a zero-based
 `recommended` index and a reason. Optional `context` appears above the question.
