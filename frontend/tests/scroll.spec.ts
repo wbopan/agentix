@@ -100,11 +100,20 @@ test("iOS composer growth during keyboard motion or drag stays deferred until se
   const midUntagged = await snapshot();
   assert(midUntagged.dockHeight === initial.dockHeight && midUntagged.nativeDock === initial.nativeDock && midUntagged.scrollHeight === initial.scrollHeight,
     `Untagged mid-keyboard dock must stay deferred before settled: initial=${JSON.stringify(initial)} midUntagged=${JSON.stringify(midUntagged)}`);
-  // Interactive keyboard drag (duration 0, keyboardMoving=true) + panel resize also keeps deferring.
+  // Interactive keyboard drag (duration 0, keyboardMoving=true) + panel resize also keeps deferring,
+  // including when the finger pauses motionless past 800 ms while native sends keepalive heartbeats.
   await sendDock(page, { height: 392, keyboard: 204, keyboardMoving: true, panel: [16, 370, 180] });
   const duringDrag = await snapshot();
   assert(duringDrag.dockHeight === initial.dockHeight && duringDrag.nativeDock === initial.nativeDock && duringDrag.scrollHeight === initial.scrollHeight,
     `Interactive keyboard drag must keep layout deferred before settled: ${JSON.stringify(duringDrag)}`);
+  await page.waitForTimeout(350);
+  await sendDock(page, { height: 392, keyboard: 204, keyboardMoving: true, panel: [16, 370, 180] });
+  await page.waitForTimeout(350);
+  await sendDock(page, { height: 392, keyboard: 204, keyboardMoving: true, panel: [16, 370, 180] });
+  await page.waitForTimeout(260);
+  const heldDrag = await snapshot();
+  assert(heldDrag.dockHeight === initial.dockHeight && heldDrag.nativeDock === initial.nativeDock && heldDrag.scrollHeight === initial.scrollHeight,
+    `Motionless keyboard drag with keepalive heartbeats must stay deferred past 950 ms: initial=${JSON.stringify(initial)} heldDrag=${JSON.stringify(heldDrag)}`);
   // Native settles and requests dockApplied ACK.
   await page.evaluate(() => { window.__swarmSent = []; });
   await sendDock(page, { height: 524, keyboard: 336, settled: true, dockSeq: 77, panel: [16, 370, 180] });
@@ -112,6 +121,12 @@ test("iOS composer growth during keyboard motion or drag stays deferred until se
   const settled = await snapshot();
   assert(settled.nativeDock === "524px" && settled.scrollHeight > initial.scrollHeight,
     `Settled dock must commit final panel+keyboard height: ${JSON.stringify(settled)}`);
+  // Without keepalives or settled (dropped native settle), the 800 ms self-heal still unblocks layout.
+  await sendDock(page, { height: 392, keyboard: 204, keyboardMoving: true, panel: [16, 370, 180] });
+  await page.waitForTimeout(950);
+  const selfHealed = await snapshot();
+  assert(selfHealed.nativeDock === "392px",
+    `Dropped settle without keepalives must still self-heal via dockDeferTimer: ${JSON.stringify(selfHealed)}`);
   await page.close();
 });
 test("width reflow keeps the reader's first visible block in place after an idle scroll", async ({ browser, baseURL }) => {

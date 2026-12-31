@@ -1743,6 +1743,7 @@ final class ChatWebHost {
     /// Interactive keyboard-dismiss tracking state (used by `ChatWebHostDelivery.swift`).
     var keyboardTrack: CADisplayLink?
     var keyboardTrackEnds: CFTimeInterval = .infinity
+    var lastKeyboardKeepalive: CFTimeInterval = 0
     weak var keyboardPlaceholder: UIView?
 #endif
 

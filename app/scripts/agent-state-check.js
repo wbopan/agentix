@@ -2117,8 +2117,14 @@ if (bad) process.exit(1);
       || !hostSrc.includes("motionHoldGen")) {
     problems.push("ChatWebHost.swift: must route composer layout through syncComposerLayout (preserving keyboardMoving: true during iOS keyboard moves/drags) and bound loading motionHeld via motionHoldGen");
   }
-  if (!deliverySrc.includes("refreshComposerMotionHoldTimeout()")) {
-    problems.push("ChatWebHostDelivery.swift: loading=true arrived must refresh the generation-bound motionHold timeout");
+  if (!deliverySrc.includes("refreshComposerMotionHoldTimeout()")
+      || !deliverySrc.includes("lastKeyboardKeepalive")) {
+    problems.push("ChatWebHostDelivery.swift: loading=true arrived must refresh motionHold timeout and trackKeyboard must send motionless-drag keepalives");
+  }
+  const appSrc = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
+  if (!appSrc.includes("(.file, .artifact), (.artifact, .file)")
+      || !appSrc.includes("phoneUnderSnapshots")) {
+    problems.push("SwarmApp.swift: sharesSingletonWebHost must include .file <-> .artifact (shared nav.artifactHost) and capture phoneUnderSnapshots for same-host pushes");
   }
   if (!composerSrc.includes("private var attachmentStripVisible = false")
       || !composerSrc.includes("attachmentTileViews")

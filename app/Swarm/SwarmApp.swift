@@ -345,6 +345,28 @@ final class Nav {
 
     var phoneDrawer = PhoneDrawerStack<Pane>()
     var phoneTransition: PhonePushDirection = .none
+    /// Cached static snapshots of underlying iPhone drawer subpages when the top page shares the
+    /// same singleton `WKWebView` host (`paneHost` or `artifactHost`), so interactive swipe-back
+    /// reveals the real prior page instead of blank paper without fighting over one WebView.
+    var phoneUnderSnapshots: [Pane: PlatformImage] = [:]
+
+#if os(iOS)
+    private static func captureActiveDrawerSnapshot() -> UIImage? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first(where: { !$0.isHidden })
+        guard let window, window.bounds.width > 1, window.bounds.height > 1 else { return nil }
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+        return renderer.image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+        }
+    }
+#endif
+
+    private func prunePhoneUnderSnapshots() {
+        let kept = Set(phoneDrawer.pages)
+        phoneUnderSnapshots = phoneUnderSnapshots.filter { kept.contains($0.key) && $0.key != pane }
+    }
 
     /// Pages above the Overview (or above the main chat, see `phoneStackOverChat`), top last.
     var phoneStack: [Pane] {
@@ -362,10 +384,12 @@ final class Nav {
         guard !replacingTop else { return }
         if pane == .members {
             phoneDrawer.reset()
+            phoneUnderSnapshots.removeAll()
             return
         }
         let drawerOpen = drawer == .swarm
         _ = phoneDrawer.sync(to: pane, isOverview: false, drawerOpen: drawerOpen)
+        prunePhoneUnderSnapshots()
     }
 
     /// Shows `page` in the iPhone drawer: pushed from the trailing edge when the drawer is open,
@@ -374,6 +398,12 @@ final class Nav {
         dismissKeyboard()
         if drawer == .swarm {
             guard pane != page else { return }
+#if os(iOS)
+            if pane != .members, pane.sharesSingletonWebHost(with: page),
+               let snap = Self.captureActiveDrawerSnapshot() {
+                phoneUnderSnapshots[pane] = snap
+            }
+#endif
             let animate = !PlatformApp.reduceMotion
             phoneTransition = animate ? .push : .none
             if animate {
@@ -716,11 +746,14 @@ final class Nav {
             }
         }
 
-        /// True when two subpages share the same singleton `ChatWebHost` (`paneHost`, `fileHost`,
-        /// or `artifactHost`) and therefore must not be mounted live side-by-side during a push/pop.
+        /// True when two subpages share the same singleton `ChatWebHost` (`paneHost` for `.member`,
+        /// or `artifactHost` for `.file` and `.artifact`) and therefore must not be mounted live
+        /// side-by-side during a push/pop.
         func sharesSingletonWebHost(with other: Pane) -> Bool {
             switch (self, other) {
-            case (.member, .member), (.file, .file), (.artifact, .artifact):
+            case (.member, .member),
+                 (.file, .file), (.artifact, .artifact),
+                 (.file, .artifact), (.artifact, .file):
                 return true
             default:
                 return false
@@ -2084,6 +2117,7 @@ final class Nav {
             self.agentPane = .members
             self.artifactSessionID = nil
             self.phoneDrawer.reset()
+            self.phoneUnderSnapshots.removeAll()
         }
         guard afterSlide || drawer == .swarm, pane != .members else { return reset() }
         let tapped = pane

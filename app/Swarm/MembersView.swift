@@ -65,6 +65,15 @@ struct MembersView: View {
                         .offset(x: underShift)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
+                } else if let underPage, underPage != .members,
+                          let snapshot = nav.phoneUnderSnapshots[underPage] {
+                    Image(platformImage: snapshot)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: width, height: geo.size.height)
+                        .offset(x: underShift)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
 
                 if isSubpage {
@@ -133,7 +142,9 @@ struct MembersView: View {
                             popCommitSeq &+= 1
                             let seq = popCommitSeq
                             if reduceMotion {
-                                withoutAnimation {
+                                var quiet = Transaction()
+                                quiet.disablesAnimations = true
+                                withTransaction(quiet) {
                                     popDragOffset = 0
                                     nav.finishPhonePop(animated: false)
                                 }
@@ -142,7 +153,9 @@ struct MembersView: View {
                                     popDragOffset = width
                                 } completion: {
                                     guard popCommitSeq == seq else { return }
-                                    withoutAnimation {
+                                    var quiet = Transaction()
+                                    quiet.disablesAnimations = true
+                                    withTransaction(quiet) {
                                         nav.finishPhonePop(animated: false)
                                         popDragOffset = 0
                                     }

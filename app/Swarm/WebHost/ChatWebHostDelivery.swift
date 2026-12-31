@@ -456,6 +456,7 @@ extension ChatWebHost {
             guard let owner = webView.owner, owner.hostWebView === webView, owner.keyboardOverlap > 1,
                   keyboardTrack == nil else { return }
             keyboardTrackEnds = .infinity
+            lastKeyboardKeepalive = CACurrentMediaTime()
             let link = CADisplayLink(target: self, selector: #selector(trackKeyboard))
             link.add(to: .main, forMode: .common)
             keyboardTrack = link
@@ -480,12 +481,20 @@ extension ChatWebHost {
     }
 
     @objc private func trackKeyboard() {
-        guard CACurrentMediaTime() < keyboardTrackEnds, let owner = webView.owner, owner.hostWebView === webView,
+        let now = CACurrentMediaTime()
+        guard now < keyboardTrackEnds, let owner = webView.owner, owner.hostWebView === webView,
               let window = owner.window, let top = keyboardTop(in: window) else { return stopKeyboardTrack(settle: true) }
         let overlap = max(0, owner.convert(owner.bounds, to: window).maxY - top)
-        guard abs(overlap - owner.keyboardOverlap) > 0.5 else { return }
-        owner.keyboardChanged(overlap: overlap, duration: 0, curveRaw: 7)
-        syncComposerCovers(animated: nil, keyboardMoving: true)
+        if abs(overlap - owner.keyboardOverlap) > 0.5 {
+            owner.keyboardChanged(overlap: overlap, duration: 0, curveRaw: 7)
+            lastKeyboardKeepalive = now
+            syncComposerCovers(animated: nil, keyboardMoving: true)
+        } else if now - lastKeyboardKeepalive >= 0.35 {
+            // Refresh JS's drop-recovery timer while the finger stays down motionless mid-drag
+            // so Web never commits `--dock-height` before the drag settles.
+            lastKeyboardKeepalive = now
+            syncComposerCovers(animated: nil, keyboardMoving: true)
+        }
     }
 
     /// The top of the keyboard as drawn this frame, from the placeholder this process keeps for the
