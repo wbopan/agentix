@@ -195,6 +195,14 @@ struct MobileSnapshotTests {
         #expect(wm.shouldHandleReset(eventBoot: "a", currentBoot: "a", seq: 250, requestedSince: 220) == .reloadKeepingWatermarks)
     }
 
+    @Test func delayedReplayResetInvalidatesDetailsEvenAfterSidebarFallback() {
+        let wm = StreamWatermarks(listSeq: 302, detailSeq: ["hidden": 1])
+        #expect(wm.shouldHandleReset(eventBoot: "a", currentBoot: "a", seq: 301,
+                                     requestedSince: 1, replaying: true) == .reloadKeepingWatermarks)
+        #expect(wm.shouldHandleReset(eventBoot: "a", currentBoot: "a", seq: 301,
+                                     requestedSince: 310, replaying: true) == .reloadAndResetWatermarks)
+    }
+
     @Test func directoryIsBoundToTheRequestSnapshot() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

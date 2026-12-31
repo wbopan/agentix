@@ -80,8 +80,10 @@ extension AppModel {
         var delay: Double = 1
         var needBootstrap = true
         var triedFallback = false
+        var refreshedDuringRetries = false
         while !Task.isCancelled {
             let fast = needBootstrap && loadedOnce && !boot.isEmpty && lastSidebar?.directoryVersion != nil
+            var replayCompletedAt: Date?
             do {
                 // A versioned sidebar comes from a Hub that can signal the end of SSE replay.
                 // Keep applying events without waiting for another sidebar or detail snapshot.
@@ -161,14 +163,16 @@ extension AppModel {
                     handleConnectionRecovered()
                 }
                 let streamStart = Date()
-                var receivedAny = false
+                var replayChanged = false
                 var awaitingReplay = fast
                 var reset = false
                 let requestedSince = seq
                 for try await batch in api.events(since: requestedSince, boot: boot, resume: fast) {
                     if Task.isCancelled { return }
-                    receivedAny = true
-                    if awaitingReplay && batch.contains(where: { $0.type == "reset" }) { reset = true }
+                    if awaitingReplay {
+                        if batch.contains(where: { $0.type != "caught_up" }) { replayChanged = true }
+                        if batch.contains(where: { $0.type == "reset" }) { reset = true }
+                    }
                     applyBatch(batch, replaying: awaitingReplay, requestedSince: requestedSince)
                     if awaitingReplay, let gate, batch.contains(where: { $0.type == "caught_up" }) {
                         awaitingReplay = false
@@ -177,12 +181,17 @@ extension AppModel {
                         connected = true
                         reconnecting = false
                         lastError = nil
-                        delay = 1
-                        finishReplay(started: streamStart, reset: reset, gate: gate)
+                        replayCompletedAt = Date()
+                        let refresh = !refreshedDuringRetries || replayChanged
+                        refreshedDuringRetries = true
+                        finishReplay(started: streamStart, reset: reset, gate: gate, refresh: refresh)
                     }
                 }
                 if awaitingReplay { throw URLError(.networkConnectionLost) }
-                if Date().timeIntervalSince(streamStart) >= 5 || receivedAny {
+                // A marker acknowledges replay but does not prove the stream stays open.
+                if Date().timeIntervalSince(replayCompletedAt ?? streamStart) >= 5 {
+                    delay = 1
+                    refreshedDuringRetries = false
                     continue
                 }
                 needBootstrap = true
@@ -190,7 +199,11 @@ extension AppModel {
                 reconnecting = loadedOnce && delay == 1
             } catch {
                 if Task.isCancelled { return }
-                if fast && !triedFallback {
+                if let replayCompletedAt, Date().timeIntervalSince(replayCompletedAt) >= 5 {
+                    delay = 1
+                    refreshedDuringRetries = false
+                }
+                if fast && !triedFallback && replayCompletedAt == nil {
                     triedFallback = true
                     recoverWithoutStream()
                 }
@@ -254,7 +267,12 @@ extension AppModel {
             || (loading[id] != nil && !detailLoads.canJoin(id: id, currentRestGeneration: API.currentRestSessionGeneration))
     }
 
-    private func finishReplay(started: Date, reset: Bool, gate: ReplayGate) {
+    private func finishReplay(started: Date, reset: Bool, gate: ReplayGate, refresh: Bool) {
+        if !refresh && !visibleSessionIDs.contains(where: { needsSnapshot($0) }) {
+            gate.release()
+            handleConnectionRecovered()
+            return
+        }
         resumeRefresh?.cancel()
         let count = visibleSessionIDs.count
         resumeRefresh = Task {

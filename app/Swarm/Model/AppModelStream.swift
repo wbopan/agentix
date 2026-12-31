@@ -60,7 +60,7 @@ extension AppModel {
         case "reset":
             // Even a newer sidebar says nothing about lost detail deltas.
             let action = watermarks.shouldHandleReset(eventBoot: e.boot, currentBoot: boot, seq: e.seq,
-                                                      requestedSince: requestedSince)
+                                                      requestedSince: requestedSince, replaying: replaying)
             switch action {
             case .ignore:
                 return
