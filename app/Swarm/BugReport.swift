@@ -1024,6 +1024,7 @@ private struct BugReportPreview: View {
 struct BugReportSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(Prefs.appearance) private var appearance = "system"
     @Bindable var draft: BugDraft
     var onClose: (() -> Void)? = nil
@@ -1068,11 +1069,10 @@ struct BugReportSheet: View {
                         }
                         .animatedSwap(recording, animation: Motion.quick)
                     }
-                    if recording, !heard.isEmpty {
+                    FoldReveal(isExpanded: recording && !heard.isEmpty) {
                         Text(heard)
                             .font(.ui(size: 13))
                             .foregroundStyle(Color.ink2)
-                            .transition(.opacity)
                     }
                 }
                 .padding(12)
@@ -1082,15 +1082,16 @@ struct BugReportSheet: View {
                         .strokeBorder(Color.cardHairline, lineWidth: 0.5)
                 )
 
-                if let error = draft.error {
-                    Text(error)
-                        .font(.ui(size: 12.5))
-                        .foregroundStyle(Color.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(Color.red.opacity(0.08), in: .rect(cornerRadius: Corner.row))
-                        .transition(.opacity)
+                FoldReveal(isExpanded: draft.error != nil) {
+                    if let error = draft.error {
+                        Text(error)
+                            .font(.ui(size: 12.5))
+                            .foregroundStyle(Color.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(Color.red.opacity(0.08), in: .rect(cornerRadius: Corner.row))
+                    }
                 }
 
                 HStack(spacing: 8) {
@@ -1123,8 +1124,8 @@ struct BugReportSheet: View {
                 .keyboardShortcut(.return, modifiers: .command)
             }
         }
-        .animatedSwap(recording, animation: Motion.quick)
-        .animatedSwap(draft.error != nil, animation: Motion.quick)
+        .animatedSwap(recording, animation: Motion.fold)
+        .animatedSwap(draft.error != nil, animation: Motion.fold)
         .preferredColorScheme(Prefs.colorScheme(appearance))
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)

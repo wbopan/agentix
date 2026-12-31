@@ -549,7 +549,7 @@ struct PaneOverviewView: View {
             Button {
                 guard !nav.isIgnoringDrawerTap else { return }
                 Haptics.selection()
-                withAnimation(reduceMotion ? nil : Motion.standard) {
+                withAnimation(reduceMotion ? nil : Motion.fold) {
                     showArchived.toggle()
                 }
             } label: {
@@ -560,18 +560,20 @@ struct PaneOverviewView: View {
                     Text("\(tracks.count)")
                         .font(.ui(size: 12, weight: .medium))
                         .monospacedDigit()
+                        .contentTransition(reduceMotion ? .identity : .numericText())
                         .foregroundStyle(Color(.tertiaryLabel))
                     Spacer(minLength: 0)
-                    Image(systemName: showArchived ? "chevron.up" : "chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: ui(11), weight: .semibold))
                         .foregroundStyle(Color(.tertiaryLabel))
+                        .rotationEffect(.degrees(showArchived ? 90 : 0))
                 }
                 .padding(.vertical, 6)
                 .hitArea(.rect)
             }
             .buttonStyle(.plain)
 
-            if showArchived {
+            FoldReveal(isExpanded: showArchived) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
                         if idx > 0 { streamDivider }
@@ -591,7 +593,6 @@ struct PaneOverviewView: View {
                         )
                     }
                 }
-                .transition(.opacity)
             }
         }
     }
@@ -687,7 +688,7 @@ struct PaneOverviewView: View {
             Button {
                 guard !nav.isIgnoringDrawerTap else { return }
                 Haptics.selection()
-                withAnimation(reduceMotion ? nil : Motion.standard) {
+                withAnimation(reduceMotion ? nil : Motion.fold) {
                     showOlderArtifacts.toggle()
                 }
             } label: {
@@ -698,18 +699,20 @@ struct PaneOverviewView: View {
                     Text("\(items.count)")
                         .font(.ui(size: 12, weight: .medium))
                         .monospacedDigit()
+                        .contentTransition(reduceMotion ? .identity : .numericText())
                         .foregroundStyle(Color(.tertiaryLabel))
                     Spacer(minLength: 0)
-                    Image(systemName: showOlderArtifacts ? "chevron.up" : "chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: ui(11), weight: .semibold))
                         .foregroundStyle(Color(.tertiaryLabel))
+                        .rotationEffect(.degrees(showOlderArtifacts ? 90 : 0))
                 }
                 .padding(.vertical, 6)
                 .hitArea(.rect)
             }
             .buttonStyle(.plain)
 
-            if showOlderArtifacts {
+            FoldReveal(isExpanded: showOlderArtifacts) {
                 overviewGroupWell {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
@@ -718,7 +721,6 @@ struct PaneOverviewView: View {
                         }
                     }
                 }
-                .transition(.opacity)
             }
         }
     }
@@ -1057,6 +1059,7 @@ struct PaneOverviewView: View {
                 Text("\(count)")
                     .font(.ui(size: 12, weight: .medium))
                     .monospacedDigit()
+                    .contentTransition(reduceMotion ? .identity : .numericText())
                     .foregroundStyle(Color(.tertiaryLabel))
             }
         }

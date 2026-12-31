@@ -36,6 +36,18 @@ interface ArmedButton extends HTMLElement {
   _origHtml?: string;
 }
 
+function previewRectOf(el: HTMLElement | null): { x: number; y: number; w: number; h: number } | undefined {
+  if (!el) return undefined;
+  const r = el.getBoundingClientRect();
+  if (r.width <= 4 || r.height <= 4) return undefined;
+  return {
+    x: Math.round(r.left * 10) / 10,
+    y: Math.round(r.top * 10) / 10,
+    w: Math.round(r.width * 10) / 10,
+    h: Math.round(r.height * 10) / 10,
+  };
+}
+
 export function attachTranscriptEvents(deps: EventsDeps): void {
   const {
     root, pendingTray, nativeHandler, appState, scroll, motion, liveArea,
@@ -258,7 +270,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       let urls: string[] = [];
       try { urls = JSON.parse(group?.dataset.attMediaUrls || "[]") as string[]; } catch { /* ignore */ }
       const idx = Number(attImgBtn.dataset.attMediaIdx) || 0;
-      if (urls.length) postToSwift({ action: "previewImage", urls, index: idx });
+      if (urls.length) postToSwift({ action: "previewImage", urls, index: idx, rect: previewRectOf(attImgBtn) });
       return;
     }
 
@@ -307,7 +319,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       const imgs = scope ? Array.from(scope.querySelectorAll<HTMLElement>("img[data-md-img], img[data-artifact-img]")) : [mdImg];
       const urls = imgs.map((im) => im.dataset.fullSrc || im.getAttribute("src") || (im as HTMLImageElement).currentSrc || "").filter(Boolean);
       const idx = Math.max(0, imgs.indexOf(mdImg));
-      if (urls.length) postToSwift({ action: "previewImage", urls, index: idx });
+      if (urls.length) postToSwift({ action: "previewImage", urls, index: idx, rect: previewRectOf(mdImg) });
       return;
     }
 
@@ -319,7 +331,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
 
     const annThumb = target.closest<HTMLElement>("[data-ann-img]");
     if (annThumb?.dataset.annImg) {
-      postToSwift({ action: "previewImage", urls: [annThumb.dataset.annImg], index: 0 });
+      postToSwift({ action: "previewImage", urls: [annThumb.dataset.annImg], index: 0, rect: previewRectOf(annThumb) });
       return;
     }
 
@@ -413,7 +425,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       if (grid) {
         try {
           const urls = JSON.parse(grid.dataset.mediaUrls || "[]") as string[];
-          postToSwift({ action: "previewImage", urls, index: Number(mediaBtn.dataset.mediaIdx) || 0 });
+          postToSwift({ action: "previewImage", urls, index: Number(mediaBtn.dataset.mediaIdx) || 0, rect: previewRectOf(mediaBtn) });
         } catch { /* ignore */ }
       }
       return;

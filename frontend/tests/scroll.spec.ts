@@ -62,6 +62,58 @@ test("the dock rides the panel's spring, and the Mac shows a ready chat without 
   assert(fade.mac === "0s" && fade.ios !== "0s", `Only the Mac shows a chat without a fade: ${JSON.stringify(fade)}`);
   await page.close();
 });
+test("iOS composer growth during keyboard motion or drag stays deferred until settled @gate", async ({ browser, baseURL }) => {
+  const page = await webkitPage(browser, { viewport: { width: 402, height: 874 }, hasTouch: true });
+  await page.goto(`${baseURL}/index.html?demo=chat&platform=ios`, { waitUntil: "networkidle" });
+  await sendDock(page, { height: 120, keyboard: 0, panel: [16, 370, 112] });
+  const snapshot = () => page.evaluate(() => {
+    const st = getComputedStyle(document.documentElement);
+    const dock = document.getElementById("composer-dock")!;
+    const anims = dock.getAnimations().filter((a) => (a as CSSTransition).transitionProperty === "--dock-float-a");
+    return {
+      dockHeight: st.getPropertyValue("--dock-height").trim(),
+      nativeDock: st.getPropertyValue("--native-dock").trim(),
+      dockFloat: st.getPropertyValue("--dock-float").trim(),
+      dockDur: st.getPropertyValue("--dock-dur").trim(),
+      easing: anims.map((a) => a.effect!.getTiming().easing),
+      scrollHeight: document.documentElement.scrollHeight,
+    };
+  });
+  const initial = await snapshot();
+  // Keyboard starts rising (300 ms).
+  await sendDock(page, { height: 456, keyboard: 336, duration: 0.30, keyboardMoving: true, panel: [16, 370, 112] });
+  await page.waitForTimeout(100);
+  const midKeyboard = await snapshot();
+  assert(midKeyboard.dockHeight === initial.dockHeight && midKeyboard.nativeDock === initial.nativeDock && midKeyboard.scrollHeight === initial.scrollHeight,
+    `Keyboard rise must defer layout before settled: initial=${JSON.stringify(initial)} mid=${JSON.stringify(midKeyboard)}`);
+  // Image attaches mid-flight: native reuses remaining keyboard duration and keeps keyboardMoving=true.
+  await sendDock(page, { height: 524, keyboard: 336, duration: 0.20, keyboardMoving: true, panel: [16, 370, 180] });
+  const midAttach = await snapshot();
+  assert(midAttach.dockHeight === initial.dockHeight && midAttach.nativeDock === initial.nativeDock && midAttach.scrollHeight === initial.scrollHeight,
+    `Mid-keyboard attachment must not commit layout before settled: initial=${JSON.stringify(initial)} midAttach=${JSON.stringify(midAttach)}`);
+  assert(parseFloat(midAttach.dockFloat) - parseFloat(initial.dockFloat) === 404 && midAttach.dockDur === "200ms",
+    `Mid-keyboard attachment must update --dock-float (+404px) with remaining keyboard duration: initial=${JSON.stringify(initial)} midAttach=${JSON.stringify(midAttach)}`);
+  assert(midAttach.easing.every((e) => !e.startsWith("linear(")),
+    `Mid-keyboard attachment must keep keyboard easing rather than panel spring: ${JSON.stringify(midAttach)}`);
+  // Even an untagged non-settled dock (without keyboardMoving) while keyboard defer is active stays deferred.
+  await sendDock(page, { height: 532, keyboard: 336, duration: 0.42, spring: true, panel: [16, 370, 188] });
+  const midUntagged = await snapshot();
+  assert(midUntagged.dockHeight === initial.dockHeight && midUntagged.nativeDock === initial.nativeDock && midUntagged.scrollHeight === initial.scrollHeight,
+    `Untagged mid-keyboard dock must stay deferred before settled: initial=${JSON.stringify(initial)} midUntagged=${JSON.stringify(midUntagged)}`);
+  // Interactive keyboard drag (duration 0, keyboardMoving=true) + panel resize also keeps deferring.
+  await sendDock(page, { height: 392, keyboard: 204, keyboardMoving: true, panel: [16, 370, 180] });
+  const duringDrag = await snapshot();
+  assert(duringDrag.dockHeight === initial.dockHeight && duringDrag.nativeDock === initial.nativeDock && duringDrag.scrollHeight === initial.scrollHeight,
+    `Interactive keyboard drag must keep layout deferred before settled: ${JSON.stringify(duringDrag)}`);
+  // Native settles and requests dockApplied ACK.
+  await page.evaluate(() => { window.__swarmSent = []; });
+  await sendDock(page, { height: 524, keyboard: 336, settled: true, dockSeq: 77, panel: [16, 370, 180] });
+  await page.waitForFunction(() => (window.__swarmSent || []).some((m) => m.action === "dockApplied" && m.seq === 77), null, { timeout: 3000 });
+  const settled = await snapshot();
+  assert(settled.nativeDock === "524px" && settled.scrollHeight > initial.scrollHeight,
+    `Settled dock must commit final panel+keyboard height: ${JSON.stringify(settled)}`);
+  await page.close();
+});
 test("width reflow keeps the reader's first visible block in place after an idle scroll", async ({ browser, baseURL }) => {
   const page = await webkitPage(browser, { viewport: { width: 700, height: 640 } });
   await page.goto(`${baseURL}/index.html?demo=none&platform=mac`, { waitUntil: "networkidle" });

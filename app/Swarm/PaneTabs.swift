@@ -1549,7 +1549,7 @@ struct PhoneWebPage: View {
                         }
                         .modifier(QuietMenu())
                         .accessibilityLabel("Page Actions")
-                        .transition(.opacity)
+                        .transition(.spatialPop(scale: 0.82, reduceMotion: reduceMotion))
                     }
                 }
             }

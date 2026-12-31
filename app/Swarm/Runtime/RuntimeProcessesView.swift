@@ -142,7 +142,7 @@ struct RuntimeProcessesView: View {
                     let meta = RuntimeFormat.procKindDisplay(g.kind)
 
                     Button {
-                        withAnimation(Motion.quick) {
+                        withAnimation(Motion.fold) {
                             if open { store.expandedProcessKinds.remove(g.kind) }
                             else { store.expandedProcessKinds.insert(g.kind) }
                         }
@@ -200,7 +200,7 @@ struct RuntimeProcessesView: View {
                     }
                     .buttonStyle(.plain)
 
-                    if open {
+                    FoldReveal(isExpanded: open) {
                         processItemsView(g.items)
                     }
                 }

@@ -38,6 +38,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private lazy var textViewFade = IOSVoiceTextFadeController(textView: textView)
     private let attachmentStrip = UIScrollView()
     private var attachmentStripSeq = 0
+    private var attachmentStripVisible = false
+    private var attachmentTileViews: [String: UIView] = [:]
     private let toolbar = UIView()
     private let plusButton = UIButton(type: .system)
     private let chipButton = ModelChipButton()
@@ -1265,7 +1267,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
         let progressShouldShow = page.progress != nil && config.screen == .chat && !config.readOnly
         if let progress = page.progress, progressShouldShow {
-            progressButton.show(count: progress.count, icon: !progress.wide, expanded: progress.expanded)
+            progressButton.show(count: progress.count, icon: !progress.wide, expanded: progress.expanded, animated: canAnimate && progressWasShown)
             let isZh = AppModel.configuredLang == "zh"
             progressButton.accessibilityLabel = progress.count.contains("/")
                 ? (isZh ? "进度 " : "Progress ") + progress.count
@@ -1437,115 +1439,219 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     private func renderAttachments(animated: Bool = true) {
-        let wasEmpty = attachmentStrip.isHidden
+        let wasEmpty = !attachmentStripVisible
         let isEmpty = attachments.isEmpty
-        let canAnimate = animated && canMove && wasEmpty != isEmpty
+        attachmentStripVisible = !isEmpty
+        let allowAnimate = animated && canMove && !PlatformApp.reduceMotion
+        let heightChanged = wasEmpty != isEmpty
+        let animateHeight = allowAnimate && heightChanged
         attachmentStripSeq &+= 1
-        if isEmpty, canAnimate, !PlatformApp.reduceMotion {
-            // The last tiles stay while the panel closes over them, then go.
-            let seq = attachmentStripSeq
-            attachmentStrip.isUserInteractionEnabled = false
-            UIView.animate(withDuration: Motion.leaveTime, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
-                self.attachmentStrip.alpha = 0
-            } completion: { [weak self] _ in
-                guard let self, self.attachmentStripSeq == seq else { return }
-                self.attachmentStrip.subviews.forEach { $0.removeFromSuperview() }
-                self.attachmentStrip.isHidden = true
-                self.attachmentStrip.alpha = 1
-            }
-            relayout(animated: true)
-            return
-        }
-        attachmentStrip.isUserInteractionEnabled = true
-        attachmentStrip.subviews.forEach { $0.removeFromSuperview() }
-        var x: CGFloat = 8
-        for (index, att) in attachments.enumerated() {
-            let tile: AttachmentTileButton
-            if let thumb = att.thumb {
-                let button = AttachmentTileButton(attachmentID: att.id)
-                button.setImage(thumb, for: .normal)
-                button.imageView?.contentMode = .scaleAspectFill
-                button.frame = CGRect(x: x, y: 4, width: 56, height: 56)
-                button.layer.cornerRadius = Corner.block
-                button.layer.cornerCurve = .continuous
-                button.clipsToBounds = true
-                button.backgroundColor = .secondarySystemBackground
-                button.accessibilityLabel = att.attachment.name
-                button.tag = index
-                button.addTarget(self, action: #selector(previewAttachment(_:)), for: .touchUpInside)
-                tile = button
-            } else {
-                let chip = AttachmentTileButton(attachmentID: att.id)
-                chip.frame = CGRect(x: x, y: 12, width: 0, height: 40)
-                chip.backgroundColor = .secondarySystemBackground
-                chip.layer.cornerRadius = Corner.block
-                chip.layer.cornerCurve = .continuous
-                chip.clipsToBounds = true
-                chip.accessibilityLabel = att.attachment.name
-                chip.tag = index
-                chip.addTarget(self, action: #selector(previewFileAttachment(_:)), for: .touchUpInside)
-                let icon = UIImageView(image: UIImage(systemName: "paperclip"))
-                icon.tintColor = .secondaryLabel
-                icon.frame = CGRect(x: 10, y: 12, width: 16, height: 16)
-                icon.contentMode = .scaleAspectFit
-                icon.isUserInteractionEnabled = false
-                let label = UILabel()
-                label.text = att.attachment.name
-                label.font = .systemFont(ofSize: ComposerMetrics.subFont)
-                label.lineBreakMode = .byTruncatingMiddle
-                label.isUserInteractionEnabled = false
-                let w = min(120, label.sizeThatFits(CGSize(width: 120, height: 40)).width)
-                label.frame = CGRect(x: 32, y: 0, width: w, height: 40)
-                chip.addSubview(icon)
-                chip.addSubview(label)
-                chip.frame.size.width = 32 + w + 30
-                tile = chip
-            }
-            tile.isPointerInteractionEnabled = true
-            tile.addInteraction(UIContextMenuInteraction(delegate: self))
-            let drag = UIDragInteraction(delegate: self)
-            drag.isEnabled = true
-            tile.addInteraction(drag)
-            attachmentStrip.addSubview(tile)
-            let remove = UIButton(type: .system)
-            remove.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
-            remove.tintColor = .secondaryLabel
-            remove.accessibilityLabel = "Remove \(att.attachment.name)"
-            remove.tag = index
-            remove.frame = CGRect(x: tile.frame.maxX - 22, y: tile.frame.minY - 4, width: 26, height: 26)
-            remove.addInteraction(UIPointerInteraction(delegate: CirclePointerDelegate.shared))
-            remove.addTarget(self, action: #selector(removeAttachment(_:)), for: .touchUpInside)
-            attachmentStrip.addSubview(remove)
-            x = tile.frame.maxX + 8
-        }
-        attachmentStrip.contentSize = CGSize(width: x, height: 56 + 12)
+        let seq = attachmentStripSeq
+
         if isEmpty {
+            let departing = Array(attachmentTileViews.values)
+            attachmentTileViews.removeAll()
+            if animateHeight {
+                // The last tiles shrink and fade while the panel closes over them, then go.
+                attachmentStrip.isUserInteractionEnabled = false
+                departing.forEach { $0.isUserInteractionEnabled = false }
+                UIView.animate(withDuration: Motion.leaveTime, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+                    self.attachmentStrip.alpha = 0
+                    for tile in departing {
+                        tile.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+                        tile.alpha = 0
+                    }
+                } completion: { [weak self] _ in
+                    guard let self, self.attachmentStripSeq == seq else { return }
+                    self.attachmentStrip.subviews.forEach { $0.removeFromSuperview() }
+                    self.attachmentStrip.isHidden = true
+                    self.attachmentStrip.alpha = 1
+                }
+                relayout(animated: true)
+                return
+            }
+            attachmentStrip.layer.removeAllAnimations()
+            attachmentStrip.subviews.forEach { $0.removeFromSuperview() }
             attachmentStrip.isHidden = true
             attachmentStrip.alpha = 1
-        } else {
+            relayout(animated: false)
+            return
+        }
+
+        attachmentStrip.isUserInteractionEnabled = true
+        let currentIDs = Set(attachments.map(\.id))
+        let removedIDs = attachmentTileViews.keys.filter { !currentIDs.contains($0) }
+        for id in removedIDs {
+            guard let departing = attachmentTileViews.removeValue(forKey: id) else { continue }
+            departing.isUserInteractionEnabled = false
+            if allowAnimate {
+                UIView.animate(withDuration: Motion.leaveTime, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+                    departing.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+                    departing.alpha = 0
+                } completion: { _ in
+                    departing.removeFromSuperview()
+                }
+            } else {
+                departing.removeFromSuperview()
+            }
+        }
+
+        if wasEmpty {
+            // Re-entering (including within 150 ms of removing the last item): drop any departing
+            // ghosts and resume smoothly from the strip's current presentation alpha.
+            let startAlpha: CGFloat = attachmentStrip.isHidden
+                ? 0
+                : CGFloat(attachmentStrip.layer.presentation()?.opacity ?? Float(attachmentStrip.alpha))
+            attachmentStrip.layer.removeAllAnimations()
+            for sub in attachmentStrip.subviews where !attachmentTileViews.values.contains(sub) {
+                sub.removeFromSuperview()
+            }
             attachmentStrip.isHidden = false
-            if wasEmpty, panel.bounds.width > 0 {
+            if panel.bounds.width > 0 {
                 // In place before the panel opens, so the tiles never fly in from an old frame.
                 let m = ComposerMetrics.self
                 UIView.performWithoutAnimation {
                     attachmentStrip.frame = CGRect(x: m.pad, y: m.pad, width: panel.bounds.width - 2 * m.pad, height: 56 + 12)
                 }
             }
-            if canAnimate {
-                attachmentStrip.alpha = 0
+            if allowAnimate {
+                attachmentStrip.alpha = startAlpha
                 Motion.springAnimate(duration: 0.24, damping: 0.86) {
                     self.attachmentStrip.alpha = 1
                 }
             } else {
                 attachmentStrip.alpha = 1
             }
+        } else if !allowAnimate {
+            for sub in attachmentStrip.subviews where !attachmentTileViews.values.contains(sub) {
+                sub.removeFromSuperview()
+            }
+            attachmentStrip.isHidden = false
+            attachmentStrip.alpha = 1
         }
-        relayout(animated: canAnimate)
+
+        var x: CGFloat = 8
+        for (index, att) in attachments.enumerated() {
+            let tileWidth: CGFloat
+            if att.thumb != nil {
+                tileWidth = 56
+            } else {
+                let probe = UILabel()
+                probe.text = att.attachment.name
+                probe.font = .systemFont(ofSize: ComposerMetrics.subFont)
+                let w = min(120, probe.sizeThatFits(CGSize(width: 120, height: 40)).width)
+                tileWidth = 32 + w + 30
+            }
+            let targetFrame = CGRect(x: x, y: 0, width: tileWidth + 4, height: 68)
+            if let existing = attachmentTileViews[att.id] {
+                if existing.frame != targetFrame {
+                    if allowAnimate {
+                        UIView.animate(
+                            springDuration: Motion.surfaceResponse,
+                            bounce: Motion.surfaceBounce,
+                            options: [.beginFromCurrentState, .allowUserInteraction]
+                        ) {
+                            existing.frame = targetFrame
+                        }
+                    } else {
+                        existing.frame = targetFrame
+                    }
+                }
+                if let btn = existing.subviews.first as? AttachmentTileButton {
+                    btn.tag = index
+                }
+            } else {
+                let container = makeAttachmentTileContainer(att: att, index: index, tileWidth: tileWidth)
+                container.frame = targetFrame
+                attachmentTileViews[att.id] = container
+                attachmentStrip.addSubview(container)
+                if allowAnimate {
+                    container.transform = CGAffineTransform(scaleX: 0.64, y: 0.64)
+                    container.alpha = 0
+                    UIView.animate(
+                        springDuration: Motion.surfaceResponse,
+                        bounce: Motion.tileBounce,
+                        options: [.beginFromCurrentState, .allowUserInteraction]
+                    ) {
+                        container.transform = .identity
+                        container.alpha = 1
+                    }
+                }
+            }
+            x += tileWidth + 8
+        }
+        attachmentStrip.contentSize = CGSize(width: x, height: 56 + 12)
+        relayout(animated: animateHeight)
     }
 
-    @objc private func removeAttachment(_ sender: UIButton) {
-        guard attachments.indices.contains(sender.tag) else { return }
-        attachments.remove(at: sender.tag)
+    private func makeAttachmentTileContainer(
+        att: (id: String, attachment: Attachment, thumb: UIImage?),
+        index: Int,
+        tileWidth: CGFloat
+    ) -> UIView {
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: tileWidth + 4, height: 68))
+        let tile: AttachmentTileButton
+        if let thumb = att.thumb {
+            let button = AttachmentTileButton(attachmentID: att.id)
+            button.setImage(thumb, for: .normal)
+            button.imageView?.contentMode = .scaleAspectFill
+            button.frame = CGRect(x: 0, y: 4, width: tileWidth, height: 56)
+            button.layer.cornerRadius = Corner.block
+            button.layer.cornerCurve = .continuous
+            button.clipsToBounds = true
+            button.backgroundColor = .secondarySystemBackground
+            button.accessibilityLabel = att.attachment.name
+            button.tag = index
+            button.addTarget(self, action: #selector(previewAttachment(_:)), for: .touchUpInside)
+            tile = button
+        } else {
+            let chip = AttachmentTileButton(attachmentID: att.id)
+            chip.frame = CGRect(x: 0, y: 12, width: tileWidth, height: 40)
+            chip.backgroundColor = .secondarySystemBackground
+            chip.layer.cornerRadius = Corner.block
+            chip.layer.cornerCurve = .continuous
+            chip.clipsToBounds = true
+            chip.accessibilityLabel = att.attachment.name
+            chip.tag = index
+            chip.addTarget(self, action: #selector(previewFileAttachment(_:)), for: .touchUpInside)
+            let icon = UIImageView(image: UIImage(systemName: "paperclip"))
+            icon.tintColor = .secondaryLabel
+            icon.frame = CGRect(x: 10, y: 12, width: 16, height: 16)
+            icon.contentMode = .scaleAspectFit
+            icon.isUserInteractionEnabled = false
+            let label = UILabel()
+            label.text = att.attachment.name
+            label.font = .systemFont(ofSize: ComposerMetrics.subFont)
+            label.lineBreakMode = .byTruncatingMiddle
+            label.isUserInteractionEnabled = false
+            label.frame = CGRect(x: 32, y: 0, width: max(0, tileWidth - 62), height: 40)
+            chip.addSubview(icon)
+            chip.addSubview(label)
+            tile = chip
+        }
+        tile.isPointerInteractionEnabled = true
+        tile.addInteraction(UIContextMenuInteraction(delegate: self))
+        let drag = UIDragInteraction(delegate: self)
+        drag.isEnabled = true
+        tile.addInteraction(drag)
+        container.addSubview(tile)
+
+        let attID = att.id
+        let remove = UIButton(type: .system, primaryAction: UIAction { [weak self] _ in
+            self?.removeAttachmentByID(attID)
+        })
+        remove.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        remove.tintColor = .secondaryLabel
+        remove.accessibilityLabel = "Remove \(att.attachment.name)"
+        remove.frame = CGRect(x: tile.frame.maxX - 22, y: tile.frame.minY - 4, width: 26, height: 26)
+        remove.addInteraction(UIPointerInteraction(delegate: CirclePointerDelegate.shared))
+        container.addSubview(remove)
+        return container
+    }
+
+    private func removeAttachmentByID(_ id: String) {
+        guard let idx = attachments.firstIndex(where: { $0.id == id }) else { return }
+        attachments.remove(at: idx)
         renderAttachments()
         syncActionButton()
     }
@@ -1569,7 +1675,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private func previewImageAttachment(id: String) {
         let images = attachments.filter { $0.thumb != nil }
         guard let imageIndex = images.firstIndex(where: { $0.id == id }) else { return }
-        onEvent?(.previewImages(urls: images.map { "swarm://draft/\($0.id)" }, index: imageIndex))
+        let sourceRect: CGRect? = attachmentTileViews[id].flatMap { container in
+            let tile = container.subviews.first ?? container
+            guard tile.bounds.width > 4, tile.bounds.height > 4 else { return nil }
+            return convert(tile.bounds, from: tile)
+        }
+        onEvent?(.previewImages(urls: images.map { "swarm://draft/\($0.id)" }, index: imageIndex, sourceRect: sourceRect))
     }
 
     private func topPresenterViewController() -> UIViewController? {
@@ -2534,7 +2645,10 @@ final class ComposerTextView: UITextView {
 final class ProgressCapsule: UIControl {
     private let fill = UIView()
     private let icon = UIImageView()
+    private let labelClip = UIView()
     private let label = UILabel()
+    private var outgoingLabel: UILabel?
+    private var rollSeq = 0
     static let gap: CGFloat = 4
 
     override init(frame: CGRect) {
@@ -2545,9 +2659,12 @@ final class ProgressCapsule: UIControl {
         icon.image = UIImage(systemName: "checklist", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15))
         icon.contentMode = .center
         icon.isUserInteractionEnabled = false
+        labelClip.isUserInteractionEnabled = false
+        labelClip.clipsToBounds = true
         label.font = .monospacedDigitSystemFont(ofSize: ComposerMetrics.uiFont, weight: .medium)
         label.isUserInteractionEnabled = false
-        [fill, icon, label].forEach(addSubview)
+        labelClip.addSubview(label)
+        [fill, icon, labelClip].forEach(addSubview)
         addInteraction(UIPointerInteraction(delegate: nil))
         isAccessibilityElement = true
         accessibilityTraits = .button
@@ -2557,13 +2674,77 @@ final class ProgressCapsule: UIControl {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(count: String, icon showIcon: Bool, expanded: Bool) {
-        let changed = label.text != count || icon.isHidden == showIcon
+    private static func leadingNumber(_ text: String) -> Int? {
+        let digits = text.prefix(while: \.isNumber)
+        return digits.isEmpty ? nil : Int(digits)
+    }
+
+    func show(count: String, icon showIcon: Bool, expanded: Bool, animated: Bool = false) {
+        let oldCount = label.text ?? ""
+        let textChanged = oldCount != count
+        let iconChanged = icon.isHidden == showIcon
+        let shouldRoll = animated
+            && textChanged
+            && !oldCount.isEmpty
+            && !count.isEmpty
+            && !isHidden
+            && window != nil
+            && !UIAccessibility.isReduceMotionEnabled
+
+        rollSeq &+= 1
+        let seq = rollSeq
+        outgoingLabel?.removeFromSuperview()
+        outgoingLabel = nil
+        label.layer.removeAllAnimations()
+        label.transform = .identity
+        label.alpha = 1
+
+        if shouldRoll {
+            let oldNum = Self.leadingNumber(oldCount)
+            let newNum = Self.leadingNumber(count)
+            let upward = (oldNum != nil && newNum != nil) ? (newNum! >= oldNum!) : true
+
+            let ghost = UILabel(frame: label.frame)
+            ghost.font = label.font
+            ghost.textColor = label.textColor
+            ghost.text = oldCount
+            ghost.isUserInteractionEnabled = false
+            labelClip.addSubview(ghost)
+            outgoingLabel = ghost
+
+            label.text = count
+            label.isHidden = false
+            icon.isHidden = !showIcon
+            tint(expanded: expanded)
+            layoutSubviews()
+
+            let dy = max(14, labelClip.bounds.height)
+            let sign: CGFloat = upward ? 1 : -1
+            label.transform = CGAffineTransform(translationX: 0, y: sign * dy)
+            label.alpha = 0
+            UIView.animate(
+                springDuration: Motion.surfaceResponse,
+                bounce: Motion.rollBounce,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                ghost.transform = CGAffineTransform(translationX: 0, y: -sign * dy)
+                ghost.alpha = 0
+                self.label.transform = .identity
+                self.label.alpha = 1
+            } completion: { [weak self] _ in
+                ghost.removeFromSuperview()
+                if self?.rollSeq == seq {
+                    self?.outgoingLabel = nil
+                }
+            }
+            return
+        }
+
         label.text = count
         label.isHidden = count.isEmpty
         icon.isHidden = !showIcon
         tint(expanded: expanded)
-        if changed { setNeedsLayout() }
+        if textChanged || iconChanged { setNeedsLayout() }
     }
 
     private func tint(expanded: Bool) {
@@ -2590,7 +2771,9 @@ final class ProgressCapsule: UIControl {
         var x = ((bounds.width - total) / 2).rounded()
         icon.frame = CGRect(x: x, y: ((bounds.height - iconSize.height) / 2).rounded(), width: iconSize.width, height: iconSize.height)
         x += iconSize.width + gap
-        label.frame = CGRect(x: x, y: ((bounds.height - text.height) / 2).rounded(), width: text.width, height: text.height)
+        let clipHeight = max(text.height, ceil(label.font.lineHeight))
+        labelClip.frame = CGRect(x: x, y: ((bounds.height - clipHeight) / 2).rounded(), width: text.width, height: clipHeight)
+        label.frame = CGRect(x: 0, y: ((clipHeight - text.height) / 2).rounded(), width: text.width, height: text.height)
     }
 }
 

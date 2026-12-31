@@ -802,11 +802,12 @@ private struct RawFold: View {
     let title: String
     let json: String
     @State private var open = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                withAnimation(Motion.quick) { open.toggle() }
+                withAnimation(reduceMotion ? nil : Motion.fold) { open.toggle() }
             } label: {
                 HStack(spacing: 8) {
                     Text(title).font(.ui(size: 15, weight: .medium))
@@ -824,9 +825,8 @@ private struct RawFold: View {
             .buttonStyle(.plain)
             .accessibilityLabel(title)
             .accessibilityValue(open ? "Expanded" : "Collapsed")
-            if open {
+            FoldReveal(isExpanded: open) {
                 CodeBlock(code: json, lang: "json")
-                    .transition(.opacity)
             }
         }
     }
@@ -868,9 +868,9 @@ struct MarkdownSourceView: View {
                         symbol: copied ? "checkmark" : "doc.on.doc"
                     ) {
                         Pasteboard.string = text
-                        withAnimation(Motion.quick) { copied = true }
+                        withAnimation(Motion.standard) { copied = true }
                     }
-                    .animatedSwap(copied, animation: Motion.quick)
+                    .animatedSwap(copied, animation: Motion.standard)
 
                     ModalGlassCloseButton { dismiss() }
                 }

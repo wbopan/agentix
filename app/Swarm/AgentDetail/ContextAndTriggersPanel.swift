@@ -472,7 +472,7 @@ struct TriggersPanel: View {
                     }
                     if hiddenSubCount > 0 {
                         Button {
-                            withAnimation(Motion.quick) { showAllSubs = true }
+                            withAnimation(Motion.fold) { showAllSubs = true }
                         } label: {
                             HStack(spacing: 10) {
                                 triggerIconTile {
@@ -500,7 +500,7 @@ struct TriggersPanel: View {
                         .buttonStyle(.plain)
                     } else if showAllSubs && subs.count > 3 {
                         Button {
-                            withAnimation(Motion.quick) { showAllSubs = false }
+                            withAnimation(Motion.fold) { showAllSubs = false }
                         } label: {
                             HStack {
                                 Spacer(minLength: 0)

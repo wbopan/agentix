@@ -147,10 +147,10 @@ struct MacComposerPanelView: View {
             ZStack {
                 if voiceActive {
                     voiceBar
-                        .transition(.opacity)
+                        .transition(.spatialPop(scale: 0.96, reduceMotion: reduceMotion))
                 } else {
                     toolbar
-                        .transition(.opacity)
+                        .transition(.spatialPop(scale: 0.96, reduceMotion: reduceMotion))
                 }
             }
             .frame(height: m.toolbar)
@@ -174,8 +174,10 @@ struct MacComposerPanelView: View {
             MacWrappingPillLayout(horizontalSpacing: 5, verticalSpacing: 5) {
                 ForEach(state.annotations) { ann in
                     annotationPill(ann)
+                        .transition(.scale(scale: 0.82).combined(with: .opacity))
                 }
             }
+            .animation(surfaceAnim, value: state.annotations.map(\.id))
             .onGeometryChange(for: CGFloat.self) { proxy in
                 min(64, proxy.size.height)
             } action: { nextH in
@@ -328,7 +330,7 @@ struct MacComposerPanelView: View {
                         .accessibilityLabel("Remove \(item.attachment.name)")
                     }
                     .padding(.top, 6)
-                    .transition(.scale(scale: 0.84).combined(with: .opacity))
+                    .transition(.scale(scale: 0.72).combined(with: .opacity))
                 }
             }
             .padding(.horizontal, 8)
@@ -391,7 +393,7 @@ struct MacComposerPanelView: View {
                 }
                 .buttonStyle(MacComposerPressStyle(scale: 0.95, dimOpacity: 0.72))
                 .accessibilityLabel("Model and effort")
-                .transition(.opacity)
+                .transition(.spatialPop(scale: 0.92, anchor: .leading, reduceMotion: reduceMotion))
             }
 
             Spacer(minLength: 4)
@@ -406,6 +408,8 @@ struct MacComposerPanelView: View {
                         if !progress.count.isEmpty {
                             Text(progress.count)
                                 .font(.system(size: m.uiFont, weight: .medium).monospacedDigit())
+                                .contentTransition(allowMotion ? .numericText() : .identity)
+                                .animation(standardAnim, value: progress.count)
                         }
                     }
                     .foregroundStyle(progress.expanded ? Color.accentColor : Color.primary)

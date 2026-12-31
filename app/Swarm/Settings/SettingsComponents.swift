@@ -648,6 +648,7 @@ struct SettingsGuardsDisclosure: View {
     let title: String
     let items: [SettingsGuardItem]
     @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(title: String = "Built-in Guards & Mechanisms", items: [SettingsGuardItem]) {
         self.title = title
@@ -658,7 +659,7 @@ struct SettingsGuardsDisclosure: View {
         if isMac {
             VStack(spacing: 0) {
                 Button {
-                    withAnimation(Motion.quick) { expanded.toggle() }
+                    withAnimation(reduceMotion ? nil : Motion.fold) { expanded.toggle() }
                 } label: {
                     HStack(spacing: 8) {
                         Text(title)
@@ -671,9 +672,10 @@ struct SettingsGuardsDisclosure: View {
                             .padding(.vertical, 2)
                             .background(Color(.tertiarySystemFill), in: Capsule())
                         Spacer()
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Color(.tertiaryLabel))
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -681,9 +683,9 @@ struct SettingsGuardsDisclosure: View {
                 }
                 .buttonStyle(.plain)
 
-                if expanded {
-                    Rectangle().fill(Color.cardHairline).frame(height: 0.5)
+                FoldReveal(isExpanded: expanded) {
                     VStack(spacing: 0) {
+                        Rectangle().fill(Color.cardHairline).frame(height: 0.5)
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                             if idx > 0 {
                                 SettingsRowDivider(leadingInset: 26)

@@ -135,9 +135,15 @@ console.log("agent name lint: PASSED");
     keyProblems.push("File menu must register Go to Everything (⌘N)");
   }
   const chat = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
-  for (const name of ["selectedStep", "reasoningTurn", "selectedBoard", "markdown", "previewImages", "agentCard"]) {
+  const media = fs.readFileSync(swiftPath("MediaPreviewSheet.swift"), "utf8");
+  for (const name of ["selectedStep", "reasoningTurn", "selectedBoard", "markdown", "agentCard"]) {
     const sheet = chat.split(`.sheet(item: $${name}`)[1]?.split(".sheet(item:")[0] || "";
     if (!sheet.includes(".modifier(PreviewShortcut(nav: nav))")) keyProblems.push(`⌘N must dismiss ${name}`);
+  }
+  const mediaPres = media.split("struct MediaPreviewPresentation:")[1]?.split("struct ZoomableImageView:")[0] || "";
+  const mediaShortcutHits = (mediaPres.match(/\.modifier\(PreviewShortcut\(nav: nav\)\)/g) || []).length;
+  if (!chat.includes("MediaPreviewPresentation(\n                request: $previewImages") || mediaShortcutHits < 2) {
+    keyProblems.push("⌘N must dismiss previewImages (both macOS sheet and iOS zoom cover)");
   }
   if (!chat.includes("composer.draftID == req.draftID")) keyProblems.push("Preview captures must stay with the originating draft");
   if (keyProblems.length) {
@@ -723,7 +729,9 @@ if (bad) process.exit(1);
   if ((macComposerSrc.match(/animateTransitions = true/g) || []).length !== 1) {
     problems.push("MacComposer.swift: set state.animateTransitions from canMove, never to a bare true (voice drafts re-enabled motion on every chat switch)");
   }
-  if (!/if swapping \{ composer\?\.motionHeld = true \}[\s\S]*configureComposer\(next, draft:/.test(hostSrc) || !hostSrc.includes("func releaseComposerMotion()")) {
+  if (!/if swapping \{ (?:composer\?\.motionHeld = true|holdComposerMotion\(\)) \}[\s\S]*configureComposer\(next, draft:/.test(hostSrc)
+      || !hostSrc.includes("composer?.motionHeld = true")
+      || !hostSrc.includes("func releaseComposerMotion()")) {
     problems.push("ChatWebHost.swift: setSession must hold the composer's motion before configuring it for another chat, and release it on arrival");
   }
   // The toolbar and the placeholders animate on other curves than the panel: they need their own geometry.
@@ -2087,4 +2095,58 @@ if (bad) process.exit(1);
     process.exit(1);
   }
   console.log("settings option A lint: PASSED");
+}
+
+// Spatial native motion & #245 follow-up invariants (iOS concurrent keyboard+attachment dock sync,
+// logical attachment-strip visibility, generation-bounded loading motionHold, zoom image preview,
+// FoldReveal/edgeSlide, symbolEffect/numericText, and iPhone drawer push stack).
+{
+  const hostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8");
+  const deliverySrc = fs.readFileSync(swiftPath("WebHost/ChatWebHostDelivery.swift"), "utf8");
+  const composerSrc = fs.readFileSync(swiftPath("Composer.swift"), "utf8");
+  const mediaSrc = fs.readFileSync(swiftPath("MediaPreviewSheet.swift"), "utf8");
+  const membersSrc = fs.readFileSync(swiftPath("MembersView.swift"), "utf8");
+  const pageTransSrc = fs.readFileSync(swiftPath("PageTransition.swift"), "utf8");
+  const overviewSrc = fs.readFileSync(swiftPath("PaneOverviewView.swift"), "utf8");
+  const settingsSrc = fs.readFileSync(swiftPath("SettingsView.swift"), "utf8");
+  const runtimeSrc = fs.readFileSync(swiftPath("Runtime/RuntimeView.swift"), "utf8");
+  const problems = [];
+
+  if (!hostSrc.includes("private func syncComposerLayout(animated: Bool)")
+      || !hostSrc.includes("keyboardMoving: true")
+      || !hostSrc.includes("motionHoldGen")) {
+    problems.push("ChatWebHost.swift: must route composer layout through syncComposerLayout (preserving keyboardMoving: true during iOS keyboard moves/drags) and bound loading motionHeld via motionHoldGen");
+  }
+  if (!deliverySrc.includes("refreshComposerMotionHoldTimeout()")) {
+    problems.push("ChatWebHostDelivery.swift: loading=true arrived must refresh the generation-bound motionHold timeout");
+  }
+  if (!composerSrc.includes("private var attachmentStripVisible = false")
+      || !composerSrc.includes("attachmentTileViews")
+      || !composerSrc.includes("labelClip")) {
+    problems.push("Composer.swift: must track logical attachmentStripVisible, animate keyed attachmentTileViews, and roll ProgressCapsule counts inside labelClip");
+  }
+  if (!mediaSrc.includes("struct MediaPreviewPresentation")
+      || !mediaSrc.includes(".navigationTransition(.zoom(")
+      || !mediaSrc.includes(".matchedTransitionSource(")
+      || !mediaSrc.includes(".symbolEffect(.replace)")) {
+    problems.push("MediaPreviewSheet.swift: must present iOS/iPadOS previews via MediaPreviewPresentation (.navigationTransition(.zoom) + .matchedTransitionSource) and morph copy/action symbols with .symbolEffect(.replace)");
+  }
+  if (membersSrc.includes(".fadeSwap(") || !membersSrc.includes("subpageTransition(")) {
+    problems.push("MembersView.swift: iPhone right-drawer subpages must use spatial push/pop (subpageTransition) rather than .fadeSwap");
+  }
+  if (!pageTransSrc.includes("struct FoldReveal") || !pageTransSrc.includes("static func edgeSlide(")) {
+    problems.push("PageTransition.swift: must provide shared FoldReveal and AnyTransition.edgeSlide helpers");
+  }
+  if (!overviewSrc.includes("FoldReveal(isExpanded: showArchived)")
+      || !overviewSrc.includes("FoldReveal(isExpanded: showOlderArtifacts)")) {
+    problems.push("PaneOverviewView.swift: Archived and Older Artifacts disclosures must use FoldReveal");
+  }
+  if (!settingsSrc.includes(".edgeSlide(.bottom") || !runtimeSrc.includes(".edgeSlide(.bottom")) {
+    problems.push("SettingsView.swift / RuntimeView.swift: bottom toasts must slide from the bottom edge via .edgeSlide(.bottom, ...)");
+  }
+  if (problems.length) {
+    console.error("spatial motion guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("spatial motion lint: PASSED");
 }

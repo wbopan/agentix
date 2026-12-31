@@ -634,6 +634,8 @@ extension ChatWebHost {
                 releaseComposerMotion()
                 onTranscriptReady?()
                 Perf.end("switch")
+            } else {
+                refreshComposerMotionHoldTimeout()
             }
         case "dockApplied":
 #if os(iOS)
@@ -761,7 +763,15 @@ extension ChatWebHost {
         case "previewImage":
             let urls = (body["urls"] as? [String]) ?? []
             let idx = (body["index"] as? Int) ?? 0
-            if !urls.isEmpty { onAction?(.previewImage(urls: urls, index: idx)) }
+            let sourceRect: CGRect? = (body["rect"] as? [String: Any]).flatMap { r in
+                guard let x = (r["x"] as? NSNumber)?.doubleValue,
+                      let y = (r["y"] as? NSNumber)?.doubleValue,
+                      let w = (r["w"] as? NSNumber)?.doubleValue,
+                      let h = (r["h"] as? NSNumber)?.doubleValue,
+                      w > 4, h > 4 else { return nil }
+                return CGRect(x: x, y: y, width: w, height: h)
+            }
+            if !urls.isEmpty { onAction?(.previewImage(urls: urls, index: idx, sourceRect: sourceRect)) }
         case "mediaTouch":
 #if os(iOS)
             if let url = body["url"] as? String, !url.isEmpty,

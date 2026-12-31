@@ -193,7 +193,7 @@ struct RuntimeUsageView: View {
             if !rest.isEmpty {
                 RuntimeHairline()
                 Button {
-                    withAnimation(Motion.quick) { store.showAllAgents = true }
+                    withAnimation(Motion.fold) { store.showAllAgents = true }
                 } label: {
                     HStack(spacing: 12) {
                         Text(restLabel)
