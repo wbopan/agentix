@@ -1174,6 +1174,40 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   });
   assert(scrollNextBubble.hasActive && scrollNextBubble.rail && scrollNextBubble.right <= 440 && scrollNextBubble.top >= 0,
     `Stationary-pointer wheel scroll across bubbles must activate .is-rail on new bubble: ${JSON.stringify(scrollNextBubble)}`);
+
+  // Pointer leaving #root clears pointer tracking so subsequent patch / session switch never resurrects stale highlights.
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-leave-1", state: "idle", working: false, hasOlder: false, look, members,
+      items: [{ id: "lv-a1", ord: 1, kind: "agent", ts: nowSec - 60, text: "- First\n- Second\n- Third" }],
+    });
+  }, { look, members, nowSec });
+  await flush();
+  const lvItem2 = (await page.locator('[data-block-id="lv-a1"] .agent-body li').nth(1).boundingBox())!;
+  await page.mouse.move(lvItem2.x + 20, lvItem2.y + lvItem2.height / 2);
+  assert((await page.locator('[data-block-id="lv-a1"] .hover-unit-active').count()) === 1,
+    "Expected hover highlight before pointerleave");
+  // Move pointer outside the 440px viewport to trigger pointerleave on #root.
+  await page.mouse.move(470, lvItem2.y + lvItem2.height / 2);
+  await flush();
+  await page.evaluate(({ nowSec }) => {
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "exp-duet-leave-1",
+      upsert: [{ id: "lv-a2", ord: 2, kind: "agent", ts: nowSec - 30, text: "Appended message" }],
+    });
+  }, { nowSec });
+  await flush();
+  assert((await page.locator(".hover-unit-active").count()) === 0,
+    "Appending a message after pointerleave must not restore stale hover highlight");
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-leave-2", state: "idle", working: false, hasOlder: false, look, members,
+      items: [{ id: "lv-b1", ord: 1, kind: "agent", ts: nowSec - 10, text: "- New first\n- New second\n- New third" }],
+    });
+  }, { look, members, nowSec });
+  await flush();
+  assert((await page.locator(".hover-unit-active").count()) === 0,
+    "Switching sessions after pointerleave must not highlight at stale coordinates");
   await page.setViewportSize({ width: 1120, height: 860 });
 
   // iPad independent centered reading column (640px stage, 100% AI bubbles with zero horizontal

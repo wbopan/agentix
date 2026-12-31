@@ -897,7 +897,14 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
   }
 
   root.addEventListener("pointermove", handlePointerMove, { passive: true });
-  root.addEventListener("pointerleave", () => clear(), { passive: true });
+  root.addEventListener("pointerleave", () => {
+    hasPointer = false;
+    clear();
+  }, { passive: true });
+  window.addEventListener("blur", () => {
+    hasPointer = false;
+    clear();
+  });
   root.addEventListener("focusin", (e) => {
     if (!isMacChat()) return;
     const t = e.target as HTMLElement | null;
