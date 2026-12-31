@@ -108,7 +108,9 @@ export function byteText(limit: number) {
 
 const draftBody = z.string().min(1).max(8192).refine(s => !!s.trim() && !/[\r\x00]/.test(s) && utf8Bytes(s) <= 8192,
   "Use nonempty LF text up to 8192 UTF-8 bytes.");
-const heading = z.string().trim().min(1).max(256).regex(/^[^\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+$/);
+// Keep Unicode escapes out of MCP schema patterns. Go clients reject them during tools/list.
+const heading = z.string().trim().min(1).max(256).refine(s => !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(s),
+  "Draft headings cannot contain control or bidirectional formatting characters.");
 export const Draft = z.strictObject({
   type: z.literal("draft"), channel: heading, recipient: heading, subject: heading.optional(), body: draftBody,
 });
