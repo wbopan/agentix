@@ -464,7 +464,8 @@ final class OverviewTests: XCTestCase {
                     let p = plan(pane, width: width, overhead: overhead)
                     let midX = splitLeading(p, rightOverhead: overhead) + p.pickerWidth / 2
                     XCTAssertEqual(midX, floor(pane) / 2, accuracy: 1)
-                    XCTAssertEqual(p.trailingWidth, floor(p.trailingWidth))
+                    XCTAssertEqual(p.trailingItemWidth, floor(p.trailingItemWidth))
+                    XCTAssertEqual(p.leadingWidth, floor(p.leadingWidth))
                 }
             }
             // Too narrow to center: the trailing controls keep their room and the Picker moves left,
@@ -481,6 +482,29 @@ final class OverviewTests: XCTestCase {
             measuredWithCountsWidth: 291, rightOverhead: OverviewToolbarLayout.baseRightOverhead
         )
         XCTAssertEqual(OverviewToolbarLayout.baseRightOverhead + overlay.trailingWidth + 291 / 2, 450, accuracy: 1)
+    }
+
+    func testOverviewToolbarRoundsTheTwoViewersTogether() {
+        // A cold start with Scheduled 9 reports 8.5 pt despite an 8 pt system margin.
+        let margin = OverviewToolbarLayout.measuredRightOverhead(
+            windowWidth: 1120, pickerMaxX: 957, trailingWidth: 154.5, previous: 8
+        )
+        XCTAssertEqual(margin, 8)
+        for (count, width) in [(9, 298.5), (10, 315.0), (99, 322.5), (100, 339.0)] {
+            let plan = OverviewToolbarLayout.resolve(
+                paneWidth: 477.25, isFullWidthOverlay: false, filters: [.all, .files, .scheduled],
+                filesCount: 9, scheduledCount: count, measuredWithCountsWidth: width, rightOverhead: 8
+            )
+            XCTAssertTrue(plan.showCounts)
+            XCTAssertEqual(plan.pickerWidth, width)
+            // AppKit reserves whole points independently for each viewer. The platter
+            // must also fill its viewer to avoid a half-point leading gap.
+            let platter = width + plan.pickerTrailingInset
+            XCTAssertEqual(platter, ceil(width))
+            XCTAssertEqual(1120 - 8 - ceil(plan.trailingItemWidth), 1024)
+            // The leading item fills exactly what is left of the 477 pt pane.
+            XCTAssertEqual(1120 - 477 + splitLeading(plan, rightOverhead: 8) + platter, 1024)
+        }
     }
 
     func testOverviewToolbarLayoutResponsiveTiersAndWidthInvariants() {

@@ -955,11 +955,16 @@ public enum OverviewToolbarLayout {
         public let showCounts: Bool
         /// Width budgeted for the Picker's glass platter (`0` when `showInToolbar == false`; never forced via `.frame(width:)`).
         public let pickerWidth: CGFloat
-        /// Exact width of the trailing `[ + | ⊞ ]` ToolbarItem so the Picker stays anchored cleanly inside the right pane.
+        /// Space remaining for the trailing `[ + | ⊞ ]` ToolbarItem so the Picker stays anchored cleanly inside the right pane.
         public let trailingWidth: CGFloat
         /// Width of the empty ToolbarItem before the Picker. It takes the space left of the centered
         /// Picker, so the main chat's controls stay on their side of the split divider.
         public let leadingWidth: CGFloat
+
+        // AppKit rounds each toolbar viewer up to a whole point. Assign the spare
+        // pixel to the picker's trailing edge instead of rounding both viewers up.
+        public var pickerTrailingInset: CGFloat { ceil(pickerWidth) - pickerWidth }
+        public var trailingItemWidth: CGFloat { trailingWidth - pickerTrailingInset }
 
         public init(showInToolbar: Bool, showCounts: Bool, pickerWidth: CGFloat, trailingWidth: CGFloat, leadingWidth: CGFloat = 0) {
             self.showInToolbar = showInToolbar
@@ -1115,9 +1120,11 @@ public enum OverviewToolbarLayout {
         let center = floor(centerSpan ?? paneWidth) / 2
         func placed(showCounts: Bool, pickerWidth: CGFloat) -> Plan {
             let room = paneWidth - reservedWidth - pickerWidth
-            // Whole points, so a half-point Picker width never reaches AppKit's rounding boundary.
-            let centered = floor(center - pickerWidth / 2 - effectiveRightOverhead)
-            let trailing = min(room, max(minTrailingWidth, centered))
+            // Center the viewer AppKit rounds up to a whole point, and keep the trailing item whole
+            // too, so a half-point Picker width never reaches AppKit's rounding boundary.
+            let viewer = ceil(pickerWidth)
+            let centered = floor(center - viewer / 2 - effectiveRightOverhead)
+            let trailing = min(room, max(minTrailingWidth, centered) + viewer - pickerWidth)
             let base = isFullWidthOverlay ? 0 : splitLeadingInset - pickerViewerMargin - hiddenItemExtra
             return Plan(
                 showInToolbar: true, showCounts: showCounts, pickerWidth: pickerWidth,
