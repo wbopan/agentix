@@ -147,7 +147,7 @@ export function blockSignature(
     const r = block.receipt;
     const picked = block.msgId ? (localCardChoices.get(block.msgId) || "") : "";
     const day = !ctx.afterSource && block.item ? daySep(block.item.ts, ctx.since) : "";
-    return `card:${day}|${block.msgId}|${picked}|${r ? `${r.actionId}:${r.doneLabel || r.label}` : ""}|${JSON.stringify(block.card || {})}|${JSON.stringify(block.cardDesign || {})}|${membersKey()}`;
+    return `card:${day}|${block.msgId}|${block.decisionIds?.join(",") || ""}|${picked}|${r ? `${r.actionId}:${r.doneLabel || r.label}` : ""}|${JSON.stringify(block.card || {})}|${JSON.stringify(block.cardDesign || {})}|${membersKey()}`;
   }
   if (block.type === "widget") {
     const r = block.receipt;

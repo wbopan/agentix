@@ -132,6 +132,22 @@ function Decision({ d, ctx }: { d: LiveDecision; ctx: CardRenderCtx }) {
   </div>;
 }
 
+// Leave connections available for new cards, replies and the transcript itself.
+// A queued historical read can disappear before a slot opens.
+const historyReads = new Set<() => Promise<void>>();
+let activeReads = 0;
+function drainHistory() {
+  for (const read of historyReads) {
+    if (activeReads >= 3) break;
+    historyReads.delete(read);
+    activeReads++;
+    void read().finally(() => {
+      activeReads--;
+      drainHistory();
+    });
+  }
+}
+
 export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: CardRenderCtx; daySep?: string }) {
   const [cards, setCards] = useState<LiveDecision[]>();
   const [failed, fail] = useState(false);
@@ -139,58 +155,73 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
   const container = useRef<HTMLDivElement>(null);
   const id = block.msgId!;
   useEffect(() => {
-    let version = 0;
-    let visible = true;
-    let loading = false;
+    let disposed = false;
+    let visible = false;
+    let request: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let current: LiveDecision[] | undefined;
-    const refresh = async () => {
-      const request = ++version;
-      loading = true;
+    const changes = new Set<string | undefined>();
+    const active = () => !current || current.some(d => d.status === "open" || d.status === "withdrawn");
+    const read = async () => {
       clearTimeout(timer);
+      const controller = request = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      changes.clear();
       try {
-        const res = await fetch(path(id), { cache: "no-store", signal: AbortSignal.timeout(15000) });
+        const res = await fetch(path(id), { cache: "no-store", signal: controller.signal });
         if (!res.ok) throw new Error();
         const next: LiveDecision[] = await res.json();
-        if (request !== version) return;
+        if (disposed) return;
         if (!Array.isArray(next)) throw new Error();
         current = next;
         setCards(next);
         fail(!next.length && !block.card);
       } catch {
-        if (request !== version) return;
+        if (disposed) return;
         current = undefined;
         fail(true);
+      } finally {
+        clearTimeout(timeout);
+        request = undefined;
       }
-      loading = false;
-      if (!current || current.some(d => ["open", "withdrawn"].includes(d.status))) {
-        // Retry failures quickly and periodically reconcile in case the feed stalled.
-        timer = setTimeout(() => { if (visible && !document.hidden) void refresh(); }, current ? 30000 : 3000);
+      // A projection can be revised during a read. Match against the IDs
+      // actually returned, and reconcile at most once for this batch of events.
+      if (current && (changes.has(undefined) || current.some(d => changes.has(d.message_id)))) {
+        enqueue();
+      } else if (active()) {
+        timer = setTimeout(resume, current ? 30000 : 3000);
       }
     };
+    const enqueue = () => {
+      if (disposed || request) return;
+      historyReads.add(read);
+      drainHistory();
+    };
+    const resume = () => { if (visible && !document.hidden && active()) enqueue(); };
     const changed = (event: Event) => {
-      const source = (event as CustomEvent).detail;
-      // During a revision the pending response may already contain a new ID.
-      if (loading || !current || current.some(d => source ? d.message_id === source : ["open", "withdrawn"].includes(d.status))) {
-        void refresh();
-      }
+      const source = (event as CustomEvent).detail || undefined;
+      if (request) changes.add(source);
+      else if (current && (source ? current.some(d => d.message_id === source) : active())) enqueue();
     };
-    // The host can mount a transcript offscreen. Visibility only gates
-    // reconciliation, never the first read (or its timeout).
-    void refresh();
+    // A new projection can arrive before the host reveals the transcript.
+    // It must not wait for an intersection or sit behind historical reads.
+    const eager = block.newestDecision || attempt > 0;
+    if (eager) void read();
+    let observed = false;
     const observer = new IntersectionObserver(entries => {
-      const entry = entries[entries.length - 1];
-      const returning = !visible && entry.isIntersecting;
-      visible = entry.isIntersecting;
-      if (returning && !loading) void refresh();
+      visible = entries[entries.length - 1].isIntersecting;
+      if (!visible) historyReads.delete(read);
+      else if (observed || !eager) resume();
+      observed = true;
     });
     observer.observe(container.current!);
-    const resume = () => { if (visible && !loading && !document.hidden) void refresh(); };
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("decisionChanged", changed);
     const unsubscribe = subscribeStandalone();
     return () => {
-      version++;
+      disposed = true;
+      historyReads.delete(read);
+      request?.abort();
       clearTimeout(timer);
       observer.disconnect();
       document.removeEventListener("visibilitychange", resume);

@@ -119,6 +119,21 @@ try {
   }, { sessionId, items });
   await switchTo("other", []);
   await expect(live.locator(".decision-stack")).toHaveCount(0);
+  const hidden = await live.addStyleTag({ content: ".decision-stack { transform: translateX(200vw); }" });
+  const reads = [];
+  live.page().on("request", req => {
+    if (req.url().includes("/v1/decisions/")) reads.push(req.url().split("/").at(-1));
+  });
+  const older = originals.map((tool, i) => ({ ...item, id: "older" + i, ord: i + 1, tool }));
+  await switchTo("lead", [...older, { ...item, ord: 3 }]);
+  await expect(live.locator(".decision-stack").last()).toContainText("Second?");
+  assert.deepEqual(reads, [projected.msg.head_id]);
+  await hidden.evaluate(el => el.remove());
+  await live.locator(".decision-stack").last().hover();
+  await live.page().mouse.wheel(0, -2000);
+  await expect(live.locator(".live-decision")).toHaveCount(4);
+  await switchTo("other", []);
+  await expect(live.locator(".decision-stack")).toHaveCount(0);
   const lookup = "**/v1/decisions/" + projected.msg.head_id;
   await live.page().route(lookup, route => route.abort(), { times: 1 });
   await switchTo("lead", [item]);
