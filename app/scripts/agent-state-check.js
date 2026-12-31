@@ -2035,7 +2035,7 @@ if (bad) process.exit(1);
   console.log("macOS Command Center focus lint: PASSED");
 }
 
-// Settings Option A (4x3 navigation, equal 3 engines, 52-mechanism catalog, no Runtime Settings tab,
+// Settings (12 panes of system form controls, 52-mechanism catalog, no Runtime Settings tab,
 // no retired Wiki Sidecar row).
 {
   const settingsSrc = fs.readFileSync(swiftPath("SettingsView.swift"), "utf8");
@@ -2045,10 +2045,19 @@ if (bad) process.exit(1);
   const problems = [];
 
   if (!settingsSrc.includes("NavigationSplitView") || settingsSrc.includes("TabView(selection:")) {
-    problems.push("SettingsView.swift: MacSettingsWindow must use Option A NavigationSplitView, not legacy TabView");
+    problems.push("SettingsView.swift: MacSettingsWindow must use NavigationSplitView, not legacy TabView");
   }
   if (!settingsSrc.includes(".searchable(text:")) {
     problems.push("SettingsView.swift: iOS SettingsView must provide .searchable across settings and mechanisms");
+  }
+  if (!settingsSrc.includes(".formStyle(.grouped)") || !settingsSrc.includes("placement: .sidebar")) {
+    problems.push("SettingsView.swift: MacSettingsWindow must use a grouped Form and the system sidebar search");
+  }
+  for (const file of ["Client", "Engine", "Mechanism", "System"]) {
+    const src = fs.readFileSync(swiftPath(`Settings/Settings${file}Panes.swift`), "utf8");
+    if (/\.background\(|\.padding\(|\.strokeBorder\(|\.monospaced/.test(src)) {
+      problems.push(`Settings${file}Panes.swift: panes are system form rows; no hand-drawn backgrounds, borders, paddings or monospaced values`);
+    }
   }
   if (runtimeSrc.includes("RuntimeSettingsView") || /Text\("Settings"\)\.tag\("settings"\)/.test(runtimeSrc)) {
     problems.push("RuntimeView.swift: Settings tab is retired from Runtime and lives in main Settings > Environment");
@@ -2064,8 +2073,8 @@ if (bad) process.exit(1);
     }
   }
   if (problems.length) {
-    console.error("settings option A guard FAILED:\n  " + problems.join("\n  "));
+    console.error("settings guard FAILED:\n  " + problems.join("\n  "));
     process.exit(1);
   }
-  console.log("settings option A lint: PASSED");
+  console.log("settings lint: PASSED");
 }

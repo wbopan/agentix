@@ -36,7 +36,6 @@ public enum SettingsPaneTint: String, Hashable, Sendable {
     case orange
     case slate
     case networkBlue
-    case green
 }
 
 public enum SettingScope: String, Hashable, Sendable {
@@ -99,7 +98,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
         case .memory: "Memory & Rules"
         case .environment: "Environment"
         case .network: "Network & Services"
-        case .mechanismsMap: "All Mechanisms"
+        case .mechanismsMap: "Advanced"
         }
     }
 
@@ -116,7 +115,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
         case .memory: "book.closed.fill"
         case .environment: "shippingbox.fill"
         case .network: "network"
-        case .mechanismsMap: "square.grid.2x2.fill"
+        case .mechanismsMap: "gearshape.2.fill"
         }
     }
 
@@ -133,7 +132,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
         case .memory: .orange
         case .environment: .slate
         case .network: .networkBlue
-        case .mechanismsMap: .green
+        case .mechanismsMap: .slate
         }
     }
 
@@ -154,7 +153,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
         case .memory: "Wiki and Rules"
         case .environment: "Machine deployment"
         case .network: "Connection and Services"
-        case .mechanismsMap: "52 built-in and configurable"
+        case .mechanismsMap: "All mechanisms, versions and reset"
         }
     }
 
@@ -780,6 +779,15 @@ public struct SettingsMechanism: Identifiable, Hashable, Sendable {
     public let defaultSummary: String
     public let keywords: [String]
 
+    /// Mechanisms whose setting sits behind its pane's `Advanced…` button.
+    private static let advancedIDs: Set<String> = [
+        "explicit-reply-gate", "holding-updates", "subscription-loop-breaker",
+        "host-process-sandbox", "worktree-disk-cleanup",
+        "streaming-asr-fallback", "unfocused-enter-send",
+    ]
+
+    public var opensAdvanced: Bool { Self.advancedIDs.contains(id) }
+
     public init(
         number: Int,
         id: String,
@@ -979,7 +987,7 @@ public enum SettingsCatalog {
         SettingsMechanism(
             number: 20, id: "wiki-semantic-recall", title: "Wiki On-Demand Semantic Recall",
             summary: "Selects up to 4 relevant topic files per conversation turn and re-recalls after compaction.",
-            domain: .memoryMaintenance, pane: .memory, kind: .configurable, scope: .runnerHost,
+            domain: .memoryMaintenance, pane: .memory, kind: .builtInGuard, scope: .runnerHost,
             defaultSummary: "Off / 4 files",
             keywords: ["recall", "semantic", "wiki", "rag", "召回", "语义记忆"]
         ),

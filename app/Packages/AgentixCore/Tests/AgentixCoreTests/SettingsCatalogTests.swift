@@ -287,4 +287,12 @@ final class SettingsCatalogTests: XCTestCase {
         XCTAssertEqual(meta.resolvedCodexModelCatalog.map(\.id), ["gpt-6.3-astra@high"])
         XCTAssertEqual(meta.resolvedCodexModelCatalog.first?.label, "Astra (High)")
     }
+
+    func testMechanismsBehindAdvancedAreConfigurable() {
+        let advanced = SettingsCatalog.mechanisms.filter(\.opensAdvanced)
+        XCTAssertEqual(advanced.count, 7)
+        XCTAssertTrue(advanced.allSatisfy { $0.kind == .configurable })
+        XCTAssertEqual(Set(advanced.map(\.pane)), [.coordination, .environment, .voice])
+        XCTAssertEqual(SettingsPane.mechanismsMap.title, "Advanced")
+    }
 }
