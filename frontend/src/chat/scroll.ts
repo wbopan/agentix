@@ -242,9 +242,7 @@ export function createScrollController(deps: ScrollDeps) {
     const anchor = pin.anchors.find((a) => a.el.isConnected && !a.el.classList.contains("leaving") && !a.el.classList.contains("kept"));
     if (!anchor) return;
     const docTop = layoutDocTop(anchor.el);
-    const moved = stickToBottom && foldAnchor?.el === anchor.el
-      ? docTop - foldAnchor.top - pin.y
-      : docTop - anchor.top;
+    const moved = stickToBottom && foldAnchor?.el === anchor.el ? docTop - foldAnchor.top - pin.y : docTop - anchor.top;
     const short = pin.y + moved - (document.documentElement.scrollHeight - window.innerHeight);
     if (short > 0.5 && !folds.size && floorHeight() > 0) {
       const n = contentHeight();
@@ -898,6 +896,8 @@ export function createScrollController(deps: ScrollDeps) {
         deps.onReaderScrollUpNearTop();
       }
     } else if (!own && appState.screen === "chat") {
+      // WebKit can deliver the last wheel step after the input window. Exclude end clamps and layout changes.
+      if (pin && !stickToBottom && !folds.size && distanceFromBottom() > 1 && contentHeight() === floorLastN) pin.y = y;
       followBottom(120);
     }
     lastScrollY = y;

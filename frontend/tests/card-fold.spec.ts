@@ -83,6 +83,28 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await expect(page.locator("body")).not.toHaveAttribute("data-unexpected-fold", "yes");
   });
 
+  test("a delayed wheel scroll stays at the reader's position @gate", async ({ page }) => {
+    await setup(page, "projection", false, false, 3);
+    await expect(page.locator(".live-decision")).toHaveCount(3);
+    await page.waitForSelector("#root:not(.arriving)");
+    await page.waitForFunction(() => Math.abs(document.documentElement.scrollHeight - innerHeight - scrollY) <= 1);
+    const { target, actual } = await page.evaluate(async () => {
+      const scrollUp = (pixels: number) => new Promise<void>(resolve => {
+        window.addEventListener("scroll", () => resolve(), { once: true });
+        window.scrollBy(0, -pixels);
+      });
+      const target = scrollY - 600;
+      window.dispatchEvent(new WheelEvent("wheel", { deltaY: -600 }));
+      await scrollUp(100);
+      // WebKit can deliver the rest of one wheel gesture after the 300 ms input window.
+      await new Promise(resolve => setTimeout(resolve, 400));
+      await scrollUp(500);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return { target, actual: scrollY };
+    });
+    expect(actual).toBe(target);
+  });
+
   test("reduced motion completes immediately @gate", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await setup(page, "projection", false);
