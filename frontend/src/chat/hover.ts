@@ -10,11 +10,47 @@ const UNIT_QUERY_SELECTOR =
   ".md-code, .md-mermaid, .md-math, tbody tr, thead tr, li, h1, h2, h3, h4, h5, h6, p, .md-alert, blockquote";
 
 const BAR_GAP = 10;
+const RAIL_GAP = 4;
 const EDGE_MARGIN = 12;
+const RAIL_MIN_RIGHT_ROOM = 30;
 const AGENT_BAR_DEFAULT_W = 94;
 const USER_BAR_DEFAULT_W = 64;
 const BAR_DEFAULT_H = 34;
+const RAIL_DEFAULT_W = 26;
+const RAIL_DEFAULT_H = 72;
+const SEAM_TS_H = 18;
 const TALL_UNIT_THRESHOLD = 96;
+const AIM_SETTLE_MS = 160;
+
+interface Box {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+interface AdjacentBox {
+  outer: DOMRect;
+  content: Box;
+}
+
+function rectsOverlap(a: Box, b: Box, pad = 0): boolean {
+  return (
+    a.right + pad > b.left &&
+    a.left - pad < b.right &&
+    a.bottom + pad > b.top &&
+    a.top - pad < b.bottom
+  );
+}
+
+function inViewport(box: Box, safeTop: number): boolean {
+  return (
+    box.left >= 4 &&
+    box.right <= window.innerWidth - 4 &&
+    box.top >= safeTop &&
+    box.bottom <= window.innerHeight - 4
+  );
+}
 
 function normalizeUnit(unit: HTMLElement, body: HTMLElement): HTMLElement {
   if (unit.classList.contains("katex-display")) {
@@ -141,37 +177,66 @@ export function extractUnitText(unit: HTMLElement): string {
   return trimSelectionText(plainText(clone));
 }
 
-/** Check whether the next visible sibling bubble/card sits inside the 2D footprint of an
- *  outside-below timestamp (e.g. 4 px clustered bubbles on the same side), while allowing open
- *  white space beneath a staggered bubble on the opposite side. */
-function hasTightNextSibling(bubble: HTMLElement, tsLeft: number, tsRight: number, gapNeeded: number): boolean {
-  const bRect = bubble.getBoundingClientRect();
-  const overlaps2D = (nr: DOMRect) =>
-    nr.height > 0 &&
-    nr.top - bRect.bottom < gapNeeded &&
-    Math.min(tsRight, nr.right) > Math.max(tsLeft, nr.left);
+/** Measure the tight vertical bounds of actual content (text/blocks) inside a bubble container
+ *  so seam-corridor placement never touches glyphs even when consecutive bubbles are clustered. */
+function getBubbleContentRect(container: HTMLElement, fallback: DOMRect): Box {
+  const scope = container.classList.contains("user-bubble")
+    ? (container.querySelector<HTMLElement>(":scope > .user-card") || container)
+    : container;
+  let top = Infinity;
+  let bottom = -Infinity;
+  let left = Infinity;
+  let right = -Infinity;
 
-  const pair = bubble.closest<HTMLElement>(".user-reply-pair, .user-reply-trailing");
-  if (pair && pair.nextElementSibling) {
-    const nr = pair.nextElementSibling.getBoundingClientRect();
-    if (overlaps2D(nr)) return true;
+  for (const child of Array.from(scope.children) as HTMLElement[]) {
+    if (child.hidden || child.classList.contains("msg-hover-bar") || child.classList.contains("msg-hover-ts") || child.classList.contains("user-tail") || child.classList.contains("user-more")) {
+      continue;
+    }
+    const r = child.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    if (r.top < top) top = r.top;
+    if (r.bottom > bottom) bottom = r.bottom;
+    if (r.left < left) left = r.left;
+    if (r.right > right) right = r.right;
   }
-  const slot = bubble.closest<HTMLElement>("[data-block-id]");
-  if (!slot) return false;
-  for (let sib = slot.nextElementSibling as HTMLElement | null; sib; sib = sib.nextElementSibling as HTMLElement | null) {
-    if (sib.hidden || sib.classList.contains("leaving") || sib.classList.contains("meta-host")) continue;
-    const inner = sib.querySelector<HTMLElement>(".agent-body, .user-bubble, .icard, .question-card, .bpanel, .att-output-row, .att-media-group") || sib;
-    const sr = inner.getBoundingClientRect();
-    if (sr.height <= 0) continue;
-    return overlaps2D(sr);
+
+  if (top === Infinity || bottom === -Infinity) {
+    return { left: fallback.left, right: fallback.right, top: fallback.top, bottom: fallback.bottom };
   }
-  return false;
+  return { left, right, top, bottom };
 }
 
-function clearTimestampPlacement(tsEl: HTMLElement): void {
+function getAdjacentSiblingBox(bubble: HTMLElement, dir: "prev" | "next"): AdjacentBox | null {
+  const pair = bubble.closest<HTMLElement>(".user-reply-pair, .user-reply-trailing");
+  if (pair) {
+    const pairSib = (dir === "next" ? pair.nextElementSibling : pair.previousElementSibling) as HTMLElement | null;
+    if (pairSib) {
+      const r = pairSib.getBoundingClientRect();
+      if (r.height > 0) return { outer: r, content: getBubbleContentRect(pairSib, r) };
+    }
+  }
+  const slot = bubble.closest<HTMLElement>("[data-block-id]");
+  if (!slot) return null;
+  for (
+    let sib = (dir === "next" ? slot.nextElementSibling : slot.previousElementSibling) as HTMLElement | null;
+    sib;
+    sib = (dir === "next" ? sib.nextElementSibling : sib.previousElementSibling) as HTMLElement | null
+  ) {
+    if (sib.hidden || sib.classList.contains("leaving") || sib.classList.contains("meta-host")) continue;
+    const inner = sib.querySelector<HTMLElement>(".agent-body, .user-bubble, .icard, .question-card, .bpanel, .att-output-row, .att-media-group") || sib;
+    const r = inner.getBoundingClientRect();
+    if (r.height <= 0) continue;
+    return { outer: r, content: getBubbleContentRect(inner, r) };
+  }
+  return null;
+}
+
+function clearTimestampPlacement(tsEl: HTMLElement, bubble: HTMLElement): void {
   delete tsEl.dataset.tsOutside;
   delete tsEl.dataset.tsAlign;
   delete tsEl.dataset.tsPos;
+  delete tsEl.dataset.tsHidden;
+  bubble.style.removeProperty("--hover-ts-top");
 }
 
 /** Measure whether the bottom-right corner inside `.agent-body` has enough clear trailing room
@@ -248,6 +313,16 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
   let lastPointerX = 0;
   let lastPointerY = 0;
   let hasPointer = false;
+  let aimAnchor: { x: number; y: number; bubble: HTMLElement; unit: HTMLElement } | null = null;
+  let aimTimer: number | null = null;
+
+  function clearAim(): void {
+    if (aimTimer !== null) {
+      window.clearTimeout(aimTimer);
+      aimTimer = null;
+    }
+    aimAnchor = null;
+  }
 
   function clearHighlight(): void {
     if (highlightedUnit) {
@@ -257,8 +332,27 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
   }
 
   function clear(): void {
+    clearAim();
     clearHighlight();
     currentBubble = null;
+  }
+
+  function safeViewportTop(): number {
+    return (deps.getSafeTop ? deps.getSafeTop() : 0) + 4;
+  }
+
+  function computeTallBarTop(targetRect: DOMRect, bRect: DOMRect, barH: number): number {
+    const safeTop = (deps.getSafeTop ? deps.getSafeTop() : 0) + 12;
+    const visTop = Math.max(targetRect.top + 4, safeTop);
+    const visMax = Math.max(visTop, Math.min(targetRect.bottom, window.innerHeight - 60) - barH);
+    const desired = Math.min(visMax, visTop);
+    return desired - bRect.top;
+  }
+
+  function clampBarTopToViewport(barTop: number, bRect: DOMRect, barH: number): number {
+    const minVp = safeViewportTop() - bRect.top;
+    const maxVp = Math.max(minVp, window.innerHeight - 8 - barH - bRect.top);
+    return Math.min(maxVp, Math.max(minVp, barTop));
   }
 
   function positionAgentBubble(bubble: HTMLElement, unit: HTMLElement | null, isMultiUnit: boolean): void {
@@ -269,82 +363,188 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
     if (bRect.width <= 0 || bRect.height <= 0) return;
 
     const rightRoom = window.innerWidth - bRect.right;
+    const safeTop = safeViewportTop();
     let barW = AGENT_BAR_DEFAULT_W;
     let barH = BAR_DEFAULT_H;
+    let useRail = false;
     let tucked = false;
-    let inlineTucked = false;
     let barTop = 6;
+    let barBox: Box | null = null;
 
     if (bar) {
-      barW = bar.offsetWidth || AGENT_BAR_DEFAULT_W;
-      barH = bar.offsetHeight || BAR_DEFAULT_H;
-      tucked = rightRoom < barW + BAR_GAP + EDGE_MARGIN;
-      inlineTucked = tucked && isMultiUnit;
+      // Cache horizontal pill width whenever the bar is in horizontal mode so layout decisions
+      // never oscillate when switching to or from the compact vertical right-gutter rail.
+      const isCurrentlyRail = bar.classList.contains("is-rail");
+      const horizW = isCurrentlyRail
+        ? (Number(bubble.dataset.hoverHorizW) || AGENT_BAR_DEFAULT_W)
+        : (bar.offsetWidth || AGENT_BAR_DEFAULT_W);
+      if (!isCurrentlyRail && horizW > 0) bubble.dataset.hoverHorizW = String(Math.round(horizW));
+
+      const needsNarrow = rightRoom < horizW + BAR_GAP + EDGE_MARGIN;
+      useRail = needsNarrow && rightRoom >= RAIL_MIN_RIGHT_ROOM;
+      tucked = needsNarrow && !useRail;
+
+      bar.classList.toggle("is-rail", useRail);
       bar.classList.toggle("is-tucked", tucked);
-      bar.classList.toggle("is-inline", inlineTucked);
+
+      // Read post-layout dimensions after toggling rail/tucked so vertical rail height is exact.
+      barW = bar.offsetWidth || (useRail ? RAIL_DEFAULT_W : AGENT_BAR_DEFAULT_W);
+      barH = bar.offsetHeight || (useRail ? RAIL_DEFAULT_H : BAR_DEFAULT_H);
       bubble.style.setProperty("--hover-bar-w", `${Math.round(barW)}px`);
 
       const targetRect = unit ? unit.getBoundingClientRect() : bRect;
       const relTop = targetRect.top - bRect.top;
       const relH = targetRect.height;
 
-      if (tucked && !isMultiUnit) {
-        barTop = -18;
+      if (relH > TALL_UNIT_THRESHOLD) {
+        barTop = computeTallBarTop(targetRect, bRect, barH);
+      } else if (tucked) {
+        barTop = -barH - 4;
       } else if (!isMultiUnit && bRect.height <= 52) {
         barTop = (bRect.height - barH) / 2;
-      } else if (relH <= TALL_UNIT_THRESHOLD) {
-        barTop = relTop + (relH - barH) / 2;
       } else {
-        // Tall unit (e.g. long code block): anchor near the top of the unit's visible viewport
-        // slice so the action bar stays on screen even when the unit's top has scrolled above view.
-        const safeTop = (deps.getSafeTop ? deps.getSafeTop() : 0) + 12;
-        const visTop = Math.max(targetRect.top + 4, safeTop);
-        const visMax = Math.max(visTop, Math.min(targetRect.bottom, window.innerHeight - 60) - barH);
-        const desired = Math.min(visMax, Math.max(targetRect.top + 4, visTop));
-        barTop = desired - bRect.top;
+        barTop = relTop + (relH - barH) / 2;
       }
 
-      if (!tucked || inlineTucked) {
+      if (!useRail && !tucked) {
         const minTop = Math.min(0, (bRect.height - barH) / 2);
         const maxTop = Math.max(minTop, bRect.height - barH);
         barTop = Math.min(maxTop, Math.max(minTop, barTop));
       }
-      barTop = Math.round(barTop);
+      barTop = Math.round(clampBarTopToViewport(barTop, bRect, barH));
       bubble.style.setProperty("--hover-bar-top", `${barTop}px`);
+
+      const barLeft = useRail
+        ? bRect.right + RAIL_GAP
+        : tucked
+          ? bRect.left + Math.max(0, bRect.width - barW - 8)
+          : bRect.right + BAR_GAP;
+      barBox = {
+        left: barLeft,
+        right: barLeft + barW,
+        top: bRect.top + barTop,
+        bottom: bRect.top + barTop + barH,
+      };
     }
 
     if (tsEl && body) {
-      clearTimestampPlacement(tsEl);
+      clearTimestampPlacement(tsEl, bubble);
       const { outside, alignLeft, tsW, tsH } = needsOutsideTimestamp(bubble, body, tsEl);
-      const inlineBarCoversBottomRight = inlineTucked && barTop + barH > bRect.height - tsH - 12;
-      if (!outside && !inlineBarCoversBottomRight) return;
+      const overlapsBar = (box: Box, pad = 2) => Boolean(barBox && rectsOverlap(box, barBox, pad));
 
+      // 1. Inside bottom-right corner when text leaves clean trailing room and bar does not touch it.
+      if (!outside) {
+        const insideBox: Box = {
+          left: bRect.right - 8 - tsW,
+          right: bRect.right - 8,
+          top: bRect.bottom - 7 - tsH,
+          bottom: bRect.bottom - 7,
+        };
+        if (!overlapsBar(insideBox, 2)) return;
+      }
+
+      const prevSib = getAdjacentSiblingBox(bubble, "prev");
+      const nextSib = getAdjacentSiblingBox(bubble, "next");
+      const selfContent = getBubbleContentRect(body, bRect);
       const tsLeft = alignLeft ? bRect.left + 2 : bRect.right - 4 - tsW;
       const tsRight = tsLeft + tsW;
-      const belowBlocked = hasTightNextSibling(bubble, tsLeft, tsRight, tsH + 8);
-      if (!tucked && rightRoom >= tsW + BAR_GAP + EDGE_MARGIN) {
-        const tsBottomTop = bRect.height - 7 - tsH;
-        const barCollidesBottom = barTop + barH + 4 > tsBottomTop && barTop - 4 < bRect.height - 7;
-        if (!barCollidesBottom) {
+
+      // 2. Right corridor outside the bubble on wide panes.
+      if (!useRail && !tucked && rightRoom >= tsW + BAR_GAP + EDGE_MARGIN) {
+        const rightBox: Box = {
+          left: bRect.right + BAR_GAP,
+          right: bRect.right + BAR_GAP + tsW,
+          top: bRect.bottom - 7 - tsH,
+          bottom: bRect.bottom - 7,
+        };
+        if (inViewport(rightBox, safeTop) && !overlapsBar(rightBox, 4)) {
           tsEl.dataset.tsPos = "right";
           return;
         }
-        if (rightRoom >= barW + tsW + BAR_GAP + 8 + EDGE_MARGIN) {
+        const afterBarBox: Box = {
+          left: bRect.right + barW + BAR_GAP + 8,
+          right: bRect.right + barW + BAR_GAP + 8 + tsW,
+          top: bRect.top + barTop + 6,
+          bottom: bRect.top + barTop + 6 + tsH,
+        };
+        if (inViewport(afterBarBox, safeTop) && !overlapsBar(afterBarBox, 2)) {
           tsEl.dataset.tsPos = "after-bar";
           return;
         }
-        if (barTop >= tsH + 6) {
+        const rightAboveBox: Box = {
+          left: bRect.right + BAR_GAP,
+          right: bRect.right + BAR_GAP + tsW,
+          top: bRect.top + barTop - tsH - 4,
+          bottom: bRect.top + barTop - 4,
+        };
+        if (
+          inViewport(rightAboveBox, safeTop) &&
+          !overlapsBar(rightAboveBox, 2) &&
+          (!prevSib || !rectsOverlap(rightAboveBox, prevSib.outer, 2))
+        ) {
           tsEl.dataset.tsPos = "right-above-bar";
           return;
         }
       }
 
-      if (!belowBlocked) {
+      // 3. Outside below when clear of the next sibling, bar, and viewport bottom.
+      const belowBox: Box = {
+        left: tsLeft,
+        right: tsRight,
+        top: bRect.bottom + 4,
+        bottom: bRect.bottom + 4 + tsH,
+      };
+      if (
+        inViewport(belowBox, safeTop) &&
+        !overlapsBar(belowBox, 2) &&
+        (!nextSib || !rectsOverlap(belowBox, nextSib.outer, 2))
+      ) {
         tsEl.dataset.tsOutside = "1";
         if (alignLeft) tsEl.dataset.tsAlign = "left";
-      } else {
-        tsEl.dataset.tsPos = "above";
+        return;
       }
+
+      // 4. Outside above when clear of the previous sibling, bar, and viewport top.
+      const aboveBox: Box = {
+        left: tsLeft,
+        right: tsRight,
+        top: bRect.top - 4 - tsH,
+        bottom: bRect.top - 4,
+      };
+      if (
+        inViewport(aboveBox, safeTop) &&
+        !overlapsBar(aboveBox, 2) &&
+        (!prevSib || !rectsOverlap(aboveBox, prevSib.outer, 2))
+      ) {
+        tsEl.dataset.tsPos = "above";
+        if (alignLeft) tsEl.dataset.tsAlign = "left";
+        return;
+      }
+
+      // 5. Compact 18 px pill centered in the text-free padding seam between clustered bubbles.
+      const trySeam = (gapTop: number, gapBottom: number): boolean => {
+        if (gapBottom - gapTop < SEAM_TS_H + 4) return false;
+        const centerY = (gapTop + gapBottom) / 2;
+        const seamTop = Math.round(centerY - SEAM_TS_H / 2);
+        const seamBox: Box = {
+          left: tsLeft,
+          right: tsRight,
+          top: seamTop,
+          bottom: seamTop + SEAM_TS_H,
+        };
+        if (!inViewport(seamBox, safeTop) || overlapsBar(seamBox, 2)) return false;
+        tsEl.dataset.tsPos = "seam";
+        if (alignLeft) tsEl.dataset.tsAlign = "left";
+        bubble.style.setProperty("--hover-ts-top", `${Math.round(seamTop - bRect.top)}px`);
+        return true;
+      };
+
+      if (nextSib && trySeam(selfContent.bottom, nextSib.content.top)) return;
+      if (prevSib && trySeam(prevSib.content.bottom, selfContent.top)) return;
+
+      // 6. All four sides and both seams are blocked (e.g. stacked edge-to-edge bands in a very
+      // narrow pane): hide the timestamp rather than overlapping text, controls, or viewport edges.
+      tsEl.dataset.tsHidden = "1";
     }
   }
 
@@ -357,10 +557,12 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
     if (bRect.width <= 0 || cRect.height <= 0) return;
 
     const leftRoom = bRect.left;
+    const safeTop = safeViewportTop();
     let barW = USER_BAR_DEFAULT_W;
     let barH = BAR_DEFAULT_H;
     let tucked = false;
     let barTop = 6;
+    let barBox: Box | null = null;
 
     if (bar) {
       barW = bar.offsetWidth || USER_BAR_DEFAULT_W;
@@ -369,40 +571,166 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
       bar.classList.toggle("is-tucked", tucked);
       bubble.style.setProperty("--hover-bar-w", `${Math.round(barW)}px`);
 
-      if (tucked) {
-        barTop = -18;
+      if (cRect.height > TALL_UNIT_THRESHOLD) {
+        barTop = computeTallBarTop(cRect, bRect, barH);
+      } else if (tucked) {
+        barTop = -barH - 4;
       } else {
         const cardOffset = cRect.top - bRect.top;
-        barTop = cRect.height <= TALL_UNIT_THRESHOLD
-          ? cardOffset + (cRect.height - barH) / 2
-          : cardOffset + 6;
+        barTop = cardOffset + (cRect.height - barH) / 2;
       }
-      barTop = Math.round(barTop);
+      barTop = Math.round(clampBarTopToViewport(barTop, bRect, barH));
       bubble.style.setProperty("--hover-bar-top", `${barTop}px`);
+
+      const barLeft = tucked ? bRect.right - 4 - barW : bRect.left - BAR_GAP - barW;
+      barBox = {
+        left: barLeft,
+        right: barLeft + barW,
+        top: bRect.top + barTop,
+        bottom: bRect.top + barTop + barH,
+      };
     }
 
     if (tsEl) {
-      clearTimestampPlacement(tsEl);
+      clearTimestampPlacement(tsEl, bubble);
       const tsW = tsEl.offsetWidth || 78;
       const tsH = tsEl.offsetHeight || 22;
       const tsRight = bRect.right - 4;
       const tsLeft = tsRight - tsW;
-      const belowBlocked = hasTightNextSibling(bubble, tsLeft, tsRight, tsH + 8);
-      if (!belowBlocked) {
+      const prevSib = getAdjacentSiblingBox(bubble, "prev");
+      const nextSib = getAdjacentSiblingBox(bubble, "next");
+      const selfContent = getBubbleContentRect(bubble, bRect);
+      const overlapsBar = (box: Box, pad = 2) => Boolean(barBox && rectsOverlap(box, barBox, pad));
+
+      const belowBox: Box = {
+        left: tsLeft,
+        right: tsRight,
+        top: bRect.bottom + 4,
+        bottom: bRect.bottom + 4 + tsH,
+      };
+      if (
+        inViewport(belowBox, safeTop) &&
+        !overlapsBar(belowBox, 2) &&
+        (!nextSib || !rectsOverlap(belowBox, nextSib.outer, 2))
+      ) {
         tsEl.dataset.tsOutside = "1";
-      } else if (!tucked && leftRoom >= barW + tsW + BAR_GAP + 8 + EDGE_MARGIN) {
-        tsEl.dataset.tsPos = "before-bar";
-      } else if (!tucked && leftRoom >= tsW + BAR_GAP + EDGE_MARGIN) {
-        tsEl.dataset.tsPos = "left";
-      } else {
-        tsEl.dataset.tsPos = "above";
+        return;
       }
+
+      if (!tucked) {
+        const beforeBarBox: Box = {
+          left: bRect.left - barW - BAR_GAP - 8 - tsW,
+          right: bRect.left - barW - BAR_GAP - 8,
+          top: bRect.top + barTop + 6,
+          bottom: bRect.top + barTop + 6 + tsH,
+        };
+        if (inViewport(beforeBarBox, safeTop) && !overlapsBar(beforeBarBox, 2)) {
+          tsEl.dataset.tsPos = "before-bar";
+          return;
+        }
+        const leftBox: Box = {
+          left: bRect.left - BAR_GAP - tsW,
+          right: bRect.left - BAR_GAP,
+          top: bRect.bottom - 7 - tsH,
+          bottom: bRect.bottom - 7,
+        };
+        if (inViewport(leftBox, safeTop) && !overlapsBar(leftBox, 4)) {
+          tsEl.dataset.tsPos = "left";
+          return;
+        }
+      }
+
+      const aboveBox: Box = {
+        left: tsLeft,
+        right: tsRight,
+        top: bRect.top - 4 - tsH,
+        bottom: bRect.top - 4,
+      };
+      if (
+        inViewport(aboveBox, safeTop) &&
+        !overlapsBar(aboveBox, 2) &&
+        (!prevSib || !rectsOverlap(aboveBox, prevSib.outer, 2))
+      ) {
+        tsEl.dataset.tsPos = "above";
+        return;
+      }
+
+      const trySeam = (gapTop: number, gapBottom: number): boolean => {
+        if (gapBottom - gapTop < SEAM_TS_H + 4) return false;
+        const centerY = (gapTop + gapBottom) / 2;
+        const seamTop = Math.round(centerY - SEAM_TS_H / 2);
+        const seamBox: Box = {
+          left: tsLeft,
+          right: tsRight,
+          top: seamTop,
+          bottom: seamTop + SEAM_TS_H,
+        };
+        if (!inViewport(seamBox, safeTop) || overlapsBar(seamBox, 2)) return false;
+        tsEl.dataset.tsPos = "seam";
+        bubble.style.setProperty("--hover-ts-top", `${Math.round(seamTop - bRect.top)}px`);
+        return true;
+      };
+
+      if (nextSib && trySeam(selfContent.bottom, nextSib.content.top)) return;
+      if (prevSib && trySeam(prevSib.content.bottom, selfContent.top)) return;
+      tsEl.dataset.tsHidden = "1";
     }
   }
 
   function isMacChat(): boolean {
     return (deps.getPlatform() === "mac" || document.documentElement.dataset.platform === "mac") &&
       deps.getScreen() === "chat";
+  }
+
+  function applyAgentUnit(agentBubble: HTMLElement, body: HTMLElement, unit: HTMLElement | null): void {
+    const isMultiUnit = countAgentUnits(body) > 1;
+    if (unit) {
+      activeUnitByBubble.set(agentBubble, unit);
+    } else {
+      activeUnitByBubble.delete(agentBubble);
+    }
+    if (isMultiUnit && unit) {
+      if (highlightedUnit !== unit) {
+        clearHighlight();
+        highlightedUnit = unit;
+        highlightedUnit.classList.add("hover-unit-active");
+      }
+    } else {
+      clearHighlight();
+    }
+    positionAgentBubble(agentBubble, unit, isMultiUnit);
+  }
+
+  function refreshFromPointer(): void {
+    if (!hasPointer || !currentBubble || !currentBubble.isConnected || !isMacChat()) return;
+    if (!currentBubble.classList.contains("agent-bubble")) return;
+    const body = currentBubble.querySelector<HTMLElement>(":scope > .agent-body");
+    if (!body) return;
+    const hit = document.elementFromPoint(lastPointerX, lastPointerY);
+    if (hit && hit.closest(".msg-hover-bar")) return;
+    const unit = resolveAgentUnit(hit && body.contains(hit) ? hit : null, body, lastPointerY);
+    applyAgentUnit(currentBubble, body, unit);
+    if (unit) aimAnchor = { x: lastPointerX, y: lastPointerY, bubble: currentBubble, unit };
+  }
+
+  function isAimingAtBar(
+    x: number,
+    y: number,
+    prevX: number,
+    agentBubble: HTMLElement,
+    lockedUnit: HTMLElement,
+  ): boolean {
+    if (!aimAnchor || aimAnchor.bubble !== agentBubble || aimAnchor.unit !== lockedUnit) return false;
+    if (x <= prevX || x <= aimAnchor.x) return false;
+    const bar = agentBubble.querySelector<HTMLElement>(":scope > .msg-hover-bar");
+    if (!bar) return false;
+    const barRect = bar.getBoundingClientRect();
+    if (barRect.width <= 0 || barRect.height <= 0) return false;
+    if (barRect.left <= aimAnchor.x || x > barRect.left + 4) return false;
+    const t = Math.min(1, (x - aimAnchor.x) / Math.max(1, barRect.left - aimAnchor.x));
+    const minY = aimAnchor.y + (barRect.top - 6 - aimAnchor.y) * t;
+    const maxY = aimAnchor.y + (barRect.bottom + 6 - aimAnchor.y) * t;
+    return y >= minY && y <= maxY;
   }
 
   function refresh(): void {
@@ -418,24 +746,12 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
     if (currentBubble.classList.contains("agent-bubble")) {
       const body = currentBubble.querySelector<HTMLElement>(":scope > .agent-body");
       if (!body) return;
-      const isMultiUnit = countAgentUnits(body) > 1;
       let unit = activeUnitByBubble.get(currentBubble) || null;
       if (!unit || !unit.isConnected || !body.contains(unit)) {
         const hit = hasPointer ? document.elementFromPoint(lastPointerX, lastPointerY) : null;
         unit = resolveAgentUnit(hit && body.contains(hit) ? hit : null, body, hasPointer ? lastPointerY : undefined);
-        if (unit) activeUnitByBubble.set(currentBubble, unit);
-        else activeUnitByBubble.delete(currentBubble);
       }
-      if (isMultiUnit && unit) {
-        if (highlightedUnit !== unit) {
-          clearHighlight();
-          highlightedUnit = unit;
-          highlightedUnit.classList.add("hover-unit-active");
-        }
-      } else {
-        clearHighlight();
-      }
-      positionAgentBubble(currentBubble, unit, isMultiUnit);
+      applyAgentUnit(currentBubble, body, unit);
     } else if (currentBubble.classList.contains("user-bubble")) {
       positionUserBubble(currentBubble);
     }
@@ -443,12 +759,15 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
 
   function handlePointerMove(e: PointerEvent): void {
     if (e.pointerType === "touch") return;
+    const prevX = lastPointerX;
+    const hadPrev = hasPointer;
     lastPointerX = e.clientX;
     lastPointerY = e.clientY;
     hasPointer = true;
     if (!isMacChat()) return;
     const docEl = document.documentElement;
     if (docEl.classList.contains("is-selecting") || docEl.classList.contains("has-selection")) {
+      clearAim();
       clearHighlight();
       return;
     }
@@ -459,6 +778,10 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
     // Moving onto the floating bar itself keeps the locked bubble and unit completely stable.
     const onBar = target.closest<HTMLElement>(".msg-hover-bar");
     if (onBar) {
+      if (aimTimer !== null) {
+        window.clearTimeout(aimTimer);
+        aimTimer = null;
+      }
       const owner = onBar.closest<HTMLElement>(".agent-bubble, .user-bubble");
       if (owner && owner.classList.contains("agent-bubble")) {
         currentBubble = owner;
@@ -477,32 +800,45 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
 
     const agentBubble = target.closest<HTMLElement>(".transcript-blocks .agent-bubble");
     if (agentBubble) {
+      const sameBubble = currentBubble === agentBubble;
       currentBubble = agentBubble;
       const body = agentBubble.querySelector<HTMLElement>(":scope > .agent-body");
       if (!body) return;
-      const unitCount = countAgentUnits(body);
-      const isMultiUnit = unitCount > 1;
       const unit = resolveAgentUnit(target, body, e.clientY);
-      if (unit) {
-        activeUnitByBubble.set(agentBubble, unit);
-      } else {
-        activeUnitByBubble.delete(agentBubble);
+      const lockedUnit = sameBubble ? (activeUnitByBubble.get(agentBubble) || null) : null;
+
+      // Preserve the active unit during a straight-line rightward sweep toward the right-side bar
+      // (including diagonal sweeps to top/bottom buttons on a compact vertical rail or tight list),
+      // settling onto the hovered sibling after AIM_SETTLE_MS if the pointer stops over it instead.
+      if (
+        hadPrev &&
+        lockedUnit &&
+        lockedUnit.isConnected &&
+        body.contains(lockedUnit) &&
+        unit !== lockedUnit &&
+        isAimingAtBar(e.clientX, e.clientY, prevX, agentBubble, lockedUnit)
+      ) {
+        if (aimTimer !== null) window.clearTimeout(aimTimer);
+        aimTimer = window.setTimeout(() => {
+          aimTimer = null;
+          aimAnchor = null;
+          refreshFromPointer();
+        }, AIM_SETTLE_MS);
+        return;
       }
-      if (isMultiUnit && unit) {
-        if (highlightedUnit !== unit) {
-          clearHighlight();
-          highlightedUnit = unit;
-          highlightedUnit.classList.add("hover-unit-active");
-        }
-      } else {
-        clearHighlight();
+
+      if (aimTimer !== null) {
+        window.clearTimeout(aimTimer);
+        aimTimer = null;
       }
-      positionAgentBubble(agentBubble, unit, isMultiUnit);
+      applyAgentUnit(agentBubble, body, unit);
+      aimAnchor = unit ? { x: e.clientX, y: e.clientY, bubble: agentBubble, unit } : null;
       return;
     }
 
     const userBubble = target.closest<HTMLElement>(".transcript-blocks .user-bubble");
     if (userBubble) {
+      clearAim();
       clearHighlight();
       currentBubble = userBubble;
       positionUserBubble(userBubble);
@@ -510,6 +846,7 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
     }
 
     if (currentBubble) {
+      clearAim();
       clearHighlight();
       currentBubble = null;
     }

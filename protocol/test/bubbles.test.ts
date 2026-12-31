@@ -33,3 +33,17 @@ it("preserves historical inline list edit targets at the same cap", () => {
     "Intro:\n- item", "Closing\n\nNext",
   ]);
 });
+
+it("replays divider receipts without shifting old edits at the same cap", () => {
+  const text = "First\n\n---\n\nSecond\n\nThird";
+  expect(splitMessageBubbles(text, false, 2, "Sent msg_1, msg_2 (2 bubbles).")).toEqual([
+    "First", "---\n\nSecond\n\nThird",
+  ]);
+  for (const limit of [1, 2, 4]) {
+    const sent = splitMessageBubbles(text, false, limit);
+    const note = bubbleCountNote(text, sent.length);
+    expect(splitMessageBubbles(text, false, sent.length, note)).toEqual(sent);
+  }
+  const nested = "- item\n\n  - child\n\n---";
+  expect(splitMessageBubbles(nested, false, 1, bubbleCountNote(nested, 1))).toEqual(["- item\n\n  - child"]);
+});

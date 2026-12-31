@@ -159,7 +159,8 @@ export function blockSignature(
     return `widget:${day}|${block.msgId || ""}|${w?.type || ""}|${w?.title || ""}|${w?.widget_code || ""}|${block.widgetFallback || ""}|${r ? `${r.actionId}:${r.doneLabel || r.label}` : ""}`;
   }
   if (block.type === "outputs") {
-    return `out:${JSON.stringify(block.outputs || [])}`;
+    const day = !ctx.afterSource && block.item ? daySep(block.item.ts, ctx.since) : "";
+    return `out:${day}|${JSON.stringify(block.outputs || [])}`;
   }
   if (block.type === "quick-replies") {
     return `qr:${block.key || ""}|${(block.replies || []).join("\x01")}`;

@@ -694,6 +694,7 @@ import "../fileview/main";
         const prevLoading = appState.loading;
         const prevError = appState.error;
         const prevWorking = appState.working;
+        const prevReadOnly = appState.readOnly;
         const prevQuestion = checkQuestion ? JSON.stringify(appState.question) : "";
         const prevProgress = checkProgress ? JSON.stringify(appState.progress) : "";
         const prevLiveSummary = checkLiveSummary ? JSON.stringify(appState.liveSummary) : "";
@@ -729,6 +730,7 @@ import "../fileview/main";
           appState.loading !== prevLoading ||
           appState.error !== prevError ||
           appState.working !== prevWorking ||
+          appState.readOnly !== prevReadOnly ||
           (checkQuestion && JSON.stringify(appState.question) !== prevQuestion) ||
           (checkProgress && JSON.stringify(appState.progress) !== prevProgress) ||
           (checkLiveSummary && JSON.stringify(appState.liveSummary) !== prevLiveSummary) ||

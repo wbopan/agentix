@@ -431,7 +431,7 @@ function AgentBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
   const item = block.item!;
   const day = ctx.afterSource ? "" : timeSepLabel(item.ts, ctx.since, env.appState.lang);
   const hoverTs = formatHoverTimestamp(item.ts, env.appState.lang);
-  const html = window.SwarmMarkdown.render(item.text || "");
+  const html = window.SwarmMarkdown.renderBubble(item.text || "");
   return (
     <>
       {day ? <div className="time-sep">{day}</div> : null}
@@ -685,8 +685,13 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
       const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since, appState.lang) : "";
       return <WidgetBlock block={block} ctx={env.widgetCtx()} daySep={day} />;
     }
-    case "outputs":
-      return <AttachedOutputs block={block} ctx={env.cardCtx()} />;
+    case "outputs": {
+      const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since, appState.lang) : "";
+      return <>
+        {day ? <div className="time-sep">{day}</div> : null}
+        <AttachedOutputs block={block} ctx={env.cardCtx()} />
+      </>;
+    }
     case "quick-replies":
       return <QuickReplies block={block} />;
     case "board":

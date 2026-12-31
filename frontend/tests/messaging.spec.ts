@@ -374,7 +374,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     arcAudit.separateGap >= 7.5 && arcAudit.separateGap <= 8.5,
     `strict referenced_agent_ids arc / separate-bubble gap failed: ${JSON.stringify(arcAudit)}`);
 
-  // Standalone Markdown table / code-block / rule bubbles in multi-bubble explicit messages must
+  // Standalone Markdown table / code-block bubbles in multi-bubble explicit messages must
   // fill the full reading column on both iPhone (390px) and Mac (900px) instead of collapsing under
   // fit-content + container-type: inline-size (invalid nested :has regression guard), while short
   // prose bubbles continue hugging their text and wide tables scroll inside the bubble without page overflow.
@@ -409,6 +409,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     return {
       colW,
       pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+      divider: Boolean(document.querySelector('[data-block-id="sb-1:b5"], .agent-body hr')),
       bubbles: slots.map((slot) => {
         const body = slot.querySelector(".agent-body");
         const tbl = slot.querySelector(".md-table-wrap");
@@ -425,7 +426,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   };
 
   const iosStandalone = await page.evaluate(measureStandalone);
-  assert(iosStandalone.pageOverflow <= 0 && iosStandalone.colW >= 340 && iosStandalone.bubbles.length === 6,
+  assert(iosStandalone.pageOverflow <= 0 && iosStandalone.colW >= 340 && iosStandalone.bubbles.length === 5,
     `iPhone standalone block layout setup failed: ${JSON.stringify(iosStandalone)}`);
   assert(iosStandalone.bubbles[0].bodyW < iosStandalone.colW - 40,
     `iPhone short prose bubble should still hug its text: ${JSON.stringify(iosStandalone.bubbles[0])}`);
@@ -438,8 +439,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     `iPhone standalone short code bubble collapsed/shrank: ${JSON.stringify(iosStandalone.bubbles[3])} (colW=${iosStandalone.colW})`);
   assert(iosStandalone.bubbles[4].bodyW >= iosStandalone.colW - 2 && iosStandalone.bubbles[4].codeW >= iosStandalone.colW - 2,
     `iPhone standalone long code bubble shrank: ${JSON.stringify(iosStandalone.bubbles[4])} (colW=${iosStandalone.colW})`);
-  assert(iosStandalone.bubbles[5].bodyW >= iosStandalone.colW - 2,
-    `iPhone standalone hr bubble collapsed: ${JSON.stringify(iosStandalone.bubbles[5])} (colW=${iosStandalone.colW})`);
+  assert(!iosStandalone.divider, "iPhone should omit the standalone rule and its slot");
 
   await page.setViewportSize({ width: 900, height: 844 });
   await page.evaluate(() => { document.documentElement.dataset.platform = "mac"; });
@@ -447,7 +447,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   const macStandalone = await page.evaluate(measureStandalone);
   const macExpectedColW = Math.round(Math.min(960, 900 - 2 * Math.min(80, Math.max(32, 900 * 0.08))));
   const macExpectedAiW = Math.round(Math.min(640, macStandalone.colW - 64));
-  assert(macStandalone.pageOverflow <= 0 && Math.abs(macStandalone.colW - macExpectedColW) <= 2 && macStandalone.bubbles.length === 6,
+  assert(macStandalone.pageOverflow <= 0 && Math.abs(macStandalone.colW - macExpectedColW) <= 2 && macStandalone.bubbles.length === 5,
     `Mac standalone block layout setup failed: ${JSON.stringify(macStandalone)} (expectedColW=${macExpectedColW})`);
   assert(macStandalone.bubbles[0].bodyW < macExpectedAiW - 100,
     `Mac short prose bubble should still hug its text: ${JSON.stringify(macStandalone.bubbles[0])}`);
@@ -459,8 +459,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     `Mac standalone short code bubble width mismatch: ${JSON.stringify(macStandalone.bubbles[3])} (expectedAiW=${macExpectedAiW})`);
   assert(Math.abs(macStandalone.bubbles[4].bodyW - macExpectedAiW) <= 2 && Math.abs(macStandalone.bubbles[4].codeW - macExpectedAiW) <= 2,
     `Mac standalone long code bubble width mismatch: ${JSON.stringify(macStandalone.bubbles[4])} (expectedAiW=${macExpectedAiW})`);
-  assert(Math.abs(macStandalone.bubbles[5].bodyW - macExpectedAiW) <= 2,
-    `Mac standalone hr bubble width mismatch: ${JSON.stringify(macStandalone.bubbles[5])} (expectedAiW=${macExpectedAiW})`);
+  assert(!macStandalone.divider, "Mac should omit the standalone rule and its slot");
 
   // Wide desktop staggered chat layout (Option A: 960px stage, 640px AI bubble, 540px user bubble,
   // 320px stagger corridor, centered time-sep across full 960px stage, hover bar anchored to bubble).
@@ -864,9 +863,9 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   assert(userQuote && userQuote.text === "Check both rollout options and report back.",
     `User hover Reply failed: ${JSON.stringify(userQuote)}`);
 
-  // Narrow Mac pane (440px): straight 22-step pointer path from item #2 & paragraph #3 to Copy
-  // must stay locked on the hovered unit (never jumping to the prior item) with zero overflow.
-  await page.setViewportSize({ width: 440, height: 844 });
+  // Narrow Mac pane (440px): compact vertical right-gutter rail sits completely outside .agent-body
+  // (never blocking end-of-line links or selection), and straight 22-step sweeps to Copy/Reply stay locked.
+  await page.setViewportSize({ width: 440, height: 680 });
   await flush();
   for (const [sel, expectedSubstr] of [
     ['[data-block-id="dh-a1"] .agent-body li >> nth=1', "Roll back"],
@@ -876,21 +875,26 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     const tBox = (await targetLoc.boundingBox())!;
     await page.mouse.move(tBox.x + tBox.width * 0.35, tBox.y + tBox.height / 2);
     const barInfo = await page.evaluate(() => {
+      const body = document.querySelector<HTMLElement>('[data-block-id="dh-a1"] .agent-body')!.getBoundingClientRect();
       const bar = document.querySelector<HTMLElement>('[data-block-id="dh-a1"] .msg-hover-bar')!;
       const cp = bar.querySelector<HTMLElement>('[data-hover-action="copy"]')!.getBoundingClientRect();
+      const rp = bar.querySelector<HTMLElement>('[data-hover-action="reply"]')!.getBoundingClientRect();
       const br = bar.getBoundingClientRect();
       return {
-        tucked: bar.classList.contains("is-tucked"),
-        inline: bar.classList.contains("is-inline"),
+        rail: bar.classList.contains("is-rail"),
+        bodyRight: Math.round(body.right),
         left: Math.round(br.left),
         right: Math.round(br.right),
+        top: Math.round(br.top),
         cx: cp.left + cp.width / 2,
         cy: cp.top + cp.height / 2,
+        rx: rp.left + rp.width / 2,
+        ry: rp.top + rp.height / 2,
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       };
     });
-    assert(barInfo.tucked && barInfo.inline && barInfo.left >= 0 && barInfo.right <= 440 && barInfo.overflow <= 0,
-      `Narrow Mac pane hover tuck failed for ${sel}: ${JSON.stringify(barInfo)}`);
+    assert(barInfo.rail && barInfo.left >= barInfo.bodyRight && barInfo.right <= 440 && barInfo.top >= 0 && barInfo.overflow <= 0,
+      `Narrow Mac pane right-gutter rail failed for ${sel}: ${JSON.stringify(barInfo)}`);
     // Walk straight from unit body to Copy center in 22 steps, then click.
     await page.mouse.move(barInfo.cx, barInfo.cy, { steps: 22 });
     await page.evaluate(() => { window.__posted = []; });
@@ -898,9 +902,96 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     const narrowCopied = await page.evaluate(() => window.__posted.find((m) => m.action === "copyText"));
     assert(narrowCopied && narrowCopied.text.includes(expectedSubstr),
       `Narrow Mac pane straight-line Copy for ${sel} got wrong text: ${JSON.stringify(narrowCopied)}`);
+    // Diagonal 22-step sweep from unit body to top Reply button also stays locked via aim-triangle.
+    await page.mouse.move(tBox.x + tBox.width * 0.35, tBox.y + tBox.height / 2);
+    await page.mouse.move(barInfo.rx, barInfo.ry, { steps: 22 });
+    await page.evaluate(() => { window.__posted = []; });
+    await page.mouse.click(barInfo.rx, barInfo.ry);
+    const narrowQuoted = await page.evaluate(() => window.__posted.find((m) => m.action === "composerQuote"));
+    assert(narrowQuoted && narrowQuoted.text.includes(expectedSubstr),
+      `Narrow Mac pane diagonal Reply for ${sel} got wrong text: ${JSON.stringify(narrowQuoted)}`);
   }
 
-  // Read-only session omits dead Reply buttons from both agent and user hover bars.
+  // Narrow Mac pane (440x680): end-of-line links stay 100% unobstructed, and 3 consecutive
+  // long-line clustered bubbles keep timestamps & rails clear of text, each other, and viewport edges.
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-narrow-edges", state: "idle", working: false, hasOlder: false, look, members,
+      items: [
+        {
+          id: "ne-link", ord: 1, kind: "agent", ts: nowSec - 90,
+          text: "First paragraph above.\n\nSecond paragraph has a different [answer](#details).\n\nThird paragraph below.",
+        },
+        { id: "ne-u2", ord: 2, kind: "user", ts: nowSec - 75, text: "Cluster next" },
+        {
+          id: "ne-cluster", ord: 3, kind: "tool", ts: nowSec - 60,
+          tool: {
+            name: "user_message", status: "done",
+            msg: {
+              ids: ["nc_1", "nc_2", "nc_3"], head_id: "nc_1", last_message: true,
+              bubbles: [
+                "This is a sentence with a long final line.",
+                "This is a sentence with a long final line.",
+                "This is a sentence with a long final line.",
+              ],
+            },
+          },
+        },
+      ],
+    });
+  }, { look, members, nowSec });
+  await flush();
+  await page.evaluate(() => { window.scrollTo(0, 0); });
+  await flush();
+  const linkCheck = await page.evaluate(() => {
+    const a = document.querySelector<HTMLElement>('[data-block-id="ne-link"] a[href="#details"]')!;
+    const ar = a.getBoundingClientRect();
+    return { x: ar.left + ar.width / 2, y: ar.top + ar.height / 2 };
+  });
+  await page.mouse.move(120, linkCheck.y);
+  await page.mouse.move(linkCheck.x, linkCheck.y, { steps: 10 });
+  const linkHit = await page.evaluate(({ x, y }) => {
+    const el = document.elementFromPoint(x, y) as HTMLElement | null;
+    return { tag: el?.tagName || null, text: el?.textContent?.trim() || null, inBar: Boolean(el?.closest(".msg-hover-bar")) };
+  }, linkCheck);
+  assert(linkHit.tag === "A" && linkHit.text === "answer" && !linkHit.inBar,
+    `Narrow-pane end-of-line link must never be obstructed by hover bar: ${JSON.stringify(linkHit)}`);
+
+  for (const bid of ["ne-cluster:b0", "ne-cluster:b1", "ne-cluster:b2"]) {
+    const box = (await page.locator(`[data-block-id="${bid}"] .agent-body`).boundingBox())!;
+    await page.mouse.move(box.x + 80, box.y + box.height / 2);
+    const geom = await page.evaluate((id) => {
+      const bubble = document.querySelector<HTMLElement>(`[data-block-id="${id}"] .agent-bubble`)!;
+      const bar = bubble.querySelector<HTMLElement>(":scope > .msg-hover-bar")!.getBoundingClientRect();
+      const tsEl = bubble.querySelector<HTMLElement>(":scope > .msg-hover-ts")!;
+      const ts = tsEl.getBoundingClientRect();
+      const tsHidden = tsEl.dataset.tsHidden === "1";
+      const ov = (a: DOMRect, b: DOMRect) =>
+        Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
+        Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+      const allPs = Array.from(document.querySelectorAll<HTMLElement>('[data-block-id^="ne-cluster:"] .agent-body p')).map((p) => p.getBoundingClientRect());
+      return {
+        barTop: Math.round(bar.top),
+        barRight: Math.round(bar.right),
+        tsTop: Math.round(ts.top),
+        tsBottom: Math.round(ts.bottom),
+        tsRight: Math.round(ts.right),
+        tsHidden,
+        tsPos: tsEl.dataset.tsPos || tsEl.dataset.tsOutside || "inside",
+        tsBarOverlap: tsHidden ? 0 : Math.round(ov(ts, bar)),
+        tsTextOverlap: tsHidden ? 0 : Math.round(allPs.reduce((s, r) => s + ov(ts, r), 0)),
+        barTextOverlap: Math.round(allPs.reduce((s, r) => s + ov(bar, r), 0)),
+      };
+    }, bid);
+    assert(
+      geom.barTop >= 0 && geom.barRight <= 440 && geom.barTextOverlap === 0 &&
+      (geom.tsHidden || (geom.tsTop >= 0 && geom.tsBottom <= 680 && geom.tsRight <= 440 && geom.tsBarOverlap === 0 && geom.tsTextOverlap === 0)),
+      `Narrow-pane clustered hover geometry overlap for ${bid}: ${JSON.stringify(geom)}`,
+    );
+  }
+
+  // Read-only session omits dead Reply buttons from both agent and user hover bars,
+  // and dynamic patch(readOnly / state.canSend) toggles them cleanly without needing upsert.
   await page.setViewportSize({ width: 1120, height: 860 });
   await page.evaluate(({ look, members, nowSec }) => {
     window.SwarmChat.receive({
@@ -919,6 +1010,18 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   }));
   assert(roState.replyBtns === 0 && roState.agentBtns === 2 && roState.userBtns === 1,
     `Read-only session must omit Reply hover buttons: ${JSON.stringify(roState)}`);
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "patch", sessionId: "exp-duet-readonly", readOnly: false });
+  });
+  await flush();
+  const rwAfterPatch = await page.evaluate(() => document.querySelectorAll('.msg-hover-btn[data-hover-action="reply"]').length);
+  assert(rwAfterPatch === 2, `patch(readOnly:false) must restore Reply buttons without upsert, got ${rwAfterPatch}`);
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "patch", sessionId: "exp-duet-readonly", state: { canSend: false } });
+  });
+  await flush();
+  const roAfterCanSend = await page.evaluate(() => document.querySelectorAll('.msg-hover-btn[data-hover-action="reply"]').length);
+  assert(roAfterCanSend === 0, `patch(state.canSend:false) must remove Reply buttons without upsert, got ${roAfterCanSend}`);
 
   // Multi-paragraph list item, separate user_message bubbles in one turn, in-place patch while
   // hovered, and tall 70-line code block visibility (PR #259 review regressions).
@@ -979,8 +1082,8 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   assert(patchedCopy && patchedCopy.text.includes("Updated"),
     `In-place patch while hovered must keep Copy clickable with fresh text: ${JSON.stringify(patchedCopy)}`);
 
-  // Tall 70-line code block scrolled halfway down in a 680px viewport: hover bar stays inside viewport.
-  await page.setViewportSize({ width: 1120, height: 680 });
+  // Tall 70-line code block scrolled halfway down in both wide (1120x680) and narrow (440x680)
+  // viewports: hover bar stays visible inside viewport without drifting offscreen.
   const longCode = "```ts\n" + Array.from({ length: 70 }, (_, i) => `export const line_${i + 1} = ${i + 1};`).join("\n") + "\n```";
   await page.evaluate(({ look, members, nowSec, longCode }) => {
     window.SwarmChat.receive({
@@ -988,16 +1091,19 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       items: [{ id: "tc-a1", ord: 1, kind: "agent", ts: nowSec - 10, text: longCode }],
     });
   }, { look, members, nowSec, longCode });
-  await flush();
-  await page.evaluate(() => { window.scrollTo(0, 700); });
-  await flush();
-  await page.mouse.move(300, 300);
-  const tallBar = await page.evaluate(() => {
-    const r = document.querySelector<HTMLElement>('[data-block-id="tc-a1"] .msg-hover-bar')!.getBoundingClientRect();
-    return { top: Math.round(r.top), bottom: Math.round(r.bottom) };
-  });
-  assert(tallBar.top >= 0 && tallBar.bottom <= 680,
-    `Tall 70-line code block hover bar must stay visible inside viewport: ${JSON.stringify(tallBar)}`);
+  for (const [vw, ptrX] of [[1120, 300], [440, 200]] as const) {
+    await page.setViewportSize({ width: vw, height: 680 });
+    await flush();
+    await page.evaluate(() => { window.scrollTo(0, 786); });
+    await flush();
+    await page.mouse.move(ptrX, 300);
+    const tallBar = await page.evaluate(() => {
+      const r = document.querySelector<HTMLElement>('[data-block-id="tc-a1"] .msg-hover-bar')!.getBoundingClientRect();
+      return { top: Math.round(r.top), bottom: Math.round(r.bottom), right: Math.round(r.right) };
+    });
+    assert(tallBar.top >= 0 && tallBar.bottom <= 680 && tallBar.right <= vw,
+      `Tall 70-line code block hover bar (${vw}x680) must stay visible inside viewport: ${JSON.stringify(tallBar)}`);
+  }
   await page.setViewportSize({ width: 1120, height: 860 });
 
   // iPad independent centered reading column (640px stage, 100% AI bubbles with zero horizontal
@@ -2337,3 +2443,72 @@ async function runUnifiedMotionTest(browser, baseUrl) {
   console.log("unified motion test: PASSED");
 }
 
+
+test("chat omits thematic breaks without shifting historical edits @gate", async ({ page }) => {
+  await page.goto("/index.html?platform=ios");
+  const result = await page.evaluate(async () => {
+    const bubbles = ["***", "First", "---", "Second", "___\n\n<hr>", "> ---", "1. ---", "- ***", "- <hr>"];
+    const ids = bubbles.map((_, i) => "msg_" + (i + 1));
+    const items = [
+      { id: "u", kind: "user", text: "History" },
+      { id: "m", kind: "tool", tool: { name: "user_message", status: "done", msg: { ids, bubbles, head_id: ids[0] } } },
+      { id: "e", kind: "tool", tool: { name: "update_message", status: "done", msg: {
+        message_id: "msg_4", text: "Edited\n\n---\n\nMore\n<hr />\nEnd\n\n```\n---\n```",
+      } } },
+      { id: "a", kind: "tool", tool: { name: "user_message", status: "done", msg: {
+        ids: ["msg_10"], bubbles: ["---"], attached_outputs: [{ kind: "link", ref: "https://example.org" }],
+      } } },
+    ].map((item, ord) => ({ ...item, ord: ord + 1, ts: (item.id === "a" ? 87400 : 1000) + ord }));
+    window.SwarmChat.receive({ type: "setSession", sessionId: "rules", state: "idle", working: false, items });
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return {
+      blocks: [...document.querySelectorAll('[data-block-type="agent"]')].map(el => el.dataset.clusterCont || "0"),
+      paragraphs: [...document.querySelectorAll(".agent-body p")].map(el => el.textContent),
+      rules: document.querySelectorAll(".agent-body hr").length,
+      code: document.querySelector(".agent-body .md-code")?.textContent,
+      outputs: document.querySelectorAll(".att-output-row").length,
+      outputTime: !!document.querySelector('[data-block-type="outputs"] .time-sep'),
+      carousel: window.SwarmMarkdown.renderBubble("~~~carousel\nA\n\n***\n\nB\n~~~"),
+      fenced: window.SwarmMarkdown.renderBubble("---\n~~~yaml\nkey: value\n---\nkey: next\n~~~"),
+      documentHtml: window.SwarmMarkdown.render("Edited\n\n---\n\nMore"),
+      chatHtml: window.SwarmMarkdown.renderBubble("Edited\n\n---\n\nMore"),
+      status: window.SwarmMarkdown.renderBubble("---\nStatus: OK\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n---\n\nDone"),
+      title: window.SwarmMarkdown.renderBubble("---\nResult: OK\n\nTitle\n---\nBody"),
+      heading: window.SwarmMarkdown.renderBubble("Title\n---"),
+      yaml: window.SwarmMarkdown.renderBubble("---\ntitle: Title\n---\nBody"),
+      table: window.SwarmMarkdown.renderBubble("| A | B |\n|---|---|\n| 1 | 2 |"),
+    };
+  });
+  assert(result.status.includes("<table>") && result.title.includes("<h2>Title</h2>"), result.status + result.title);
+  assert(result.outputTime && !result.carousel.includes("<hr") && result.carousel.includes("<p>A</p><p>B</p>") &&
+    result.fenced.split("<pre>").length === 2 && result.fenced.includes("---"), JSON.stringify(result));
+  assert(result.chatHtml === "<p>Edited</p><p>More</p>" && result.heading === "<h2>Title</h2>" &&
+    result.yaml.includes("---") && result.table.includes("<table>"), JSON.stringify(result));
+  assert(result.blocks.join() === "0,1" && result.paragraphs.join() === "First,Edited,More,End" &&
+    !result.rules && result.code?.includes("---") && result.outputs === 1 && result.documentHtml.includes("<hr"),
+    "unexpected chat divider rendering " + JSON.stringify(result));
+});
+
+test("status prose before indented Markdown stays outside code and metadata @gate", async ({ page }) => {
+  await page.goto("/index.html?platform=mac");
+  const code = "  ~~~yaml\n  key: value\n---\n***\n---\n  ~~~";
+  const prefix = "---\nStatus: OK\n\n";
+  await page.evaluate(({ prefix, code }) => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "setSession", sessionId: "metadata", state: "idle", working: false, items: [
+      { id: "u", kind: "user", ts: 1000, ord: 1, text: "History" },
+      { id: "m", kind: "agent", ts: 1001, ord: 2, text: prefix + code },
+    ] });
+  }, { prefix, code });
+  const pre = page.locator(".agent-body pre code");
+  await pre.first().waitFor();
+  assert(await pre.count() === 1 && await pre.textContent() === "key: value\n---\n***\n---", "fenced source was split or modified");
+  await page.locator('[data-hover-action="copy"]').evaluate(button => button.click());
+  const copied = await page.evaluate(() => window.__swarmSent.find(m => m.action === "copyText")?.text);
+  assert(copied === prefix + code, JSON.stringify(copied));
+  const html = await page.evaluate(prefix => [
+    window.SwarmMarkdown.renderBubble(prefix + "  Title\n---\nBody"),
+    window.SwarmMarkdown.renderBubble(prefix + "  | A | B |\n  |---|---|\n  | 1 | 2 |\n\n---"),
+  ], prefix);
+  assert(html[0].includes("<h2>Title</h2>") && html[1].includes("<table>"), JSON.stringify(html));
+});

@@ -272,7 +272,7 @@ async function runSwipeQuoteTest(browser, baseUrl, outDir) {
   assert(pastEdge.trim() === "> Last paragraph.", `a swipe starting just past the strip quotes (${JSON.stringify(pastEdge)})`);
 
   // Non-block gaps & outer containers inside `.agent-body` (gap between paragraphs where
-  // `target === .agent-body`, `<hr>` divider, `<ul>` padding gutter, `.md-table-wrap` border)
+  // `target === .agent-body`, gap left by a divider, `<ul>` padding gutter, `.md-table-wrap` border)
   // must NEVER climb out of `.agent-body` to `<html>`/`#root` or quote whole containers.
   await page.evaluate(() => { window.__swarmSent = []; });
   const swipePoint = async (x, y) => {
@@ -295,10 +295,11 @@ async function runSwipeQuoteTest(browser, baseUrl, outDir) {
     const b = document.querySelector(sel);
     const p1 = b.querySelector(":scope > p:first-child");
     const ul = b.querySelector(":scope > ul");
-    const hr = b.querySelector(":scope > hr");
+    const last = b.querySelector(":scope > p:last-child");
+    const math = b.querySelector(":scope > .md-math");
     const p1r = p1.getBoundingClientRect();
     const ulr = ul.getBoundingClientRect();
-    const hrr = hr.getBoundingClientRect();
+    const ruleY = (math.getBoundingClientRect().bottom + last.getBoundingClientRect().top) / 2;
     const gapY = (p1r.bottom + ulr.top) / 2;
     const gapX = Math.round(b.getBoundingClientRect().left + 120);
     const gapHit = document.elementFromPoint(gapX, gapY);
@@ -308,16 +309,17 @@ async function runSwipeQuoteTest(browser, baseUrl, outDir) {
     return {
       gapX, gapY, gapIsBody: gapHit === b,
       ulGutterX, ulGutterY, ulTag: ulHit ? ulHit.tagName : "",
-      hrX: Math.round(hrr.left + hrr.width / 2), hrY: Math.round(hrr.top + hrr.height / 2),
+      ruleY, ruleGap: !b.querySelector("hr") && document.elementFromPoint(gapX, ruleY) === b,
     };
   }, body);
   assert(gapPts.gapIsBody, `gap point must hit .agent-body directly to reproduce the container climb bug: ${JSON.stringify(gapPts)}`);
   const htmlMovedOnGap = await swipePoint(gapPts.gapX, gapPts.gapY);
   assert(!htmlMovedOnGap && (await quotes()).length === 0,
     `swiping blank gap on .agent-body must not transform <html> or quote whole page (htmlMoved=${htmlMovedOnGap}, quotes=${JSON.stringify(await quotes())})`);
-  const htmlMovedOnHr = await swipePoint(gapPts.hrX, gapPts.hrY);
+  assert(gapPts.ruleGap, `the former rule must be a blank gap inside the bubble: ${JSON.stringify(gapPts)}`);
+  const htmlMovedOnHr = await swipePoint(gapPts.gapX, gapPts.ruleY);
   assert(!htmlMovedOnHr && (await quotes()).length === 0,
-    `swiping <hr> divider must quote nothing (quotes=${JSON.stringify(await quotes())})`);
+    `swiping the former divider gap must quote nothing (quotes=${JSON.stringify(await quotes())})`);
   if (gapPts.ulTag === "UL") {
     const htmlMovedOnUl = await swipePoint(gapPts.ulGutterX, gapPts.ulGutterY);
     assert(!htmlMovedOnUl && (await quotes()).length === 0,

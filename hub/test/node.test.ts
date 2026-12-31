@@ -680,6 +680,7 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
     const fields = tools.find(t => t.name === "send_message")!.inputSchema.properties;
     expect(fields).toHaveProperty("decision_ids");
     expect((await call("send_message", { text: "Report", decision_ids: {} })).isError).toBe(true);
+    expect((await call("send_message", { text: "---", last_message: true })).isError).toBe(true);
     for (const key of ["card", "card_design", "card_as_is"]) {
       expect(fields).not.toHaveProperty(key);
       expect((await call("send_message", { text: "Report", [key]: {} })).isError).toBe(true);
@@ -726,6 +727,16 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
     const sent = await call("send_message", { text });
     expect(sent.content[0].text).toContain("msg_5, msg_6 (2 bubbles, lists grouped)");
     expect((await call("update_message", { message_id: "msg_6", text: "Edited" })).isError).toBe(false);
+    for (const [raw, expected] of [
+      ["- ~~~yaml\n  ---\n  key: value\n  ~~~", "- ~~~yaml\n  ---\n  key: value\n  ~~~"],
+      ["---\n```yaml\nkey: value\n---\n***\n---\n```", "```yaml\nkey: value\n---\n***\n---\n```"],
+      ["- parent\n\n  Title\n  ---", "- parent\n\n  Title\n  ---"],
+    ]) {
+      const result = await call("send_message", { text: raw });
+      expect(result.isError).toBe(false);
+      const row = host.hub.board.one("SELECT text FROM user_messages ORDER BY seq DESC LIMIT 1");
+      expect(row!.text).toBe(expected);
+    }
     for (const body of [
       "Intro:\n- parent\n\n  - child 1\n  - child 2\n\nClosing",
       "1. Step one\n\n   Detail for step one.\n\n2. Step two\n\nClosing",
@@ -735,6 +746,10 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       const row = host.hub.board.one("SELECT text FROM user_messages ORDER BY seq DESC LIMIT 1");
       expect(row!.text).toBe(body);
     }
+    const code = "  ~~~yaml\n  key: value\n---\n***\n---\n  ~~~";
+    const withStatus = await call("send_message", { text: "---\nStatus: OK\n\n" + code });
+    expect(withStatus.isError).toBe(false);
+    expect(host.hub.board.one("SELECT text FROM user_messages ORDER BY seq DESC LIMIT 1")!.text).toBe(code.trim());
     agent = String(host.hub.board.one("SELECT agent FROM user_messages WHERE id = 'msg_1'")!.agent);
     expect(host.hub.board.agent(agent)!.turn_outcome).toBe("interim_sent");
   } finally {
@@ -752,6 +767,11 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       { id: "msg_6", text: "Edited" },
       { id: "msg_7" },
       { id: "msg_8" },
+      { id: "msg_9" },
+      { id: "msg_10" },
+      { id: "msg_11" },
+      { id: "msg_12", text: "Status: OK" },
+      { id: "msg_13" },
     ]);
   } finally {
     await reopened.close();

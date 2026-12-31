@@ -1448,8 +1448,7 @@ html[data-platform="mac"] {
   > .agent-body h6,
   > .agent-body ol,
   > .agent-body ul,
-  > .agent-body blockquote,
-  > .agent-body hr
+  > .agent-body blockquote
 ) {
   width: 100%;
 }
@@ -1464,7 +1463,7 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
   --badge-under: var(--agent-bubble);
   overflow: hidden;
 }
-.transcript-blocks .agent-body:has(.md-code, .md-table-wrap, .md-mermaid, .md-math, .md-alert, .md-carousel, .agent-embed, h1, h2, h3, h4, h5, h6, ol, ul, blockquote, hr) { width: auto; }
+.transcript-blocks .agent-body:has(.md-code, .md-table-wrap, .md-mermaid, .md-math, .md-alert, .md-carousel, .agent-embed, h1, h2, h3, h4, h5, h6, ol, ul, blockquote) { width: auto; }
 .transcript-blocks .agent-body:empty { display: none; }
 /* Grouped consecutive agent bubbles tighten touching left-spine corners. */
 .transcript-blocks [data-block-type="agent"]:has(+ [data-block-type="agent"][data-cluster-cont="1"]) .agent-body {
@@ -1526,9 +1525,30 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     left: -14px;
     width: 18px;
   }
-  /* Narrow-pane fallback when right margin < 116 px: tuck cleanly inside the right edge
-     (vertically aligned with the hovered block on multi-block bubbles so moving straight to a
-     button never crosses a sibling paragraph, or above the bubble on single-block replies). */
+  /* Compact vertical right-gutter rail when narrow Mac panes lack horizontal pill room
+     (keeps every button completely outside `.agent-body` so links and selection are never blocked). */
+  html[data-platform="mac"] .msg-hover-bar.is-rail {
+    flex-direction: column;
+    left: calc(100% + 4px);
+    gap: 1px;
+    padding: 2px;
+    transform: translateX(-2px) scale(.96);
+  }
+  html[data-platform="mac"] .msg-hover-bar.is-rail::before {
+    top: -4px;
+    bottom: -4px;
+    left: -6px;
+    width: 8px;
+  }
+  html[data-platform="mac"] .msg-hover-bar.is-rail .msg-hover-btn {
+    width: 22px;
+    height: 22px;
+  }
+  html[data-platform="mac"] .msg-hover-bar.is-rail .msg-hover-btn svg {
+    width: 13px;
+    height: 13px;
+  }
+  /* Extreme ultra-narrow fallback when even the 30 px right gutter is unavailable. */
   html[data-platform="mac"] .msg-hover-bar.is-tucked {
     left: max(0px, calc(100% - var(--hover-bar-w, 94px) - 8px));
     transform: translateY(3px) scale(.96);
@@ -1540,13 +1560,6 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     bottom: auto;
     width: auto;
     height: 10px;
-  }
-  html[data-platform="mac"] .msg-hover-bar.is-tucked.is-inline {
-    background: var(--popover-bg);
-    transform: translateX(3px) scale(.96);
-  }
-  html[data-platform="mac"] .msg-hover-bar.is-tucked.is-inline::before {
-    display: none;
   }
   /* User blue bubble: symmetric left-side pill with right-facing hover bridge. */
   html[data-platform="mac"] .msg-hover-bar.user-hover-bar {
@@ -1664,6 +1677,23 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     left: auto;
     z-index: 4;
   }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="above"][data-ts-align="left"] {
+    left: 2px;
+    right: auto;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="seam"] {
+    top: var(--hover-ts-top, 100%);
+    bottom: auto;
+    right: 4px;
+    left: auto;
+    height: 18px;
+    padding: 0 6px;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="seam"][data-ts-align="left"] {
+    left: 2px;
+    right: auto;
+  }
   html[data-platform="mac"] .transcript-blocks .agent-bubble:hover > .msg-hover-ts,
   html[data-platform="mac"] .transcript-blocks .agent-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts,
   html[data-platform="mac"] .transcript-blocks .user-bubble:hover > .msg-hover-ts,
@@ -1671,6 +1701,13 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     visibility: visible;
     opacity: 1;
     transition: opacity var(--t-quick) ease var(--t-quick), visibility 0s linear var(--t-quick);
+  }
+  html[data-platform="mac"] .transcript-blocks .agent-bubble:hover > .msg-hover-ts[data-ts-hidden="1"],
+  html[data-platform="mac"] .transcript-blocks .agent-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts[data-ts-hidden="1"],
+  html[data-platform="mac"] .transcript-blocks .user-bubble:hover > .msg-hover-ts[data-ts-hidden="1"],
+  html[data-platform="mac"] .transcript-blocks .user-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts[data-ts-hidden="1"] {
+    visibility: hidden;
+    opacity: 0;
   }
 
   /* Subtle per-block highlight inside multi-block agent bubbles (zero layout shift via box-shadow). */
