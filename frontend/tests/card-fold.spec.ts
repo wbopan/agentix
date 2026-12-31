@@ -92,22 +92,23 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     expect(await card.evaluate(el => el.getAnimations().length)).toBe(0);
   });
 
-  for (const scenario of ["stacked decisions", "simultaneous decisions", "keyboard motion", "expanded details"]) {
+  for (const scenario of ["stacked decisions", "simultaneous decisions", "overlapping decisions", "keyboard motion", "expanded details"]) {
     test(`keep visible content anchored during a fold with ${scenario} @gate`, async ({ page }) => {
       const simultaneous = scenario === "simultaneous decisions";
-      const stack = simultaneous || scenario === "stacked decisions";
+      const overlapping = scenario === "overlapping decisions";
+      const stack = simultaneous || overlapping || scenario === "stacked decisions";
       const details = scenario === "expanded details";
       const { closeFirst } = await setup(page, "projection", true, false, stack ? 3 : 1, details);
       const first = page.locator(".live-decision").first();
       await expect(first.locator(".icard-radio")).toHaveCount(2);
       if (details) await first.locator("summary").click();
       await page.waitForTimeout(250);
-      const lastClosing = page.locator(".live-decision").nth(simultaneous ? 1 : 0);
+      const lastClosing = page.locator(".live-decision").nth(simultaneous || overlapping ? 1 : 0);
       const bottom = await lastClosing.evaluate(el => Math.ceil(el.getBoundingClientRect().bottom));
-      await page.mouse.wheel(0, bottom - (details ? 300 : -32));
+      await page.mouse.wheel(0, bottom - (details ? 300 : overlapping ? 32 : -32));
       await page.waitForTimeout(450); // let wheel momentum settle before the remote update
       const target = stack ? '[data-card-msg="msg_3"]' : '[data-block-id="u28"]';
-      const anchor = page.locator(simultaneous ? target + " .icard-actions" : target);
+      const anchor = page.locator(simultaneous || overlapping ? target + " .icard-actions" : target);
       await expect(anchor).toBeInViewport();
       if (details) {
         await expect(first.locator("summary")).not.toBeInViewport();
@@ -115,12 +116,20 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       } else {
         await expect(first).not.toBeInViewport();
         if (simultaneous) await expect(lastClosing).not.toBeInViewport();
+        if (overlapping) {
+          await expect(lastClosing).toBeInViewport();
+          expect(await lastClosing.evaluate(el => el.getBoundingClientRect().top)).toBeLessThan(0);
+          await page.exposeFunction("closeSecond", () => closeFirst(2));
+        }
         closeFirst(simultaneous ? 2 : 1);
       }
       const frames = await anchor.evaluate(async (anchor, scenario) => {
         const box = document.querySelector(".live-decision")!;
+        const second = document.querySelector('[data-card-msg="msg_2"]');
         const start = performance.now();
         let moving = false;
+        let requested = false;
+        let overlapped = false;
         const samples = [];
         do {
           const height = box.getBoundingClientRect().height;
@@ -136,13 +145,25 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
             window.SwarmChat.receive({ ...dock, duration: 0.25, keyboardMoving: true });
             setTimeout(() => window.SwarmChat.receive({ ...dock, settled: true }), 250);
           }
+          if (scenario === "overlapping decisions" && box.getAnimations().length) {
+            if (!requested && height < samples[0][0] - 5) {
+              requested = true;
+              await (window as Window & { closeSecond(): Promise<void> }).closeSecond();
+              window.SwarmChat.receive({ type: "decisionChanged", id: "msg_2" });
+            }
+            if (second?.getAnimations().length) overlapped = true;
+          }
           // Sample after the transcript's scroll frame has applied its pin.
           await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
-        } while (performance.now() - start < 850 || (box.getAnimations().length && performance.now() - start < 3000));
-        return { samples, moving };
+        } while (performance.now() - start < 850 || ((box.getAnimations().length || second?.getAnimations().length) && performance.now() - start < 3000));
+        return { samples, moving, overlapped };
       }, scenario);
       await expect(first).toContainText("child#4");
-      if (simultaneous) await expect(lastClosing).toContainText("child#4");
+      if (simultaneous || overlapping) {
+        await expect(lastClosing).toContainText("child#4");
+        expect(await lastClosing.evaluate(el => el.getAnimations().length)).toBe(0);
+      }
+      if (overlapping) expect(frames.overlapped, JSON.stringify(frames.samples)).toBe(true);
       expect(await first.evaluate(el => el.getAnimations().length), JSON.stringify(frames.samples)).toBe(0);
       expect(frames.moving).toBe(scenario === "keyboard motion");
       const tops = frames.samples.map(([, y]) => y);

@@ -261,6 +261,7 @@ export function createScrollController(deps: ScrollDeps) {
     queueMicrotask(() => {
       if (!el.isConnected) return;
       if (window.scrollY !== y) setScroll(y);
+      if (pin?.readingFold && pin.anchors[0].el === el) pin = null;
       if (!stickToBottom) pinBlock();
     });
     followBottom(duration + 110);
