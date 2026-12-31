@@ -73,6 +73,12 @@ it("keeps draft text intact and rejects missing, oversized and mixed widget fiel
   const draft = { type: "draft", channel: "Email", recipient: "team@example.com", body: "  Hello\n  " };
   const parse = (patch: object) => PostWidget.safeParse({ text: "Review", widget: { ...draft, ...patch } });
   expect(parse({}).data?.widget).toEqual(draft);
+  expect(parse({ subject: "  进度 · مرحبا  " }).data?.widget).toEqual({ ...draft, subject: "进度 · مرحبا" });
+  for (const field of ["channel", "recipient", "subject"]) {
+    for (const char of "\x00\x1f\x7f\u202a\u202e\u2066\u2069") {
+      expect(parse({ [field]: "a" + char + "b" }).success).toBe(false);
+    }
+  }
   for (const patch of [{ channel: "" }, { recipient: "x\ny" }, { body: " " }, { body: "€".repeat(2731) },
     { widget_code: "<svg/>" }, { type: "visualize", widget_code: "<svg/>" }]) {
     expect(parse(patch).success).toBe(false);

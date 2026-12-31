@@ -24,6 +24,8 @@ jobs:
           npm run check
           npm run build:node
           npm run build:web
+      - name: Check MCP schema patterns with JavaScript and Go
+        run: node hub/scripts/check-mcp-patterns.mjs
       - name: Exercise the local evaluation harness and snapshot CLI
         timeout-minutes: 5
         run: python3 -m unittest discover -s eval
