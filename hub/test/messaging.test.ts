@@ -58,6 +58,9 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(byName).toHaveProperty("report_issue");
     expect(byName).not.toHaveProperty("react");
     expect(byName).not.toHaveProperty("unreact");
+    const edit = byName.update_message.inputSchema;
+    expect(Object.keys(edit.properties)).toEqual(["message_id", "text"]);
+    expect(edit.required).toEqual(["message_id", "text"]);
     const smProps = byName.send_message.inputSchema.properties;
     for (const kept of ["decision_ids", "text", "last_message", "referenced_agent_ids", "suggested_replies", "attached_outputs", "notify"]) {
       expect(smProps).toHaveProperty(kept);
@@ -260,11 +263,14 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     const hugeBlocks = Array.from({ length: 8 }, () => ({ type: "section", text: "a".repeat(4800) }));
     expect(t.call("lead", "update_message", { message_id: "msg_3", card: { blocks: hugeBlocks } }).isError).toBe(true);
 
-    const upd = t.call("lead", "update_message", { message_id: "msg_3", text: "已确认并更新。", card, card_design: { theme: "warm" } });
+    t.sql.exec("UPDATE user_messages SET card=?, card_design=? WHERE id='msg_3'", JSON.stringify(card), '{"theme":"warm"}');
+    expect(t.call("lead", "update_message", { message_id: "msg_3", text: "\u00e9".repeat(1025) }).isError).toBe(true);
+    expect(t.call("lead", "update_message", { message_id: "msg_3", text: "\u00e9".repeat(1024) }).isError).toBe(false);
+    const upd = t.call("lead", "update_message", { message_id: "msg_3", text: "Updated report." });
     expect(upd.isError).toBe(false);
     expect(upd._meta).toBeUndefined();
     const after = t.board.userMessages("lead").find((m) => m.id === "msg_3")!;
-    expect(after.text).toBe("已确认并更新。");
+    expect(after.text).toBe("Updated report.");
     expect(after.card.blocks).toHaveLength(3);
   });
 
@@ -605,7 +611,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
   });
 });
 
-it("validates the final card and overlay together on sends and edits", () => {
+it("rejects legacy fields even when paired with a valid edit and leaves the message intact", () => {
   const t = setup();
   startAgent(t.board, { name: "lead", text: "Choose", model: "claude-code/opus" });
   const options = [{ id: "a", label: "First" }, { id: "b", label: "Second" }];
@@ -616,26 +622,38 @@ it("validates the final card and overlay together on sends and edits", () => {
   expect(send({ card, card_design }).isError).toBe(true);
   expect(send({}).isError).toBe(false);
   const edit = (extra: object) => t.call("lead", "update_message", { message_id: "msg_1", ...extra });
-  expect(edit({ card, card_design }).isError).toBe(false);
-  expect(edit({ card_design: { ...card_design, options: options.slice().reverse() }, card_as_is: true }).isError).toBe(true);
-  expect(t.board.userMessages("lead")[0].card_design).toEqual(card_design);
+  const before = t.board.userMessages("lead");
   const progress = { type: "progress", value: 1 };
-  const dense = { blocks: [progress, progress] };
-  expect(edit({ card: dense }).text).toContain("multiple data blocks");
-  expect(edit({ card: dense, card_as_is: true }).isError).toBe(false);
-  expect(edit({ text: "New preview" }).isError).toBe(false);
-  expect(edit({ card: { blocks: Array(6).fill({ type: "context", text: "detail" }) } }).text).toContain("five content blocks");
-  expect(edit({ card: { blocks: Array(13).fill(progress) }, card_as_is: true }).isError).toBe(true);
-  expect(edit({ card, card_as_is: "true" }).isError).toBe(true);
+  for (const extra of [
+    { card }, { card_design }, { card_as_is: true }, { card_as_is: false }, { card_as_is: "true" },
+    { card: null }, { card_design: null }, { card, card_design },
+    { card_design: { ...card_design, options: options.slice().reverse() }, card_as_is: true },
+    { card: { blocks: [progress, progress] }, card_as_is: true },
+    { card: { blocks: Array(6).fill({ type: "context", text: "detail" }) } },
+    { card: { blocks: Array(13).fill(progress) }, card_as_is: true },
+  ]) {
+    expect(edit(extra).isError).toBe(true);
+    expect(edit({ text: "No partial edit", ...extra }).isError).toBe(true);
+  }
+  for (const text of [undefined, "  ", null, false, 42, {}, []]) expect(edit({ text }).isError).toBe(true);
+  expect(t.board.userMessages("lead")).toEqual(before);
+  expect(edit({ text: "x".repeat(2049) }).isError).toBe(false);
+  expect(t.board.userMessages("lead")[0].text).toBe("x".repeat(2049));
 });
 
-it("matches normalized option labels and ids against scalar action fields", () => {
+it("edits only the preview without rewriting historical card bytes or scalar actions", () => {
   const t = setup();
   startAgent(t.board, { name: "lead", text: "Choose", model: "claude-code/opus" });
   const options = [{ id: " a ", label: " First " }, { id: "1", label: "1" }];
   const card = { blocks: [{ type: "actions", elements: [options[0], { id: 1, label: 1 }] }] };
   expect(t.call("lead", "send_message", { text: "Choose" }).isError).toBe(false);
-  expect(t.call("lead", "update_message", { message_id: "msg_1", card, card_design: { options } }).isError).toBe(false);
+  const stored = { card: JSON.stringify(card, null, 2), card_design: JSON.stringify({ options }, null, 2) };
+  t.sql.exec("UPDATE user_messages SET card=?, card_design=? WHERE id='msg_1'", stored.card, stored.card_design);
+  t.db.exec(`CREATE TRIGGER immutable_card BEFORE UPDATE OF card, card_design ON user_messages
+    BEGIN SELECT RAISE(ABORT, 'rewrote historical card'); END`);
+  expect(t.call("lead", "update_message", { message_id: "msg_1", text: "New preview" }).isError).toBe(false);
+  expect(t.board.one("SELECT card, card_design FROM user_messages WHERE id='msg_1'")).toEqual(stored);
+  expect(t.board.userMessages("lead")[0]).toMatchObject({ text: "New preview", card, card_design: { options } });
 });
 
 it("authorizes progress on real inputs and emits only successful send receipts", () => {

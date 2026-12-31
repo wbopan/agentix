@@ -8,13 +8,13 @@ import { Hub } from "../src/hub";
 import * as overview from "../src/hub/overview";
 import { person } from "../src/text";
 
-// Seed historical cards via the supported legacy edit path.
+// Reproduce a stored card without going through a retired write API.
 function legacyCard(hub: Hub, agent: string, { card, ...args }: Record<string, unknown>) {
   const me = hub.board.agent(agent)!;
   const sent = hub.board.call(me, "send_message", args);
   expect(sent.isError).toBe(false);
   const message_id = sent.text.match(/msg_\d+/)![0];
-  expect(hub.board.call(me, "update_message", { message_id, card }).isError).toBe(false);
+  hub.board.sql.exec("UPDATE user_messages SET card = ? WHERE id = ?", JSON.stringify(card), message_id);
 }
 
 function makeHub(liveBoardData?: Record<string, unknown>, extraEnv?: Record<string, unknown>) {
