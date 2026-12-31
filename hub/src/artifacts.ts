@@ -214,7 +214,7 @@ function normalizeEtag(tag: string): string {
   return tag.trim().replace(/^W\//i, "");
 }
 
-function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
+export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
   if (!ifNoneMatch) return false;
   if (ifNoneMatch.trim() === "*") return true;
   const target = normalizeEtag(etag);
