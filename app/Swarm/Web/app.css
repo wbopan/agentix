@@ -44,6 +44,10 @@
   --warn-soft: rgba(255, 149, 0, .14);
   --icard-shadow: 0 2px 4px rgba(0, 0, 0, .06), 0 6px 16px rgba(0, 0, 0, .08);
   --chip-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 2px 6px rgba(0, 0, 0, .05);
+  --hover-unit-bg: rgba(0, 0, 0, .038);
+  --hover-ts-bg: rgba(235, 235, 240, .92);
+  --hover-ts-line: rgba(60, 60, 67, .12);
+  --hover-ts-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 2px 5px rgba(0, 0, 0, .04);
   --line-soft: rgba(60, 60, 67, .09);
   --ev-compact-icon: #c46a00;
   --ev-recycle-icon: #0d8585;
@@ -151,6 +155,10 @@
     --warn-soft: rgba(255, 159, 10, .18);
     --icard-shadow: inset 0 0.5px 0 rgba(255, 255, 255, .12), 0 1px 3px rgba(0, 0, 0, .24), 0 4px 12px rgba(0, 0, 0, .18);
     --chip-shadow: 0 1px 2px rgba(0, 0, 0, .24), 0 2px 6px rgba(0, 0, 0, .18);
+    --hover-unit-bg: rgba(255, 255, 255, .055);
+    --hover-ts-bg: rgba(52, 52, 56, .92);
+    --hover-ts-line: rgba(255, 255, 255, .13);
+    --hover-ts-shadow: 0 1px 3px rgba(0, 0, 0, .32);
     --line-soft: rgba(255, 255, 255, .08);
     --ev-compact-icon: #ffad33;
     --ev-recycle-icon: #3cc8c2;
@@ -247,6 +255,10 @@ html[data-theme="light"] {
   --warn-soft: rgba(255, 149, 0, .14);
   --icard-shadow: 0 2px 4px rgba(0, 0, 0, .06), 0 6px 16px rgba(0, 0, 0, .08);
   --chip-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 2px 6px rgba(0, 0, 0, .05);
+  --hover-unit-bg: rgba(0, 0, 0, .038);
+  --hover-ts-bg: rgba(235, 235, 240, .92);
+  --hover-ts-line: rgba(60, 60, 67, .12);
+  --hover-ts-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 2px 5px rgba(0, 0, 0, .04);
   --line-soft: rgba(60, 60, 67, .09);
   --ev-compact-icon: #c46a00;
   --ev-recycle-icon: #0d8585;
@@ -299,6 +311,10 @@ html[data-theme="dark"] {
   --warn-soft: rgba(255, 159, 10, .18);
   --icard-shadow: inset 0 0.5px 0 rgba(255, 255, 255, .12), 0 1px 3px rgba(0, 0, 0, .24), 0 4px 12px rgba(0, 0, 0, .18);
   --chip-shadow: 0 1px 2px rgba(0, 0, 0, .24), 0 2px 6px rgba(0, 0, 0, .18);
+  --hover-unit-bg: rgba(255, 255, 255, .055);
+  --hover-ts-bg: rgba(52, 52, 56, .92);
+  --hover-ts-line: rgba(255, 255, 255, .13);
+  --hover-ts-shadow: 0 1px 3px rgba(0, 0, 0, .32);
   --line-soft: rgba(255, 255, 255, .08);
   --ev-compact-icon: #ffad33;
   --ev-recycle-icon: #3cc8c2;
@@ -1337,7 +1353,7 @@ html[data-platform="mac"] .user-more { padding: 2px 12px 7px; }
   .leaving.folding { animation: none; }
   .leaving, .user-tail, .user-quote-toggle, .user-quote-toggle svg, .user-more,
   .joins-prev > .block-user, .joins-next > .block-user, .joins-next .user-bubble,
-  .msg-hover-bar, .selection-reply, .top-fade, .swipe-back,
+  .msg-hover-bar, .msg-hover-ts, .selection-reply, .top-fade, .swipe-back,
   .icard-progress-fill, .icard-radio-ring, .icard-badge,
   .question-card, .question-mark, .question-btn, .question-other,
   .pending-surface, .pending-retry, .earlier-btn, .empty-retry,
@@ -1386,18 +1402,21 @@ html[data-platform="mac"] {
     --line: rgba(0, 0, 0, .34);
     --line-soft: rgba(0, 0, 0, .20);
     --icard-line: rgba(0, 0, 0, .28);
+    --hover-ts-line: rgba(0, 0, 0, .28);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --line: rgba(255, 255, 255, .36);
       --line-soft: rgba(255, 255, 255, .20);
       --icard-line: rgba(255, 255, 255, .30);
+      --hover-ts-line: rgba(255, 255, 255, .30);
     }
   }
   html[data-theme="dark"] {
     --line: rgba(255, 255, 255, .36);
     --line-soft: rgba(255, 255, 255, .20);
     --icard-line: rgba(255, 255, 255, .30);
+    --hover-ts-line: rgba(255, 255, 255, .30);
   }
 }
 .transcript-blocks [data-block-type="agent"] {
@@ -1459,16 +1478,30 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
   border-bottom-left-radius: var(--r-small);
   -webkit-mask-box-image: none;
 }
-/* Mac hover floating Liquid Glass pill (Copy / Reply / More), anchored to the bubble's own top-right corner
-   and clamped to its left edge so short replies ("I", "OK") never push Copy off-screen. */
-.msg-hover-bar { display: none; }
+/* Mac hover floating Liquid Glass pill (Reply / Copy / More) & built-in subtle timestamp pill
+   (Option A, Claude Duet parity, 2026-12-31):
+   - Agent bubbles: right-side floating pill aligned vertically with the hovered Markdown block
+     unit (paragraph, list item, heading, code block, table row), tucking above top-right when
+     narrow panes have insufficient right margin; subtle built-in timestamp pill fades in at
+     bottom-right after a quiet delay, shifting outside below when the bubble is short or the last
+     line reaches the bottom-right corner.
+   - User bubbles: symmetric left-side Reply/Copy pill and quiet timestamp pill below bottom-right. */
+.msg-hover-bar,
+.msg-hover-ts { display: none; }
 @media (any-hover: hover) {
+  html[data-platform="mac"] .transcript-blocks > [data-block-type="agent"]:has(> .agent-bubble:hover),
+  html[data-platform="mac"] .transcript-blocks > [data-block-type="agent"]:has(> .agent-bubble .msg-hover-btn:focus-visible),
+  html[data-platform="mac"] .transcript-blocks > [data-block-type="user"]:has(.user-bubble:hover),
+  html[data-platform="mac"] .transcript-blocks > [data-block-type="user"]:has(.user-bubble .msg-hover-btn:focus-visible) {
+    position: relative;
+    z-index: 5;
+  }
+
   html[data-platform="mac"] .msg-hover-bar {
     position: absolute;
-    top: -18px;
-    /* 3 * 28px buttons + 2 * 2px gaps + 2 * 3px padding = 94px bar width, plus 8px right inset = 102px. */
-    left: max(0px, calc(100% - 102px));
-    z-index: 3;
+    top: var(--hover-bar-top, 6px);
+    left: calc(100% + 10px);
+    z-index: 4;
     display: inline-flex;
     align-items: center;
     gap: 2px;
@@ -1478,24 +1511,236 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     user-select: none;
     visibility: hidden;
     opacity: 0;
-    transform: translateY(3px) scale(.96);
+    transform: translateX(-3px) scale(.96);
     pointer-events: none;
     transition: opacity var(--t-quick) ease, transform var(--t-quick) var(--ease-out-soft), visibility 0s linear var(--t-quick);
   }
+  /* Invisible horizontal hover bridge across the 10 px gap so moving from a hovered paragraph
+     (including top/bottom lines of a multi-line block) onto the right-side action pill never drops `:hover`. */
+  html[data-platform="mac"] .msg-hover-bar::before {
+    content: "";
+    position: absolute;
+    top: -18px;
+    bottom: -18px;
+    left: -14px;
+    width: 18px;
+  }
+  /* Compact vertical right-gutter rail when narrow Mac panes lack horizontal pill room
+     (keeps every button completely outside `.agent-body` so links and selection are never blocked). */
+  html[data-platform="mac"] .msg-hover-bar.is-rail {
+    flex-direction: column;
+    left: calc(100% + 4px);
+    gap: 1px;
+    padding: 2px;
+    transform: translateX(-2px) scale(.96);
+  }
+  html[data-platform="mac"] .msg-hover-bar.is-rail::before {
+    top: -4px;
+    bottom: -4px;
+    left: -6px;
+    width: 8px;
+  }
+  html[data-platform="mac"] .msg-hover-bar.is-rail .msg-hover-btn {
+    width: 22px;
+    height: 22px;
+  }
+  html[data-platform="mac"] .msg-hover-bar.is-rail .msg-hover-btn svg {
+    width: 13px;
+    height: 13px;
+  }
+  /* Extreme ultra-narrow fallback when even the 30 px right gutter is unavailable. */
+  html[data-platform="mac"] .msg-hover-bar.is-tucked {
+    left: max(0px, calc(100% - var(--hover-bar-w, 94px) - 8px));
+    transform: translateY(3px) scale(.96);
+  }
+  html[data-platform="mac"] .msg-hover-bar.is-tucked::before {
+    left: 0;
+    right: 0;
+    top: 100%;
+    bottom: auto;
+    width: auto;
+    height: 10px;
+  }
+  /* User blue bubble: symmetric left-side pill with right-facing hover bridge. */
+  html[data-platform="mac"] .msg-hover-bar.user-hover-bar {
+    left: auto;
+    right: calc(100% + 10px);
+    transform: translateX(3px) scale(.96);
+  }
+  html[data-platform="mac"] .msg-hover-bar.user-hover-bar::before {
+    left: auto;
+    right: -14px;
+  }
+  html[data-platform="mac"] .msg-hover-bar.user-hover-bar.is-tucked {
+    right: 4px;
+    left: auto;
+    transform: translateY(3px) scale(.96);
+  }
+  html[data-platform="mac"] .msg-hover-bar.user-hover-bar.is-tucked::before {
+    left: 0;
+    right: 0;
+    top: 100%;
+    bottom: auto;
+    width: auto;
+    height: 10px;
+  }
   html[data-platform="mac"] .transcript-blocks .agent-bubble:hover > .msg-hover-bar,
-  html[data-platform="mac"] .transcript-blocks .agent-bubble:focus-within > .msg-hover-bar {
+  html[data-platform="mac"] .transcript-blocks .agent-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-bar,
+  html[data-platform="mac"] .transcript-blocks .user-bubble:hover > .msg-hover-bar,
+  html[data-platform="mac"] .transcript-blocks .user-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-bar {
     visibility: visible;
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate(0, 0) scale(1);
     pointer-events: auto;
     transition: opacity var(--t-quick) ease, transform var(--t-quick) var(--ease-out-soft), visibility 0s;
   }
-  /* Suppress hover toolbars while selecting or when a transcript selection exists so only one Reply UI shows. */
-  html[data-platform="mac"].has-selection .transcript-blocks .agent-bubble > .msg-hover-bar,
-  html[data-platform="mac"].is-selecting .transcript-blocks .agent-bubble > .msg-hover-bar {
+
+  /* Built-in low-key hover timestamp pill tucked inside the bubble's bottom-right corner
+     (with a quiet delay on enter so fast cursor sweeps do not flash timestamps). */
+  html[data-platform="mac"] .msg-hover-ts {
+    position: absolute;
+    right: 8px;
+    bottom: 7px;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: var(--r-small);
+    background: var(--hover-ts-bg);
+    box-shadow: inset 0 0 0 var(--hairline) var(--hover-ts-line), var(--hover-ts-shadow);
+    color: var(--ink2);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
+    -webkit-user-select: none;
+    user-select: none;
     visibility: hidden;
     opacity: 0;
-    transform: translateY(3px) scale(.96);
+    transition: opacity var(--t-quick) ease, visibility 0s linear var(--t-quick);
+  }
+  html[data-platform="mac"] .msg-hover-ts::before {
+    content: attr(data-ts-label);
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-outside="1"] {
+    top: calc(100% + 4px);
+    bottom: auto;
+    right: 4px;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-outside="1"][data-ts-align="left"] {
+    left: 2px;
+    right: auto;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="right"] {
+    left: calc(100% + 10px);
+    right: auto;
+    bottom: 7px;
+    top: auto;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="after-bar"] {
+    left: calc(100% + var(--hover-bar-w, 94px) + 18px);
+    right: auto;
+    top: calc(var(--hover-bar-top, 6px) + 6px);
+    bottom: auto;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="right-above-bar"] {
+    left: calc(100% + 10px);
+    right: auto;
+    top: calc(var(--hover-bar-top, 6px) - 26px);
+    bottom: auto;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="before-bar"] {
+    right: calc(100% + var(--hover-bar-w, 64px) + 18px);
+    left: auto;
+    top: calc(var(--hover-bar-top, 6px) + 6px);
+    bottom: auto;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="left"] {
+    right: calc(100% + 10px);
+    left: auto;
+    bottom: 7px;
+    top: auto;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="above"] {
+    bottom: calc(100% + 4px);
+    top: auto;
+    right: 4px;
+    left: auto;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="above"][data-ts-align="left"] {
+    left: 2px;
+    right: auto;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="seam"] {
+    top: var(--hover-ts-top, 100%);
+    bottom: auto;
+    right: 4px;
+    left: auto;
+    height: 18px;
+    padding: 0 6px;
+    z-index: 4;
+  }
+  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="seam"][data-ts-align="left"] {
+    left: 2px;
+    right: auto;
+  }
+  html[data-platform="mac"] .transcript-blocks .agent-bubble:hover > .msg-hover-ts,
+  html[data-platform="mac"] .transcript-blocks .agent-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts,
+  html[data-platform="mac"] .transcript-blocks .user-bubble:hover > .msg-hover-ts,
+  html[data-platform="mac"] .transcript-blocks .user-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts {
+    visibility: visible;
+    opacity: 1;
+    transition: opacity var(--t-quick) ease var(--t-quick), visibility 0s linear var(--t-quick);
+  }
+  html[data-platform="mac"] .transcript-blocks .agent-bubble:hover > .msg-hover-ts[data-ts-hidden="1"],
+  html[data-platform="mac"] .transcript-blocks .agent-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts[data-ts-hidden="1"],
+  html[data-platform="mac"] .transcript-blocks .user-bubble:hover > .msg-hover-ts[data-ts-hidden="1"],
+  html[data-platform="mac"] .transcript-blocks .user-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts[data-ts-hidden="1"] {
+    visibility: hidden;
+    opacity: 0;
+  }
+
+  /* Subtle per-block highlight inside multi-block agent bubbles (zero layout shift via box-shadow). */
+  html[data-platform="mac"]:not(.has-selection):not(.is-selecting) .transcript-blocks .agent-body .hover-unit-active {
+    background: var(--hover-unit-bg);
+    box-shadow: 0 0 0 4px var(--hover-unit-bg);
+    border-radius: var(--r-mark);
+  }
+  html[data-platform="mac"]:not(.has-selection):not(.is-selecting) .transcript-blocks .agent-body :is(.md-code, .md-mermaid, .md-math).hover-unit-active {
+    background: var(--agent-band);
+    box-shadow: inset 0 0 0 999px var(--hover-unit-bg);
+    border-radius: 0;
+  }
+  html[data-platform="mac"]:not(.has-selection):not(.is-selecting) .transcript-blocks .agent-body tr.hover-unit-active {
+    background: transparent;
+    box-shadow: none;
+    border-radius: 0;
+  }
+  html[data-platform="mac"]:not(.has-selection):not(.is-selecting) .transcript-blocks .agent-body tr.hover-unit-active > :is(td, th) {
+    background: var(--hover-unit-bg);
+  }
+
+  /* Suppress hover toolbars and timestamps while selecting or when a transcript selection exists so only one Reply UI shows. */
+  html[data-platform="mac"].has-selection .transcript-blocks .agent-bubble > .msg-hover-bar,
+  html[data-platform="mac"].is-selecting .transcript-blocks .agent-bubble > .msg-hover-bar,
+  html[data-platform="mac"].has-selection .transcript-blocks .user-bubble > .msg-hover-bar,
+  html[data-platform="mac"].is-selecting .transcript-blocks .user-bubble > .msg-hover-bar,
+  html[data-platform="mac"].has-selection .transcript-blocks .agent-bubble > .msg-hover-ts,
+  html[data-platform="mac"].is-selecting .transcript-blocks .agent-bubble > .msg-hover-ts,
+  html[data-platform="mac"].has-selection .transcript-blocks .user-bubble > .msg-hover-ts,
+  html[data-platform="mac"].is-selecting .transcript-blocks .user-bubble > .msg-hover-ts {
+    visibility: hidden;
+    opacity: 0;
     pointer-events: none;
     transition: none;
   }
