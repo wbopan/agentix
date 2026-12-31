@@ -46,7 +46,7 @@ export function exportPage(request: Request, key: string | undefined, sql: SqlSt
     const counts: Record<string, number> = {};
     for (const { name } of sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")) {
       if (name.startsWith("_cf_") || name.startsWith("sqlite_")) continue;
-      if (name === "search_keys" || name === "search_local") continue;
+      if (name === "search_keys" || name === "search_local" || name === "search_pending") continue;
       // FTS5 is derived from the exported source rows. Its shadow tables contain binary pages.
       if (/^conversation_fts(?:_(?:data|idx|content|docsize|config))?$/.test(name)) continue;
       if (!supported(name)) return reply({ error: "unrecognized table", name }, 409);
