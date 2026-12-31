@@ -594,6 +594,20 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(json.loads(state.read_text())["pending"], {})
         history = self.cli("agentix-board", "--session", "test", "read", "--json", '{"channel":"memory-maintainer"}')
         self.assertIn("Memory catch-up for 10 messages", history)
+
+        # Verify the sender stored by the Hub, since a successful post alone can hide a shared identity.
+        for thread in ("thread-a", "thread-b"):
+            self.env["CODEX_THREAD_ID"] = thread
+            self.cli("agentix-board", "post", "--json",
+                     json.dumps({"channel": "memory-maintainer", "title": "Review", "text": thread}))
+        self.cli("agentix-board", "--session", "test", "post", "--json",
+                 json.dumps({"channel": "memory-maintainer", "title": "Review", "text": "override"}))
+        del self.env["CODEX_THREAD_ID"]
+        with closing(sqlite3.connect(self.home / ".agentix/hub/hub.db")) as db:
+            senders = db.execute("""SELECT p.text, a.session_id FROM posts p JOIN agents a ON a.name = p.sender
+                                    WHERE p.channel = 'memory-maintainer' AND p.title = 'Review' ORDER BY p.n""")
+            self.assertEqual(senders.fetchall(), [("thread-a", "thread-a"), ("thread-b", "thread-b"),
+                                                  ("override", "test")])
         self.stop(keep)
         with self.assertRaises(OSError):
             online()
