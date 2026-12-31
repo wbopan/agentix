@@ -5,7 +5,10 @@ export function createWheelTracker() {
   let pending = false;
   let step: { target: number; end: number; partial: boolean } | undefined;
 
+  const active = (now: number) => pending || now - last < 300;
+
   function start(event: WheelEvent, now: number, y: number) {
+    const previous = active(now) ? step : undefined;
     last = now;
     pending = true;
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -14,7 +17,11 @@ export function createWheelTracker() {
     step = undefined;
     if (event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || !event.deltaY) return;
     const end = document.documentElement.scrollHeight - innerHeight;
-    step = { target: Math.max(0, Math.min(end, y + event.deltaY)), end, partial: false };
+    // WebKit adds same-direction input to the outstanding destination, even
+    // when the compositor has only presented part of the previous movement.
+    const continuing = previous && previous.end === end && (previous.target - y) * event.deltaY > 0;
+    const from = continuing ? previous.target : y;
+    step = { target: Math.max(0, Math.min(end, from + event.deltaY)), end, partial: continuing ? previous.partial : false };
   }
 
   function scroll(previous: number, y: number, own: boolean, input: boolean) {
@@ -40,5 +47,5 @@ export function createWheelTracker() {
     step = undefined;
   }
 
-  return { start, scroll, reset, active: (now: number) => pending || now - last < 300 };
+  return { start, scroll, reset, active };
 }

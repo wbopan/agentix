@@ -83,7 +83,7 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await expect(page.locator("body")).not.toHaveAttribute("data-unexpected-fold", "yes");
   });
 
-  for (const destination of ["middle", "top", "bottom", "near bottom"]) {
+  for (const destination of ["middle", "top", "bottom", "near bottom", "middle with consecutive inputs", "bottom after reversal"]) {
     test(`a delayed wheel scroll to the ${destination} @gate`, async ({ page }) => {
       const { items } = await setup(page, "projection", false, false, 3);
       if (destination === "top") {
@@ -103,14 +103,18 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
           window.scrollBy(0, pixels);
         });
         const end = scrollY;
-        const down = destination.endsWith("bottom");
+        const down = destination.includes("bottom");
         if (down) {
-          window.dispatchEvent(new WheelEvent("wheel", { deltaY: -820 }));
+          window.dispatchEvent(new WheelEvent("wheel", { deltaY: destination === "bottom after reversal" ? -900 : -820 }));
           await scroll(-820);
         }
-        const target = destination === "top" ? 0 : down ? end - (destination === "bottom" ? 0 : 20) : end - 600;
-        window.dispatchEvent(new WheelEvent("wheel", { deltaY: target - scrollY }));
-        await scroll(down ? 100 : -100);
+        const target = destination === "top" ? 0 : down ? end - (destination === "near bottom" ? 20 : 0) : end - 600;
+        const inputs = destination === "middle with consecutive inputs" ? 3 : 1;
+        const deltaY = (target - scrollY) / inputs;
+        for (let i = 0; i < inputs; i++) {
+          window.dispatchEvent(new WheelEvent("wheel", { deltaY }));
+          await scroll(down ? 100 : -100);
+        }
         // WebKit can deliver the rest of one wheel gesture after the 300 ms input window.
         await new Promise(resolve => setTimeout(resolve, 400));
         const before = window.__swarmSent.filter(m => m.action === "loadOlder").length;
@@ -121,9 +125,9 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       }, destination);
       expect(result.before).toBe(0);
       expect(result.actual).toBe(result.target);
-      expect(result.sticky).toBe(destination.endsWith("bottom"));
+      expect(result.sticky).toBe(destination.includes("bottom"));
       expect(result.loads).toBe(destination === "top" ? 1 : 0);
-      if (destination.endsWith("bottom")) {
+      if (destination.includes("bottom")) {
         await page.evaluate(() => window.SwarmChat.receive({ type: "patch", sessionId: "one",
           upsert: [{ id: "next", ord: 26, kind: "user", text: "Next message" }] }));
         await expect(page.locator('[data-block-id="next"]')).toBeInViewport();
