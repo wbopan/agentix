@@ -105,6 +105,34 @@ try {
     return page;
   };
   const source = await show("child", originals);
+  const live = await show("lead", [originals[0]], true);
+  await expect(live.locator(".live-decision")).toHaveCount(1);
+  // Keep the card outside the viewport without suspending the frame's render loop.
+  const style = await live.addStyleTag({ content: ".decision-stack { transform: translateX(200vw); }" });
+  const item = { id: "projection", ord: 2, ts: Date.now()/1000, kind: "tool", tool: projected };
+  host.hub.broadcastEvent({ type: "items", session: "lead", remove: ["t0"], upsert: [item] });
+  await expect(live.locator(".decision-stack").last()).toContainText("Second?");
+  await style.evaluate(el => el.remove());
+  await expect(live.locator(".live-decision")).toHaveCount(2);
+  const switchTo = (sessionId, items) => live.evaluate(({ sessionId, items }) => {
+    window.SwarmChat.receive({ type: "setSession", sessionId, items, state: "idle", working: false, hasOlder: false });
+  }, { sessionId, items });
+  await switchTo("other", []);
+  await expect(live.locator(".decision-stack")).toHaveCount(0);
+  const lookup = "**/v1/decisions/" + projected.msg.head_id;
+  await live.page().route(lookup, route => route.abort(), { times: 1 });
+  await switchTo("lead", [item]);
+  await expect(live.getByRole("alert")).toContainText("Decision unavailable");
+  await live.getByRole("button", { name: "Retry" }).click();
+  await expect(live.locator(".live-decision")).toHaveCount(2);
+  const missing = { ...projected, msg: { ...projected.msg, ids: ["msg_999"], head_id: "msg_999" } };
+  await switchTo("other", [{ ...item, tool: missing }]);
+  await expect(live.getByRole("alert")).toContainText("Decision unavailable");
+  await expect(live.locator(".live-decision")).toHaveCount(0);
+  await switchTo("lead", [item]);
+  await expect(live.locator(".live-decision")).toHaveCount(2);
+  await live.page().close();
+  console.log("PASS offscreen live projection, session switch, retry and missing projection");
   const lead = await show("lead", [projected], true);
   const card = (page, id) => page.locator('[data-card-msg="' + id + '"]');
   await expect(lead.locator(".live-decision")).toHaveCount(2);

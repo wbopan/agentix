@@ -135,6 +135,7 @@ function Decision({ d, ctx }: { d: LiveDecision; ctx: CardRenderCtx }) {
 export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: CardRenderCtx; daySep?: string }) {
   const [cards, setCards] = useState<LiveDecision[]>();
   const [failed, fail] = useState(false);
+  const [attempt, retry] = useState(0);
   const container = useRef<HTMLDivElement>(null);
   const id = block.msgId!;
   useEffect(() => {
@@ -152,9 +153,10 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
         if (!res.ok) throw new Error();
         const next: LiveDecision[] = await res.json();
         if (request !== version) return;
+        if (!Array.isArray(next)) throw new Error();
         current = next;
         setCards(next);
-        fail(false);
+        fail(!next.length && !block.card);
       } catch {
         if (request !== version) return;
         current = undefined;
@@ -173,12 +175,17 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
         void refresh();
       }
     };
-    const observer = new IntersectionObserver(([entry]) => {
+    // The host can mount a transcript offscreen. Visibility only gates
+    // reconciliation, never the first read (or its timeout).
+    void refresh();
+    const observer = new IntersectionObserver(entries => {
+      const entry = entries[entries.length - 1];
+      const returning = !visible && entry.isIntersecting;
       visible = entry.isIntersecting;
-      if (visible) void refresh();
+      if (returning && !loading) void refresh();
     });
     observer.observe(container.current!);
-    const resume = () => { if (visible && !document.hidden) void refresh(); };
+    const resume = () => { if (visible && !loading && !document.hidden) void refresh(); };
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("decisionChanged", changed);
     const unsubscribe = subscribeStandalone();
@@ -190,14 +197,18 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
       window.removeEventListener("decisionChanged", changed);
       unsubscribe?.();
     };
-  }, [id]);
+  }, [id, attempt]);
   return <>
     {daySep && <div className="time-sep">{daySep}</div>}
     <div className="decision-stack" ref={container}>
       {cards?.map(d => <Decision key={d.message_id} d={d} ctx={ctx} />)}
       {cards?.length === 0 && block.card && <InteractiveCard block={block} ctx={ctx} />}
-      {failed || (cards?.length === 0 && !block.card) ? L(ctx.lang, "Decision unavailable", "暂时无法读取决策") :
-        !cards && L(ctx.lang, "Loading decision…", "正在加载决策…")}
+      {failed ? <div role="alert">
+        {L(ctx.lang, "Decision unavailable", "暂时无法读取决策")}{" "}
+        <button type="button" className="icard-btn default" onClick={() => { fail(false); retry(n => n + 1); }}>
+          {L(ctx.lang, "Retry", "重试")}
+        </button>
+      </div> : (!cards || (!cards.length && !block.card)) && <span className="spinner sm" role="status" aria-label={L(ctx.lang, "Loading decision", "正在加载决策")} />}
     </div>
   </>;
 }
