@@ -10,7 +10,7 @@ import { DecisionStack } from "./DecisionStack";
 import { AnsweredCard, ArtifactCard, AttachedOutputs, InteractiveCard, QuickReplies, type CardRenderCtx } from "./Cards";
 import { WidgetBlock, type WidgetRenderCtx } from "./WidgetCard";
 import {
-  boardBody, boardWho, formatClock, formatNote, L as LBase, MONTHS_EN,
+  boardBody, boardWho, formatClock, formatHoverTimestamp, formatNote, L as LBase, MONTHS_EN,
   splitLeadingQuote, timeSepLabel,
 } from "./format";
 import { statusGlyph } from "./phases";
@@ -163,6 +163,7 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
 
   const sep = timeSepLabel(item.ts, since, appState.lang);
   const clock = formatClock(item.ts);
+  const hoverTs = formatHoverTimestamp(item.ts, appState.lang);
   let headerWhoHtml = "";
   if (citedText && item.sender) {
     const ref = agents.agentRef(boardWho(item.sender));
@@ -375,6 +376,15 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
                         ) : null}
                       </div>
                       <span className="user-tail" aria-hidden="true" dangerouslySetInnerHTML={{ __html: USER_TAIL_SVG }} />
+                      <div className="msg-hover-bar user-hover-bar glass" role="toolbar" aria-label="Message actions">
+                        {!appState.readOnly ? (
+                          <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
+                            dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
+                        ) : null}
+                        <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label="Copy" title="Copy"
+                          dangerouslySetInnerHTML={{ __html: HOVER_COPY_SVG }} />
+                      </div>
+                      {hoverTs ? <div className="msg-hover-ts" data-ts-label={hoverTs} data-ts-outside="1" aria-hidden="true" /> : null}
                     </div>
                   ) : null}
                 </div>
@@ -401,6 +411,15 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
               ) : null}
             </div>
             <span className="user-tail" aria-hidden="true" dangerouslySetInnerHTML={{ __html: USER_TAIL_SVG }} />
+            <div className="msg-hover-bar user-hover-bar glass" role="toolbar" aria-label="Message actions">
+              {!appState.readOnly ? (
+                <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
+                  dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
+              ) : null}
+              <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label="Copy" title="Copy"
+                dangerouslySetInnerHTML={{ __html: HOVER_COPY_SVG }} />
+            </div>
+            {hoverTs ? <div className="msg-hover-ts" data-ts-label={hoverTs} data-ts-outside="1" aria-hidden="true" /> : null}
           </div>
         ) : null}
       </div>
@@ -411,18 +430,22 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
 function AgentBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env: BlockRenderEnv }) {
   const item = block.item!;
   const day = ctx.afterSource ? "" : timeSepLabel(item.ts, ctx.since, env.appState.lang);
+  const hoverTs = formatHoverTimestamp(item.ts, env.appState.lang);
   const html = window.SwarmMarkdown.renderBubble(item.text || "");
   return (
     <>
       {day ? <div className="time-sep">{day}</div> : null}
-      <div className="agent-bubble">
+      <div className="agent-bubble" data-bubble-count={block.bubbleCount || 1}>
         <div className="agent-body md" dangerouslySetInnerHTML={{ __html: html }} />
+        {html && hoverTs ? <div className="msg-hover-ts" data-ts-label={hoverTs} aria-hidden="true" /> : null}
         {html ? (
           <div className="msg-hover-bar glass" role="toolbar" aria-label="Message actions">
+            {!env.appState.readOnly ? (
+              <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
+                dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
+            ) : null}
             <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label="Copy" title="Copy"
               dangerouslySetInnerHTML={{ __html: HOVER_COPY_SVG }} />
-            <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
-              dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
             <button className="msg-hover-btn" type="button" data-hover-action="more" aria-label="More" title="More"
               dangerouslySetInnerHTML={{ __html: HOVER_MORE_SVG }} />
           </div>

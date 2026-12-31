@@ -11,6 +11,7 @@ import type { WidgetRenderCtx } from "./WidgetCard";
 import { attachTranscriptEvents } from "./events";
 import { lookSig, normalizeItem } from "./format";
 import { createGestureController } from "./gestures";
+import { createHoverController } from "./hover";
 import { RootSurface } from "./RootSurface";
 import { createLiveArea, type LiveAreaController } from "./live";
 import { CHAT_MOTION_SPEED, createMotionController, syncAnimStart } from "./motion";
@@ -104,6 +105,7 @@ import "../fileview/main";
   let scroll!: ScrollController;
   let liveArea!: LiveAreaController;
   let reconciler!: ReconcilerController;
+  let hoverCtrl!: ReturnType<typeof createHoverController>;
   const clamps = createUserClampController();
 
   const agents = createAgentHelpers({
@@ -280,6 +282,7 @@ import "../fileview/main";
     renderPendingTray,
     clearPendingTray,
     postToSwift,
+    onTranscriptUpdated: () => hoverCtrl?.refresh(),
   });
 
   const gestures = createGestureController({
@@ -314,6 +317,13 @@ import "../fileview/main";
     openLiveAvatarMenu, extractMessageText, turnOfMessage, showContextMenu,
   } = gestures;
 
+  hoverCtrl = createHoverController({
+    root,
+    getPlatform: () => appState.platform,
+    getScreen: () => appState.screen,
+    getSafeTop: scroll.getSafeTop,
+  });
+
   attachTranscriptEvents({
     root,
     pendingTray,
@@ -335,6 +345,13 @@ import "../fileview/main";
     postToSwift,
     openLiveAvatarMenu,
     extractMessageText,
+    getHoverUnit: hoverCtrl.getActiveUnit,
+    getBlockMarkdown: (slot) => {
+      const id = slot?.dataset.blockId || "";
+      if (!id) return "";
+      const found = reconciler.getLastBlocks().find((b) => b.id === id);
+      return found?.item?.text || "";
+    },
     turnOfMessage,
     applyQuoteReply,
     showContextMenu,
@@ -352,6 +369,7 @@ import "../fileview/main";
     if (pendingTray) pendingTray.hidden = true;
     hideSelectionPill();
     hideContextMenu();
+    hoverCtrl.clear();
     syncNativeSelectionState(false);
     resetReplyGestures();
   }
@@ -576,6 +594,7 @@ import "../fileview/main";
         appState.loading = false;
         if (changed) {
           scroll.setFromPlaceholder(false);
+          appState.readOnly = false;
           appState.refreshing = false;
           appState.closedThrough = null;
           appState.progress = null;
@@ -604,6 +623,7 @@ import "../fileview/main";
           scroll.setStickToBottom(true);
           hideSelectionPill();
           hideContextMenu();
+          hoverCtrl.clear();
           syncNativeSelectionState(false);
         }
 
@@ -676,6 +696,7 @@ import "../fileview/main";
         const prevLoading = appState.loading;
         const prevError = appState.error;
         const prevWorking = appState.working;
+        const prevReadOnly = appState.readOnly;
         const prevQuestion = checkQuestion ? JSON.stringify(appState.question) : "";
         const prevProgress = checkProgress ? JSON.stringify(appState.progress) : "";
         const prevLiveSummary = checkLiveSummary ? JSON.stringify(appState.liveSummary) : "";
@@ -711,6 +732,7 @@ import "../fileview/main";
           appState.loading !== prevLoading ||
           appState.error !== prevError ||
           appState.working !== prevWorking ||
+          appState.readOnly !== prevReadOnly ||
           (checkQuestion && JSON.stringify(appState.question) !== prevQuestion) ||
           (checkProgress && JSON.stringify(appState.progress) !== prevProgress) ||
           (checkLiveSummary && JSON.stringify(appState.liveSummary) !== prevLiveSummary) ||

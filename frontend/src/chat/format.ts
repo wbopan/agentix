@@ -216,6 +216,14 @@ export function timeSepLabel(ts: unknown, since: unknown, lang: Lang): string {
   return cur !== dayStamp(Date.now() / 1000) ? `${dayHeading(ts, lang)} ${clock}`.trim() : "";
 }
 
+export function formatHoverTimestamp(ts: unknown, lang: Lang): string {
+  if (typeof ts !== "number" || !ts) return "";
+  const clock = formatClock(ts);
+  if (!clock) return "";
+  const heading = dayHeading(ts, lang);
+  return heading ? `${heading} ${clock}` : clock;
+}
+
 export function needsTimeGap(ts: unknown, since: unknown, day: unknown): boolean {
   if (typeof ts !== "number" || !ts) return false;
   if (day) return true;

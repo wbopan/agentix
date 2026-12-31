@@ -491,7 +491,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       aiLeft: Math.round(agentBody.left),
       aiRight: Math.round(agentBody.right),
       stagger: Math.round(blocks.right - agentBody.right),
-      hoverRightDiff: Math.round(Math.abs(hoverBar.right - (agentBubble.right - 8))),
+      hoverLeftDiff: Math.round(Math.abs(hoverBar.left - (agentBubble.right + 10))),
       sepCenterDiff: sep ? Math.round(Math.abs((sep.left + sep.right) / 2 - (blocks.left + blocks.right) / 2)) : -1,
     };
   });
@@ -502,7 +502,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     Math.abs(wideStagger.stagger - 320) <= 2 &&
     Math.abs(wideStagger.aiLeft - wideStagger.stageLeft) <= 2 &&
     Math.abs(wideStagger.userRight - wideStagger.stageRight) <= 2 &&
-    wideStagger.hoverRightDiff <= 2 &&
+    wideStagger.hoverLeftDiff <= 2 &&
     wideStagger.sepCenterDiff >= 0 && wideStagger.sepCenterDiff <= 2,
     `Wide desktop 960/640/540 staggered layout mismatch: ${JSON.stringify(wideStagger)}`,
   );
@@ -599,6 +599,616 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
         `Short reply Copy click failed at ${w}px (${blockId}): ${JSON.stringify(copied)}`);
     }
   }
+
+  // Claude Duet hover actions & built-in timestamp pill (Option A):
+  // per-block right-side action bar in multi-block bubbles, inset vs outside anti-overlap
+  // timestamp pill, symmetric left-side user bubble hover bar, narrow-pane tuck fallback,
+  // and iOS touch suppression.
+  await page.setViewportSize({ width: 1120, height: 860 });
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.__posted = [];
+    document.documentElement.dataset.platform = "mac";
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-hover", state: "idle", working: false, hasOlder: false, look, members,
+      items: [
+        { id: "dh-u1", ord: 1, kind: "user", ts: nowSec - 120, text: "Check both rollout options and report back." },
+        {
+          id: "dh-a1", ord: 2, kind: "agent", ts: nowSec - 60,
+          text: [
+            "1. **Ship hotfix**: patch one line and restart in four minutes. Tested in isolation.",
+            "2. **Roll back**: revert the four files and keep the older build running.",
+            "",
+            "The restart step is waiting on your confirmation. Reply to pick one.",
+          ].join("\n"),
+        },
+        { id: "dh-a2", ord: 3, kind: "agent", ts: nowSec - 30, text: "OK" },
+        {
+          id: "dh-a3", ord: 4, kind: "agent", ts: nowSec - 20,
+          text: "Closing with a fenced snippet:\n\n```ts\nexport const ready = true;\n```",
+        },
+      ],
+    });
+  }, { look, members, nowSec });
+  await flush();
+
+  // Hover list item 1 -> right-side bar aligns with li#1, highlights li#1, Reply quotes ONLY li#1
+  const li1 = page.locator('[data-block-id="dh-a1"] .agent-body li').nth(0);
+  const p3 = page.locator('[data-block-id="dh-a1"] .agent-body p').last();
+  await li1.hover();
+  const hoverLi1 = await page.evaluate(() => {
+    const bubble = document.querySelector('[data-block-id="dh-a1"] .agent-bubble')!;
+    const li = bubble.querySelectorAll("li")[0];
+    const bar = bubble.querySelector<HTMLElement>(".msg-hover-bar")!;
+    const ts = bubble.querySelector<HTMLElement>(".msg-hover-ts")!;
+    const br = bubble.getBoundingClientRect();
+    const lr = li.getBoundingClientRect();
+    const barR = bar.getBoundingClientRect();
+    return {
+      liActive: li.classList.contains("hover-unit-active"),
+      barLeftDiff: Math.round(barR.left - (br.right + 10)),
+      barCenterDiff: Math.round(Math.abs((barR.top + barR.bottom) / 2 - (lr.top + lr.bottom) / 2)),
+      tucked: bar.classList.contains("is-tucked"),
+      tsText: ts.dataset.tsLabel || "",
+      tsDomText: ts.textContent || "",
+      tsOutside: ts.dataset.tsOutside || "",
+    };
+  });
+  assert(
+    hoverLi1.liActive && !hoverLi1.tucked && Math.abs(hoverLi1.barLeftDiff) <= 2 &&
+    hoverLi1.barCenterDiff <= 6 && /^Today \d{2}:\d{2}$/.test(hoverLi1.tsText) &&
+    hoverLi1.tsDomText === "" && hoverLi1.tsOutside === "",
+    `Duet hover li#1 geometry/timestamp mismatch: ${JSON.stringify(hoverLi1)}`,
+  );
+  await page.evaluate(() => { window.__posted = []; });
+  await page.locator('[data-block-id="dh-a1"] .msg-hover-btn[data-hover-action="reply"]').click();
+  const li1Quote = await page.evaluate(() => window.__posted.find((m) => m.action === "composerQuote"));
+  assert(
+    li1Quote && li1Quote.text.includes("Ship hotfix") && !li1Quote.text.includes("Roll back") && !li1Quote.text.includes("waiting on your confirmation"),
+    `Per-block hover Reply should quote ONLY li#1, got ${JSON.stringify(li1Quote)}`,
+  );
+
+  // Hover paragraph 3 -> bar moves down beside p3, li#1 unhighlights, Copy copies ONLY p3
+  await p3.hover();
+  const hoverP3 = await page.evaluate(() => {
+    const bubble = document.querySelector('[data-block-id="dh-a1"] .agent-bubble')!;
+    const li = bubble.querySelectorAll("li")[0];
+    const p = bubble.querySelector<HTMLElement>(".agent-body > p:last-of-type")!;
+    const barR = bubble.querySelector<HTMLElement>(".msg-hover-bar")!.getBoundingClientRect();
+    const pr = p.getBoundingClientRect();
+    return {
+      liActive: li.classList.contains("hover-unit-active"),
+      pActive: p.classList.contains("hover-unit-active"),
+      barTop: Math.round(barR.top),
+      pCenterDiff: Math.round(Math.abs((barR.top + barR.bottom) / 2 - (pr.top + pr.bottom) / 2)),
+    };
+  });
+  assert(!hoverP3.liActive && hoverP3.pActive && hoverP3.pCenterDiff <= 6,
+    `Duet hover p3 transition mismatch: ${JSON.stringify(hoverP3)}`);
+  await page.evaluate(() => { window.__posted = []; });
+  await page.locator('[data-block-id="dh-a1"] .msg-hover-btn[data-hover-action="copy"]').click();
+  const p3Copy = await page.evaluate(() => window.__posted.find((m) => m.action === "copyText"));
+  assert(
+    p3Copy && p3Copy.text.includes("waiting on your confirmation") && !p3Copy.text.includes("Ship hotfix"),
+    `Per-block hover Copy should copy ONLY p3, got ${JSON.stringify(p3Copy)}`,
+  );
+
+  // Pixel-by-pixel horizontal pointer travel across equal-height list items -> right padding -> 10px gap -> Copy click:
+  // hovering the middle item must never jump to an adjacent item while crossing .agent-body padding or the 10px gap.
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.__posted = [];
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-sweep", state: "idle", working: false, hasOlder: false, look, members,
+      items: [
+        { id: "sw-a1", ord: 1, kind: "agent", ts: nowSec - 60, text: "1. First\n2. Second\n3. Third\n\nTail paragraph." },
+      ],
+    });
+  }, { look, members, nowSec });
+  await flush();
+  const sweepGeom = await page.evaluate(() => {
+    const bub = document.querySelector<HTMLElement>('[data-block-id="sw-a1"] .agent-bubble')!.getBoundingClientRect();
+    const li2 = document.querySelectorAll<HTMLElement>('[data-block-id="sw-a1"] li')[1].getBoundingClientRect();
+    return { startX: Math.round(li2.left + 12), endX: Math.round(bub.right + 48), y: Math.round((li2.top + li2.bottom) / 2) };
+  });
+  let lockedTop = "";
+  for (let x = sweepGeom.startX; x <= sweepGeom.endX; x += 2) {
+    await page.mouse.move(x, sweepGeom.y);
+    const snap = await page.evaluate(() => {
+      const active = document.querySelector<HTMLElement>('[data-block-id="sw-a1"] .hover-unit-active')?.textContent?.trim() || "";
+      const bar = document.querySelector<HTMLElement>('[data-block-id="sw-a1"] .msg-hover-bar')!;
+      return { active, top: bar.style.getPropertyValue("--hover-bar-top"), vis: getComputedStyle(bar).visibility };
+    });
+    if (!lockedTop) lockedTop = snap.top;
+    assert(snap.active === "Second" && snap.top === lockedTop && snap.vis === "visible",
+      `Horizontal sweep jumped at x=${x}, y=${sweepGeom.y}: ${JSON.stringify(snap)} (expected lockedTop=${lockedTop})`);
+  }
+  const copyCenter = await page.locator('[data-block-id="sw-a1"] .msg-hover-btn[data-hover-action="copy"]').boundingBox();
+  assert(copyCenter && copyCenter.width > 0, "Copy button must be clickable after horizontal sweep");
+  await page.evaluate(() => { window.__posted = []; });
+  await page.mouse.click(copyCenter!.x + copyCenter!.width / 2, copyCenter!.y + copyCenter!.height / 2);
+  const sweptCopy = await page.evaluate(() => window.__posted.find((m) => m.action === "copyText"));
+  assert(sweptCopy && sweptCopy.text === "Second",
+    `Copy after horizontal sweep must copy Second, got ${JSON.stringify(sweptCopy)}`);
+
+  // Restore exp-duet-hover session for remaining timestamp, user-bubble, and narrow-pane checks.
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.__posted = [];
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-hover-2", state: "idle", working: false, hasOlder: false, look, members,
+      items: [
+        { id: "dh-u1", ord: 1, kind: "user", ts: nowSec - 120, text: "Check both rollout options and report back." },
+        {
+          id: "dh-a1", ord: 2, kind: "agent", ts: nowSec - 60,
+          text: [
+            "1. **Ship hotfix**: patch one line and restart in four minutes. Tested in isolation.",
+            "2. **Roll back**: revert the four files and keep the older build running.",
+            "",
+            "The restart step is waiting on your confirmation. Reply to pick one.",
+          ].join("\n"),
+        },
+        { id: "dh-a2", ord: 3, kind: "agent", ts: nowSec - 30, text: "OK" },
+        {
+          id: "dh-a3", ord: 4, kind: "agent", ts: nowSec - 20,
+          text: "Closing with a fenced snippet:\n\n```ts\nexport const ready = true;\n```",
+        },
+      ],
+    });
+  }, { look, members, nowSec });
+  await flush();
+
+  // Short bubble & clustered follow-up: timestamp moves to the right corridor (never overlaps next bubble)
+  await page.locator('[data-block-id="dh-a2"] .agent-bubble').hover();
+  const shortTs = await page.evaluate(() => {
+    const bub = document.querySelector<HTMLElement>('[data-block-id="dh-a2"] .agent-bubble')!;
+    const ts = bub.querySelector<HTMLElement>(".msg-hover-ts")!;
+    const next = document.querySelector<HTMLElement>('[data-block-id="dh-a3"] .agent-bubble')!;
+    const tr = ts.getBoundingClientRect();
+    const nr = next.getBoundingClientRect();
+    const overlapY = Math.min(tr.bottom, nr.bottom) - Math.max(tr.top, nr.top);
+    const overlapX = Math.min(tr.right, nr.right) - Math.max(tr.left, nr.left);
+    return {
+      pos: ts.dataset.tsPos || "",
+      outside: ts.dataset.tsOutside || "",
+      overlapsNext: overlapY > 0 && overlapX > 0,
+    };
+  });
+  assert((shortTs.pos === "after-bar" || shortTs.pos === "right") && !shortTs.overlapsNext,
+    `Short bubble timestamp must sit in right corridor without overlapping next bubble: ${JSON.stringify(shortTs)}`);
+
+  await page.locator('[data-block-id="dh-a3"] .md-code').hover();
+  const codeHover = await page.evaluate(() => {
+    const ts = document.querySelector<HTMLElement>('[data-block-id="dh-a3"] .msg-hover-ts')!;
+    return { pos: ts.dataset.tsPos || "", outside: ts.dataset.tsOutside || "" };
+  });
+  assert(Boolean(codeHover.pos || codeHover.outside === "1"),
+    `Bubble ending with code band must move timestamp out of code area: ${JSON.stringify(codeHover)}`);
+
+  // Clustered explicit user_message bubbles ("OK" + "Second text underneath" 4px apart):
+  // hovering the first short bubble must never paint its timestamp over the second bubble.
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.__posted = [];
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-cluster-ts", state: "idle", working: false, hasOlder: false, look, members,
+      items: [
+        {
+          id: "cl-um", ord: 1, kind: "tool", ts: nowSec - 30,
+          tool: { name: "user_message", status: "done", msg: { ids: ["m1", "m2"], head_id: "m1", bubbles: ["OK", "Second text underneath"], last_message: true } },
+        },
+      ],
+    });
+  }, { look, members, nowSec });
+  await flush();
+  await page.locator('[data-block-id="cl-um:b0"] .agent-bubble').hover();
+  const clusterTs = await page.evaluate(() => {
+    const ts = document.querySelector<HTMLElement>('[data-block-id="cl-um:b0"] .msg-hover-ts')!.getBoundingClientRect();
+    const b2 = document.querySelector<HTMLElement>('[data-block-id="cl-um:b1"] .agent-body')!.getBoundingClientRect();
+    const ox = Math.min(ts.right, b2.right) - Math.max(ts.left, b2.left);
+    const oy = Math.min(ts.bottom, b2.bottom) - Math.max(ts.top, b2.top);
+    return { ox: Math.round(ox), oy: Math.round(oy) };
+  });
+  assert(!(clusterTs.ox > 0 && clusterTs.oy > 0),
+    `Clustered bubble timestamp must not overlap next bubble: ${JSON.stringify(clusterTs)}`);
+
+  // Clicking Copy then moving cursor away must not leave focus-stuck hover bar/timestamp visible.
+  await page.locator('[data-block-id="cl-um:b0"] .msg-hover-btn[data-hover-action="copy"]').click();
+  await page.mouse.move(10, 10);
+  await page.waitForTimeout(320);
+  const afterLeave = await page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>('[data-block-id="cl-um:b0"] .msg-hover-bar')!;
+    const ts = document.querySelector<HTMLElement>('[data-block-id="cl-um:b0"] .msg-hover-ts')!;
+    return { barVis: getComputedStyle(bar).visibility, tsVis: getComputedStyle(ts).visibility };
+  });
+  assert(afterLeave.barVis === "hidden" && afterLeave.tsVis === "hidden",
+    `Hover bar and timestamp must hide after clicking Copy and leaving: ${JSON.stringify(afterLeave)}`);
+
+  // Restore multi-block + user session for user-bubble, narrow-pane straight-line sweep, and readOnly checks.
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.__posted = [];
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-hover-3", state: "idle", working: false, hasOlder: false, look, members,
+      items: [
+        { id: "dh-u1", ord: 1, kind: "user", ts: nowSec - 120, text: "Check both rollout options and report back." },
+        {
+          id: "dh-a1", ord: 2, kind: "agent", ts: nowSec - 60,
+          text: [
+            "1. **Ship hotfix**: patch one line and restart in four minutes. Tested in isolation.",
+            "2. **Roll back**: revert the four files and keep the older build running.",
+            "",
+            "The restart step is waiting on your confirmation. Reply to pick one.",
+          ].join("\n"),
+        },
+      ],
+    });
+  }, { look, members, nowSec });
+  await flush();
+
+  // User blue bubble hover: left-side Reply/Copy bar + outside timestamp
+  await page.locator('[data-block-id="dh-u1"] .user-bubble').hover();
+  const userHover = await page.evaluate(() => {
+    const ub = document.querySelector<HTMLElement>('[data-block-id="dh-u1"] .user-bubble')!;
+    const bar = ub.querySelector<HTMLElement>(".user-hover-bar")!;
+    const ts = ub.querySelector<HTMLElement>(".msg-hover-ts")!;
+    const ubr = ub.getBoundingClientRect();
+    const br = bar.getBoundingClientRect();
+    return {
+      barRightDiff: Math.round(br.right - (ubr.left - 10)),
+      btnCount: bar.querySelectorAll(".msg-hover-btn").length,
+      tsOutside: ts.dataset.tsOutside || "",
+    };
+  });
+  assert(Math.abs(userHover.barRightDiff) <= 2 && userHover.btnCount === 2 && userHover.tsOutside === "1",
+    `User bubble left-side hover bar mismatch: ${JSON.stringify(userHover)}`);
+  await page.evaluate(() => { window.__posted = []; });
+  await page.locator('[data-block-id="dh-u1"] .user-hover-bar [data-hover-action="reply"]').click();
+  const userQuote = await page.evaluate(() => window.__posted.find((m) => m.action === "composerQuote"));
+  assert(userQuote && userQuote.text === "Check both rollout options and report back.",
+    `User hover Reply failed: ${JSON.stringify(userQuote)}`);
+
+  // Narrow Mac pane (440px): compact vertical right-gutter rail sits completely outside .agent-body
+  // (never blocking end-of-line links or selection), and straight 22-step sweeps to Copy/Reply stay locked.
+  await page.setViewportSize({ width: 440, height: 680 });
+  await flush();
+  for (const [sel, expectedSubstr] of [
+    ['[data-block-id="dh-a1"] .agent-body li >> nth=1', "Roll back"],
+    ['[data-block-id="dh-a1"] .agent-body p >> nth=-1', "waiting on your confirmation"],
+  ] as const) {
+    const targetLoc = page.locator(sel);
+    const tBox = (await targetLoc.boundingBox())!;
+    await page.mouse.move(tBox.x + tBox.width * 0.35, tBox.y + tBox.height / 2);
+    const barInfo = await page.evaluate(() => {
+      const body = document.querySelector<HTMLElement>('[data-block-id="dh-a1"] .agent-body')!.getBoundingClientRect();
+      const bar = document.querySelector<HTMLElement>('[data-block-id="dh-a1"] .msg-hover-bar')!;
+      const cp = bar.querySelector<HTMLElement>('[data-hover-action="copy"]')!.getBoundingClientRect();
+      const rp = bar.querySelector<HTMLElement>('[data-hover-action="reply"]')!.getBoundingClientRect();
+      const br = bar.getBoundingClientRect();
+      return {
+        rail: bar.classList.contains("is-rail"),
+        bodyRight: Math.round(body.right),
+        left: Math.round(br.left),
+        right: Math.round(br.right),
+        top: Math.round(br.top),
+        cx: cp.left + cp.width / 2,
+        cy: cp.top + cp.height / 2,
+        rx: rp.left + rp.width / 2,
+        ry: rp.top + rp.height / 2,
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    assert(barInfo.rail && barInfo.left >= barInfo.bodyRight && barInfo.right <= 440 && barInfo.top >= 0 && barInfo.overflow <= 0,
+      `Narrow Mac pane right-gutter rail failed for ${sel}: ${JSON.stringify(barInfo)}`);
+    // Walk straight from unit body to Copy center in 22 steps, then click.
+    await page.mouse.move(barInfo.cx, barInfo.cy, { steps: 22 });
+    await page.evaluate(() => { window.__posted = []; });
+    await page.mouse.click(barInfo.cx, barInfo.cy);
+    const narrowCopied = await page.evaluate(() => window.__posted.find((m) => m.action === "copyText"));
+    assert(narrowCopied && narrowCopied.text.includes(expectedSubstr),
+      `Narrow Mac pane straight-line Copy for ${sel} got wrong text: ${JSON.stringify(narrowCopied)}`);
+    // Diagonal 22-step sweep from unit body to top Reply button also stays locked via aim-triangle.
+    await page.mouse.move(tBox.x + tBox.width * 0.35, tBox.y + tBox.height / 2);
+    await page.mouse.move(barInfo.rx, barInfo.ry, { steps: 22 });
+    await page.evaluate(() => { window.__posted = []; });
+    await page.mouse.click(barInfo.rx, barInfo.ry);
+    const narrowQuoted = await page.evaluate(() => window.__posted.find((m) => m.action === "composerQuote"));
+    assert(narrowQuoted && narrowQuoted.text.includes(expectedSubstr),
+      `Narrow Mac pane diagonal Reply for ${sel} got wrong text: ${JSON.stringify(narrowQuoted)}`);
+  }
+
+  // Narrow Mac pane (440x680): end-of-line links stay 100% unobstructed, and 3 consecutive
+  // long-line clustered bubbles keep timestamps & rails clear of text, each other, and viewport edges.
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-narrow-edges", state: "idle", working: false, hasOlder: false, look, members,
+      items: [
+        {
+          id: "ne-link", ord: 1, kind: "agent", ts: nowSec - 90,
+          text: "First paragraph above.\n\nSecond paragraph has a different [answer](#details).\n\nThird paragraph below.",
+        },
+        { id: "ne-u2", ord: 2, kind: "user", ts: nowSec - 75, text: "Cluster next" },
+        {
+          id: "ne-cluster", ord: 3, kind: "tool", ts: nowSec - 60,
+          tool: {
+            name: "user_message", status: "done",
+            msg: {
+              ids: ["nc_1", "nc_2", "nc_3"], head_id: "nc_1", last_message: true,
+              bubbles: [
+                "This is a sentence with a long final line.",
+                "This is a sentence with a long final line.",
+                "This is a sentence with a long final line.",
+              ],
+            },
+          },
+        },
+      ],
+    });
+  }, { look, members, nowSec });
+  await flush();
+  await page.evaluate(() => { window.scrollTo(0, 0); });
+  await flush();
+  const linkCheck = await page.evaluate(() => {
+    const a = document.querySelector<HTMLElement>('[data-block-id="ne-link"] a[href="#details"]')!;
+    const ar = a.getBoundingClientRect();
+    return { x: ar.left + ar.width / 2, y: ar.top + ar.height / 2 };
+  });
+  await page.mouse.move(120, linkCheck.y);
+  await page.mouse.move(linkCheck.x, linkCheck.y, { steps: 10 });
+  const linkHit = await page.evaluate(({ x, y }) => {
+    const el = document.elementFromPoint(x, y) as HTMLElement | null;
+    return { tag: el?.tagName || null, text: el?.textContent?.trim() || null, inBar: Boolean(el?.closest(".msg-hover-bar")) };
+  }, linkCheck);
+  assert(linkHit.tag === "A" && linkHit.text === "answer" && !linkHit.inBar,
+    `Narrow-pane end-of-line link must never be obstructed by hover bar: ${JSON.stringify(linkHit)}`);
+
+  for (const bid of ["ne-cluster:b0", "ne-cluster:b1", "ne-cluster:b2"]) {
+    const box = (await page.locator(`[data-block-id="${bid}"] .agent-body`).boundingBox())!;
+    await page.mouse.move(box.x + 80, box.y + box.height / 2);
+    const geom = await page.evaluate((id) => {
+      const bubble = document.querySelector<HTMLElement>(`[data-block-id="${id}"] .agent-bubble`)!;
+      const bar = bubble.querySelector<HTMLElement>(":scope > .msg-hover-bar")!.getBoundingClientRect();
+      const tsEl = bubble.querySelector<HTMLElement>(":scope > .msg-hover-ts")!;
+      const ts = tsEl.getBoundingClientRect();
+      const tsHidden = tsEl.dataset.tsHidden === "1";
+      const ov = (a: DOMRect, b: DOMRect) =>
+        Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
+        Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+      const allPs = Array.from(document.querySelectorAll<HTMLElement>('[data-block-id^="ne-cluster:"] .agent-body p')).map((p) => p.getBoundingClientRect());
+      return {
+        barTop: Math.round(bar.top),
+        barRight: Math.round(bar.right),
+        tsTop: Math.round(ts.top),
+        tsBottom: Math.round(ts.bottom),
+        tsRight: Math.round(ts.right),
+        tsHidden,
+        tsPos: tsEl.dataset.tsPos || tsEl.dataset.tsOutside || "inside",
+        tsBarOverlap: tsHidden ? 0 : Math.round(ov(ts, bar)),
+        tsTextOverlap: tsHidden ? 0 : Math.round(allPs.reduce((s, r) => s + ov(ts, r), 0)),
+        barTextOverlap: Math.round(allPs.reduce((s, r) => s + ov(bar, r), 0)),
+      };
+    }, bid);
+    assert(
+      geom.barTop >= 0 && geom.barRight <= 440 && geom.barTextOverlap === 0 &&
+      (geom.tsHidden || (geom.tsTop >= 0 && geom.tsBottom <= 680 && geom.tsRight <= 440 && geom.tsBarOverlap === 0 && geom.tsTextOverlap === 0)),
+      `Narrow-pane clustered hover geometry overlap for ${bid}: ${JSON.stringify(geom)}`,
+    );
+  }
+
+  // Read-only session omits dead Reply buttons from both agent and user hover bars,
+  // and dynamic patch(readOnly / state.canSend) toggles them cleanly without needing upsert.
+  await page.setViewportSize({ width: 1120, height: 860 });
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-readonly", state: "idle", working: false, readOnly: true, hasOlder: false, look, members,
+      items: [
+        { id: "ro-u1", ord: 1, kind: "user", ts: nowSec - 60, text: "Read-only prompt" },
+        { id: "ro-a1", ord: 2, kind: "agent", ts: nowSec - 30, text: "Read-only reply" },
+      ],
+    });
+  }, { look, members, nowSec });
+  await flush();
+  const roState = await page.evaluate(() => ({
+    replyBtns: document.querySelectorAll('.msg-hover-btn[data-hover-action="reply"]').length,
+    agentBtns: document.querySelectorAll('[data-block-id="ro-a1"] .msg-hover-btn').length,
+    userBtns: document.querySelectorAll('[data-block-id="ro-u1"] .msg-hover-btn').length,
+  }));
+  assert(roState.replyBtns === 0 && roState.agentBtns === 2 && roState.userBtns === 1,
+    `Read-only session must omit Reply hover buttons: ${JSON.stringify(roState)}`);
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "patch", sessionId: "exp-duet-readonly", readOnly: false });
+  });
+  await flush();
+  const rwAfterPatch = await page.evaluate(() => document.querySelectorAll('.msg-hover-btn[data-hover-action="reply"]').length);
+  assert(rwAfterPatch === 2, `patch(readOnly:false) must restore Reply buttons without upsert, got ${rwAfterPatch}`);
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "patch", sessionId: "exp-duet-readonly", state: { canSend: false } });
+  });
+  await flush();
+  const roAfterCanSend = await page.evaluate(() => document.querySelectorAll('.msg-hover-btn[data-hover-action="reply"]').length);
+  assert(roAfterCanSend === 0, `patch(state.canSend:false) must remove Reply buttons without upsert, got ${roAfterCanSend}`);
+
+  // Multi-paragraph list item, separate user_message bubbles in one turn, in-place patch while
+  // hovered, and tall 70-line code block visibility (PR #259 review regressions).
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.__posted = [];
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-review-reg", state: "idle", working: false, hasOlder: false, look, members,
+      items: [
+        { id: "rr-u1", ord: 1, kind: "user", ts: nowSec - 120, text: "Check regressions" },
+        {
+          id: "rr-m1", ord: 2, kind: "tool", ts: nowSec - 100,
+          tool: { name: "user_message", status: "done", msg: { ids: ["rm_1"], head_id: "rm_1", bubbles: ["Progress only."], last_message: false } },
+        },
+        {
+          id: "rr-m2", ord: 3, kind: "tool", ts: nowSec - 90,
+          tool: { name: "user_message", status: "done", msg: { ids: ["rm_2"], head_id: "rm_2", bubbles: ["Final answer."], last_message: true } },
+        },
+        { id: "rr-u2", ord: 4, kind: "user", ts: nowSec - 60, text: "List test" },
+        {
+          id: "rr-a2", ord: 5, kind: "agent", ts: nowSec - 50,
+          text: "1. First item\n\n   Second paragraph of first item.\n2. Second item",
+        },
+      ],
+    });
+  }, { look, members, nowSec });
+  await flush();
+
+  // Separate user_message bubbles in the same turn must copy ONLY that bubble, never the whole turn.
+  await page.locator('[data-block-id="rr-m1:b0"] .agent-bubble').hover();
+  await page.evaluate(() => { window.__posted = []; });
+  await page.locator('[data-block-id="rr-m1:b0"] .msg-hover-btn[data-hover-action="copy"]').click();
+  const singleBubbleCopy = await page.evaluate(() => window.__posted.find((m) => m.action === "copyText"));
+  assert(singleBubbleCopy && singleBubbleCopy.text === "Progress only.",
+    `Single bubble Copy must not concatenate sibling user_message bubbles: ${JSON.stringify(singleBubbleCopy)}`);
+
+  // Multi-paragraph list item: hovering the second <p> inside <li> must quote ONLY that second <p>.
+  await page.locator('[data-block-id="rr-a2"] .agent-body li p').first().hover();
+  await page.evaluate(() => { window.__posted = []; });
+  await page.locator('[data-block-id="rr-a2"] .msg-hover-btn[data-hover-action="reply"]').click();
+  const listParaQuote = await page.evaluate(() => window.__posted.find((m) => m.action === "composerQuote"));
+  assert(listParaQuote && listParaQuote.text === "Second paragraph of first item.",
+    `Hover Reply on 2nd paragraph of <li> must quote only that paragraph: ${JSON.stringify(listParaQuote)}`);
+
+  // Same-ID in-place patch while cursor is parked on bubble: highlight/timestamp refresh and Copy click works.
+  await page.locator('[data-block-id="rr-a2"] .agent-body li p').first().hover();
+  await page.evaluate(({ nowSec }) => {
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "exp-duet-review-reg",
+      upsert: [{ id: "rr-a2", ord: 5, kind: "agent", ts: nowSec - 40, text: "1. Updated first\n\n   Updated second paragraph.\n2. Updated item" }],
+    });
+  }, { nowSec });
+  await flush();
+  await page.evaluate(() => { window.__posted = []; });
+  const patchedCopyBtn = page.locator('[data-block-id="rr-a2"] .msg-hover-btn[data-hover-action="copy"]');
+  const patchedBox = (await patchedCopyBtn.boundingBox())!;
+  await page.mouse.click(patchedBox.x + patchedBox.width / 2, patchedBox.y + patchedBox.height / 2);
+  const patchedCopy = await page.evaluate(() => window.__posted.find((m) => m.action === "copyText"));
+  assert(patchedCopy && patchedCopy.text.includes("Updated"),
+    `In-place patch while hovered must keep Copy clickable with fresh text: ${JSON.stringify(patchedCopy)}`);
+
+  // Tall 70-line code block scrolled halfway down in both wide (1120x680) and narrow (440x680)
+  // viewports: hover bar stays visible inside viewport without drifting offscreen.
+  const longCode = "```ts\n" + Array.from({ length: 70 }, (_, i) => `export const line_${i + 1} = ${i + 1};`).join("\n") + "\n```";
+  await page.evaluate(({ look, members, nowSec, longCode }) => {
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-tall-code", state: "idle", working: false, hasOlder: false, look, members,
+      items: [{ id: "tc-a1", ord: 1, kind: "agent", ts: nowSec - 10, text: longCode }],
+    });
+  }, { look, members, nowSec, longCode });
+  for (const [vw, ptrX] of [[1120, 300], [440, 200]] as const) {
+    await page.setViewportSize({ width: vw, height: 680 });
+    await flush();
+    await page.evaluate(() => { window.scrollTo(0, 786); });
+    await flush();
+    await page.mouse.move(ptrX, 300);
+    const tallBar = await page.evaluate(() => {
+      const r = document.querySelector<HTMLElement>('[data-block-id="tc-a1"] .msg-hover-bar')!.getBoundingClientRect();
+      return { top: Math.round(r.top), bottom: Math.round(r.bottom), right: Math.round(r.right) };
+    });
+    assert(tallBar.top >= 0 && tallBar.bottom <= 680 && tallBar.right <= vw,
+      `Tall 70-line code block hover bar (${vw}x680) must stay visible inside viewport: ${JSON.stringify(tallBar)}`);
+  }
+
+  // Stationary pointer + wheel scroll in 440x680: scrolling across paragraphs and across bubbles
+  // without moving the mouse must update the active unit and switch the newly hovered bubble into .is-rail.
+  await page.setViewportSize({ width: 440, height: 680 });
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-wheel-scroll", state: "idle", working: false, hasOlder: false, look, members,
+      items: [
+        {
+          id: "ws-a1", ord: 1, kind: "agent", ts: nowSec - 90,
+          text: Array.from({ length: 10 }, (_, i) => `Paragraph ${i + 1} with enough words to make a steady vertical block for scrolling.`).join("\n\n"),
+        },
+        { id: "ws-u1", ord: 2, kind: "user", ts: nowSec - 60, text: "Next message please" },
+        {
+          id: "ws-a2", ord: 3, kind: "agent", ts: nowSec - 30,
+          text: Array.from({ length: 10 }, (_, i) => `Second bubble paragraph ${i + 1} with enough words to fill the narrow pane cleanly.`).join("\n\n"),
+        },
+      ],
+    });
+  }, { look, members, nowSec });
+  await flush();
+  await page.mouse.move(180, 120);
+  await page.mouse.wheel(0, -4000);
+  await page.waitForTimeout(100);
+  await page.evaluate(() => { window.scrollTo(0, 0); });
+  await flush();
+  await page.mouse.move(180, 120);
+  const beforeWheelText = await page.evaluate(() =>
+    document.querySelector<HTMLElement>('[data-block-id="ws-a1"] .hover-unit-active')?.textContent?.slice(0, 24) || "",
+  );
+  await page.mouse.wheel(0, 220);
+  await page.waitForTimeout(60);
+  await flush();
+  const scrollSameBubble = await page.evaluate(() => {
+    const active = document.querySelector<HTMLElement>('[data-block-id="ws-a1"] .hover-unit-active');
+    const bar = document.querySelector<HTMLElement>('[data-block-id="ws-a1"] .msg-hover-bar')!;
+    const br = bar.getBoundingClientRect();
+    const ar = active ? active.getBoundingClientRect() : null;
+    return {
+      activeText: active?.textContent?.slice(0, 24) || "",
+      inRange: Boolean(ar && ar.top <= 148 && ar.bottom >= 92),
+      rail: bar.classList.contains("is-rail"),
+      right: Math.round(br.right),
+    };
+  });
+  assert(
+    Boolean(scrollSameBubble.activeText) && scrollSameBubble.activeText !== beforeWheelText &&
+      scrollSameBubble.inRange && scrollSameBubble.rail && scrollSameBubble.right <= 440,
+    `Stationary-pointer wheel scroll across paragraphs must update unit & rail: before=${beforeWheelText} after=${JSON.stringify(scrollSameBubble)}`,
+  );
+  for (let i = 0; i < 6; i++) {
+    const wsA2Top = await page.evaluate(() => document.querySelector<HTMLElement>('[data-block-id="ws-a2"]')!.getBoundingClientRect().top);
+    if (wsA2Top <= 60) break;
+    await page.mouse.wheel(0, Math.min(300, Math.round(wsA2Top - 20)));
+    await page.waitForTimeout(60);
+    await flush();
+  }
+  const scrollNextBubble = await page.evaluate(() => {
+    const active = document.querySelector<HTMLElement>('[data-block-id="ws-a2"] .hover-unit-active');
+    const bar = document.querySelector<HTMLElement>('[data-block-id="ws-a2"] .msg-hover-bar')!;
+    const br = bar.getBoundingClientRect();
+    return {
+      hasActive: Boolean(active),
+      rail: bar.classList.contains("is-rail"),
+      right: Math.round(br.right),
+      top: Math.round(br.top),
+    };
+  });
+  assert(scrollNextBubble.hasActive && scrollNextBubble.rail && scrollNextBubble.right <= 440 && scrollNextBubble.top >= 0,
+    `Stationary-pointer wheel scroll across bubbles must activate .is-rail on new bubble: ${JSON.stringify(scrollNextBubble)}`);
+
+  // Pointer leaving #root clears pointer tracking so subsequent patch / session switch never resurrects stale highlights.
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-leave-1", state: "idle", working: false, hasOlder: false, look, members,
+      items: [{ id: "lv-a1", ord: 1, kind: "agent", ts: nowSec - 60, text: "- First\n- Second\n- Third" }],
+    });
+  }, { look, members, nowSec });
+  await flush();
+  const lvItem2 = (await page.locator('[data-block-id="lv-a1"] .agent-body li').nth(1).boundingBox())!;
+  await page.mouse.move(lvItem2.x + 20, lvItem2.y + lvItem2.height / 2);
+  assert((await page.locator('[data-block-id="lv-a1"] .hover-unit-active').count()) === 1,
+    "Expected hover highlight before pointerleave");
+  // Move pointer outside the 440px viewport to trigger pointerleave on #root.
+  await page.mouse.move(470, lvItem2.y + lvItem2.height / 2);
+  await flush();
+  await page.evaluate(({ nowSec }) => {
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "exp-duet-leave-1",
+      upsert: [{ id: "lv-a2", ord: 2, kind: "agent", ts: nowSec - 30, text: "Appended message" }],
+    });
+  }, { nowSec });
+  await flush();
+  assert((await page.locator(".hover-unit-active").count()) === 0,
+    "Appending a message after pointerleave must not restore stale hover highlight");
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-duet-leave-2", state: "idle", working: false, hasOlder: false, look, members,
+      items: [{ id: "lv-b1", ord: 1, kind: "agent", ts: nowSec - 10, text: "- New first\n- New second\n- New third" }],
+    });
+  }, { look, members, nowSec });
+  await flush();
+  assert((await page.locator(".hover-unit-active").count()) === 0,
+    "Switching sessions after pointerleave must not highlight at stale coordinates");
+  await page.setViewportSize({ width: 1120, height: 860 });
 
   // iPad independent centered reading column (640px stage, 100% AI bubbles with zero horizontal
   // stagger, right-aligned user bubbles inside the same 640px column, full-column question card,
@@ -1997,7 +2607,7 @@ test("status prose before indented Markdown stays outside code and metadata @gat
   const pre = page.locator(".agent-body pre code");
   await pre.first().waitFor();
   assert(await pre.count() === 1 && await pre.textContent() === "key: value\n---\n***\n---", "fenced source was split or modified");
-  await page.locator('[data-hover-action="copy"]').evaluate(button => button.click());
+  await page.locator('[data-block-id="m"] [data-hover-action="copy"]').evaluate(button => button.click());
   const copied = await page.evaluate(() => window.__swarmSent.find(m => m.action === "copyText")?.text);
   assert(copied === prefix + code, JSON.stringify(copied));
   const html = await page.evaluate(prefix => [
