@@ -1054,6 +1054,7 @@ async function runOlderAutoloadTest(browser, baseUrl) {
     out.loadingState = slot().dataset.state;
     out.loadingSlotH = slot().offsetHeight;
     out.spin = getComputedStyle(slot().querySelector(".spinner")).animationName;
+    out.spinWidth = slot().querySelector(".spinner").offsetWidth;
     // The older page arrives while the finger is still down: it waits, nothing on screen moves.
     // The block in the middle of the screen, looked up again each time (a render may replace it).
     const midId = () => {
@@ -1183,6 +1184,7 @@ async function runOlderAutoloadTest(browser, baseUrl) {
   assert(r.midLoads === 0, `scrolling through the middle loads nothing: ${r.midLoads}`);
   assert(r.nearLoads === 1 && r.loadingState === "load", `near the top one request goes out and the spinner waits: ${JSON.stringify(r)}`);
   assert(r.spin === "apple-spin", `the waiting spinner spins: ${r.spin}`);
+  assert(r.spinWidth === 16, `earlier messages should keep the inline spinner: ${r.spinWidth}px`);
   assert(r.loadingSlotH === r.slotH && r.timeoutSlotH === r.slotH, `the slot keeps its height: ${r.slotH}/${r.loadingSlotH}/${r.timeoutSlotH}`);
   assert(!r.heldInDom && Math.abs(r.heldMove) < 1, `older items wait while the finger is down: inDom=${r.heldInDom} moved ${r.heldMove}`);
   assert(r.releasedInDom && Math.abs(r.releasedMove) < 1, `released older items keep the text in place: inDom=${r.releasedInDom} moved ${r.releasedMove}`);
@@ -1663,6 +1665,11 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
     // Let loading placeholder settle past its 1000ms arriveUntil with `.arriving` removed.
     const coldDeadline = performance.now() + 3000;
     while (root.classList.contains("arriving") && performance.now() < coldDeadline) await wait(50);
+    const spinner = root.querySelector(".empty-state > .spinner");
+    const spinnerSize = [spinner?.offsetWidth, spinner?.offsetHeight];
+    const rect = spinner.getBoundingClientRect();
+    const centered = Math.abs(rect.left + rect.right - innerWidth) <= 1 &&
+      Math.abs(rect.top + rect.bottom - (innerHeight - 456)) <= 1;
     let flashedVisibleBlock = false;
     const mo = new MutationObserver(() => {
       if (root.querySelector("[data-block-id]") && !root.classList.contains("arriving")) {
@@ -1682,8 +1689,11 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
     while (root.classList.contains("arriving") && performance.now() < revDeadline) await wait(50);
     const revealed = !root.classList.contains("arriving");
     const gap = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
-    return { flashedVisibleBlock, arrivingImmediately, revealed, gap };
+    return { flashedVisibleBlock, arrivingImmediately, revealed, gap, spinnerSize, centered };
   });
+  assert(placeholderRev.spinnerSize.every(size => size === 32),
+    `empty chat should show a 32px spinner: ${JSON.stringify(placeholderRev.spinnerSize)}`);
+  assert(placeholderRev.centered, "loading spinner should center above the keyboard and composer");
   assert(!placeholderRev.flashedVisibleBlock && placeholderRev.arrivingImmediately,
     `placeholder -> transcript flashed visible block before .arriving: ${JSON.stringify(placeholderRev)}`);
   assert(placeholderRev.revealed && Math.abs(placeholderRev.gap) <= 2,

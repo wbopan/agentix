@@ -157,12 +157,12 @@ extension AnyTransition {
 /// The placeholder for content still loading: nothing for `Motion.wait`, then a spinner fades in.
 /// Content that comes sooner never has one.
 struct WaitSpinner: View {
-    var small = false
+    var size: ControlSize = .regular
     @State private var shown = false
 
     var body: some View {
         ProgressView()
-            .controlSize(small ? .small : .regular)
+            .controlSize(size)
             .opacity(shown ? 1 : 0)
             .task {
                 try? await Task.sleep(for: .seconds(Motion.wait))
@@ -187,13 +187,13 @@ extension View {
     }
 
     /// Overlay rather than hide the WKWebViews: both must keep painting frames.
-    func splitCover(_ pending: String?) -> some View {
+    func splitCover(_ pending: String?, spinnerSize: ControlSize = .regular) -> some View {
         overlay {
             if let pending {
                 // Keep opacity just below 1.0 on macOS so AppKit's occlusion tracker does not
                 // suspend WKWebView requestAnimationFrame underneath while waiting for arrival.
                 Color.paper.opacity(isMac ? 0.99 : 1).ignoresSafeArea()
-                    .overlay { WaitSpinner() }
+                    .overlay { WaitSpinner(size: spinnerSize) }
                     .id(pending)
                     .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
