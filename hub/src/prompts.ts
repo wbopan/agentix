@@ -107,15 +107,12 @@ export function tools(autoAttach = true) {
   ),
   tool(
     "update_message",
-    `Silently edit a previously sent \`send_message\` (text and/or card) in place by its \`message_id\`. Does not end the turn or send a new notification.`,
+    "Silently replace the text of your own reply in place. Use request_decision with revises_message_id for decisions. This does not end the turn or send a new notification.",
     {
-      message_id: str("The message id returned by `send_message` (e.g. `msg_12`)."),
+      message_id: str("The message id returned by the original call (e.g. `msg_12`)."),
       text: str("Replacement Markdown text."),
-      card: { type: "object", description: "Replacement legacy card with blocks." },
-      card_design: { type: "object", description: "Replacement legacy card overlay." },
-      card_as_is: { type: "boolean", description: "Retry a legacy card edit after reviewing a density warning." },
     },
-    ["message_id"],
+    ["message_id", "text"],
   ),
   tool(
     "post",

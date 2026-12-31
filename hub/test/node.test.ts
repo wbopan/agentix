@@ -696,20 +696,32 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       expect(res._meta).toBeUndefined();
       expect(res.content[0].text).toContain("Sent interim msg_" + (i + 1));
     }
-    const edit = { ...dense, message_id: "msg_4", card_design: design };
-    const warning = await call("update_message", edit);
-    expect(warning.isError).toBe(true);
-    expect(warning.content[0].text).toContain("card_as_is");
-    expect((await call("update_message", { ...edit, text: "x".repeat(2049), card_as_is: true })).isError).toBe(true);
-    expect((await call("update_message", { ...edit, card_as_is: true })).isError).toBe(false);
+    const editFields = tools.find(t => t.name === "update_message")!.inputSchema.properties;
+    expect(Object.keys(editFields)).toEqual(["message_id", "text"]);
+    const edit = (message_id: string, args: object) => call("update_message", { message_id, ...args });
+    const original = host.hub.board.one("SELECT * FROM user_messages WHERE id='msg_4'");
+    for (const [key, value] of Object.entries({ card: dense.card, card_design: design, card_as_is: true })) {
+      const result = await edit("msg_4", { text: "Should not persist", [key]: value });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("update_message does not accept " + key);
+    }
+    expect((await edit("msg_4", { ...dense, card_design: design, card_as_is: true })).isError).toBe(true);
     for (const key of ["warn", "pro", "con"]) {
       const options = [{ ...design.options[0], [key]: "Unsupported note" }, design.options[1]];
-      const result = await call("update_message", {
-        message_id: "msg_4", text: "Should not persist", card_design: { ...design, options }, card_as_is: true,
-      });
-      expect(result.isError, result.content[0].text).toBe(true);
-      expect(result.content[0].text).toContain(key);
+      const result = await edit("msg_4", { text: "Should not persist", card_design: { ...design, options } });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("does not accept card_design");
     }
+    expect(host.hub.board.one("SELECT * FROM user_messages WHERE id='msg_4'")).toEqual(original);
+    host.hub.board.sql.exec("UPDATE user_messages SET card=?, card_design=? WHERE id='msg_4'",
+      JSON.stringify(dense.card), JSON.stringify(design));
+    expect((await edit("msg_4", { text: "x".repeat(2049) })).isError).toBe(true);
+    expect((await edit("msg_4", { text: "Edited preview" })).isError).toBe(false);
+    const refused = await edit("msg_1", { text: "Replace question" });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain("revises_message_id");
+    expect((await edit("msg_2", { text: "x".repeat(1025) })).isError).toBe(true);
+    expect((await edit("msg_3", { text: "Updated details" })).isError).toBe(false);
     const text = "Intro\n- item\n\nSummary\n\nNext";
     const sent = await call("send_message", { text });
     expect(sent.content[0].text).toContain("msg_5, msg_6 (2 bubbles, lists grouped)");
@@ -732,10 +744,10 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
   try {
     await new Promise(resolve => reopened.server.once("listening", resolve));
     expect(reopened.hub.board.userMessages(agent)).toMatchObject([
-      { id: "msg_1", card_design: { layout: "decision", pick_button_id: "opt_2" } },
+      { id: "msg_1", text: decision.question, card_design: { layout: "decision", pick_button_id: "opt_2" } },
       { id: "msg_2", text: "A\n\nB", widget },
-      { id: "msg_3", widget: visual },
-      { id: "msg_4", ...dense, card_design: design },
+      { id: "msg_3", text: "Updated details", widget: visual },
+      { id: "msg_4", text: "Edited preview", card: dense.card, card_design: design },
       { id: "msg_5", text: "Intro\n- item\n\nSummary" },
       { id: "msg_6", text: "Edited" },
       { id: "msg_7" },

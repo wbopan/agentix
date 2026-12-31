@@ -1,6 +1,4 @@
-// Explicit messaging: what `send_message` / `update_message` carry (cards, attachments, reply chips) and the stored
-// user-facing message the clients render. The hub validates agents' MCP arguments with these schemas, so every error
-// message here is the refusal text an agent reads: keep them specific.
+// Explicit messages, decision cards and historical payloads rendered by clients.
 
 import { z } from "zod";
 export { utf8Bytes } from "./widgets";
@@ -186,7 +184,7 @@ export const CardBlock = z.discriminatedUnion("type", [
 });
 export type CardBlock = z.infer<typeof CardBlock>;
 
-/** An interactive Block-kit card (legacy messages and edits): at most 12 blocks, 4 buttons (1 primary) and 1 table. */
+/** A stored card for decisions and historical replies: at most 12 blocks, 4 buttons (1 primary) and 1 table. */
 export const Card = z.object({
   blocks: z.array(CardBlock, { error: "card.blocks must be a non-empty array" })
     .min(1, { error: "card.blocks must be a non-empty array" })
@@ -258,17 +256,6 @@ export const CardDesign = z.strictObject({
     if (d.pick_button_id && !ids.has(d.pick_button_id)) fail("Unknown pick_button_id");
   });
 export type CardDesign = z.infer<typeof CardDesign>;
-
-// Preserve stored notes, but reject edits that clients cannot display yet.
-export const EditableCardDesign = CardDesign.superRefine((design, ctx) => {
-  for (const [index, option] of (design.options ?? []).entries()) {
-    for (const key of Object.keys(optionNotes)) {
-      if (Object.hasOwn(option, key)) {
-        ctx.addIssue({ code: "custom", path: ["options", index, key], message: "update_message does not accept " + key });
-      }
-    }
-  }
-});
 
 const decisionId = z.string().regex(/^msg_[1-9]\d*$/);
 const decisionOption = z.strictObject({
