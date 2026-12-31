@@ -2,7 +2,7 @@
 // back-to-bottom navigation state, composer state sync, and drag-and-drop file forwarding.
 import { installFileDropForwarder } from "./drop";
 import { L as LBase } from "./format";
-import { layoutDocTop, motionMs, readerFoldAnchor, type FoldAnchor, type PinState } from "./motion";
+import { cardFold, layoutDocTop, motionMs, readerFoldAnchor, type FoldAnchor, type PinState } from "./motion";
 import type { AppState, DockState, ProgressRow } from "./types";
 
 export interface ScrollDeps {
@@ -14,7 +14,6 @@ export interface ScrollDeps {
   reduceMotion: MediaQueryList;
   postToSwift: (msg: Record<string, unknown>) => void;
   getTranscriptEl: () => HTMLElement | null;
-  trackHeightAnim: (animation: Animation, duration: number) => void;
   getActiveHeightAnims: () => number;
   isFillingOlder: () => boolean;
   visiblePinAnchors: (fromBottom: boolean) => HTMLElement[];
@@ -49,7 +48,7 @@ export function createScrollController(deps: ScrollDeps) {
   interface BottomJump { start: number; end: number; gap: number; force: boolean }
   let bottomJump: BottomJump | null = null;
 
-  const folds = new Map<HTMLElement, { animation: Animation; height: number }>();
+  const folds = new Map<HTMLElement, ReturnType<typeof cardFold>>();
   let pin: PinState | null = null;
   let foldAnchor: FoldAnchor | null = null;
   let floorEl: HTMLDivElement | null = null;
@@ -170,7 +169,7 @@ export function createScrollController(deps: ScrollDeps) {
   function reportContentHeight(force = false): void {
     const sid = appState.sessionId;
     if (appState.screen !== "chat" || !sid) return;
-    if (!force && deps.getActiveHeightAnims() > 0) return;
+    if (!force && (folds.size || deps.getActiveHeightAnims() > 0)) return;
     const h = Math.max(0, Math.round(contentHeight()));
     if (Math.abs(h - lastReportedContentHeight) < 1) return;
     lastReportedContentHeight = h;
@@ -226,8 +225,7 @@ export function createScrollController(deps: ScrollDeps) {
   }
 
   function pinBlock(): void {
-    if (pin?.readingFold && folds.size && !stickToBottom && pin.anchors[0].el.isConnected &&
-        !readerScrolling(performance.now())) return;
+    if (pin?.readingFold && folds.size && !stickToBottom && pin.anchors[0].el.isConnected && !readerScrolling(performance.now())) return;
     pin = null;
     if (appState.screen !== "chat" || !deps.getTranscriptEl()) return;
     const anchors = deps.visiblePinAnchors(stickToBottom);
@@ -258,19 +256,19 @@ export function createScrollController(deps: ScrollDeps) {
   }
 
   function trackCardFold(el: HTMLElement, animation: Animation, duration: number, y: number): void {
-    deps.trackHeightAnim(animation, duration);
-    // Measuring the compact layout can clamp scrollY. Restore it before the first paint
-    // with the backwards-filled animation in place, then let layout track the bottom.
-    if (window.scrollY < y) setScroll(y);
-    folds.set(el, { animation, height: el.offsetHeight });
-    if (!stickToBottom) pinBlock();
+    folds.set(el, cardFold(el, animation, duration));
+    // Let all sibling morphs restore their heights before undoing browser anchoring or clamping.
+    queueMicrotask(() => {
+      if (!el.isConnected) return;
+      if (window.scrollY !== y) setScroll(y);
+      if (!stickToBottom) pinBlock();
+    });
     followBottom(duration + 110);
   }
 
   function holdFloor(now: number): boolean {
     const n = contentHeight();
-    // Only the intentional shrink should bypass the spacer. Preserve any unrelated
-    // floor (e.g. a disappearing status row) and account for simultaneous cards.
+    // Bypass the spacer for each folding card while preserving unrelated space.
     for (const [el, fold] of folds) {
       if (el.isConnected) {
         const height = el.offsetHeight;
@@ -279,7 +277,7 @@ export function createScrollController(deps: ScrollDeps) {
         if (floorTotal - n <= floorHeight() + 1) floorTotal = Math.min(floorTotal, n + floorHeight());
         fold.height = height;
       }
-      if (!el.isConnected || fold.animation.playState !== "running") folds.delete(el);
+      if (!el.isConnected || !fold.active) folds.delete(el);
     }
     if (Math.abs(n - floorLastN) > 0.5) {
       floorLastN = n;
@@ -462,6 +460,7 @@ export function createScrollController(deps: ScrollDeps) {
         setScroll(target);
       }
     }
+    for (const fold of folds.values()) fold.advance(now);
     const dt = Math.min(250, Math.max(0, now - loopLast));
     loopLast = now;
     holdPin(now, holdFloor(now));
@@ -476,7 +475,7 @@ export function createScrollController(deps: ScrollDeps) {
       const grew = loopContent ? Math.max(0, contentHeight() - loopContent) : 0;
       const dockGrew = dockGrowth;
       dockGrowth = 0;
-      const activeAnims = deps.getActiveHeightAnims();
+      const activeAnims = folds.size + deps.getActiveHeightAnims();
       const glidingDock = now < dockGlideUntil && activeAnims === 0 && dockGrew === 0;
       const trackGrew = glidingDock ? 0 : Math.max(dockGrew, activeAnims > 0 || grew <= 24 ? grew : 0);
       const nonDockJump = Math.max(0, grew - dockGrew);
@@ -511,7 +510,7 @@ export function createScrollController(deps: ScrollDeps) {
     pinBlock();
     loopContent = contentHeight();
     reportContentHeight();
-    if (gliding || arriveUntil || now < loopUntil || (stickToBottom && settling(now)) ||
+    if (folds.size || gliding || arriveUntil || now < loopUntil || (stickToBottom && settling(now)) ||
         (floorHeight() > 0 && (!appState.working || floorEasing || dockShrinkImmediate || now - floorSteadyAt >= 1800))) {
       clearFloorEaseTimer();
       loopRaf = requestAnimationFrame(scrollFrame);
@@ -907,7 +906,7 @@ export function createScrollController(deps: ScrollDeps) {
   const contentObserver = new ResizeObserver(() => {
     if (appState.screen !== "chat") return;
     reportContentHeight();
-    if (deps.getActiveHeightAnims() > 0) {
+    if (folds.size || deps.getActiveHeightAnims() > 0) {
       followBottom(120);
       return;
     }

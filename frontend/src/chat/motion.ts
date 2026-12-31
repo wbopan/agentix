@@ -47,6 +47,33 @@ export function gapAbove(el: HTMLElement): number {
   return el.previousElementSibling && parent ? parseFloat(getComputedStyle(parent).rowGap) || 0 : 0;
 }
 
+// Drive the shared height curve on the same frame that compensates the viewport.
+// When rendering stalls, do not skip the steep first part of the spring in one paint.
+export function cardFold(el: HTMLElement, animation: Animation, duration: number) {
+  animation.pause();
+  animation.currentTime = 0;
+  let last = performance.now();
+  let elapsed = 0;
+  return {
+    height: el.offsetHeight,
+    active: true,
+    advance(now: number) {
+      if (!el.isConnected || animation.playState === "idle") {
+        animation.cancel();
+        this.active = false;
+        return;
+      }
+      elapsed += Math.min(50, Math.max(0, now - last));
+      last = Math.max(last, now);
+      if (elapsed < duration) animation.currentTime = elapsed;
+      else {
+        animation.finish();
+        this.active = false;
+      }
+    },
+  };
+}
+
 // One projection block can span several viewports. Track the first visible card
 // inside it, or the following content when the reader sees only a folding tail.
 export function readerFoldAnchor(blocks: HTMLElement[], folds: ReadonlyMap<HTMLElement, unknown>): HTMLElement {

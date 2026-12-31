@@ -13,10 +13,11 @@ const decision = {
 type Kind = "direct" | "projection" | "draft";
 async function setup(page: Page, kind: Kind, middle: boolean, closed = false, count = 1, details = false) {
   let status = closed ? (kind === "draft" ? "submitted" : "answered_tap") : "open";
+  let closing = 1;
   const cards = Array.from({ length: count }, (_, i) => ({ ...decision, ...(details && { see_more: "More details. ".repeat(242) }), message_id: "msg_" + (i + 1), status: "open" }));
   await page.route("**/v1/decisions/*", route => {
     if (route.request().method() === "POST") status = "answered_tap";
-    return route.fulfill({ json: cards.map((card, i) => i === 0 && status === "answered_tap"
+    return route.fulfill({ json: cards.map((card, i) => i < closing && status === "answered_tap"
       ? { ...card, status, chose: 0, answer_message_id: "child#4" } : card) });
   });
   await page.route("**/v1/drafts", route => {
@@ -43,7 +44,7 @@ async function setup(page: Page, kind: Kind, middle: boolean, closed = false, co
     await page.waitForFunction(() => !window.SwarmChat.getState().stickToBottom);
     await expect(block).toBeInViewport();
   }
-  return { items, closeFirst: () => { status = "answered_tap"; } };
+  return { items, closeFirst: (n: number) => { closing = n; status = "answered_tap"; } };
 }
 
 const selector = ".live-decision, .widget-draft";
@@ -91,26 +92,30 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     expect(await card.evaluate(el => el.getAnimations().length)).toBe(0);
   });
 
-  for (const scenario of ["stacked decisions", "keyboard motion", "expanded details"]) {
+  for (const scenario of ["stacked decisions", "simultaneous decisions", "keyboard motion", "expanded details"]) {
     test(`keep visible content anchored during a fold with ${scenario} @gate`, async ({ page }) => {
-      const stack = scenario === "stacked decisions";
+      const simultaneous = scenario === "simultaneous decisions";
+      const stack = simultaneous || scenario === "stacked decisions";
       const details = scenario === "expanded details";
       const { closeFirst } = await setup(page, "projection", true, false, stack ? 3 : 1, details);
       const first = page.locator(".live-decision").first();
       await expect(first.locator(".icard-radio")).toHaveCount(2);
       if (details) await first.locator("summary").click();
       await page.waitForTimeout(250);
-      const bottom = await first.evaluate(el => Math.ceil(el.getBoundingClientRect().bottom));
+      const lastClosing = page.locator(".live-decision").nth(simultaneous ? 1 : 0);
+      const bottom = await lastClosing.evaluate(el => Math.ceil(el.getBoundingClientRect().bottom));
       await page.mouse.wheel(0, bottom - (details ? 300 : -32));
       await page.waitForTimeout(450); // let wheel momentum settle before the remote update
-      const anchor = page.locator(stack ? '[data-card-msg="msg_3"]' : '[data-block-id="u28"]');
+      const target = stack ? '[data-card-msg="msg_3"]' : '[data-block-id="u28"]';
+      const anchor = page.locator(simultaneous ? target + " .icard-actions" : target);
       await expect(anchor).toBeInViewport();
       if (details) {
         await expect(first.locator("summary")).not.toBeInViewport();
         await expect(first.locator(".icard-radio").first()).toBeInViewport();
       } else {
         await expect(first).not.toBeInViewport();
-        closeFirst();
+        if (simultaneous) await expect(lastClosing).not.toBeInViewport();
+        closeFirst(simultaneous ? 2 : 1);
       }
       const frames = await anchor.evaluate(async (anchor, scenario) => {
         const box = document.querySelector(".live-decision")!;
@@ -132,10 +137,12 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
           }
           // Sample after the transcript's scroll frame has applied its pin.
           await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
-        } while (performance.now() - start < 850);
+        } while (performance.now() - start < 850 || (box.getAnimations().length && performance.now() - start < 3000));
         return { samples, moving };
       }, scenario);
       await expect(first).toContainText("child#4");
+      if (simultaneous) await expect(lastClosing).toContainText("child#4");
+      expect(await first.evaluate(el => el.getAnimations().length)).toBe(0);
       expect(frames.moving).toBe(scenario === "keyboard motion");
       const tops = frames.samples.map(([, y]) => y);
       expect(Math.max(...tops) - Math.min(...tops), JSON.stringify(frames.samples)).toBeLessThanOrEqual(2);
@@ -159,17 +166,23 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
           frames.push([rect.height, scrollY, rect.top, document.documentElement.scrollHeight - innerHeight - scrollY,
             Math.round(performance.now() - start), Number(box.getAnimations()[0]?.currentTime ?? -1)]);
           if (frames.length === 1) button.click();
-          if (performance.now() - start < 850) requestAnimationFrame(frame);
+          const elapsed = performance.now() - start;
+          if (elapsed < 850 || (box.getAnimations().length && elapsed < 3000)) requestAnimationFrame(frame);
           else resolve(frames);
         }
         frame();
       }));
       await expect(card).toContainText(kind === "draft" ? (middle ? "Cancelled" : "Submitted") : "child#4");
-      const first = samples[0], last = samples.at(-1)!;
-      const delta = first[0] - last[0];
+      // Keep the original 850ms motion checks even if a slow browser needs more
+      // frames to settle. Check continuity through the final return to auto height.
+      const end = samples.findIndex(s => s[4] >= 850);
+      const initial = end < 0 ? samples : samples.slice(0, end + 1);
+      const first = samples[0];
+      expect(samples.at(-1)![5]).toBe(-1);
+      const delta = first[0] - initial.at(-1)![0];
       expect(delta).toBeGreaterThan(10);
       const trace = JSON.stringify(samples.filter((s, i) => !i || s[0] !== samples[i - 1][0] || s[1] !== samples[i - 1][1]));
-      expect(new Set(samples.map(s => s[0])).size, trace).toBeGreaterThan(4);
+      expect(new Set(initial.map(s => s[0])).size, trace).toBeGreaterThan(4);
       samples.forEach(([h, y, top, gap], i) => {
         const prev = samples[Math.max(0, i - 1)];
         expect(prev[0] - h, trace).toBeGreaterThanOrEqual(-1);
