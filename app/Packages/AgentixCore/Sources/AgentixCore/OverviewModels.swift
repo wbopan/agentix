@@ -957,24 +957,29 @@ public enum OverviewToolbarLayout {
         public let pickerWidth: CGFloat
         /// Space remaining for the trailing `[ + | ⊞ ]` ToolbarItem so the Picker stays anchored cleanly inside the right pane.
         public let trailingWidth: CGFloat
+        /// Width of the empty ToolbarItem before the Picker. It takes the space left of the centered
+        /// Picker, so the main chat's controls stay on their side of the split divider.
+        public let leadingWidth: CGFloat
 
         // AppKit rounds each toolbar viewer up to a whole point. Assign the spare
         // pixel to the picker's trailing edge instead of rounding both viewers up.
         public var pickerTrailingInset: CGFloat { ceil(pickerWidth) - pickerWidth }
         public var trailingItemWidth: CGFloat { trailingWidth - pickerTrailingInset }
 
-        public init(showInToolbar: Bool, showCounts: Bool, pickerWidth: CGFloat, trailingWidth: CGFloat) {
+        public init(showInToolbar: Bool, showCounts: Bool, pickerWidth: CGFloat, trailingWidth: CGFloat, leadingWidth: CGFloat = 0) {
             self.showInToolbar = showInToolbar
             self.showCounts = showCounts
             self.pickerWidth = pickerWidth
             self.trailingWidth = trailingWidth
+            self.leadingWidth = leadingWidth
         }
     }
 
-    /// Split mode leading margin from the right pane's left edge (split divider) to the Picker's
-    /// outer Liquid Glass platter: two `ToolbarSpacer(.fixed)` items (2 x 8 pt = 16 pt), matching
-    /// Overview's 16 pt horizontal content margin and keeping `ChatHeaderMoreButton` stationary.
+    /// Smallest split mode margin from the right pane's left edge (split divider) to the Picker's
+    /// outer Liquid Glass platter, matching Overview's 16 pt horizontal content margin.
     public static let splitLeadingInset: CGFloat = 16
+    /// Margin AppKit adds on each side of the Picker's platter inside its toolbar item viewer.
+    public static let pickerViewerMargin: CGFloat = 4
     /// Base right-side AppKit overhead on macOS 27.4+: Picker viewer trailing margin (4 pt) +
     /// window trailing toolbar inset (4 pt). On macOS 27.0, hidden-background `NSToolbarItemViewer`s
     /// add 4 pt on each side (+8 pt total -> 16 pt).
@@ -1069,12 +1074,16 @@ public enum OverviewToolbarLayout {
         return (clamped * 2).rounded() / 2
     }
 
-    /// Resolves responsive toolbar placement for macOS Overview.
+    /// Resolves responsive toolbar placement for macOS Overview. The Picker is centered in the pane
+    /// and moves left only when the trailing controls need the room.
     /// - Parameter paneWidth: In split mode, the right pane's full width (`barWidth`); in full-width
     ///   overlay mode, the available overlay toolbar span (`toolbarWidth`, already excluding leading
     ///   traffic lights and sidebar toggle).
+    /// - Parameter centerSpan: The width whose middle the Picker sits on, measured from the window's
+    ///   trailing edge: the whole pane. Defaults to `paneWidth`.
     public static func resolve(
         paneWidth: CGFloat,
+        centerSpan: CGFloat? = nil,
         isFullWidthOverlay: Bool,
         filters: [OverviewFilter],
         filesCount: Int,
@@ -1095,17 +1104,32 @@ public enum OverviewToolbarLayout {
         if isFullWidthOverlay {
             // Overlay span aligns `<` with `PaneSafariBar` (which ends 4 pt from window trailing edge):
             // `<` viewer (52 + hiddenItemExtra) + Picker left/right margins (4 + 4)
-            // + Trailing viewer horizontal margins (hiddenItemExtra) = 60 + 2 * hiddenItemExtra.
-            reservedWidth = overlayLeadingBase + 4 + 2 * hiddenItemExtra
+            // + leading and trailing viewer margins (hiddenItemExtra each) = 60 + 3 * hiddenItemExtra.
+            reservedWidth = overlayLeadingBase + 4 + 3 * hiddenItemExtra
         } else {
             // Split mode spans the right pane from split divider to window trailing edge:
-            // splitLeadingInset (16) + Picker + Trailing + rightOverhead == paneWidth.
+            // splitLeadingInset (16) + centering room + Picker + Trailing + rightOverhead == paneWidth.
             reservedWidth = splitLeadingInset + effectiveRightOverhead
         }
 
         let maxPickerWidth = paneWidth - reservedWidth - minTrailingWidth
         guard maxPickerWidth > 0 else {
             return Plan(showInToolbar: false, showCounts: true, pickerWidth: 0, trailingWidth: 0)
+        }
+
+        let center = floor(centerSpan ?? paneWidth) / 2
+        func placed(showCounts: Bool, pickerWidth: CGFloat) -> Plan {
+            let room = paneWidth - reservedWidth - pickerWidth
+            // Center the viewer AppKit rounds up to a whole point, and keep the trailing item whole
+            // too, so a half-point Picker width never reaches AppKit's rounding boundary.
+            let viewer = ceil(pickerWidth)
+            let centered = floor(center - viewer / 2 - effectiveRightOverhead)
+            let trailing = min(room, max(minTrailingWidth, centered) + viewer - pickerWidth)
+            let base = isFullWidthOverlay ? 0 : splitLeadingInset - pickerViewerMargin - hiddenItemExtra
+            return Plan(
+                showInToolbar: true, showCounts: showCounts, pickerWidth: pickerWidth,
+                trailingWidth: trailing, leadingWidth: max(0, base + room - trailing)
+            )
         }
 
         let estimatedWithCounts = requiredPickerWidth(
@@ -1120,8 +1144,7 @@ public enum OverviewToolbarLayout {
             segmentCount: filters.count
         ) ?? estimatedWithCounts
         if withCountsWidth <= maxPickerWidth {
-            let trailing = paneWidth - reservedWidth - withCountsWidth
-            return Plan(showInToolbar: true, showCounts: true, pickerWidth: withCountsWidth, trailingWidth: trailing)
+            return placed(showCounts: true, pickerWidth: withCountsWidth)
         }
 
         let estimatedTitleOnly = requiredPickerWidth(
@@ -1157,8 +1180,7 @@ public enum OverviewToolbarLayout {
             return estimatedTitleOnly
         }()
         if titleOnlyWidth <= maxPickerWidth {
-            let trailing = paneWidth - reservedWidth - titleOnlyWidth
-            return Plan(showInToolbar: true, showCounts: false, pickerWidth: titleOnlyWidth, trailingWidth: trailing)
+            return placed(showCounts: false, pickerWidth: titleOnlyWidth)
         }
 
         return Plan(showInToolbar: false, showCounts: true, pickerWidth: 0, trailingWidth: 0)

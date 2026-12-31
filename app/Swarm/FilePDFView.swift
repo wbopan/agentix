@@ -15,7 +15,7 @@ struct FilePDFView: View {
 
     let ref: FileRef
     var topPadding: CGFloat
-    /// Top inset occupied by a translucent macOS header bar (`MacChatHeaderBar`) when `FilePDFView`
+    /// Top inset occupied by the macOS header bar (`MacChatHeaderBar`) when `FilePDFView`
     /// ignores the top safe area, keeping selection orbs, region note bars, and Option-drag clear.
     var overlayTopInset: CGFloat = 0
     var reloadTrigger: Int

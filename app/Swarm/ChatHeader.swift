@@ -50,9 +50,9 @@ struct ChatHeaderMoreButton: View {
 
 /// A conversation's header: the agent's avatar beside a plain title label in the toolbar row (used
 /// as the main chat title on iPhone/iPad/Mac and for worker titles in the right pane and iPhone
-/// drawer). On iPhone, setting `phoneGlassCapsule: true` wraps the centered title in a light
-/// floating Liquid Glass capsule (tap opens Agent Detail; long-press opens `AgentMenu`),
-/// keeping the narrow 3-item navigation bar uncrowded.
+/// drawer). `glassCapsule: true` frames it in a Liquid Glass capsule, the style of the main chat
+/// title and the right pane's worker title. On iPhone the capsule also takes a long press for
+/// `AgentMenu` (`longPressMenu`), keeping the narrow 3-item navigation bar uncrowded.
 struct ChatHeader: View {
     let title: String
     var conversationID: String? = nil
@@ -71,8 +71,14 @@ struct ChatHeader: View {
     /// The pane's worker titles pass their bar's sizes; the chat's header uses the defaults.
     var height: CGFloat = Self.height
     var fontSize: CGFloat? = nil
-    /// Floating iPhone title capsule with tap-to-detail and long-press `AgentMenu`.
-    var phoneGlassCapsule = false
+    /// Frames the title in the Liquid Glass capsule of its neighbors in the bar.
+    var glassCapsule = false
+    var longPressMenu = false
+#if os(macOS)
+    /// The pointer is over the capsule, which then fills light gray: white would not show on the
+    /// white header bar.
+    @State private var hovering = false
+#endif
     var onTap: (() -> Void)? = nil
 
     var body: some View {
@@ -89,15 +95,22 @@ struct ChatHeader: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .padding(.horizontal, phoneGlassCapsule ? 14 : 6)
+        .padding(.horizontal, glassCapsule ? 14 : 6)
         .frame(height: height)
 
         if let onTap {
             let button = Button(action: onTap) {
                 Group {
-                    if phoneGlassCapsule {
+                    if glassCapsule {
+#if os(macOS)
+                        content
+                            .glassControl(.capsule, tint: hovering ? Color(.tertiarySystemFill) : nil)
+                            .onHover { hovering = $0 }
+                            .animation(Motion.quick, value: hovering)
+#else
                         content
                             .glassControl(.capsule)
+#endif
                     } else {
                         content
                             .hitArea(.rect)
@@ -109,7 +122,7 @@ struct ChatHeader: View {
             .accessibilityLabel(title)
             .accessibilityHint("Open agent details")
 
-            if phoneGlassCapsule, let conversationID, !conversationID.hasPrefix("new-") {
+            if longPressMenu, let conversationID, !conversationID.hasPrefix("new-") {
 #if os(iOS)
                 button
                     .contentShape(.contextMenuPreview, Capsule())
@@ -130,30 +143,63 @@ struct ChatHeader: View {
 }
 
 #if os(macOS)
-/// Native macOS standard column titlebar backdrop shared by the main chat column and the right
-/// pane (`SwarmPane`): edge-to-edge in-window translucent glass (`MacHeaderGlass`) and a crisp
-/// 0.5 pt bottom hairline so both columns stay pixel-aligned. Non-interactive so `TitlebarBackground`
-/// owns window dragging and double-click zoom, while interactive controls live in native toolbar items.
+/// The backdrop of the main chat's and the right pane's (`SwarmPane`) header row on Mac: the page color
+/// fading out downwards with no edge line, so scrolled content dissolves under the controls. It ends
+/// where content starts at rest. Non-interactive so `TitlebarBackground` owns window dragging and
+/// double-click zoom, while interactive controls live in native toolbar items.
 struct MacChatHeaderBar: View {
     let height: CGFloat
 
     static let titleSize: CGFloat = 15
     static let avatarSize: CGFloat = 22
+    /// Room between the header row and the first line of content (`ChatView.headerRoom`).
+    static let contentRoom: CGFloat = 6
 
     var body: some View {
         let _ = Perf.count("body.MacChatHeaderBar")
         if height > 0 {
-            VStack(spacing: 0) {
-                MacHeaderGlass()
-                    .frame(height: height)
-                Rectangle()
-                    .fill(Color.cardHairline)
-                    .frame(height: 0.5)
-            }
+            LinearGradient(stops: [
+                .init(color: .paper, location: 0),
+                // Nearly solid through the row's middle: text passing beside the title must not read.
+                .init(color: .paper, location: 0.42),
+                .init(color: .paper.opacity(0.95), location: 0.55),
+                .init(color: .paper.opacity(0.66), location: 0.74),
+                .init(color: .paper.opacity(0.25), location: 0.9),
+                .init(color: .paper.opacity(0), location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+            .frame(height: height + Self.contentRoom)
             .frame(maxWidth: .infinity)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
+    }
+}
+
+/// Places the main chat's title in the middle of its column. The toolbar item starts at the column's
+/// leading controls, so the title is inset from there; the item is only as wide as that needs.
+struct CenteredChatTitleLayout: Layout {
+    /// The column's middle and the room for the title, both from the item's leading edge.
+    let center: CGFloat
+    let available: CGFloat
+    static let maxTitleWidth: CGFloat = 520
+
+    private func place(_ title: LayoutSubview) -> (x: CGFloat, size: CGSize) {
+        let limit = min(available, Self.maxTitleWidth)
+        let ideal = title.sizeThatFits(.unspecified)
+        let size = ideal.width <= limit ? ideal : title.sizeThatFits(ProposedViewSize(width: limit, height: nil))
+        return (ChatTitlePlacement.leading(titleWidth: size.width, center: center, available: available), size)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let title = subviews.first else { return .zero }
+        let (x, size) = place(title)
+        return CGSize(width: x + size.width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let title = subviews.first else { return }
+        let (x, size) = place(title)
+        title.place(at: CGPoint(x: bounds.minX + x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(size))
     }
 }
 #endif

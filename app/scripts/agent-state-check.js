@@ -795,7 +795,7 @@ if (bad) process.exit(1);
   const pane = paneSrc.slice(paneSrc.indexOf("struct SwarmPane:"));
   const chat = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
   const bar = fs.readFileSync(swiftPath("PaneSafariBar.swift"), "utf8");
-  // Main Mac chat extends under its translucent header bar (`MacChatHeaderBar`), suppressing the
+  // Main Mac chat extends under its fading header bar (`MacChatHeaderBar`), suppressing the
   // CSS `.top-fade` wash while keeping the shared window toolbar transparent for the right pane.
   const chatLayout = chat.slice(chat.indexOf("private var mainChatContent:"), chat.indexOf("private let headerRoom:"));
   const macLayout = chatLayout.replace(/#if os\(macOS\)([\s\S]*?)#else[\s\S]*?#endif/g, "$1");
@@ -806,7 +806,7 @@ if (bad) process.exit(1);
       !chat.includes("host.suppressTopFade = true")) {
     problems.push("ChatView.swift: Mac main chat must extend under MacChatHeaderBar with suppressTopFade = true and a transparent window toolbar");
   }
-  // Mac right pane shares `MacChatHeaderBar` (translucent glass, no opaque paper backdrop) and
+  // Mac right pane shares `MacChatHeaderBar` (a gradient, no opaque paper backdrop) and
   // suppresses the web `.top-fade` mask across Member, Artifact, and document File views while
   // letting Overview scroll unclipped behind the bar.
   const paneBody = pane.slice(pane.indexOf("var body: some View {"), pane.indexOf("private var toolbarWidth:"));
@@ -1256,7 +1256,7 @@ if (bad) process.exit(1);
 // owned by AppKit's toolbar items never trigger a second zoom right after native titlebar zoom.
 {
   const paneViewsSrc = fs.readFileSync(swiftPath("Platform/Mac/MacPaneViews.swift"), "utf8");
-  const dragSlice = paneViewsSrc.split("struct TitlebarBackground:")[1]?.split("struct MacHeaderGlass:")[0] || "";
+  const dragSlice = paneViewsSrc.split("struct TitlebarBackground:")[1]?.split("struct PaneResizeHandle:")[0] || "";
   const mouseDownSlice = dragSlice.split("override func mouseDown(")[1]?.split("override func mouseDragged(")[0] || "";
   const problems = [];
   if (!dragSlice.includes("NSClickGestureRecognizer") || !dragSlice.includes("numberOfClicksRequired = 2")) {

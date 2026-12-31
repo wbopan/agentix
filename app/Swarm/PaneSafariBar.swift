@@ -544,6 +544,7 @@ struct PaneSafariBar: View {
             avatarSize: Self.workerAvatarSize,
             height: Self.circleSize,
             fontSize: Self.labelSize,
+            glassCapsule: true,
             onTap: onOpenAgentDetail.map { open in { open(id) } }
         )
     }

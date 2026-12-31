@@ -64,6 +64,9 @@ struct ChatView: View {
     @Environment(\.chatColumnWidth) private var chatColumnWidth
     @Environment(\.detailColumnWidth) private var detailColumnWidth
     @Environment(\.windowTopInset) private var windowTopInset
+    /// The title item's committed leading edge and window width; zero until first measured.
+    @State private var titleItemMinX: CGFloat = 0
+    @State private var titleItemWindowWidth: CGFloat = 0
 #endif
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
@@ -279,9 +282,8 @@ struct ChatView: View {
     @ViewBuilder
     private var mainChatContent: some View {
 #if os(macOS)
-        // Extend the transcript and its native glass header bar into the window titlebar
-        // (`0 .. windowTopInset`) so scrolled messages pass visibly through the glass with
-        // no CSS top-fade gradient.
+        // Extend the transcript into the window titlebar (`0 .. windowTopInset`) so scrolled
+        // messages dissolve under `MacChatHeaderBar`, which replaces the web `.top-fade`.
         ZStack(alignment: .top) {
             chat
             if chatColumnWidth != 0 {
@@ -316,15 +318,16 @@ struct ChatView: View {
     private let headerRoom: Double = 6
 
 #if os(macOS)
-    private var macHeaderTitleMaxWidth: CGFloat {
-        let moreReserve: CGFloat = sessionID.hasPrefix("new-") ? 0 : 52
-        if let width = chatColumnWidth {
-            let reserve: CGFloat = (nav.keys.columns == .detailOnly ? 160 : 48) + moreReserve
-            return max(80, width - reserve)
-        }
-        guard let avail = detailColumnWidth else { return 520 }
-        let reserve: CGFloat = (nav.keys.columns == .detailOnly ? 220 : 120) + moreReserve
-        return min(520, max(80, avail - reserve))
+    /// Where the centered title goes, measured from the leading edge of its toolbar item.
+    private var macTitlePlacement: ChatTitlePlacement {
+        ChatTitlePlacement(
+            detailWidth: detailColumnWidth,
+            chatWidth: chatColumnWidth,
+            windowWidth: titleItemWindowWidth,
+            itemMinX: titleItemMinX,
+            sidebarHidden: nav.keys.columns == .detailOnly,
+            hasMoreButton: !sessionID.hasPrefix("new-")
+        )
     }
 
     private func applyMacHeaderInsets() {
@@ -1029,7 +1032,8 @@ struct ChatView: View {
             ChatHeader(
                 title: title,
                 conversationID: sessionID,
-                phoneGlassCapsule: !nav.split && !sessionID.hasPrefix("new-"),
+                glassCapsule: !sessionID.hasPrefix("new-"),
+                longPressMenu: !nav.split,
                 onTap: openAgentDetail
             )
             .frame(maxWidth: 360)
@@ -1043,15 +1047,25 @@ struct ChatView: View {
 #if os(macOS)
         if chatColumnWidth != 0 {
             ToolbarItem(placement: .navigation) {
-                ChatHeader(
-                    title: title,
-                    conversationID: sessionID,
-                    avatarSize: MacChatHeaderBar.avatarSize,
-                    height: PaneSafariBar.circleSize,
-                    fontSize: MacChatHeaderBar.titleSize,
-                    onTap: openAgentDetail
-                )
-                .frame(maxWidth: macHeaderTitleMaxWidth, alignment: .leading)
+                let placement = macTitlePlacement
+                CenteredChatTitleLayout(center: placement.center, available: placement.available) {
+                    ChatHeader(
+                        title: title,
+                        conversationID: sessionID,
+                        avatarSize: MacChatHeaderBar.avatarSize,
+                        height: PaneSafariBar.circleSize,
+                        fontSize: MacChatHeaderBar.titleSize,
+                        glassCapsule: !sessionID.hasPrefix("new-"),
+                        onTap: openAgentDetail
+                    )
+                }
+                .background {
+                    ToolbarWindowFrameObserver(reportKey: "main-title") { frame, windowWidth in
+                        // The item's leading edge does not depend on the title inside it.
+                        if abs(frame.minX - titleItemMinX) >= 0.5 { titleItemMinX = frame.minX }
+                        if abs(windowWidth - titleItemWindowWidth) >= 0.5 { titleItemWindowWidth = windowWidth }
+                    }
+                }
                 .transaction(value: sessionID) { $0.animation = nil }
             }
             .sharedBackgroundVisibility(.hidden)

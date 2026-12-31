@@ -1388,7 +1388,7 @@ struct PageView: View {
 #if os(macOS)
 /// SwiftUI's `WebView`, starting below `MacChatHeaderBar`'s top safe area so sticky external page
 /// headers stay clickable, with the system top scroll-edge effect hidden to avoid stacking a second
-/// blur layer under `MacHeaderGlass`.
+/// effect under its gradient.
 private struct PinnedWebView: View {
     let page: WebPage
     let backForward: Bool

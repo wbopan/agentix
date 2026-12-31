@@ -890,13 +890,17 @@ struct SwarmPane: View {
                                 .padding(.trailing, 4)
                         }
                         .sharedBackgroundVisibility(.hidden)
-                    } else {
-                        // Two 8 pt fixed spacers give 16 pt clearance right of the vertical split
-                        // divider (aligned with Overview's 16 pt horizontal padding) while keeping
-                        // `ChatHeaderMoreButton` stationary on the left side of the divider.
-                        ToolbarSpacer(.fixed, placement: .primaryAction)
-                        ToolbarSpacer(.fixed, placement: .primaryAction)
                     }
+                    // Empty room left of the centered Picker. It keeps at least 16 pt right of the
+                    // split divider (Overview's horizontal padding) and `ChatHeaderMoreButton`
+                    // stationary on the left side of the divider.
+                    ToolbarItem(placement: .primaryAction) {
+                        Color.clear
+                            .frame(width: toolbarFilter.plan.leadingWidth, height: 1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
                     // Standalone ToolbarItem without `.sharedBackgroundVisibility(.hidden)` so
                     // AppKit wraps the intrinsic-size Picker in native `NSToolbarPlatterView` / `NSGlassEffectView`.
                     ToolbarItem(placement: .primaryAction) {
@@ -1041,6 +1045,7 @@ struct SwarmPane: View {
         }
         let plan = OverviewToolbarLayout.resolve(
             paneWidth: isFullWidthOverlay ? toolbarWidth : barWidth,
+            centerSpan: barWidth,
             isFullWidthOverlay: isFullWidthOverlay,
             filters: filters,
             filesCount: filesCount,
