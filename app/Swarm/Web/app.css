@@ -3577,6 +3577,20 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
   flex-direction: column;
   gap: 8px;
 }
+.widget-draft { overflow-wrap: anywhere; color: var(--ink); }
+.widget-draft textarea {
+  resize: vertical;
+  background: var(--icard-callout);
+  color: var(--ink);
+  font: inherit;
+  padding: 10px;
+  border: var(--hairline) solid var(--icard-line);
+  border-radius: var(--r-row);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.widget-draft .widget-confirm-actions { justify-content: flex-end; }
+.widget-draft button:disabled { opacity: .55; cursor: default; }
 .widget-vis-frame {
   display: block;
   width: 100%;

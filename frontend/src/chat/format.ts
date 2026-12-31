@@ -291,7 +291,7 @@ export function normalizeUserMsg(tool: ToolInfo | undefined) {
   const widgetType = rawWidget ? String(rawWidget.type || "").trim() : "";
   const widgetCode = rawWidget ? String(rawWidget.widget_code ?? rawWidget.widgetCode ?? "").trim() : "";
   const widgetTitle = rawWidget && typeof rawWidget.title === "string" ? rawWidget.title.trim() : undefined;
-  const widget: WidgetPayload | null = (widgetType === "ui-card" || widgetType === "visualize") && widgetCode
+  const widget: WidgetPayload | null = widgetType === "draft" ? { type: "draft" } : (widgetType === "ui-card" || widgetType === "visualize") && widgetCode
     ? (widgetTitle ? { type: widgetType, widget_code: widgetCode, title: widgetTitle } : { type: widgetType, widget_code: widgetCode })
     : null;
   const lastMessage = Boolean(raw.last_message ?? raw.lastMessage);

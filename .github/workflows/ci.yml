@@ -101,6 +101,10 @@ jobs:
       - name: Install Chromium
         working-directory: frontend
         run: npx playwright install --with-deps chromium
+      - name: Build the local Hub and test the artifact preview CLI
+        run: |
+          npm run build:node --workspace hub
+          node --test frontend/scripts/check-artifact.test.mjs
       - name: Playwright specs
         working-directory: frontend
         run: npx playwright test

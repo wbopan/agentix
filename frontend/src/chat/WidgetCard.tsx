@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { L, type Lang } from "./format";
 import { parseUiCard } from "./ui-card-parser";
+import { DraftCard } from "./DraftCard";
 import { UiCard } from "./UiCard";
 import { buildWidgetSandboxedHtml } from "./widget-sandbox";
 import type { ChatBlock } from "./types";
@@ -131,6 +132,10 @@ export function WidgetBlock({ block, ctx, daySep }: { block: ChatBlock; ctx: Wid
     return parseUiCard(code);
   }, [widget?.type, code]);
 
+  if (widget?.type === "draft") return <>
+    {daySep ? <div className="time-sep">{daySep}</div> : null}
+    <DraftCard key={msgId} id={msgId} lang={ctx.lang} fallback={block.widgetFallback} />
+  </>;
   if (!widget || !code) return null;
 
   if (widget.type === "ui-card") {

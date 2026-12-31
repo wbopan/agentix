@@ -4,6 +4,7 @@ import { resolveMediaUrl, sym } from "./agents";
 import { inferArtifactKind, langFromPath, sameOriginFetchUrl } from "./format";
 import type { RootSurface } from "./RootSurface";
 import type { AppState } from "./types";
+import { bindArtifactState } from "./artifact-state";
 import { buildSandboxedHtml } from "./theme";
 
 export type ArtifactViewPayload =
@@ -11,7 +12,7 @@ export type ArtifactViewPayload =
   | { kind: "empty" }
   | { kind: "error"; message: string; symHtml: string }
   | { kind: "image"; url: string; name: string }
-  | { kind: "html"; name: string; url: string; html: string; theme: "light" | "dark"; platform: string; insetTop: number; insetBottom: number; arrive: boolean }
+  | { kind: "html"; session: string; path: string; name: string; url: string; html: string; theme: "light" | "dark"; platform: string; insetTop: number; insetBottom: number; arrive: boolean }
   | { kind: "markdown"; html: string; arrive: boolean }
   | { kind: "code"; lang: string; highlighted: string; arrive: boolean };
 
@@ -28,6 +29,7 @@ function HtmlArtifact({ payload, registerEmbed }: { payload: Extract<ArtifactVie
     const frame = frameRef.current;
     if (!frame) return;
     const embedId = registerEmbed(frame, "standalone", payload.url);
+    const unbind = bindArtifactState(frame, payload.session, payload.path);
     frame.srcdoc = buildSandboxedHtml(payload.html, {
       mode: "standalone",
       theme: payload.theme,
@@ -36,7 +38,8 @@ function HtmlArtifact({ payload, registerEmbed }: { payload: Extract<ArtifactVie
       insetTop: payload.insetTop,
       insetBottom: payload.insetBottom,
     });
-  }, [payload.html, payload.url]);
+    return unbind;
+  }, [payload.html, payload.url, payload.session, payload.path]);
 
   return (
     <div className={`artifact-html-wrap${payload.arrive ? " arrive" : ""}`}>
@@ -78,7 +81,7 @@ export function ArtifactView({ payload, registerEmbed, hydrateRichContent }: Art
     );
   }
   if (payload.kind === "html") {
-    return <HtmlArtifact payload={payload} registerEmbed={registerEmbed} />;
+    return <HtmlArtifact key={JSON.stringify([payload.session, payload.path])} payload={payload} registerEmbed={registerEmbed} />;
   }
   if (payload.kind === "markdown") {
     return <MarkdownArtifact payload={payload} hydrateRichContent={hydrateRichContent} />;
@@ -176,7 +179,7 @@ export function createArtifactRenderer(deps: ArtifactControllerDeps) {
       if (token !== fetchToken || appState.screen !== "artifact") return;
       if (kind === "html") {
         mountArtifact({
-          kind: "html", name, url, html: text,
+          kind: "html", name, url, html: text, session: String(msg.sessionId || ""), path: relPath,
           theme: deps.effectiveTheme(), platform: appState.platform,
           insetTop: appState.insetTop, insetBottom: appState.insetBottom, arrive,
         });

@@ -1,4 +1,5 @@
 // Theme tokens, sandboxed generative UI (<agent-embed>) iframe host, carousel navigation, and rich hydration.
+import { stateBoot } from "./artifact-state";
 import { sameOriginFetchUrl } from "./format";
 import type { ToolArtifact } from "./types";
 import { widgetThemeVars } from "./widget-sandbox";
@@ -138,7 +139,7 @@ export function buildSandboxedHtml(
         `if(window.MutationObserver&&document.body){new MutationObserver(ping).observe(document.body,{childList:true,subtree:true,attributes:true,characterData:true});}` +
         `ping();setTimeout(ping,120);setTimeout(ping,400);});` +
         `window.addEventListener("load",function(){ping();setTimeout(ping,120);});`
-      : "") +
+      : stateBoot) +
     `})();<` + `/script>`;
 
   const src = String(rawHtml || "");

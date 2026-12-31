@@ -21,6 +21,7 @@ import { Readable } from "node:stream";
 import { DatabaseSync } from "node:sqlite";
 import { WebSocketServer, type WebSocket as NodeSocket } from "ws";
 import { ensureAlarm, restoreAlarm, sqlOver } from "./node-db";
+import { localCards } from "./local-cards";
 import { Hub } from "./hub";
 import { etagMatches } from "./artifacts";
 import { reply } from "./node-reply";
@@ -362,6 +363,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
   const sockets = new WebSocketServer({ noServer: true });
 
   const root = path.resolve(options.web ?? path.join(typeof __dirname === "string" ? __dirname : process.cwd(), "..", "public"));
+  const cards = localCards(hub.board);
   const site = { keys: [env.HUB_KEY, env.APP_KEY], asset: assetFrom(root) };
 
   const handle = async (request: Request, upgrading: boolean): Promise<Response> => {
@@ -385,6 +387,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     if (options.local && runnerPath) return new Response(null, { status: 404 });
     const denied = authorizeApi(request, url, runnerPath ? [runnerKey] : site.keys, { allowCookie: !runnerPath, isUpgrade: upgrading });
     if (denied) return denied;
+    if (!upgrading && (p === "/v1/drafts" || p === "/v1/artifact-state")) return cards(request, p);
     if (p.startsWith("/exec/") && !upgrading) return new Response("websocket upgrade required\n", { status: 400 });
     if (request.method === "GET" && p === "/v1/events") {
       // Only a real WebSocket upgrade takes the Hub's feed socket directly (a plain HTTP request with a spoofed

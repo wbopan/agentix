@@ -216,8 +216,8 @@ export interface AttachedOutput {
 }
 
 export interface WidgetPayload {
-  type: "ui-card" | "visualize";
-  widget_code: string;
+  type: "ui-card" | "visualize" | "draft";
+  widget_code?: string;
   title?: string;
 }
 
