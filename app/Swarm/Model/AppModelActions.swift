@@ -13,9 +13,11 @@ extension AppModel {
     // MARK: Actions
 
     func attempt(_ work: () async throws -> Void) async {
+        let generation = serverGeneration
         do {
             try await work()
         } catch {
+            guard generation == serverGeneration else { return }
             lastError = error.localizedDescription
         }
     }
@@ -348,18 +350,23 @@ extension AppModel {
     /// Turn-level Stop: interrupts only the active turn (keeps subscriptions, scheduled wakes, pin & history).
     @discardableResult
     func cancel(_ id: String) async -> Bool {
+        let generation = serverGeneration
         do {
             try await api.cancel(id)
+            guard generation == serverGeneration else { return false }
             return true
         } catch {
+            guard generation == serverGeneration else { return false }
             Telemetry.log("stop_failed", session: id, ["error": String(describing: error)])
             return false
         }
     }
 
     func unarchiveAgent(_ id: String) async throws {
+        let generation = serverGeneration
         if let pending = archiveTasks[id] {
             let err = await pending.task.value
+            guard generation == serverGeneration else { throw CancellationError() }
             if err != nil && !archivedSessions.contains(id) { return }
         }
         let wasArchived = archivedSessions.contains(id)
@@ -369,6 +376,7 @@ extension AppModel {
         localArchivedAt.removeValue(forKey: id)
         do {
             try await api.unarchive(id)
+            guard generation == serverGeneration else { throw CancellationError() }
             optimistic.commit(token, now: Date().timeIntervalSince1970)
             optimistic.unarchive(id)
             Mentions.invalidate()
@@ -378,6 +386,7 @@ extension AppModel {
             }
             for sid in visibleSessionIDs { Task { await self.loadOverview(sid) } }
         } catch {
+            guard generation == serverGeneration else { throw CancellationError() }
             optimistic.fail(token)
             if wasArchived { archivedSessions.insert(id) }
             if let prevArchivedAt { localArchivedAt[id] = prevArchivedAt }
@@ -390,10 +399,11 @@ extension AppModel {
     /// children that are still top-level).
     @discardableResult
     func undoArchive(_ snapshot: ArchiveUndoSnapshot) async throws -> Bool {
+        let generation = serverGeneration
         let id = snapshot.id
         let runToken = UUID()
         let task = Task<Result<Bool, Error>, Never> { [weak self] in
-            guard let self else { return .success(false) }
+            guard let self, generation == self.serverGeneration else { return .success(false) }
             do {
                 return .success(try await self.performUndoArchive(snapshot))
             } catch {
@@ -403,6 +413,7 @@ extension AppModel {
         let waiter = Task<Void, Never> { _ = await task.value }
         unarchiveTasks[id] = (runToken, waiter)
         let result = await task.value
+        guard generation == serverGeneration else { return false }
         if unarchiveTasks[id]?.token == runToken {
             unarchiveTasks.removeValue(forKey: id)
         }
@@ -410,8 +421,10 @@ extension AppModel {
     }
 
     private func performUndoArchive(_ snapshot: ArchiveUndoSnapshot) async throws -> Bool {
+        let generation = serverGeneration
         if let pending = archiveTasks[snapshot.id] {
             let err = await pending.task.value
+            guard generation == serverGeneration else { return false }
             if err != nil && !archivedSessions.contains(snapshot.id) { return false }
         }
         var topKeys = Set<String>()
@@ -429,7 +442,9 @@ extension AppModel {
         case .restorePin(let target, let order, let folded, let children):
             do {
                 try await applySetPin(snapshot.id, to: target, order: order)
+                guard generation == serverGeneration else { return false }
             } catch {
+                guard generation == serverGeneration else { return false }
                 let statusCode: Int?
                 if case APIError.status(let code, _) = error {
                     statusCode = code
@@ -440,6 +455,7 @@ extension AppModel {
                     throw error
                 }
                 try await applySetPin(snapshot.id, to: "toplevel", order: nil)
+                guard generation == serverGeneration else { return false }
             }
             if !children.isEmpty {
                 let restoredHostKey = hostKey(for: snapshot.id)
@@ -451,6 +467,7 @@ extension AppModel {
                           !archivedSessions.contains(child.id),
                           archiveTasks[child.id] == nil else { continue }
                     _ = await setPin(child.id, to: restoredHostKey, order: child.previousOrder)
+                    guard generation == serverGeneration else { return false }
                 }
             }
             if folded && target == "toplevel", !archivedSessions.contains(snapshot.id), archiveTasks[snapshot.id] == nil {
@@ -468,6 +485,7 @@ extension AppModel {
     }
 
     func startArchiveAgent(_ id: String) -> Task<String?, Never> {
+        let generation = serverGeneration
         guard id != homeSessionID else {
             return Task { "Everything cannot be archived." }
         }
@@ -475,7 +493,7 @@ extension AppModel {
         let priorUnarchive = unarchiveTasks[id]?.task
         let task = Task<String?, Never> { [weak self] in
             await priorUnarchive?.value
-            guard let self else { return nil }
+            guard let self, generation == self.serverGeneration else { return nil }
             let error = await self.performArchiveAgent(id)
             if self.archiveTasks[id]?.token == runToken {
                 self.archiveTasks.removeValue(forKey: id)
@@ -487,6 +505,7 @@ extension AppModel {
     }
 
     private func performArchiveAgent(_ id: String) async -> String? {
+        let generation = serverGeneration
         let prevSessions = sessions
         let prevDetailState = details.peek(id)?.state
         let prevReport = agentStates.reports[id]
@@ -506,11 +525,13 @@ extension AppModel {
         let started = Date()
         do {
             let res = try await api.kill(id, unpin: true)
+            guard generation == serverGeneration else { return nil }
             guard res.ok == true else {
                 throw APIError.status(500, "The agent did not confirm stopping.")
             }
             if res.unpinned != true {
                 try await api.organize(id, ["pin": "none"])
+                guard generation == serverGeneration else { return nil }
             }
             optimistic.commit(token, now: Date().timeIntervalSince1970)
             archivedSessions.insert(id)
@@ -524,6 +545,7 @@ extension AppModel {
             Telemetry.log("archive", session: id, ms: Date().timeIntervalSince(started) * 1000)
             return nil
         } catch {
+            guard generation == serverGeneration else { return nil }
             let message = error.localizedDescription
             optimistic.fail(token)
             let now = Date().timeIntervalSince1970
@@ -593,6 +615,7 @@ extension AppModel {
     }
 
     func setModel(_ id: String, model: String) async {
+        let generation = serverGeneration
         let prevSessions = sessions
         let prevDetailState = details.peek(id)?.state
         let token = optimistic.begin(.setModel(id: id, model: model))
@@ -602,8 +625,10 @@ extension AppModel {
         }
         do {
             try await api.setModel(id, model: model)
+            guard generation == serverGeneration else { return }
             optimistic.commit(token, now: Date().timeIntervalSince1970)
         } catch {
+            guard generation == serverGeneration else { return }
             optimistic.fail(token)
             let now = Date().timeIntervalSince1970
             rollbackList(fallback: prevSessions, now: now)
@@ -613,9 +638,11 @@ extension AppModel {
     }
 
     func answer(_ questionID: String, payload: String, in id: String) async {
+        let generation = serverGeneration
         NotificationManager.shared.recordInteraction()
         await attempt {
             try await api.answer(questionID, payload: Data(payload.utf8))
+            guard generation == serverGeneration else { return }
             if details[id]?.state.question?.id == questionID { details[id]?.state.question = nil }
             markRead(id, force: true)
         }
@@ -626,13 +653,16 @@ extension AppModel {
     /// The menu and keyboard share this action. An unpinned agent's creator may not be
     /// cached here. Show the committed placement once, never a provisional top-level row.
     func togglePin(_ id: String, pinned: Bool) async {
+        let generation = serverGeneration
         if pinned {
             await setPin(id, to: "none")
             return
         }
         do {
             if let pending = archiveTasks[id] { _ = await pending.task.value }
+            guard generation == serverGeneration else { return }
             let placement = try await api.pinByCreator(id)
+            guard generation == serverGeneration else { return }
             // Pinning an archived agent atomically reopens it on the Hub.
             if archivedSessions.remove(id) != nil {
                 localArchivedAt.removeValue(forKey: id)
@@ -660,7 +690,9 @@ extension AppModel {
                 now: Date().timeIntervalSince1970
             )
         } catch {
+            guard generation == serverGeneration else { return }
             try? await refreshList()
+            guard generation == serverGeneration else { return }
             reportActionError(title: "Pin Failed", error: error)
         }
     }
@@ -669,17 +701,22 @@ extension AppModel {
     /// Enforces 1-level nesting and promotes a demoted/unpinned host's children to the end of `toplevel`.
     @discardableResult
     func setPin(_ id: String, to target: String, order: Double? = nil) async -> Bool {
+        let generation = serverGeneration
         do {
             try await applySetPin(id, to: target, order: order)
+            guard generation == serverGeneration else { return false }
             return true
         } catch {
+            guard generation == serverGeneration else { return false }
             reportActionError(title: target == "none" ? "Unpin Failed" : "Pin Failed", error: error)
             return false
         }
     }
 
     private func applySetPin(_ id: String, to target: String, order: Double? = nil) async throws {
+        let generation = serverGeneration
         if let pending = archiveTasks[id] { _ = await pending.task.value }
+        guard generation == serverGeneration else { throw CancellationError() }
         let prevSessions = sessions
         let prevDetailState = details.peek(id)?.state
         let wasArchived = archivedSessions.contains(id)
@@ -703,6 +740,7 @@ extension AppModel {
             var change: [String: Any] = ["pin": target]
             if let order { change["pin_order"] = order }
             try await api.organize(id, change)
+            guard generation == serverGeneration else { throw CancellationError() }
             optimistic.commit(token, now: Date().timeIntervalSince1970)
             if target != "none" && wasArchived {
                 optimistic.unarchive(id)
@@ -714,6 +752,7 @@ extension AppModel {
                 for sid in visibleSessionIDs { Task { await self.loadOverview(sid) } }
             }
         } catch {
+            guard generation == serverGeneration else { throw CancellationError() }
             optimistic.fail(token)
             if target != "none" && wasArchived {
                 archivedSessions.insert(id)
@@ -829,6 +868,7 @@ extension AppModel {
     }
 
     func setFolded(_ hostID: String, folded: Bool) async {
+        let generation = serverGeneration
         let prevSessions = sessions
         let prevDetailState = details.peek(hostID)?.state
         let token = optimistic.begin(.setFolded(hostID: hostID, folded: folded))
@@ -841,13 +881,16 @@ extension AppModel {
         syncBadge(force: true)
         do {
             try await api.organize(hostID, ["pin_folded": folded])
+            guard generation == serverGeneration else { return }
             optimistic.commit(token, now: Date().timeIntervalSince1970)
         } catch {
+            guard generation == serverGeneration else { return }
             optimistic.fail(token)
             let now = Date().timeIntervalSince1970
             rollbackList(fallback: prevSessions, now: now)
             restoreDetailState(hostID, previous: prevDetailState, now: now)
             try? await refreshList()
+            guard generation == serverGeneration else { return }
             reportActionError(title: "Fold Failed", error: error)
         }
     }
@@ -859,8 +902,9 @@ extension AppModel {
     /// Preserve the server's cascade when demoting a host. Send the new pin and its
     /// exact position together so other devices never see a temporary append.
     func movePin(_ drop: SidebarFolds.Drop, in tree: SidebarFolds.Tree) async {
+        let generation = serverGeneration
         func stillCurrent() -> Bool {
-            tree.top == topLevelPins.map(\.id) && tree.children == childrenByHostID.mapValues { $0.map(\.id) }
+            generation == serverGeneration && tree.top == topLevelPins.map(\.id) && tree.children == childrenByHostID.mapValues { $0.map(\.id) }
         }
         guard stillCurrent(), let index = drop.order.firstIndex(of: drop.source) else { return }
         let host = drop.hostID.map { hostKey(for: $0) } ?? "toplevel"
@@ -878,13 +922,14 @@ extension AppModel {
             }
             guard await setPin(drop.source, to: host, order: position) else { return }
         }
-        if let id = drop.hostID, isFolded(id) {
+        if generation == serverGeneration, let id = drop.hostID, isFolded(id) {
             await setFolded(id, folded: false)
         }
     }
 
     /// Reorders siblings within one pin level (`host == "toplevel"` or `"<host_agent_name>"`).
     private func reorderPins(host: String, order: [String]) async -> Bool {
+        let generation = serverGeneration
         guard !order.isEmpty else { return false }
         let prevSessions = sessions
         var prevDetails: [String: SessionState] = [:]
@@ -905,9 +950,11 @@ extension AppModel {
         sessions = next
         do {
             try await api.reorderPins(host: host, order: order)
+            guard generation == serverGeneration else { return false }
             optimistic.commit(token, now: Date().timeIntervalSince1970)
             return true
         } catch {
+            guard generation == serverGeneration else { return false }
             optimistic.fail(token)
             let now = Date().timeIntervalSince1970
             rollbackList(fallback: prevSessions, now: now)
@@ -915,6 +962,7 @@ extension AppModel {
                 restoreDetailState(sid, previous: prev, now: now)
             }
             try? await refreshList()
+            guard generation == serverGeneration else { return false }
             reportActionError(title: "Reorder Failed", error: error)
             return false
         }

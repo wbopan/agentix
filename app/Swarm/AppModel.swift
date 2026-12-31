@@ -589,6 +589,8 @@ final class AppModel {
 
     private func resetForServerSwitch() {
         serverGeneration &+= 1
+        visibleCounts.removeAll()
+        lastReadPostedAt.removeAll()
         openedUnread.removeAll()
         lastSidebar = nil
         overviewTags.removeAll()
@@ -623,6 +625,8 @@ final class AppModel {
         sharedPrefs.removeAll()
         savedLooks.removeAll()
         API.switchServer()
+        NotificationManager.shared.resetForServerSwitch()
+        actionError = nil
         ChatMediaCache.resetForServerSwitch()
         VoiceDrafts.resetForServerSwitch()
         sessions = []
@@ -888,6 +892,7 @@ final class AppModel {
             await setFolded(id, folded: folded)
             return
         }
+        let generation = serverGeneration
         let titlePatch: FieldPatch<String> = {
             if let t = change["title"] as? String, !t.isEmpty { return .set(t) }
             return .unchanged
@@ -926,8 +931,10 @@ final class AppModel {
         }
         do {
             try await api.organize(id, change)
+            guard generation == serverGeneration else { return }
             optimistic.commit(token, now: Date().timeIntervalSince1970)
         } catch {
+            guard generation == serverGeneration else { return }
             optimistic.fail(token)
             let now = Date().timeIntervalSince1970
             rollbackList(fallback: prevSessions, now: now)

@@ -43,6 +43,8 @@ xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macos27.0" -I "$produc
 Use the Debug build above and Node 22 or later. This starts a disposable local Hub and
 connects the app model via two loopback addresses. It checks authenticated REST, SSE
 retirement and reconnect, route labels, saved selection and visible chat state.
+It also delays requests on a local endpoint and changes credentials to check that
+retries, notification replies, sidebar updates, settings and telemetry stay isolated.
 
 ```sh
 (cd .. && npm run build:node --workspace hub)

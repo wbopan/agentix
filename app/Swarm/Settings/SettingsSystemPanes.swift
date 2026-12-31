@@ -36,7 +36,7 @@ struct EnvironmentSandboxPane: View {
 
     private func field(_ title: String, _ key: String, _ env: RuntimeEnvConfig) -> some View {
         SettingsTextRow(title, value: env.field(key)) { val in
-            Task { await store.setField(key, value: val, api: model.api) }
+            Task { [api = model.api, store] in await store.setField(key, value: val, api: api) }
         }
     }
 
@@ -75,7 +75,7 @@ struct EnvironmentSandboxPane: View {
                         .onSubmit {
                             let val = newRepoText
                             newRepoText = ""
-                            Task { await store.addRepo(val, api: model.api) }
+                            Task { [api = model.api, store] in await store.addRepo(val, api: api) }
                         }
                     Button("Cancel") {
                         newRepoText = ""
@@ -110,7 +110,7 @@ struct EnvironmentSandboxPane: View {
             Button("Remove", role: .destructive) {
                 if let name = pendingRemoveRepo {
                     pendingRemoveRepo = nil
-                    Task { await store.removeRepo(named: name, api: model.api) }
+                    Task { [api = model.api, store] in await store.removeRepo(named: name, api: api) }
                 }
             }
             Button("Cancel", role: .cancel) { pendingRemoveRepo = nil }
@@ -156,7 +156,7 @@ struct EnvironmentSandboxPane: View {
             ForEach(sorted) { plugin in
                 Toggle(isOn: Binding(
                     get: { plugin.enabled },
-                    set: { next in Task { await store.setPluginEnabled(plugin.name, on: next, api: model.api) } }
+                    set: { next in Task { [api = model.api, store] in await store.setPluginEnabled(plugin.name, on: next, api: api) } }
                 )) {
                     Label {
                         Text(plugin.display)
@@ -199,7 +199,7 @@ struct EnvironmentSandboxPane: View {
                 let failed = reported?.state == "error"
                 HStack {
                     if store.editingSecrets {
-                        removeButton(secret.item) { Task { await store.removeSecret(at: secret.index, api: model.api) } }
+                        removeButton(secret.item) { Task { [api = model.api, store] in await store.removeSecret(at: secret.index, api: api) } }
                     }
                     SettingsValueRow(
                         secret.item,
@@ -218,7 +218,7 @@ struct EnvironmentSandboxPane: View {
                         .onSubmit {
                             let val = newSecretText
                             newSecretText = ""
-                            Task { await store.addSecret(item: val, api: model.api) }
+                            Task { [api = model.api, store] in await store.addSecret(item: val, api: api) }
                         }
                     Button("Done") {
                         newSecretText = ""

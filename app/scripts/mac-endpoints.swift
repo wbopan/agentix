@@ -83,11 +83,67 @@ struct HubEndpointTest {
         await sending.value
         precondition(model.serverGeneration == generation + 1 && retired.scope != API.serverScope)
         precondition(model.details.count == 0 && model.drafts.isEmpty && model.sessions.isEmpty)
+        precondition(model.visibleSessionIDs.isEmpty)
         precondition(model.unsentPayloads.isEmpty && model.sendGuard.inFlight.isEmpty && model.sendSleepTasks.isEmpty)
         precondition(ChatMediaCache.shared.cachedRemote(for: mediaPath) == nil)
         precondition(Trace.recent(60).filter {
             $0["kind"] as? String == "http" && $0["path"] as? String == "/v1/sessions/chat/messages"
         }.count == 1)
         print("Hub identity isolation passed")
+
+        let endpoints = model.endpoints
+        model.configureHub(endpoints, token: token)
+        let settings = SettingsData()
+        await settings.loadOnce(model)
+        precondition(settings.policiesBackendAvailable)
+        let version = settings.policiesVersion
+        let stallLog = CommandLine.arguments[3]
+        func requests() throws -> [String] {
+            try String(contentsOfFile: stallLog, encoding: .utf8).components(separatedBy: "\n")
+        }
+        let port = try requests()[0]
+        let stalled = HubEndpoints(primary: primary, alternate: "http://127.0.0.1:\(port)", route: .alternate)
+        model.configureHub(stalled, token: token)
+        model.sessions = [state.summary]
+        let edit = Task { await model.setModel(state.id, model: "pending") }
+        let reply = Task { try await API.answerBackgroundQuestion("sample", sessionID: state.id, text: "answer") }
+        for _ in 0..<100 {
+            let seen = try requests()
+            if seen.contains("GET /v1/sessions/chat"), seen.contains("POST /v1/sessions/chat/model") { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let seen = try requests()
+        precondition(seen.contains("GET /v1/sessions/chat") && seen.contains("POST /v1/sessions/chat/model"))
+        precondition(model.sessions.first?.model == "pending")
+        settings.savePolicy(model) { $0.recycleIdleMinutes = 91 }
+        Telemetry.shared.add([["kind": "scope_test", "session": "old-buffer"]])
+        Telemetry.log("scope_test", session: "old-task")
+        model.configureHub(endpoints, token: "invalid")
+        await edit.value
+        precondition(model.sessions.isEmpty && model.actionError == nil)
+        do {
+            try await reply.value
+            fatalError("A notification reply survived a credential change")
+        } catch is CancellationError {}
+        await settings.loadOnce(model)
+        precondition(!settings.policiesBackendAvailable && settings.policiesVersion == 0)
+        model.configureHub(endpoints, token: token)
+        await settings.loadOnce(model)
+        precondition(settings.policiesBackendAvailable && settings.policiesVersion == version)
+
+        Telemetry.shared.add([["kind": "scope_test", "session": "current"]])
+        model.configureHub(HubEndpoints(primary: primary, alternate: alternate, route: .alternate), token: token)
+        var sessions: [String] = []
+        for _ in 0..<100 {
+            Telemetry.shared.flush()
+            try await Task.sleep(for: .milliseconds(25))
+            let bytes = try await model.api.data("/v1/telemetry?kind=scope_test")
+            let response = try JSONSerialization.jsonObject(with: bytes) as? [String: Any]
+            let events = response?["events"] as? [[String: Any]]
+            sessions = events?.compactMap { $0["session"] as? String } ?? []
+            if sessions.contains("current") { break }
+        }
+        precondition(sessions == ["current"])
+        print("Hub action, settings, notification and telemetry isolation passed")
     }
 }

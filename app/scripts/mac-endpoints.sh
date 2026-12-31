@@ -16,12 +16,21 @@ xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macos27.0" -I "$produc
   scripts/mac-endpoints.swift -o "$bundle/MacOS/RouteCheck"
 env -i PATH="$PATH" HOME="$work" node ../hub/dist/hub-node.cjs --port 0 --data "$work/data" >"$work/hub.log" &
 hub=$!
-trap 'kill "$hub" 2>/dev/null || true' EXIT
+# Hold the real client's GET and edit open long enough to switch credentials.
+node -e '
+  const server = require("node:http").createServer((req, res) => {
+    console.log(req.method, req.url.split("?")[0])
+    setTimeout(() => res.writeHead(502).end(), 2000)
+  })
+  server.listen(0, "127.0.0.1", () => console.log(server.address().port))
+' >"$work/stall.log" &
+stall=$!
+trap 'kill "$hub" "$stall" 2>/dev/null || true' EXIT
 for ((i=0; i<100; i++)); do
-  kill -0 "$hub"
+  kill -0 "$hub" "$stall"
   port=$(sed -nE 's|^swarmd listening on http://127.0.0.1:([0-9]+).*|\1|p' "$work/hub.log")
-  if [[ -n "$port" ]]; then
-    "$bundle/MacOS/RouteCheck" "$port" "$work/data/token"
+  if [[ -n "$port" && -s "$work/stall.log" ]]; then
+    "$bundle/MacOS/RouteCheck" "$port" "$work/data/token" "$work/stall.log"
     exit 0
   fi
   sleep 0.1

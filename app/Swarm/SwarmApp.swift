@@ -83,7 +83,7 @@ struct SwarmApp: App {
         }
 #if os(macOS)
         Settings {
-            MacSettingsWindow().environment(model)
+            MacSettingsWindow().id(model.serverGeneration).environment(model)
         }
 #endif
     }

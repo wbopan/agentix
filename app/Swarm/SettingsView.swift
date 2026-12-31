@@ -101,8 +101,9 @@ enum Prefs {
 /// global/engine instructions, and Phase-2 ready `configs("policies")` snapshot.
 @MainActor @Observable
 final class SettingsData {
-    let config = SharedFetch<AgyConfig>()
-    let runtime = RuntimeStore()
+    @ObservationIgnored private var scope = API.serverScope
+    private(set) var config = SharedFetch<AgyConfig>()
+    private(set) var runtime = RuntimeStore()
 
     var instructions: [InstructionRuleItem] = []
     var instructionsLoaded = false
@@ -140,16 +141,35 @@ final class SettingsData {
     }
 
     func load(_ model: AppModel, refresh: Bool = true) async {
-        async let cfg: Void = loadConfig(model, refresh: refresh)
-        async let env: Void = loadEnvironment(model, refresh: refresh)
-        async let instr: Void = loadInstructions(model, refresh: refresh)
-        async let pol: Void = loadPolicies(model, refresh: refresh)
+        let api = model.api
+        if scope != api.scope {
+            scope = api.scope
+            config = SharedFetch<AgyConfig>()
+            runtime = RuntimeStore()
+            instructions = []
+            instructionsLoaded = false
+            instructionsError = nil
+            loadedExtras = false
+            resetPoliciesState()
+            isFlushingPolicies = false
+            sandboxRequestSeq += 1
+            resettingEgressGuard = false
+            toastTask?.cancel()
+            toastMessage = nil
+            advancedPane = nil
+        }
+        async let cfg: Void = loadConfig(model, api: api, refresh: refresh)
+        async let env: Void = loadEnvironment(api: api, refresh: refresh)
+        async let instr: Void = loadInstructions(api: api, refresh: refresh)
+        async let pol: Void = loadPolicies(model, api: api, refresh: refresh)
         _ = await (cfg, env, instr, pol)
     }
 
-    private func loadConfig(_ model: AppModel, refresh: Bool) async {
+    private func loadConfig(_ model: AppModel, api: API, refresh: Bool) async {
+        guard api.scope == API.serverScope else { return }
         let task = config.load(refresh: refresh) {
-            let config = try await model.api.config()
+            let config = try await api.config()
+            guard api.scope == API.serverScope else { throw CancellationError() }
             if let q = config.settings.first(where: { $0.key == "queuedMessages" })?.choice {
                 model.meta?.steering = (q != "queue")
             }
@@ -158,40 +178,45 @@ final class SettingsData {
         await task?.value
     }
 
-    private func loadEnvironment(_ model: AppModel, refresh: Bool) async {
+    private func loadEnvironment(api: API, refresh: Bool) async {
+        guard api.scope == API.serverScope else { return }
         if !refresh, runtime.envConfig != nil, runtime.plugins != nil { return }
-        await runtime.loadEnv(api: model.api)
-        if !Task.isCancelled {
-            await runtime.loadPlugins(api: model.api)
+        await runtime.loadEnv(api: api)
+        if api.scope == API.serverScope, !Task.isCancelled {
+            await runtime.loadPlugins(api: api)
         }
     }
 
-    private func loadInstructions(_ model: AppModel, refresh: Bool) async {
+    private func loadInstructions(api: API, refresh: Bool) async {
+        guard api.scope == API.serverScope else { return }
         if !refresh, loadedExtras, !instructions.isEmpty { return }
         do {
-            let resp = try await model.api.instructionsList()
+            let resp = try await api.instructionsList()
+            guard api.scope == API.serverScope else { return }
             instructions = resp.list ?? []
             instructionsError = nil
             instructionsLoaded = true
             loadedExtras = true
         } catch {
-            if !isCancellation(error) {
+            if api.scope == API.serverScope, !isCancellation(error) {
                 instructionsError = error.localizedDescription
             }
         }
     }
 
-    private func loadPolicies(_ model: AppModel, refresh: Bool) async {
+    private func loadPolicies(_ model: AppModel, api: API, refresh: Bool) async {
+        guard api.scope == API.serverScope else { return }
         // Avoid racing a passive/pull-to-refresh load against an in-flight PUT flush.
         if isFlushingPolicies { return }
         if !refresh, policiesBackendAvailable { return }
-        _ = await reloadPoliciesInternal(model, notifyOnTransientError: refresh && policiesBackendAvailable)
+        _ = await reloadPoliciesInternal(model, api: api, notifyOnTransientError: refresh && policiesBackendAvailable)
     }
 
     @discardableResult
-    private func reloadPoliciesInternal(_ model: AppModel, notifyOnTransientError: Bool) async -> Bool {
+    private func reloadPoliciesInternal(_ model: AppModel, api: API, notifyOnTransientError: Bool) async -> Bool {
         do {
-            let env = try await model.api.policies()
+            let env = try await api.policies()
+            guard api.scope == API.serverScope else { return false }
             policiesVersion = env.version
             confirmedPolicies = env.body
             policiesDefaults = env.defaults
@@ -206,12 +231,13 @@ final class SettingsData {
             syncOverviewExpiry(model, refreshVisible: false)
             return true
         } catch APIError.status(404, _) {
+            guard api.scope == API.serverScope else { return false }
             // Older Hub without /v1/configs/policies: degrade cleanly to read-only Server defaults.
             resetPoliciesState()
             model.overviewExpiryHours = SettingsDefaults.overviewSignalExpiryHours
             return false
         } catch {
-            if !Task.isCancelled {
+            if api.scope == API.serverScope, !Task.isCancelled {
                 // Keep confirmed state intact on transient errors if policies were already active;
                 // stay safely read-only if initial load or strict decode failed.
                 if !policiesBackendAvailable {
@@ -248,7 +274,7 @@ final class SettingsData {
     /// Persists a policy override mutation via `PUT /v1/configs/policies` with optimistic version locking
     /// and FIFO coalescing so rapid edits never race against stale versions.
     func savePolicy(_ model: AppModel, _ mutate: @escaping @Sendable (inout SettingsPolicies) -> Void) {
-        guard policiesBackendAvailable else { return }
+        guard scope == API.serverScope, policiesBackendAvailable else { return }
         var optimistic = policies
         mutate(&optimistic)
         let normalizedOptimistic = optimistic.normalizedForWire(defaults: policiesDefaults)
@@ -257,12 +283,12 @@ final class SettingsData {
         pendingPolicyMutations.append(mutate)
         guard !isFlushingPolicies else { return }
         isFlushingPolicies = true
-        Task { await flushPolicyMutations(model) }
+        Task { [scope] in await flushPolicyMutations(model, scope: scope) }
     }
 
-    private func flushPolicyMutations(_ model: AppModel) async {
-        defer { isFlushingPolicies = false }
-        while !pendingPolicyMutations.isEmpty {
+    private func flushPolicyMutations(_ model: AppModel, scope: String) async {
+        defer { if scope == API.serverScope { isFlushingPolicies = false } }
+        while scope == API.serverScope, !pendingPolicyMutations.isEmpty {
             let batch = pendingPolicyMutations
             pendingPolicyMutations.removeAll()
             let version = policiesVersion
@@ -272,6 +298,7 @@ final class SettingsData {
             let normalized = draft.normalizedForWire(defaults: policiesDefaults)
             do {
                 let saved = try await model.api.savePolicies(version: version, body: normalized)
+                guard scope == API.serverScope else { return }
                 confirmedPolicies = saved.body
                 policiesVersion = saved.version
                 if let d = saved.defaults { policiesDefaults = d }
@@ -290,10 +317,12 @@ final class SettingsData {
                     }
                 }
             } catch APIError.status(409, _) {
+                guard scope == API.serverScope else { return }
                 // Drop pre-409 mutations, reload latest version, and continue looping if the user
                 // enqueued a fresh edit while reload was in flight.
                 pendingPolicyMutations.removeAll()
-                let reloaded = await reloadPoliciesInternal(model, notifyOnTransientError: false)
+                let reloaded = await reloadPoliciesInternal(model, api: model.api, notifyOnTransientError: false)
+                guard scope == API.serverScope else { return }
                 if reloaded {
                     if pendingPolicyMutations.isEmpty {
                         showToast("Policies changed elsewhere. Reloaded v\(policiesVersion).")
@@ -311,6 +340,7 @@ final class SettingsData {
                     return
                 }
             } catch {
+                guard scope == API.serverScope else { return }
                 pendingPolicyMutations.removeAll()
                 if !Task.isCancelled {
                     policies = confirmedPolicies
@@ -329,6 +359,7 @@ final class SettingsData {
 
     /// Updates the host process sandbox choice via `POST /v1/settings { sandbox }` (applied on next runner restart).
     func saveSandbox(_ model: AppModel, choice: String) {
+        guard scope == API.serverScope else { return }
         sandboxRequestSeq += 1
         let seq = sandboxRequestSeq
         let previous = config.value?.runtime?.sandbox?.configured
@@ -338,15 +369,15 @@ final class SettingsData {
             cur.runtime = rt
             config.value = cur
         }
-        Task {
+        Task { [api = model.api] in
             do {
-                let updated = try await model.api.setSandbox(choice)
-                guard seq == sandboxRequestSeq else { return }
+                let updated = try await api.setSandbox(choice)
+                guard api.scope == API.serverScope, seq == sandboxRequestSeq else { return }
                 config.value = updated
                 config.error = nil
                 showToast("Sandbox set to \(choice). Restart runner to apply.")
             } catch {
-                guard seq == sandboxRequestSeq else { return }
+                guard api.scope == API.serverScope, seq == sandboxRequestSeq else { return }
                 if !Task.isCancelled {
                     if let previous, var cur = config.value, var rt = cur.runtime, var sb = rt.sandbox {
                         sb.configured = previous
@@ -362,15 +393,18 @@ final class SettingsData {
 
     /// Resets the egress circuit breaker lock via `POST /v1/settings { resetEgressGuard: true }`.
     func resetEgressGuard(_ model: AppModel) {
-        guard !resettingEgressGuard else { return }
+        guard scope == API.serverScope, !resettingEgressGuard else { return }
         resettingEgressGuard = true
-        Task {
-            defer { resettingEgressGuard = false }
+        Task { [api = model.api] in
+            defer { if api.scope == API.serverScope { resettingEgressGuard = false } }
             do {
-                config.value = try await model.api.resetEgressGuard()
+                let updated = try await api.resetEgressGuard()
+                guard api.scope == API.serverScope else { return }
+                config.value = updated
                 config.error = nil
                 showToast("Egress guard reset.")
             } catch {
+                guard api.scope == API.serverScope else { return }
                 if !isCancellation(error) {
                     showToast(error.localizedDescription)
                 }
@@ -389,6 +423,7 @@ final class SettingsData {
     }
 
     func save(_ model: AppModel, _ key: String, _ value: Any) {
+        guard scope == API.serverScope else { return }
         if let i = config.value?.settings.firstIndex(where: { $0.key == key }) {
             if let b = value as? Bool { config.value?.settings[i].on = b }
             if let s = value as? String { config.value?.settings[i].choice = s }
@@ -399,13 +434,16 @@ final class SettingsData {
         if key == "queuedMessages", let s = value as? String {
             model.meta?.steering = (s != "queue")
         }
-        Task {
+        Task { [api = model.api] in
             do {
-                config.value = try await model.api.setConfig(key, value)
+                let updated = try await api.setConfig(key, value)
+                guard api.scope == API.serverScope else { return }
+                config.value = updated
                 config.error = nil
             } catch {
+                guard api.scope == API.serverScope else { return }
                 if !isCancellation(error) { config.error = error.localizedDescription }
-                if let fresh = try? await model.api.config() { config.value = fresh }
+                if let fresh = try? await api.config(), api.scope == API.serverScope { config.value = fresh }
             }
         }
     }
