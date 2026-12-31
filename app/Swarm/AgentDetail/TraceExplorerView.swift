@@ -191,7 +191,6 @@ struct TraceExplorerView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animatedSwap(selectedItem?.id, animation: Motion.quick)
             }
         } else {
             VStack(spacing: 0) {

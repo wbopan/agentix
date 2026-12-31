@@ -27,6 +27,41 @@ test("older autoload @gate", async ({ browser, baseURL }) => {
 test("wheel", async ({ browser, baseURL }) => {
   await runWheelTest(browser, baseURL);
 });
+test("the dock rides the panel's spring, and the Mac shows a ready chat without a fade @gate", async ({ browser, baseURL }) => {
+  const page = await webkitPage(browser, { viewport: { width: 900, height: 700 } });
+  await page.goto(`${baseURL}/index.html?demo=none&platform=mac`, { waitUntil: "networkidle" });
+  await sendDock(page, { height: 120 });
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "setSession", sessionId: "dock-spring", state: "idle", items: [{ id: "a", ord: 1, kind: "agent", text: "Hello" }] });
+  });
+  const curve = () => page.evaluate(() => {
+    const dock = document.getElementById("composer-dock")!;
+    const names = getComputedStyle(dock).transitionProperty.split(",").map((n) => n.trim());
+    const anims = dock.getAnimations().filter((a) => (a as CSSTransition).transitionProperty === "--dock-float-a");
+    return { names, easing: anims.map((a) => a.effect!.getTiming().easing), duration: anims.map((a) => a.effect!.getTiming().duration) };
+  });
+  // The native panel grew by an attachment strip: its own spring, sampled as `linear()`.
+  await sendDock(page, { height: 188, duration: 0.42, spring: true });
+  const spring = await curve();
+  assert(spring.easing.length === 1 && spring.easing[0].startsWith("linear(") && spring.duration[0] === 420,
+    `Panel growth must use --ease-surface: ${JSON.stringify(spring)}`);
+  await page.waitForFunction(() => document.getElementById("composer-dock")!.getAnimations().length === 0, null, { timeout: 3000 });
+  // The keyboard keeps its own curve.
+  await sendDock(page, { height: 500, keyboard: 300, duration: 0.25, keyboardMoving: true });
+  const keyboard = await curve();
+  assert(keyboard.easing.length === 1 && keyboard.easing[0].startsWith("cubic-bezier("),
+    `A keyboard move must use --ease-keyboard: ${JSON.stringify(keyboard)}`);
+  const fade = await page.evaluate(() => {
+    const root = document.getElementById("root")!;
+    const mac = getComputedStyle(root).transitionDuration;
+    document.documentElement.dataset.platform = "ios";
+    const ios = getComputedStyle(root).transitionDuration;
+    document.documentElement.dataset.platform = "mac";
+    return { mac, ios };
+  });
+  assert(fade.mac === "0s" && fade.ios !== "0s", `Only the Mac shows a chat without a fade: ${JSON.stringify(fade)}`);
+  await page.close();
+});
 test("width reflow keeps the reader's first visible block in place after an idle scroll", async ({ browser, baseURL }) => {
   const page = await webkitPage(browser, { viewport: { width: 700, height: 640 } });
   await page.goto(`${baseURL}/index.html?demo=none&platform=mac`, { waitUntil: "networkidle" });

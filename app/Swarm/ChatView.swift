@@ -277,6 +277,8 @@ struct ChatView: View {
             }
         }
         .animatedSwap(isArchivedSession)
+        // Archiving this chat brings the banner in; opening an archived one just shows it.
+        .id(sessionID)
     }
 
     @ViewBuilder
