@@ -350,12 +350,13 @@ struct API {
 
     func sessions() async throws -> SessionList { try await get("/v1/sessions?v=2", timeout: 30, critical: true) }
 
-    func searchSessions(_ query: String, limit: Int = 20) async throws -> [SearchHit] {
+    func searchSessions(_ query: String, limit: Int = 20, bodiesOnly: Bool = false) async throws -> [SearchHit] {
         struct R: Decodable, Sendable { var hits: [SearchHit] }
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&+=?")
         let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? query
-        return try await get("/v1/search?q=\(encoded)&limit=\(limit)", as: R.self, timeout: 15).hits
+        let scope = bodiesOnly ? "body" : "chat"
+        return try await get("/v1/search?q=\(encoded)&limit=\(limit)&source=\(scope)", as: R.self, timeout: 15).hits
     }
 
     func detail(

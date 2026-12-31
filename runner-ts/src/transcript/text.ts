@@ -250,7 +250,7 @@ export const stripCliHints = (text: string) => text.replace(CLI_HINT, "").trim()
 // idle recycles, the "Send Audio as Attachment" note, the runner's <sent-at> line, and the per-message
 // <agentix-reminder> explicit-messaging reminder (never a generic <system-reminder>).
 export const LEADING_HANDOFF = /^\s*<agentix-handoff>[\s\S]*?<\/agentix-handoff>\s*/;
-const HIDDEN_BLOCK = /\s*<(voice-recording|sent-at|agentix-reminder)>[\s\S]*?<\/\1>\s*/g;
+const HIDDEN_BLOCK = /\s*<(voice-recording|sent-at|agentix-reminder|memory_updates)>[\s\S]*?<\/\1>\s*/g;
 
 export function stripHiddenBlocks(text: string): string {
   let changed = false;
@@ -258,7 +258,7 @@ export function stripHiddenBlocks(text: string): string {
     const stripped = text.replace(LEADING_HANDOFF, "");
     if (stripped !== text) { text = stripped; changed = true; }
   }
-  if (text.includes("<voice-recording>") || text.includes("<sent-at>") || text.includes("<agentix-reminder>")) {
+  if (text.includes("<voice-recording>") || text.includes("<sent-at>") || text.includes("<memory_updates>") || text.includes("<agentix-reminder>")) {
     text = text.replace(HIDDEN_BLOCK, "\n\n");
     changed = true;
   }

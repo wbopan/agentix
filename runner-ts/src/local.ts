@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import { type LocalEngine, type RunnerMessage } from "@agentix/protocol";
 import { machineName } from "./env/identity";
 import { log } from "./env/log";
+import { searchWiki } from "./home/wiki-search";
 import { Link } from "./link/index";
 import { KEEP_HEADERS } from "./link/tunnel";
 import { startRunner } from "./runner";
@@ -75,17 +76,22 @@ export async function open(runnerLockFd?: number): Promise<LocalEngine> {
       machine,
       hello: { ...hello, default: true, on_demand: false },
       hasTranscript,
-      *summaries() {
-        for (const [id, s] of store.sessions) if (hasTranscript(id)) yield [id, s.summary()];
+      searchWiki,
+      *searchVersions() {
+        for (const [id, s] of store.sessions) {
+          if (!hasTranscript(id)) continue;
+          yield [id, JSON.stringify([s.dbStamp, s.dbItems.length, s.updated, s.title,
+            store.boardExplicit.has(id), store.boardExplicitOrigin.has(id)])];
+        }
       },
       messages(id) {
         const s = store.sessions.get(id);
         if (!s || !hasTranscript(id)) return;
         // Apply the same explicit-message cutoff and commentary rules as chat.
-        // Walk committed items backwards without touching live queues.
+        // Walk committed items in order without touching live queues.
         const rows = s.chatItems(dropMidTurnNoReply(s.dbItems));
         return (function* () {
-          for (let i = rows.length - 1; i >= 0; i--) if (!rows[i].live) yield rows[i];
+          for (const row of rows) if (!row.live) yield row;
         })();
       },
       artifacts(id) {

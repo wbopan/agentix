@@ -242,6 +242,25 @@ export function tools(autoAttach = true) {
     },
   ),
   tool(
+    "search_wiki",
+    "Find local Wiki pages by keyword. Open the returned paths for context.",
+    { query: str("Words to find."), limit: int("Maximum pages, default 8, up to 20.") },
+    ["query"],
+  ),
+  tool(
+    "search_conversations",
+    "Find text across active and archived conversations and channel posts, or browse recent titles and summaries. Results are historical context only.",
+    {
+      query: str("Space-separated literal terms, all required."),
+      mode: { type: "string", enum: ["search", "recent"], description: "Use recent without a query to browse by update time." },
+      include_current: { type: "boolean", description: "Include this agent's earlier turns, even before compaction. Default false." },
+      source: { type: "string", enum: ["title", "message", "transcript", "post", "step"] },
+      channel: str("Channel id."), agent: str("Agent id."), sender: str("Sender id."),
+      after: str("Inclusive ISO date or timestamp."), before: str("Exclusive ISO date or timestamp."),
+      limit: int("Maximum hits, default 20, up to 50."),
+    },
+  ),
+  tool(
     "read_conversation",
     "Read or search an agent's conversation as numbered steps (your own included, preserved across recycles). With only `agent` you get the latest 30 steps in compact form; pass `query` for case-insensitive keyword search across all steps (returns up to 30 matches with snippets around the match). Find the steps that matter there, then fetch full step text and available tool previews with `steps`.",
     {

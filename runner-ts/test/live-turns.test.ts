@@ -129,6 +129,9 @@ describe("live ACP engine, Wiki injection, Gate, and mismatch enforcement", () =
     // Edit recent.md AFTER session/new; session/load must still inject the pinned pre-edit snapshot!
     writeAtomic(join(fakeHome, "personal-wiki", "recent.md"), "---\ntrigger: always_on\n---\n\nMUTATED AFTER NEW\n");
     await claude.call("session/load", { sessionId: cs.sessionId, cwd: fakeHome, mcpServers: [] });
+    for (const text of ["wake", "again"]) {
+      await claude.call("session/prompt", { sessionId: cs.sessionId, prompt: [{ type: "text", text }] });
+    }
     claude.detach();
 
     const claudeCalls = readFakeLog(claudeLog);
@@ -141,6 +144,11 @@ describe("live ACP engine, Wiki injection, Gate, and mismatch enforcement", () =
 
     const cLoad = claudeCalls.find((c) => c.method === "session/load")!;
     const cLoadText = (cLoad.params.systemPrompt.content as Array<{ text: string }>).map((b) => b.text).join("\n");
+    expect(cLoad.params.systemPrompt).toEqual(cNew.params.systemPrompt);
+    const wakes = claudeCalls.filter(c => c.method === "session/prompt");
+    expect(wakes[0].params.prompt.at(-1).text.trim()).toMatch(/^<memory_updates>.*recent.md.*<\/memory_updates>$/);
+    expect(JSON.stringify(wakes)).not.toContain("MUTATED AFTER NEW");
+    expect(wakes[1].params.prompt).toEqual([{ type: "text", text: "again" }]);
     expect(cLoadText).toContain("profile.md");
     expect(cLoadText).not.toContain("MUTATED AFTER NEW");
 

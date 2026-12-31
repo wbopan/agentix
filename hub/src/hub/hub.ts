@@ -6,6 +6,7 @@ import { type LocalEngine, HubMessage, type BoardMessage, PoliciesConfig, policy
 import { Artifacts } from "../artifacts";
 import { BADGE_COLORS } from "../badges";
 import { reservationID } from "../board/home";
+import { installSearch, syncLocal } from "../board/search-index";
 import { Board, Refusal, type Row } from "../board";
 import { exportPage, PAUSED } from "../export";
 import { GITHUB_PATH, githubWebhook } from "../github";
@@ -160,6 +161,7 @@ export class Hub implements DurableObject {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.board = new Board(ctx.storage.sql, {
       transaction: ctx.storage.transactionSync?.bind(ctx.storage),
+      syncSearch: () => syncLocal(this.board, this.local),
       githubEnabled: !!env.GITHUB_WEBHOOK_SECRET,
       connected: (machine) => this.taking(machine).length > 0,
       homeAgent: () => this.appState.homeAgent(),
@@ -182,6 +184,10 @@ export class Hub implements DurableObject {
         this.broadcastEvent({ type: "pins" });
       },
     }, Date.now);
+    void this.mirror;
+    const setupSearch = () => installSearch(this.board);
+    if (this.board.link.transaction) this.board.link.transaction(setupSearch);
+    else setupSearch();
     const saved = PoliciesConfig.safeParse(this.configs.get("policies")?.body);
     if (saved.success) this.board.policies = { ...policyDefaults, ...saved.data };
   }

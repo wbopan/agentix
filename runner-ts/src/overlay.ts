@@ -26,6 +26,8 @@ export interface Overlay {
   /** The marketplace the deployment's plugins come from (its agentix plugin is "<marketplace>-agentix"). */
   marketplace?: string;
   wikiOrigin?: string;
+  /** Optional local embedding provider for Wiki search, one vector per input. */
+  wikiEmbeddings?: (texts: string[], signal: AbortSignal) => Promise<number[][]>;
   /** More MCP config files (JSON with mcpServers.agentix.url) to find the board's address in. */
   boardMcpConfigs?: string[];
   codexGatewayUrl?: string;

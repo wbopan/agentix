@@ -7,6 +7,7 @@ import { gunzipSync } from "node:zlib";
 import { buildSync } from "esbuild";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import { seedWiki } from "../src/home/home";
 import { R2State } from "../src/sync/state";
 import { dist, listen, node, port, setup, wait } from "./cli-fixture";
 
@@ -142,6 +143,11 @@ it.each(["remote", "local"])("binds direct sessions once on first MCP use and de
     f.launch(args, { AGENTIX_TOKEN: "tok" });
     await ready();
   }
+  const wiki = join(f.home, "personal-wiki");
+  if (mode === "local") {
+    seedWiki(wiki, {});
+    writeFileSync(join(wiki, "topics/guide.md"), "索引测试 reference");
+  }
   // Keep the reviewer active through the parent’s own_end quiet window.
   const { e } = await f.engine({ FAKE_SLOW_MS: "9000" });
   e.detach();
@@ -219,6 +225,13 @@ it.each(["remote", "local"])("binds direct sessions once on first MCP use and de
   expect(direct, f.output()).toMatchObject([{ session_id: sid, machine: "m1", engine: "claude-code", model: "m1" }]);
   await vi.waitFor(() => expect(JSON.parse(readFileSync(join(f.state, "board.json"), "utf8")).agents[sid]).toBe(direct[0].name), wait);
 
+  if (mode === "local") {
+    for (const query of ["索", "索引", "索引测试", "REFERENCE"]) {
+      expect(JSON.parse(await call("search_wiki", { query }))).toContainEqual(expect.objectContaining({ path: "topics/guide.md" }));
+    }
+    writeFileSync(join(wiki, "topics/guide.md"), "Updated reference");
+    writeFileSync(join(wiki, "recent.md"), "Updated resident");
+  }
   // Use the bound session over HTTP and observe prompts delivered to the engine host.
   const task = { name: "Reviewer", brief_title: "Review", brief: "SLOW review", repo: "none" };
   await call("spawn", { ...task, id: "reviewer", channel: "review" });
@@ -243,6 +256,10 @@ it.each(["remote", "local"])("binds direct sessions once on first MCP use and de
   expect(prompts()).toEqual([]);
   await vi.waitFor(() => expect(f.output()).toContain("turn 1 of reviewer end_turn"), { timeout: 15_000 });
   await vi.waitFor(() => expect(prompts(), f.output()).toEqual([expect.stringMatching(/review-complete.*review-report/)]), wait);
+  if (mode === "local") {
+    expect(prompts()[0]).toMatch(/review-report.*<memory_updates>.*guide.md.*recent.md.*<\/memory_updates>/);
+    expect(prompts()[0]).not.toContain("Updated resident");
+  }
   await call("spawn", { ...task, id: "blind", channel: "blind", subscribe: false });
   expect(await call("subscribe")).not.toContain("blind");
 });

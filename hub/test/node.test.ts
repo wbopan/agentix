@@ -991,7 +991,8 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       expect(tool.inputSchema.properties.last_message).toMatchObject({ type: "boolean" });
       expect(JSON.stringify(tool.inputSchema)).not.toMatch(/"(oneOf|anyOf|const)":|"additionalProperties":\{/);
     }
-    for (const name of ["close_decision", "search_conversations", "routines"]) {
+    expect(tools.find(t => t.name === "search_conversations")?.inputSchema.properties).toHaveProperty("include_current");
+    for (const name of ["close_decision", "routines"]) {
       expect(tools.some(t => t.name === name)).toBe(false);
     }
     const fields = tools.find(t => t.name === "send_message")!.inputSchema.properties;

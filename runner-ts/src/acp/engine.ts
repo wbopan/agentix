@@ -11,6 +11,7 @@ import { claudeAccount, claudeFind, claudeGateway } from "../engines/claude";
 import { CODEX_SHARED, codexAccount } from "../engines/codex";
 import { shuttingDown } from "../env/lifecycle";
 import { log, now, sleep } from "../env/log";
+import { memoryUpdates, trackWikiRead } from "../home/wiki-updates";
 import { HOME, STATE } from "../env/paths";
 import {
   formatSessionContext,
@@ -383,6 +384,9 @@ export class EngineProcess {
   private onNotify(method: string, params: Record<string, unknown>): void {
     if (this.handingOff()) return;
     const u = (params?.update as Record<string, unknown> | undefined) || {};
+    if (typeof params.sessionId === "string" && (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update")) {
+      try { trackWikiRead(params.sessionId, u); } catch (e) { log("Wiki read tracking unavailable", e); }
+    }
     if (u.sessionUpdate === "available_commands_update") {
       const cmds = Array.isArray(u.availableCommands) ? u.availableCommands : [];
       if (typeof params.sessionId === "string" && params.sessionId) this.sessionCommands[params.sessionId] = cmds;
@@ -467,7 +471,25 @@ export class EngineProcess {
     }
     const t0 = now();
     const sid = callParams?.sessionId;
-    const msg = await c.request(method, callParams, opts.timeoutMs ?? 600_000, opts.delivery);
+    // Board wakes and direct messages converge here, after the pinned
+    // system context has been loaded. Never change a slash command.
+    let delivery = opts.delivery;
+    let acknowledge: (() => void) | undefined;
+    if (method === "session/prompt" && typeof sid === "string" && Array.isArray(params.prompt) &&
+        !params.prompt.some(block => block?.type === "text" && String(block.text).trimStart().startsWith("/"))) {
+      try {
+        const update = memoryUpdates(wikiHome, wikiState, this.kind, sid);
+        if (update) {
+          callParams = { ...params, prompt: [...params.prompt, { type: "text", text: "\n\n"+update.text }] };
+          acknowledge = () => {
+            try { update.accepted(); } catch (e) { log("Wiki cursor unavailable", e); }
+            acknowledge = undefined;
+          };
+          if (delivery) delivery = { id: delivery.id, accepted: () => { acknowledge?.(); opts.delivery?.accepted?.(); } };
+        }
+      } catch (e) { log("Wiki changes unavailable", e); }
+    }
+    const msg = await c.request(method, callParams, opts.timeoutMs ?? 600_000, delivery);
     if (msg.detached || this.handingOff()) throw new AcpDetached(`${method} handed to the next runner`);
     if (msg.closed) throw new AcpError("agy restarted");
     if (msg.sendError) {
@@ -507,6 +529,7 @@ export class EngineProcess {
       throw new AcpError(error);
     }
     if (ms > 3000 && method !== "session/prompt") this.listener.telemetry?.("acp_slow", { session: sid, ms, method });
+    acknowledge?.();
     const result = msg.result;
     if (method === "session/new" && newWikiFiles !== null && result && typeof result === "object") {
       const newSid = (result as Record<string, unknown>).sessionId;

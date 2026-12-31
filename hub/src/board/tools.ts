@@ -1,5 +1,6 @@
 // The board's MCP tools, as agents call them.
 
+import { search } from "./search";
 import { conversationMessages, expandedStep } from "./conversation";
 import { progress } from "./runner";
 import { watchCI } from "./ci";
@@ -825,6 +826,7 @@ export function createTools(b: Board) {
       return `${changed.length ? `Updated ${a.name}: ${changed.join("; ")}.` : `Nothing to change on ${a.name}.`}\n\n${b.record(b.agent(a.name)!, me)}`;
     },
 
+    search_conversations: (me: Row, args: Row) => JSON.stringify(search(b, args, me)),
     read_conversation: (_me: Row, args: Row) => {
       const a = b.existing(args.agent);
       const steps = integers(args.steps, "steps");

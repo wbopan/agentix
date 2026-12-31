@@ -4,7 +4,7 @@ import SwiftUI
 import AppKit
 #endif
 
-/// ⌘P / ⇧⌘P / ⌘O: one field for every agent and every command (VS Code's command palette). Without a prefix it
+/// ⌘K / ⌘P / ⇧⌘P / ⌘O: one field for every agent and every command (VS Code's command palette). Without a prefix it
 /// mixes agents and commands; ">" keeps to commands, "@" to agents. Commands act on the agent shown
 /// at the left of the field: the conversation the keyboard was in, or an agent picked with ⇥. A
 /// command that needs more (a name, a model, a section) carries on in the same field.
@@ -27,6 +27,8 @@ struct CommandCenter: View {
     /// Bumped when programmatic text (mode prefix or popped query) should place the caret at end.
     @State private var caretToEndToken: Int
     @State private var picked = 0
+    @State private var matches: [SearchHit] = []
+    @State private var matchedQuery = ""
 #if os(macOS)
     @State private var paletteKeys = MacKeyMonitor()
     @State private var escapeSignal = 0
@@ -96,6 +98,7 @@ struct CommandCenter: View {
 
     private struct AgentIndex {
         var place = PaletteRank.Place(target: nil)
+        var archived: Set<String> = []
         var rows: [Row] = []
         /// `rows` as `PaletteRank` items, for the mixed list and for "@".
         var items: [PaletteRank.Item] = []
@@ -109,6 +112,11 @@ struct CommandCenter: View {
     private var baseDepth: Int { step == nil ? 0 : 1 }
 
     // MARK: Rows
+
+    private var bodyQuery: String {
+        guard stack.isEmpty, !query.hasPrefix(">"), !query.hasPrefix("@") else { return "" }
+        return query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     private var rows: [Row] {
         if let top = stack.last {
@@ -130,7 +138,19 @@ struct CommandCenter: View {
         if term.isEmpty { commands = commands.filter { usage[$0.id] != nil } }
         var items = commands.map { item($0, uses: PaletteRank.usePoints(usage[$0.id] ?? [], now: now)) }
         if mode != ">" { items += index.items }
-        return PaletteRank.rank(items, query: term).map { $0 < commands.count ? commands[$0] : agents[$0 - commands.count] }
+        var result = PaletteRank.rank(items, query: term).map { $0 < commands.count ? commands[$0] : agents[$0 - commands.count] }
+        guard !bodyQuery.isEmpty, matchedQuery == bodyQuery else { return result }
+        var positions = Dictionary(result.indices.map { (result[$0].id, $0) }, uniquingKeysWith: { a, _ in a })
+        for hit in matches {
+            if let i = positions[hit.id] {
+                result[i].detail = hit.snippet
+            } else {
+                positions[hit.id] = result.count
+                result.append(Row(id: hit.id, kind: .agent, title: hit.title, detail: hit.snippet,
+                                  mark: .conversation(hit.id), archived: index.archived.contains(hit.id)))
+            }
+        }
+        return result
     }
 
     private func item(_ row: Row, uses: Int) -> PaletteRank.Item {
@@ -153,7 +173,7 @@ struct CommandCenter: View {
                 if let label = board?.label, !texts.contains(label) { texts.append(label) }
                 return ranking.item(name: name, session: row.id, texts: texts, board: board)
             }
-            index = AgentIndex(place: place, rows: rows,
+            index = AgentIndex(place: place, archived: model.archivedSessions, rows: rows,
                                items: rows.map { item($0, uses: PaletteRank.usePoints(usage[$0.id] ?? [], now: now)) },
                                mentions: mentions)
         }
@@ -308,6 +328,17 @@ struct CommandCenter: View {
             back(closing: true)
         }
 #endif
+        .task(id: bodyQuery) {
+            let term = bodyQuery
+            matchedQuery = ""
+            guard !term.isEmpty else { return }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let hits = try? await model.api.searchSessions(term, bodiesOnly: true)
+            guard !Task.isCancelled, term == bodyQuery else { return }
+            matches = hits ?? []
+            matchedQuery = term
+        }
         .onChange(of: target) { _, _ in buildIndex() }
         .onChange(of: query) { _, next in
             if case .pick? = stack.last, next.isEmpty { return }
