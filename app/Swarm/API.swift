@@ -51,10 +51,16 @@ struct API {
         (Bundle.main.object(forInfoDictionaryKey: "SwarmDefaultToken") as? String) ?? ""
     }
 
-    nonisolated static var configuredBase: String {
-        let saved = UserDefaults.standard.string(forKey: "base")?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (saved?.isEmpty == false ? saved! : defaultBase)
+    nonisolated static let defaultEndpoints = HubEndpoints(
+        primary: defaultBase,
+        alternate: Bundle.main.object(forInfoDictionaryKey: "SwarmAlternateBase") as? String ?? ""
+    )
+
+    nonisolated static var configuredEndpoints: HubEndpoints {
+        .load(from: .standard, fallback: defaultEndpoints)
     }
+
+    nonisolated static var configuredBase: String { configuredEndpoints.active }
 
     nonisolated static var configuredToken: String {
         let saved = UserDefaults.standard.string(forKey: "token")?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -63,6 +69,7 @@ struct API {
 
     var base: String
     var token: String
+    var route: HubEndpoints.Route = .primary
 
     /// Dedicated session for stateless background notification actions (Reply / Mark Read / Presence).
     nonisolated private static let backgroundSession: URLSession = {
@@ -210,7 +217,7 @@ struct API {
             Trace.log("http_wait", ["method": method, "path": path])
         }
         defer { waiting.cancel() }
-        let timing = NetworkTiming(req)
+        let timing = NetworkTiming(req, route: route)
         do {
             let (data, response) = try await session.data(for: req, delegate: timing)
             if let timing {
@@ -829,6 +836,7 @@ struct API {
             return EventBatchStream(queue: queue)
         }
         let session = Self.sseSession
+        let route = self.route
         let task = Task.detached(priority: .utility) { [weak queue] in
             let decoder = Self.makeDecoder()
             let start = Date()
@@ -836,10 +844,10 @@ struct API {
             var maxGap = 0.0
             var events = 0
             var connected = false
-            let timing = NetworkTiming(req)
+            let timing = NetworkTiming(req, route: route)
             var received: URLResponse?
             func finish(_ how: String, _ error: Error?) {
-                var data: [String: Any] = ["ended": how, "events": events, "connected": connected,
+                var data: [String: Any] = ["route": route.rawValue, "ended": how, "events": events, "connected": connected,
                                            "max_gap_ms": (maxGap * 1000).rounded()]
                 data["code"] = (error as? URLError)?.code.rawValue
                 data["status"] = (received as? HTTPURLResponse)?.statusCode
@@ -855,7 +863,9 @@ struct API {
                     throw APIError.status(http.statusCode, "")
                 }
                 connected = true
-                Telemetry.log("sse_connect", ms: Date().timeIntervalSince(start) * 1000, NetworkTiming.headers(response))
+                var connection = NetworkTiming.headers(response)
+                connection["route"] = route.rawValue
+                Telemetry.log("sse_connect", ms: Date().timeIntervalSince(start) * 1000, connection)
                 last = Date()
                 // A downgraded Hub still sends keepalives even without the replay marker.
                 var awaitingReplay = resume
@@ -869,7 +879,7 @@ struct API {
                     last = Date()
                     maxGap = max(maxGap, gap)
                     // the runner pings every 15 s: a longer silence means the link held the bytes back.
-                    if gap > 25 { Telemetry.log("sse_stall", ms: gap * 1000) }
+                    if gap > 25 { Telemetry.log("sse_stall", ms: gap * 1000, ["route": route.rawValue]) }
                     if awaitingReplay && (line == ": caught-up" || line == ": ping") {
                         awaitingReplay = false
                         queue.push(ServerEvent(type: "caught_up"))

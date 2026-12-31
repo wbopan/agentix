@@ -107,6 +107,25 @@ xcodebuild -scheme Swarm -destination 'generic/platform=macOS' \
   CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO
 ```
 
+## Switch routes to the same Hub
+
+In **Settings → Network & Services → Hub**, enter a trusted HTTPS address in **Alternate**
+and choose **Apply**. Both addresses receive the same bearer token. Changing the primary
+address clears the alternate field. Use **Endpoint** to switch immediately without losing
+your open conversation. The choice is local to this device. If a route is offline,
+select the other one manually. Removing the alternate returns you to Primary.
+
+To prefill both addresses in a private build, use the following in `Config/Local.xcconfig`.
+The empty expansion keeps the two slashes from starting a comment.
+
+```xcconfig
+SWARM_DEFAULT_BASE = https:/$()/hub.example.test
+SWARM_ALTERNATE_BASE = https:/$()/direct.example.test
+```
+
+The app starts on Primary by default. Network timings and SSE connection events label
+the request with `route` (`primary` or `alternate`) so you can compare the paths.
+
 ## Test it
 
 The platform-neutral core (models, state rules, routing and ranking) is a local Swift package with its own

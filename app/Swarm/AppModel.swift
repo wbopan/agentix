@@ -618,21 +618,26 @@ final class AppModel {
         Mentions.invalidate()
     }
 
-    var base: String {
-        didSet {
-            UserDefaults.standard.set(base, forKey: "base")
-            resetForServerSwitch()
-            restart(fresh: true)
-            NotificationManager.shared.syncPushRegistrationIfNeeded()
+    private(set) var endpoints: HubEndpoints
+    private(set) var token: String
+
+    /// Commit both fields before restarting so no intermediate request sees mismatched credentials.
+    func configureHub(_ next: HubEndpoints, token nextToken: String) {
+        let changedServer = endpoints.primary != next.primary || token != nextToken
+        let changedRoute = endpoints.active != next.active || endpoints.route != next.route
+        if endpoints != next {
+            endpoints = next
+            next.save(to: .standard, fallback: API.defaultEndpoints)
         }
-    }
-    var token: String {
-        didSet {
+        if token != nextToken {
+            token = nextToken
             UserDefaults.standard.set(token, forKey: "token")
-            resetForServerSwitch()
-            restart(fresh: true)
-            NotificationManager.shared.syncPushRegistrationIfNeeded()
         }
+        guard changedServer || changedRoute else { return }
+        if changedServer { resetForServerSwitch() }
+        connected = false
+        restart(fresh: changedServer)
+        if changedServer { NotificationManager.shared.syncPushRegistrationIfNeeded() }
     }
 
     var boot = ""
@@ -687,7 +692,7 @@ final class AppModel {
         #if DEBUG
         if let deadBase { return API(base: deadBase, token: token) }
         #endif
-        return API(base: base, token: token)
+        return API(base: endpoints.active, token: token, route: endpoints.route)
     }
     #if DEBUG
     @ObservationIgnored var deadBase: String?
@@ -696,7 +701,7 @@ final class AppModel {
     init() {
         _ = Cellular.now
         Task.detached(priority: .background) { ChatMediaCache.trimDisk() }
-        base = API.configuredBase
+        endpoints = API.configuredEndpoints
         token = API.configuredToken
         Looks.sessionLook = { [weak self] id in self.flatMap { m in m.summary(id).map { Looks.session($0, agent: m.boardIDs[id] ?? m.boardRetired[id]) } } }
         details.onChange = { [weak self] id in self?.refreshSummary(id) }

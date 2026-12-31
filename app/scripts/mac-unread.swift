@@ -6,6 +6,16 @@ import Foundation
 @main @MainActor
 struct SidebarUnreadTest {
     static func main() {
+        // The CLI shares preferences between runs. Start with distinct values so both edits switch servers.
+        let defaults = UserDefaults.standard
+        let previous = defaults.dictionaryRepresentation()
+        defer {
+            for key in ["base", "alternateBase", "useAlternateBase", "token"] {
+                defaults.set(previous[key], forKey: key)
+            }
+        }
+        HubEndpoints(primary: "http://127.0.0.1:8", alternate: "").save(to: defaults, fallback: API.defaultEndpoints)
+        defaults.set("initial", forKey: "token")
         let model = AppModel()
         model.deadBase = "http://127.0.0.1:9"
         let host = SessionSummary(id: "host", title: "Host", working: false,
@@ -72,13 +82,13 @@ struct SidebarUnreadTest {
         check(true, "peer-only reply")
 
         // Both settings restart the connection. Reuse the same ID with an older history.
-        model.token = "test-only"
+        model.configureHub(model.endpoints, token: "test-only")
         model.pauseForBackground()
         child.unreadAt = 2
         child.readAt = 3
         event(1)
         check(false, "token switch")
-        model.base = "http://127.0.0.1:9"
+        model.configureHub(HubEndpoints(primary: "http://127.0.0.1:9", alternate: ""), token: model.token)
         model.pauseForBackground()
         child.readAt = 1
         event(1)

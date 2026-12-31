@@ -347,6 +347,7 @@ struct NetworkServicesPane: View {
     let data: SettingsData
 
     @State private var base = ""
+    @State private var alternate = ""
     @State private var token = ""
 
     private var store: RuntimeStore { data.runtime }
@@ -359,15 +360,29 @@ struct NetworkServicesPane: View {
 
     private var hubSection: some View {
         Section {
-            addressField
-                .noAutocapitalization()
-                .autocorrectionDisabled()
-                .urlKeyboard()
-                .onSubmit(apply)
+            Picker("Endpoint", selection: Binding(
+                get: { model.endpoints.route },
+                set: { apply(route: $0) }
+            )) {
+                Text("Primary").tag(HubEndpoints.Route.primary)
+                Text("Alternate").tag(HubEndpoints.Route.alternate)
+            }
+            .disabled(!valid || draft.alternate.isEmpty)
+            addressField("Primary", text: Binding(get: { base }, set: {
+                if base != $0 {
+                    base = $0
+                    alternate = ""
+                }
+            }))
+            addressField("Alternate", text: $alternate)
             tokenField
                 .noAutocapitalization()
                 .autocorrectionDisabled()
-                .onSubmit(apply)
+                .onSubmit { apply() }
+            if !valid {
+                Text("Enter a valid primary URL and an optional HTTPS alternate without credentials, query or fragment.")
+                    .foregroundStyle(.red)
+            }
             LabeledContent {
                 Text(model.connected ? "Connected" : (model.reconnecting ? "Connecting" : "Not connected"))
             } label: {
@@ -376,36 +391,42 @@ struct NetworkServicesPane: View {
             }
             HStack {
                 Button("Reset to Default") {
-                    base = API.defaultBase
-                    token = API.defaultToken
-                    apply()
+                    load(API.defaultEndpoints, token: API.defaultToken)
+                    model.configureHub(API.defaultEndpoints, token: API.defaultToken)
                 }
-                .disabled(base == API.defaultBase && token == API.defaultToken)
+                .disabled(!dirty && model.endpoints == API.defaultEndpoints && model.token == API.defaultToken)
                 Spacer()
-                Button("Reconnect") {
-                    apply()
-                    model.restart(fresh: true)
+                if dirty {
+                    Button("Apply") { apply() }.disabled(!valid)
+                } else {
+                    Button("Reconnect") { model.restart(fresh: true) }
                 }
             }
             .settingsRowButtons()
         } header: {
             Text("Hub")
+        } footer: {
+            SettingsFootnote("Only add a trusted alternate address for the same Hub. Both endpoints use the same token.")
         }
-        .onAppear {
-            base = model.base
-            token = model.token
-        }
-        .onDisappear(perform: apply)
+        .onAppear { load(model.endpoints, token: model.token) }
+        .onChange(of: model.endpoints) { load(model.endpoints, token: model.token) }
+        .onChange(of: model.token) { load(model.endpoints, token: model.token) }
     }
 
-    @ViewBuilder private var addressField: some View {
+    private func addressField(_ title: String, text: Binding<String>) -> some View {
+        Group {
 #if os(macOS)
-        TextField("Address", text: $base)
+            TextField(title, text: text)
 #else
-        LabeledContent("Address") {
-            TextField("Address", text: $base).multilineTextAlignment(.trailing)
-        }
+            LabeledContent(title) {
+                TextField(title, text: text).multilineTextAlignment(.trailing)
+            }
 #endif
+        }
+        .noAutocapitalization()
+        .autocorrectionDisabled()
+        .urlKeyboard()
+        .onSubmit { apply() }
     }
 
     @ViewBuilder private var tokenField: some View {
@@ -490,11 +511,31 @@ struct NetworkServicesPane: View {
         }
     }
 
-    private func apply() {
-        let b = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        let t = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !b.isEmpty, b != model.base { model.base = b }
-        if t != model.token { model.token = t }
+    private var draft: HubEndpoints {
+        HubEndpoints(primary: base, alternate: alternate, route: model.endpoints.route)
+    }
+
+    private var valid: Bool {
+        HubEndpoints.valid(base, alternate: false)
+            && (alternate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.alternate.isEmpty)
+    }
+
+    private var dirty: Bool {
+        !valid || draft != model.endpoints || token != model.token
+    }
+
+    private func load(_ endpoints: HubEndpoints, token: String) {
+        base = endpoints.primary
+        alternate = endpoints.alternate
+        self.token = token
+    }
+
+    private func apply(route: HubEndpoints.Route? = nil) {
+        guard valid else { return }
+        let next = HubEndpoints(primary: base, alternate: alternate, route: route ?? model.endpoints.route)
+        let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        model.configureHub(next, token: value)
+        load(next, token: value)
     }
 }
 

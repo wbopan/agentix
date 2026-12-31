@@ -1,3 +1,4 @@
+import AgentixCore
 import Foundation
 import Network
 import os
@@ -13,8 +14,10 @@ final class NetworkTiming: NSObject, URLSessionTaskDelegate {
     }()
     private let initialPath = NetworkTiming.path.currentPath
     private let endpoint: String
+    private let route: HubEndpoints.Route
 
-    init?(_ request: URLRequest) {
+    init?(_ request: URLRequest, route: HubEndpoints.Route) {
+        self.route = route
         guard request.httpMethod == "GET", let parts = request.url?.pathComponents else { return nil }
         if parts.suffix(2) == ["api", "agents"] { endpoint = "agents" }
         else if parts.suffix(2) == ["v1", "events"] { endpoint = "events" }
@@ -49,6 +52,7 @@ final class NetworkTiming: NSObject, URLSessionTaskDelegate {
         let tx = metrics?.transactionMetrics.last
         var data = Self.headers(response ?? tx?.response)
         data["endpoint"] = endpoint
+        data["route"] = route.rawValue
         data["code"] = (error as? URLError)?.code.rawValue
         data["transactions"] = metrics?.transactionMetrics.count
         let path = initialPath.status == .satisfied ? initialPath : Self.path.currentPath
