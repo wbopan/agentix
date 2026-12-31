@@ -173,6 +173,40 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(splitMessageBubbles("# Heading\n\n- item\n\nBody\n\nNext")).toEqual(["# Heading\n\n- item\n\nBody", "Next"]);
   });
 
+  it("uses thematic breaks as hard bubble boundaries", () => {
+    const text = "---\n\nFirst\n\n***\n___\n- item\n---\n- next\n<hr />\nLast\n\n- - -";
+    expect(splitMessageBubbles(text)).toEqual(["First", "- item", "- next", "Last"]);
+    expect(splitMessageBubbles("A\n***\nB\n\n___\n\nC", false, 2)).toEqual(["A", "B\n\nC"]);
+    expect(splitMessageBubbles("A\n***\nB", false, 1)).toEqual(["A\n\nB"]);
+    expect(splitMessageBubbles("---\n\n* * *\n\n<hr>")).toEqual([]);
+    expect(splitMessageBubbles("A\n\n> ---\n>\n> ***\n\nB")).toEqual(["A", "B"]);
+    expect(splitMessageBubbles("A\n\n>\n> ---\n>\n\nB")).toEqual(["A", "B"]);
+    expect(splitMessageBubbles("---\nStatus: OK\n\n- ~~~yaml\n  key: a\n  ---\n  key: b\n  ~~~\n\n---"))
+      .toEqual(["Status: OK\n\n- ~~~yaml\n  key: a\n  ---\n  key: b\n  ~~~"]);
+    expect(splitMessageBubbles("1. ---\n- ***\n- <hr>")).toEqual([]);
+    expect(splitMessageBubbles("---\nStatus: OK\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n---\n\nDone"))
+      .toEqual(["Status: OK", "| A | B |\n|---|---|\n| 1 | 2 |", "Done"]);
+    expect(splitMessageBubbles("---\nResult: OK\n\nTitle\n---\nBody")).toEqual(["Result: OK", "Title\n---\nBody"]);
+    for (const block of [
+      "---\ntitle: Example\ntags:\n  - alpha\n  - beta\nauthor:\n  name: Example\n---",
+      "~~~text\n    ~~~\n---\nrest\n~~~", "• ~~~yaml\n  # comment\n  ---\n  key: value\n  ~~~",
+      "- Title\n  ---", "> Title\n> ---", "- - ~~~yaml\n    ---\n    key: value\n    ~~~",
+      "Title\n---", "| A | B |\n|---|---|\n| x | y |",
+      "```yaml\n---\n\n***\n<hr>\n```", "---\ntitle: Example\n\ntags: []\n---",
+    ]) {
+      expect(splitMessageBubbles(block + "\n\n___\n\nNext")).toEqual([block, "Next"]);
+    }
+  });
+
+  it("keeps the attachment ID when the preview is just a divider", () => {
+    const t = setup();
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/opus" });
+    const link = { kind: "link", ref: "https://example.org" };
+    const sent = t.call("lead", "send_message", { text: "---", attached_outputs: [link] });
+    expect(sent.text).toContain("Sent interim msg_1.");
+    expect(t.board.userMessages("lead")).toMatchObject([{ id: "msg_1", attached_outputs: [link] }]);
+  });
+
   it("P1-6: strips <agentix-reminder> and <sent-at> while preserving user-pasted <system-reminder>", () => {
     expect(validateSuggestedReplies(["好，发吧", "这条建议回复超过了二十四个字的上限应该会被直接过滤掉", "bad\nline", "bad `code`", "再改改", "好，发吧", "第三条", "第四条"])).toEqual([
       "好，发吧",

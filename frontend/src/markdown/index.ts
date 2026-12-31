@@ -4,12 +4,13 @@ import { highlight, highlightLines } from "./highlight";
 import { brainMediaUrl, fsThumbUrl, parseBrainPath, safeUrl } from "./links";
 import { mathToTex } from "./math";
 import { renderMermaid } from "./mermaid";
-import { render } from "./render";
+import { render, renderBubble } from "./render";
 import { escapeHtml, settings } from "./settings";
 import { renderSource } from "./source";
 
 export const SwarmMarkdown = Object.assign(settings, {
   render,
+  renderBubble,
   renderSource,
   highlight,
   highlightLines,

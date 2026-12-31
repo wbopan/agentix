@@ -374,7 +374,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     arcAudit.separateGap >= 7.5 && arcAudit.separateGap <= 8.5,
     `strict referenced_agent_ids arc / separate-bubble gap failed: ${JSON.stringify(arcAudit)}`);
 
-  // Standalone Markdown table / code-block / rule bubbles in multi-bubble explicit messages must
+  // Standalone Markdown table / code-block bubbles in multi-bubble explicit messages must
   // fill the full reading column on both iPhone (390px) and Mac (900px) instead of collapsing under
   // fit-content + container-type: inline-size (invalid nested :has regression guard), while short
   // prose bubbles continue hugging their text and wide tables scroll inside the bubble without page overflow.
@@ -409,6 +409,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     return {
       colW,
       pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+      divider: Boolean(document.querySelector('[data-block-id="sb-1:b5"], .agent-body hr')),
       bubbles: slots.map((slot) => {
         const body = slot.querySelector(".agent-body");
         const tbl = slot.querySelector(".md-table-wrap");
@@ -425,7 +426,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   };
 
   const iosStandalone = await page.evaluate(measureStandalone);
-  assert(iosStandalone.pageOverflow <= 0 && iosStandalone.colW >= 340 && iosStandalone.bubbles.length === 6,
+  assert(iosStandalone.pageOverflow <= 0 && iosStandalone.colW >= 340 && iosStandalone.bubbles.length === 5,
     `iPhone standalone block layout setup failed: ${JSON.stringify(iosStandalone)}`);
   assert(iosStandalone.bubbles[0].bodyW < iosStandalone.colW - 40,
     `iPhone short prose bubble should still hug its text: ${JSON.stringify(iosStandalone.bubbles[0])}`);
@@ -438,8 +439,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     `iPhone standalone short code bubble collapsed/shrank: ${JSON.stringify(iosStandalone.bubbles[3])} (colW=${iosStandalone.colW})`);
   assert(iosStandalone.bubbles[4].bodyW >= iosStandalone.colW - 2 && iosStandalone.bubbles[4].codeW >= iosStandalone.colW - 2,
     `iPhone standalone long code bubble shrank: ${JSON.stringify(iosStandalone.bubbles[4])} (colW=${iosStandalone.colW})`);
-  assert(iosStandalone.bubbles[5].bodyW >= iosStandalone.colW - 2,
-    `iPhone standalone hr bubble collapsed: ${JSON.stringify(iosStandalone.bubbles[5])} (colW=${iosStandalone.colW})`);
+  assert(!iosStandalone.divider, "iPhone should omit the standalone rule and its slot");
 
   await page.setViewportSize({ width: 900, height: 844 });
   await page.evaluate(() => { document.documentElement.dataset.platform = "mac"; });
@@ -447,7 +447,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   const macStandalone = await page.evaluate(measureStandalone);
   const macExpectedColW = Math.round(Math.min(960, 900 - 2 * Math.min(80, Math.max(32, 900 * 0.08))));
   const macExpectedAiW = Math.round(Math.min(640, macStandalone.colW - 64));
-  assert(macStandalone.pageOverflow <= 0 && Math.abs(macStandalone.colW - macExpectedColW) <= 2 && macStandalone.bubbles.length === 6,
+  assert(macStandalone.pageOverflow <= 0 && Math.abs(macStandalone.colW - macExpectedColW) <= 2 && macStandalone.bubbles.length === 5,
     `Mac standalone block layout setup failed: ${JSON.stringify(macStandalone)} (expectedColW=${macExpectedColW})`);
   assert(macStandalone.bubbles[0].bodyW < macExpectedAiW - 100,
     `Mac short prose bubble should still hug its text: ${JSON.stringify(macStandalone.bubbles[0])}`);
@@ -459,8 +459,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     `Mac standalone short code bubble width mismatch: ${JSON.stringify(macStandalone.bubbles[3])} (expectedAiW=${macExpectedAiW})`);
   assert(Math.abs(macStandalone.bubbles[4].bodyW - macExpectedAiW) <= 2 && Math.abs(macStandalone.bubbles[4].codeW - macExpectedAiW) <= 2,
     `Mac standalone long code bubble width mismatch: ${JSON.stringify(macStandalone.bubbles[4])} (expectedAiW=${macExpectedAiW})`);
-  assert(Math.abs(macStandalone.bubbles[5].bodyW - macExpectedAiW) <= 2,
-    `Mac standalone hr bubble width mismatch: ${JSON.stringify(macStandalone.bubbles[5])} (expectedAiW=${macExpectedAiW})`);
+  assert(!macStandalone.divider, "Mac should omit the standalone rule and its slot");
 
   // Wide desktop staggered chat layout (Option A: 960px stage, 640px AI bubble, 540px user bubble,
   // 320px stagger corridor, centered time-sep across full 960px stage, hover bar anchored to bubble).
@@ -1938,3 +1937,72 @@ async function runUnifiedMotionTest(browser, baseUrl) {
   console.log("unified motion test: PASSED");
 }
 
+
+test("chat omits thematic breaks without shifting historical edits @gate", async ({ page }) => {
+  await page.goto("/index.html?platform=ios");
+  const result = await page.evaluate(async () => {
+    const bubbles = ["***", "First", "---", "Second", "___\n\n<hr>", "> ---", "1. ---", "- ***", "- <hr>"];
+    const ids = bubbles.map((_, i) => "msg_" + (i + 1));
+    const items = [
+      { id: "u", kind: "user", text: "History" },
+      { id: "m", kind: "tool", tool: { name: "user_message", status: "done", msg: { ids, bubbles, head_id: ids[0] } } },
+      { id: "e", kind: "tool", tool: { name: "update_message", status: "done", msg: {
+        message_id: "msg_4", text: "Edited\n\n---\n\nMore\n<hr />\nEnd\n\n```\n---\n```",
+      } } },
+      { id: "a", kind: "tool", tool: { name: "user_message", status: "done", msg: {
+        ids: ["msg_10"], bubbles: ["---"], attached_outputs: [{ kind: "link", ref: "https://example.org" }],
+      } } },
+    ].map((item, ord) => ({ ...item, ord: ord + 1, ts: (item.id === "a" ? 87400 : 1000) + ord }));
+    window.SwarmChat.receive({ type: "setSession", sessionId: "rules", state: "idle", working: false, items });
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return {
+      blocks: [...document.querySelectorAll('[data-block-type="agent"]')].map(el => el.dataset.clusterCont || "0"),
+      paragraphs: [...document.querySelectorAll(".agent-body p")].map(el => el.textContent),
+      rules: document.querySelectorAll(".agent-body hr").length,
+      code: document.querySelector(".agent-body .md-code")?.textContent,
+      outputs: document.querySelectorAll(".att-output-row").length,
+      outputTime: !!document.querySelector('[data-block-type="outputs"] .time-sep'),
+      carousel: window.SwarmMarkdown.renderBubble("~~~carousel\nA\n\n***\n\nB\n~~~"),
+      fenced: window.SwarmMarkdown.renderBubble("---\n~~~yaml\nkey: value\n---\nkey: next\n~~~"),
+      documentHtml: window.SwarmMarkdown.render("Edited\n\n---\n\nMore"),
+      chatHtml: window.SwarmMarkdown.renderBubble("Edited\n\n---\n\nMore"),
+      status: window.SwarmMarkdown.renderBubble("---\nStatus: OK\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n---\n\nDone"),
+      title: window.SwarmMarkdown.renderBubble("---\nResult: OK\n\nTitle\n---\nBody"),
+      heading: window.SwarmMarkdown.renderBubble("Title\n---"),
+      yaml: window.SwarmMarkdown.renderBubble("---\ntitle: Title\n---\nBody"),
+      table: window.SwarmMarkdown.renderBubble("| A | B |\n|---|---|\n| 1 | 2 |"),
+    };
+  });
+  assert(result.status.includes("<table>") && result.title.includes("<h2>Title</h2>"), result.status + result.title);
+  assert(result.outputTime && !result.carousel.includes("<hr") && result.carousel.includes("<p>A</p><p>B</p>") &&
+    result.fenced.split("<pre>").length === 2 && result.fenced.includes("---"), JSON.stringify(result));
+  assert(result.chatHtml === "<p>Edited</p><p>More</p>" && result.heading === "<h2>Title</h2>" &&
+    result.yaml.includes("---") && result.table.includes("<table>"), JSON.stringify(result));
+  assert(result.blocks.join() === "0,1" && result.paragraphs.join() === "First,Edited,More,End" &&
+    !result.rules && result.code?.includes("---") && result.outputs === 1 && result.documentHtml.includes("<hr"),
+    "unexpected chat divider rendering " + JSON.stringify(result));
+});
+
+test("status prose before indented Markdown stays outside code and metadata @gate", async ({ page }) => {
+  await page.goto("/index.html?platform=mac");
+  const code = "  ~~~yaml\n  key: value\n---\n***\n---\n  ~~~";
+  const prefix = "---\nStatus: OK\n\n";
+  await page.evaluate(({ prefix, code }) => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "setSession", sessionId: "metadata", state: "idle", working: false, items: [
+      { id: "u", kind: "user", ts: 1000, ord: 1, text: "History" },
+      { id: "m", kind: "agent", ts: 1001, ord: 2, text: prefix + code },
+    ] });
+  }, { prefix, code });
+  const pre = page.locator(".agent-body pre code");
+  await pre.first().waitFor();
+  assert(await pre.count() === 1 && await pre.textContent() === "key: value\n---\n***\n---", "fenced source was split or modified");
+  await page.locator('[data-hover-action="copy"]').evaluate(button => button.click());
+  const copied = await page.evaluate(() => window.__swarmSent.find(m => m.action === "copyText")?.text);
+  assert(copied === prefix + code, JSON.stringify(copied));
+  const html = await page.evaluate(prefix => [
+    window.SwarmMarkdown.renderBubble(prefix + "  Title\n---\nBody"),
+    window.SwarmMarkdown.renderBubble(prefix + "  | A | B |\n  |---|---|\n  | 1 | 2 |\n\n---"),
+  ], prefix);
+  assert(html[0].includes("<h2>Title</h2>") && html[1].includes("<table>"), JSON.stringify(html));
+});

@@ -1,6 +1,7 @@
 // Agent Markdown to HTML: CommonMark + GFM through markdown-it, with the rules agents' writing needs
 // (CJK text around emphasis, bare URLs next to Chinese punctuation, @id mentions, TeX, the app's
 // links, alerts, task lists, carousels and <agent-embed>). Raw HTML is always escaped.
+import { chatRules, frontMatterLength } from "@agentix/protocol/dividers";
 import MarkdownIt from "markdown-it";
 import type { StateBlock, StateCore, StateInline, Token } from "markdown-it";
 import cjkFriendly from "markdown-it-cjk-friendly";
@@ -187,23 +188,26 @@ function appBlocks(state: StateCore) {
 
 // ---- The renderer -----------------------------------------------------------------------------
 
-const md = new MarkdownIt({ html: false, linkify: false, breaks: true, typographer: false });
-md.use(cjkFriendly);
-md.use(mathPlugin);
-// No indented code (agents indent prose), no setext headings (text then --- is a rule), and entities
-// stay as written.
-md.disable(["code", "lheading", "entity"]);
-// Links keep the address as written; the app decides what each may open (renderLinkHtml, safeUrl).
-md.normalizeLink = (url) => url;
-md.normalizeLinkText = (text) => text;
-md.validateLink = () => true;
-md.inline.ruler.before("autolink", "agent_embed", agentEmbedInline);
-md.inline.ruler.after("text", "bare_url", bareUrl);
-md.inline.ruler.after("bare_url", "mention", mention);
-md.block.ruler.before("fence", "agent_embed", agentEmbedBlock, { alt: ["paragraph"] });
-md.core.ruler.push("app_links", appLinks);
-md.core.ruler.push("app_blocks", appBlocks);
+function parser() {
+  const md = new MarkdownIt({ html: false, linkify: false, breaks: true, typographer: false });
+  md.use(cjkFriendly);
+  md.use(mathPlugin);
+  // Agents indent prose. Keep entities as written.
+  md.disable(["code", "entity"]);
+  // Links keep the address as written; the app decides what each may open (renderLinkHtml, safeUrl).
+  md.normalizeLink = (url) => url;
+  md.normalizeLinkText = (text) => text;
+  md.validateLink = () => true;
+  md.inline.ruler.before("autolink", "agent_embed", agentEmbedInline);
+  md.inline.ruler.after("text", "bare_url", bareUrl);
+  md.inline.ruler.after("bare_url", "mention", mention);
+  md.block.ruler.before("fence", "agent_embed", agentEmbedBlock, { alt: ["paragraph"] });
+  md.core.ruler.push("app_links", appLinks);
+  md.core.ruler.push("app_blocks", appBlocks);
+  return md;
+}
 
+const md = parser().disable("lheading");
 const rules = md.renderer.rules;
 rules.md_html = (tokens, idx) => tokens[idx].content;
 rules.md_html_block = (tokens, idx) => tokens[idx].content;
@@ -227,11 +231,11 @@ rules.image = (tokens, idx, options, env, self) => {
   const fullAttr = displaySrc !== fullSrc ? ` data-full-src="${escapeHtml(fullSrc)}"` : "";
   return `<span class="md-img-frame"><img src="${escapeHtml(displaySrc)}"${fullAttr} alt="${alt}" loading="lazy" data-md-img="1"></span>`;
 };
-rules.fence = (tokens, idx) => {
+rules.fence = (tokens, idx, _options, _env, self) => {
   const t = tokens[idx];
   const code = t.content.replace(/\n$/, "");
   const lang = t.info.trim();
-  if (lang.split(/\s+/)[0].toLowerCase() === "carousel") return renderCarousel(code, render);
+  if (lang.split(/\s+/)[0].toLowerCase() === "carousel") return renderCarousel(code, self === chat.renderer ? renderBubble : render);
   return renderCodeBlock(code, lang);
 };
 rules.table_open = (tokens, idx) => `<div class="md-table-wrap md-cols-${tokens[idx].meta?.cols || 1}"><table>`;
@@ -244,6 +248,20 @@ rules.blockquote_close = (tokens, idx, options, _env, self) => {
   const meta = tokens[idx].meta;
   return meta?.alert ? alertClose(!!meta.hasBody) : self.renderToken(tokens, idx, options);
 };
+
+// Documents and cards keep their standard renderer. In chat, consume literal
+// <hr> lines as block boundaries without enabling arbitrary HTML.
+const chat = parser();
+Object.assign(chat.renderer.rules, rules);
+chat.renderer.rules.hr = () => "";
+chat.use(chatRules);
+
+function renderChat(text: string): string {
+  const lines = text.split("\n");
+  const n = frontMatterLength(lines);
+  if (!n) return chat.render(bullets(text));
+  return renderCodeBlock(lines.slice(0, n).join("\n"), "yaml") + chat.render(bullets(lines.slice(n).join("\n")));
+}
 
 // Agents' • bullets are list items.
 function bullets(text: string): string {
@@ -276,13 +294,22 @@ const cache = new Lru<string>(256);
 const CACHE_MAX_LEN = 64000;
 
 export function render(markdown: unknown): string {
+  return renderCached(markdown, false);
+}
+
+export function renderBubble(markdown: unknown): string {
+  return renderCached(markdown, true);
+}
+
+function renderCached(markdown: unknown, bubble: boolean): string {
   const text = String(markdown ?? "").replace(/\r\n?/g, "\n").trim();
   if (!text) return "";
-  if (text.length > CACHE_MAX_LEN) return md.render(bullets(text));
-  const key = `${contextKey()}\u0000${text}`;
+  const htmlForText = () => bubble ? renderChat(text) : md.render(bullets(text));
+  if (text.length > CACHE_MAX_LEN) return htmlForText();
+  const key = `${bubble ? "b" : "d"}${contextKey()}\u0000${text}`;
   let html = cache.get(key);
   if (html === undefined) {
-    html = md.render(bullets(text));
+    html = htmlForText();
     cache.set(key, html);
   }
   return html;

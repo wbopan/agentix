@@ -145,7 +145,9 @@ A subscriber overhearing a handoff receives it as background.
 
 In an explicit messaging session, `send_message` publishes a reply. Blank lines between prose
 paragraphs split the reply into up to four chat bubbles by default. A list stays in the same bubble
-as the paragraphs immediately before and after it. For Codex JavaScript calls, the runner uses
+as the paragraphs immediately before and after it. Horizontal rules separate groups of bubbles
+without drawing a line or taking up a bubble. A text-only reply must include more than rules.
+For Codex JavaScript calls, the runner uses
 the recorded MCP arguments and receipts, including calls made through helpers. Older transcripts
 without those records use literal arguments from the script. A single call can update the
 checklist and send a reply. Live checklists use the evaluated plan when available, so progress updates
