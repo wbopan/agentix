@@ -155,11 +155,9 @@ export class ArchivedSessions {
 
   private all(query: string, ...bindings: unknown[]): Row[] { return this.sql.exec(query, ...bindings).toArray(); }
 
-  /** All imported session summaries for machines not in `except`. */
-  allSummaries(except: string[] = []): Map<string, Row> {
+  allSummaries(): Map<string, Row> {
     const out = new Map<string, Row>();
-    const rows = this.all("SELECT id, summary, machine FROM sessions ORDER BY sort DESC")
-      .filter((r) => !except.includes(r.machine));
+    const rows = this.all("SELECT id, summary FROM sessions ORDER BY sort DESC");
     for (const r of rows) {
       try { out.set(String(r.id), JSON.parse(r.summary)); } catch { /* Ignore a malformed imported summary. */ }
     }
@@ -281,10 +279,5 @@ export class ArchivedSessions {
   /** The machine a conversation lives on, as far as the copies here know. */
   owner(id: string): string | undefined {
     return this.sql.exec("SELECT machine FROM sessions WHERE id = ?", id).toArray()[0]?.machine as string | undefined;
-  }
-
-  /** Machines by how many conversations they have copied here, most first. */
-  machines(): string[] {
-    return this.sql.exec("SELECT machine, count(*) AS n FROM sessions GROUP BY machine ORDER BY n DESC").toArray().map((r: Row) => String(r.machine));
   }
 }

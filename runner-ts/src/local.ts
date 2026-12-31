@@ -6,12 +6,23 @@ import { machineName } from "./env/identity";
 import { log } from "./env/log";
 import { searchWiki } from "./home/wiki-search";
 import { Link } from "./link/index";
-import { KEEP_HEADERS } from "./link/tunnel";
 import { startRunner } from "./runner";
 import type { Store } from "./store/index";
 import { dropMidTurnNoReply, type Item } from "./transcript/shape";
 import { sensitiveFile } from "./transcript/tool-io";
 import { withinDir } from "./transcript/text";
+
+const KEEP_HEADERS = new Set([
+  "content-type",
+  "cache-control",
+  "content-disposition",
+  "etag",
+  "last-modified",
+  "accept-ranges",
+  "content-range",
+  "content-length",
+  "location",
+]);
 
 // Expose only existing, non-sensitive paths inside the workspace. Read tools
 // may keep the path in their detail-only arguments instead of tool.path.
@@ -56,7 +67,7 @@ export async function open(runnerLockFd?: number): Promise<LocalEngine> {
   if (process.env.AGENTIX_STATE === "r2" || process.env.RUNNER_NO_AGY) {
     throw new Error("Local Hub requires writable local state without remote sync");
   }
-  const runtime = await startRunner({ machine, runnerLockFd, disableLink: true, disableShared: true });
+  const runtime = await startRunner({ machine, runnerLockFd });
   const { store, router } = runtime;
   // Discovery also creates directory placeholders for missing files. A successful
   // read (including an empty transcript) or a live turn supersedes imported data.
@@ -64,8 +75,7 @@ export async function open(runnerLockFd?: number): Promise<LocalEngine> {
     const s = store.sessions.get(id);
     return Boolean(s && (s.dbStamp !== null || s.dbItems.length || s.pending.length || s.turn || s.working));
   }
-  store.notifications.pushViaSwarmd = false;
-  const link = new Link(store, router, { machine });
+  const link = new Link(store);
   let unsubscribe: (() => void) | undefined;
   let maintenance: NodeJS.Timeout | undefined;
   function guarded(type: string, work: () => void) {
@@ -80,7 +90,7 @@ export async function open(runnerLockFd?: number): Promise<LocalEngine> {
     const hello = await link.prepareLocal(msg => deliver(msg));
     return {
       machine,
-      hello: { ...hello, default: true, on_demand: false },
+      hello,
       hasTranscript,
       searchWiki,
       *searchVersions() {
@@ -118,7 +128,6 @@ export async function open(runnerLockFd?: number): Promise<LocalEngine> {
       },
       activate({ receive, change, push }) {
         store.notifications.localPush = push;
-        store.notifications.pushViaSwarmd = true;
         change({ type: "reset", boot: store.events.boot, seq: store.events.seq });
         unsubscribe = store.events.on(event => guarded(event.type, () => change(event)));
         // An adopted turn may have reported steps before the board saw the startup snapshot.

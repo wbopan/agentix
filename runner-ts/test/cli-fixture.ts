@@ -1,5 +1,5 @@
 // Real CLI processes, isolated homes and ephemeral loopback ports. Only the ACP provider is a fixture.
-import { spawn } from "node:child_process";
+import { fork, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -41,9 +41,8 @@ export function setup() {
   onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const env = { HOME: home, PATH: process.env.PATH, AGENTIX_SANDBOX: "direct", FAKE_LOG: log, FAKE_RECORD_DONE: "1" };
   let output = "";
-  const launch = (args: string[], extra: NodeJS.ProcessEnv = {}, executable = node) => {
-    const child = spawn(executable, args, { cwd: home, env: { ...env, ...extra } });
-    for (const stream of [child.stdout, child.stderr]) stream.on("data", d => { output += d; });
+  function track<T extends ChildProcess>(child: T): T {
+    for (const stream of [child.stdout, child.stderr]) stream?.on("data", d => { output += d; });
     onTestFinished(async () => {
       if (child.exitCode === null && child.signalCode === null) {
         child.kill("SIGKILL");
@@ -51,7 +50,24 @@ export function setup() {
       }
     });
     return child;
-  };
+  }
+  const launch = (args: string[], extra: NodeJS.ProcessEnv = {}, executable = node) =>
+    track(spawn(executable, args, { cwd: home, env: { ...env, ...extra } }));
+
+  // Observe the built local engine at its Hub callback boundary in an isolated process.
+  async function embedded(receive: (msg: import("@agentix/protocol").RunnerMessage) => void,
+    initial?: import("@agentix/protocol").HubMessage) {
+    writeFileSync(join(config, "machine"), "m1");
+    const n = await port();
+    const child = track(fork(resolve(__dirname, "fixtures/embedded.mjs"), [join(dist, "local.mjs")], {
+      cwd: home, env: { ...env, RUNNER_PORT: String(n) }, execArgv: [], silent: true,
+    }));
+    child.on("message", (msg: import("@agentix/protocol").RunnerMessage) => {
+      receive(msg);
+      if (msg.type === "hello" && initial) child.send(initial);
+    });
+    return { child, base: "http://127.0.0.1:" + n };
+  }
   async function local(extra: NodeJS.ProcessEnv = {}, onListening?: (url: string) => Promise<void>) {
     writeFileSync(join(config, "machine"), "m1");
     writeFileSync(join(config, "runner.key"), "tok");
@@ -86,14 +102,10 @@ export function setup() {
     ]);
     return { child, url, base };
   }
-  async function runner(hub = "", extra: NodeJS.ProcessEnv = {}) {
-    if (hub) {
-      writeFileSync(join(config, "machine"), "m1");
-      writeFileSync(join(config, "runner.key"), "tok");
-    }
+  async function runner(extra: NodeJS.ProcessEnv = {}) {
     const n = await port();
     const base = "http://127.0.0.1:" + n;
-    const child = launch([join(dist, "runner.mjs")], { RUNNER_PORT: String(n), AGENTIX_SWARMD_HTTP: hub, ...extra });
+    const child = launch([join(dist, "runner.mjs")], { RUNNER_PORT: String(n), ...extra });
     await vi.waitFor(async () => {
       expect(child.exitCode, output).toBeNull();
       expect((await fetch(base + "/v1/sessions")).status).toBe(200);
@@ -118,5 +130,5 @@ export function setup() {
     writeFileSync(join(state, kind + ".json"), JSON.stringify({ [sessionId]: { cwd: home, created: Date.now() / 1000 } }));
     return { e, sessionId };
   }
-  return { home, state, socketPath, launch, local, runner, engine, log, output: () => output };
+  return { home, state, socketPath, launch, local, embedded, runner, engine, log, output: () => output };
 }

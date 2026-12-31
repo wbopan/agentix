@@ -1,6 +1,5 @@
-// What the whole app shares, kept here rather than on any one machine: the app's settings (display switches, voice).
-// Their definitions and checks live here too; the runners keep copies, written through them so that they tell their
-// open apps, but swarmd's copy is the one that counts (2026-12-03, mac-free).
+// The Hub owns and validates app settings such as display switches and voice.
+// The local engine receives a copy on startup and when preferences change.
 
 import type { Row, Sql } from "./board";
 import type { StoredUsage } from "./usage";
@@ -50,7 +49,7 @@ export class AppState {
     this.write("home_agent", name);
   }
 
-  /** The machine whose runner says it is the default one (the cloud runtime). */
+  /** The most recent local engine identity. */
   defaultMachine(): string | undefined {
     const value = this.read("default_machine");
     return typeof value === "string" ? value : undefined;
@@ -60,18 +59,7 @@ export class AppState {
     if (this.defaultMachine() !== machine) this.write("default_machine", machine);
   }
 
-  /** When to start the default machine on demand, if it is still gone then. */
-  fallbackAt(): number | undefined {
-    const value = this.read("fallback_at");
-    return typeof value === "number" ? value : undefined;
-  }
-
-  setFallbackAt(at: number | undefined): void {
-    if (at === undefined) this.sql.exec("DELETE FROM app_state WHERE key = 'fallback_at'");
-    else this.write("fallback_at", at);
-  }
-
-  /** Last merged `/v1/usage` snapshot across online runners, so multiple devices share it and asleep machines keep showing. */
+  /** Last merged `/v1/usage` snapshot across accounts for all app clients. */
   usageCache(): StoredUsage | undefined {
     const value = this.read("usage_cache");
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -125,7 +113,7 @@ export class AppState {
     }));
   }
 
-  /** `POST /v1/control` for one of these: the row as it is now, and what every machine is to be sent. */
+  /** `POST /v1/control` for one of these: the row as it is now, and what the local engine should apply. */
   change(key: string, value: unknown): { row: Row; path: string; body: unknown } {
     const prefs = this.setPrefs({ [key]: value }, true);
     const body = { [key]: prefs[key] };

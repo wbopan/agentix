@@ -3,7 +3,7 @@
 import { api as wire, parseJsonOr } from "@agentix/protocol";
 import type { Hub } from "./hub";
 import { refuse, ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
-import { sessionOwner, sessionSummary, sessionTargets } from "./history";
+import { sessionOwner, sessionSummary } from "./history";
 import { isVisiblePageItem } from "../archive";
 import { homeRole, reservationID } from "../board/home";
 import { acceptDirectInput } from "../board/runner";
@@ -52,17 +52,16 @@ export const BOARD_LIVE_WAIT_MS = 1_500;
 export const BOARD_LIVE_STALE_MAX_MS = 30_000;
 
 /** Builds the sidebar session list from Board's authoritative pin tree, enriched with live runner summaries and imported history. */
-export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[], head: number): Row {
+export function buildSessionList(h: Hub, list: Row | null, head: number): Row {
   const summaryById = new Map<string, Row>();
-  for (const list of runnerLists) {
-    if (!Array.isArray(list?.sessions)) continue;
+  if (Array.isArray(list?.sessions)) {
     for (const row of list.sessions) {
       const id = typeof row?.id === "string" ? row.id : "";
       if (id && !summaryById.has(id)) summaryById.set(id, row);
     }
   }
-  for (const [id, sum] of h.archive.allSummaries(h.local ? [] : answered)) {
-    if (h.local ? !h.local.hasTranscript(id) : !summaryById.has(id)) summaryById.set(id, sum);
+  for (const [id, sum] of h.archive.allSummaries()) {
+    if (!h.local?.hasTranscript(id)) summaryById.set(id, sum);
   }
 
   const home = h.appState.homeAgent();
@@ -134,28 +133,22 @@ export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[],
   return { boot, seq: head, archived_sessions, home_agent: home, sessions: flatSessions, pins, agents: idsBySession, appPrefs };
 }
 
-/** Fetches `/v1/board` across online runners with singleflight dedupe, short fresh cache, and
- *  last-known-good per-machine snapshot fallback so slow runners never clear live subagents. */
+/** Share one local board read and keep the last good snapshot while the engine is slow. */
 export async function liveBoard(h: Hub, waitMs = BOARD_LIVE_WAIT_MS): Promise<[string, Row][]> {
-  const runners = machines.liveRunners(h);
-  if (!runners.length) return [];
+  if (!h.local) return [];
+  const name = h.local.machine;
   const now = h.board.now();
   const cachedSnapshot = (maxAgeMs: number): [string, Row][] => {
-    const refNow = h.board.now();
-    const out: [string, Row][] = [];
-    for (const [name] of runners) {
-      const entry = h.boardLiveCache.get(name);
-      if (entry && refNow - entry.at <= maxAgeMs) out.push([name, entry.data]);
-    }
-    return out;
+    const entry = h.boardLiveCache.get(name);
+    return entry && h.board.now() - entry.at <= maxAgeMs ? [[name, entry.data]] : [];
   };
   if (h.boardLiveAt > 0 && now - h.boardLiveAt < BOARD_LIVE_FRESH_MS) {
     const fresh = cachedSnapshot(BOARD_LIVE_FRESH_MS);
-    if (fresh.length === runners.length) return fresh;
+    if (fresh.length) return fresh;
   }
   if (!h.boardLiveInFlight) {
     const gen = h.boardLiveGen;
-    const req = machines.askAll(h, "GET", "/v1/board")
+    const req = machines.askLocal(h, "GET", "/v1/board")
       .then((answers) => {
         if (h.boardLiveGen === gen) {
           const doneAt = h.board.now();
@@ -178,24 +171,7 @@ export async function liveBoard(h: Hub, waitMs = BOARD_LIVE_WAIT_MS): Promise<[s
   });
   const res = await Promise.race([h.boardLiveInFlight, timeout]);
   if (timer !== undefined) clearTimeout(timer);
-  if (res === TIMED_OUT) {
-    return cachedSnapshot(BOARD_LIVE_STALE_MAX_MS);
-  }
-  const byMachine = new Map<string, Row>(res);
-  const merged: [string, Row][] = [];
-  const mergedNow = h.board.now();
-  for (const [name] of runners) {
-    const live = byMachine.get(name);
-    if (live) {
-      merged.push([name, live]);
-    } else {
-      const stale = h.boardLiveCache.get(name);
-      if (stale && mergedNow - stale.at <= BOARD_LIVE_STALE_MAX_MS) {
-        merged.push([name, stale.data]);
-      }
-    }
-  }
-  return merged;
+  return res === TIMED_OUT || !res.length ? cachedSnapshot(BOARD_LIVE_STALE_MAX_MS) : res;
 }
 
 /** Computes interacted peers for a session, enriched with live runner pose/asking/subagents. */
@@ -291,8 +267,8 @@ export async function executeSessionRecycle(
   | { kind: "busy"; working: boolean; held: boolean }
   | { kind: "response"; response: Response }
 > {
-  const recycleSock = h.live(plan.machine);
-  if (!recycleSock) {
+  const recycleEngine = h.live(plan.machine);
+  if (!recycleEngine) {
     return {
       kind: "response",
       response: json({ error: say("机器离线，暂无法回收上下文", `machine ${plan.machine} is offline`) }, 503),
@@ -324,13 +300,12 @@ export async function executeSessionRecycle(
     if (opts.attachments) createBody.attachments = opts.attachments;
     if (opts.device) createBody.device = opts.device;
     if (reservedChat) createBody.message_id = reservedChat.ref;
-    const recResp = await relay.carry(h, 
-      recycleSock,
+    const recResp = await relay.carry(h,
+      recycleEngine,
       "POST",
       "/v1/sessions",
       "application/json",
       new TextEncoder().encode(JSON.stringify(createBody)),
-      opts.copied,
     );
     if (recResp.status === 409) {
       const errBody = await objectOf(recResp);
@@ -505,7 +480,7 @@ export async function walkRetiredLineage(
 /** Serves `GET /v1/sessions/<sid>` with seamless cross-recycle transcript stitching and scroll-up pagination. */
 export async function sessionDetail(h: Hub, request: Request, sid: string, url: URL, copied: () => Response): Promise<Response> {
   if (sid.startsWith("home-") && sid === reservationID(h.appState.homeAgent() ?? "")) {
-    const session = buildSessionList(h, [], [], h.events.head()).sessions.find((s: Row) => s.id === sid && s.is_home);
+    const session = buildSessionList(h, null, h.events.head()).sessions.find((s: Row) => s.id === sid && s.is_home);
     const agent = h.board.bySession(sid);
     if (session && agent) return json({ boot: h.events.boot(), seq: h.events.head(), has_older: false,
       session: { ...session, account: agent.engine, can_send: true, items: [] } });
@@ -619,10 +594,7 @@ export async function historySessionItem(
   return new Response(JSON.stringify({ ...data, item: mapped }), { status: res.status, statusText: res.statusText, headers });
 }
 
-/** A request about one conversation, to the machine that has it. The board, the copies and the last answer say which
- *  one that is; when none knows (a conversation just started on another machine) or that machine says 404, the
- *  others are asked in turn. When no online machine has it (either all are offline or every online runner answers
- *  404), imported sessions fall back to the archive (read-only transcript/item reads, plus local organize/read updates). */
+/** Use the local transcript or fall back to imported history, with local organize and read markers. */
 export async function one(h: Hub, request: Request, id: string, url: URL, copied: () => Response): Promise<Response> {
   const sent = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array();
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -658,7 +630,8 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
 
   const imported = isSession && h.local && !h.local.hasTranscript(id) && h.archive.owner(id);
   if (imported && request.method !== "GET" && !["read", "organize"].includes(parts[3])) return offline();
-  const { hint, sockets } = sessionTargets(h, id);
+  const hint = sessionOwner(h, id);
+  const engine = h.local;
 
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "model") {
     const body = parseJsonOr(wire.SessionEngine, new TextDecoder().decode(sent), refuse);
@@ -740,35 +713,29 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
 
   // Skip unrelated machines and local placeholders when only an imported copy is available.
   if (imported || (isSession && hint && hint !== "external" && !h.live(hint))) return archiveFallback();
-  if (!sockets.length) return archiveFallback();
+  if (!engine) return archiveFallback();
   const fileHeaders = isSession && request.method === "GET" && parts[3] === "brain" ? request.headers : undefined;
-  let response: Response | undefined;
-  for (const [i, socket] of sockets.entries()) {
-    response = await relay.carry(h, socket, request.method, url.pathname + url.search, request.headers.get("Content-Type"), forwardSent, copied, fileHeaders);
-    if (response.status !== 404) {
-      const machine = h.machine(socket);
-      h.found.set(id, machine);
-      if (isSession && request.method === "POST" && parts.length === 4 && parts[3] === "read" && response.ok) {
-        h.boardLiveGen += 1;
-        h.boardLiveInFlight = undefined;
-        h.boardLiveCache.delete(machine);
-        h.boardLiveAt = 0;
-        if (!h.local && h.archive.owner(id)) h.archive.markRead(id);
-      }
-      // A conversation's detail is a snapshot at the runner's number: the app keeps the changes the stream brought
-      // while it loaded that are numbered after it, in this object's numbering.
-      if (request.method === "GET" && response.ok && /^\/v1\/sessions\/[^/]+$/.test(url.pathname)) {
-        const detail = (await response.json()) as Row;
-        if (typeof detail.seq === "number") detail.seq = h.events.number(machine, detail.seq);
-        if (typeof detail.boot === "string") detail.boot = h.events.boot();
-        return withMachine(new Response(JSON.stringify(detail), { status: response.status, headers: response.headers }), machine);
-      }
-      return withMachine(response, machine);
+  const response = await relay.carry(h, engine, request.method, url.pathname + url.search, request.headers.get("Content-Type"), forwardSent, fileHeaders);
+  if (response.status !== 404) {
+    const machine = engine.machine;
+    h.found.set(id, machine);
+    if (isSession && request.method === "POST" && parts.length === 4 && parts[3] === "read" && response.ok) {
+      h.boardLiveGen += 1;
+      h.boardLiveInFlight = undefined;
+      h.boardLiveCache.delete(machine);
+      h.boardLiveAt = 0;
     }
-    // The last 404 stays readable if archiveFallback returns it ("Body has already been used", 2026-12-02).
-    if (i < sockets.length - 1) await response.body?.cancel();
+    // A conversation's detail is a snapshot at the runner's number: the app keeps the changes the stream brought
+    // while it loaded that are numbered after it, in this object's numbering.
+    if (request.method === "GET" && response.ok && /^\/v1\/sessions\/[^/]+$/.test(url.pathname)) {
+      const detail = (await response.json()) as Row;
+      if (typeof detail.seq === "number") detail.seq = h.events.number(machine, detail.seq);
+      if (typeof detail.boot === "string") detail.boot = h.events.boot();
+      return withMachine(new Response(JSON.stringify(detail), { status: response.status, headers: response.headers }), machine);
+    }
+    return withMachine(response, machine);
   }
-  if (response && h.local?.hasTranscript(id)) return response;
+  if (engine.hasTranscript(id)) return response;
   const fallback = archiveFallback(response);
   if (fallback !== response) await response?.body?.cancel();
   return fallback;
@@ -928,9 +895,10 @@ async function sendSessionMessage(
     }
   }
 
-  const { hint, sockets } = sessionTargets(h, id);
+  const hint = sessionOwner(h, id);
+  const engine = h.local;
   if (hint && hint !== "external" && !h.live(hint)) return copied();
-  if (!sockets.length) return copied();
+  if (!engine) return copied();
 
   let forwardSent: Uint8Array = sent;
   let reservedChat: ReservedUserChat | null = null;
@@ -944,33 +912,19 @@ async function sendSessionMessage(
     }
   }
 
-  let response: Response | undefined;
   try {
-    for (const [i, socket] of sockets.entries()) {
-      response = await relay.carry(h, socket, request.method, url.pathname + url.search, request.headers.get("Content-Type"), forwardSent, copied);
-      if (response.status !== 404) {
-        if (reservedChat) {
-          if (response.ok) {
-            h.board.commitUserChat(reservedChat);
-            if (reservedChat.idle || reservedChat.closedAt != null) onAccepted(reservedChat);
-          } else h.board.rollbackUserChat(reservedChat);
-          reservedChat = null;
-        }
-        const machine = h.machine(socket);
-        h.found.set(id, machine);
-        return withMachine(response, machine);
-      }
-      if (i < sockets.length - 1) await response.body?.cancel();
+    const response = await relay.carry(h, engine, request.method, url.pathname + url.search, request.headers.get("Content-Type"), forwardSent);
+    if (response.status === 404) return response;
+    if (reservedChat && response.ok) {
+      h.board.commitUserChat(reservedChat);
+      if (reservedChat.idle || reservedChat.closedAt != null) onAccepted(reservedChat);
+      reservedChat = null;
     }
+    h.found.set(id, engine.machine);
+    return withMachine(response, engine.machine);
   } finally {
     if (reservedChat) h.board.rollbackUserChat(reservedChat);
   }
-  const owner = sessionOwner(h, id);
-  if (owner && owner !== "external" && !h.live(owner)) {
-    await response?.body?.cancel();
-    return copied();
-  }
-  return response ?? copied();
 }
 
 /** Best-effort background cancel forwarded to the owning runner after `/kill` has updated Board state. */
@@ -981,8 +935,8 @@ export async function forwardKillCancel(h: Hub, a: Row | undefined, targetSid: s
   try {
     const response = owner
       ? (() => {
-          const ws = h.live(owner);
-          return ws ? Promise.race([relay.carry(h, ws, "POST", cancelUrl.pathname, null, new Uint8Array(), () => json({ ok: true })), late]) : Promise.resolve(null);
+          const local = h.live(owner);
+          return local ? Promise.race([relay.carry(h, local, "POST", cancelUrl.pathname, null, new Uint8Array()), late]) : Promise.resolve(null);
         })()
       : Promise.race([
           one(h, new Request(cancelUrl.toString(), { method: "POST" }), targetSid, cancelUrl, () => json({ ok: true })),

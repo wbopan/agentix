@@ -36,14 +36,10 @@ describe("AppState", () => {
     expect(() => state.change("textScale", "big")).toThrow(/one of/);
     expect(AppState.owns("textScale") && !AppState.owns("sections") && !AppState.owns("defaultModel")).toBe(true);
   });
-  it("keeps the default machine and when to start it on demand", () => {
+  it("keeps the default machine", () => {
     const state = makeState();
     expect(state.defaultMachine()).toBeUndefined();
     state.setDefaultMachine("box");
     expect(state.defaultMachine()).toBe("box");
-    state.setFallbackAt(123);
-    expect(state.fallbackAt()).toBe(123);
-    state.setFallbackAt(undefined);
-    expect(state.fallbackAt()).toBeUndefined();
   });
 });

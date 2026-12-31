@@ -607,7 +607,7 @@ export function createTools(b: Board) {
         const known = repos.length ? repos.join(", ") : "(none configured in environment.repos)";
         refuse(`unknown repo "${rawRepo}". Available repos: ${known}, or "none" for non-code tasks.`);
       }
-      const place = b.defaultPlace(me);
+      const place = b.defaultPlace();
       const model = b.model(args.model, me, place.machine);
       if (args.compact_at !== undefined) {
         refuse(`Per-agent compact_at is no longer supported. The shared compaction threshold is ${b.policies.compactTokens} tokens. Board policies can override it per engine.`);

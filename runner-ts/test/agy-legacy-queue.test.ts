@@ -3,17 +3,13 @@ import { basename, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { WebSocketServer } from "ws";
 import type { SendTurn } from "@agentix/protocol";
 import { EngineProcess } from "../src/acp/engine";
-import { buildRouter } from "../src/api/routes";
 import { agySocket, AGY_DEFAULT } from "../src/engines/agy";
 import { socketRoot } from "../src/env/paths";
 import { Link } from "../src/link/index";
-import { PluginStats } from "../src/plugins/pluginstats";
 import { Store } from "../src/store/index";
 import { ANSWERED_AFTER } from "../src/transcript/session";
-import { AgentUse } from "../src/usage/agentuse";
 import { dist, node, setup, wait } from "./cli-fixture";
 
 function uint(n: number): number[] {
@@ -186,31 +182,12 @@ it("Link.follow() does not emit premature turn_end while messages remain queued"
   mkdirSync(agyDir, { recursive: true });
   const store = new Store({ stateDir: f.state, agyDir, readOnly: false });
   onTestFinished(() => store.telemetry.close());
-  const ps = new PluginStats({ state: f.state, convDirs: [agyDir], enabled: () => ({}) });
-  const au = new AgentUse(join(f.state, "usage.db"), [agyDir]);
-  const router = buildRouter({ store, pluginStats: ps, agentUse: au, startedAt: Date.now() / 1000, machineName: "m-q", readOnly: false });
-
-  const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
-  await new Promise<void>(r => wss.once("listening", () => r()));
-  onTestFinished(() => wss.close());
-  const port = (wss.address() as { port: number }).port;
-
   const received: Array<Record<string, unknown>> = [];
-  wss.on("connection", ws => {
-    ws.on("message", data => {
-      const s = data.toString("utf8");
-      if (s === "ping") { ws.send("pong"); return; }
-      received.push(JSON.parse(s));
-    });
-  });
-
-  const link = new Link(store, router, {
-    machine: "m-q", key: "k-q", hubUrl: `http://127.0.0.1:${port}`,
-    stateDir: f.state, enableServices: false,
-  });
-  const runP = link.run();
-  onTestFinished(async () => { link.halt(); await runP.catch(() => undefined); });
-  await vi.waitFor(() => expect(received.some(m => m.type === "hello")).toBe(true), wait);
+  const link = new Link(store, { stateDir: f.state, enableServices: false });
+  onTestFinished(() => link.halt());
+  const hello = await link.prepareLocal(message => received.push(message));
+  expect(hello.type).toBe("hello");
+  link.activateLocal();
 
   const sid = "00000000-0000-4000-8000-000000000777";
   store.claude[sid] = { cwd: f.home, created: Date.now() / 1000, account: "claude-code" };
@@ -221,11 +198,10 @@ it("Link.follow() does not emit premature turn_end while messages remain queued"
     return queuedItem;
   };
 
-  const client = [...wss.clients][0];
-  client.send(JSON.stringify({
+  link.handleHubMessage({
     type: "send", agent: "queued-agent", turn: 1, by: "board", model: "",
     session_id: sid, engine: "claude-code", cwd: f.home, text: "queued board post",
-  } satisfies SendTurn));
+  } satisfies SendTurn);
 
   // Even past the 5s + 3s quiet window, page.working is false but s.queue is non-empty:
   // Link.follow() must NOT report a false end_turn!
@@ -304,7 +280,7 @@ it.each(["node", "legacy"])("sends immediate AGY message without Queued badge du
   expect(calls().filter(c => c.method === "session/prompt" && c.params.sessionId === sessionId)).toHaveLength(2);
 }, 30_000);
 
-it("reports local task and subagent wakes once over the runner socket", async () => {
+it("reports local task and subagent wakes once through the embedded engine", async () => {
   const f = setup();
   const { e, sessionId } = await f.engine({}, "agy");
   e.detach();
@@ -315,20 +291,11 @@ it("reports local task and subagent wakes once over the runner socket", async ()
   db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)");
   const insert = db.prepare("INSERT INTO steps VALUES (?,?,3,?)");
   insert.run(0, 14, userStep(new Date(), "Start"));
-  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-  await new Promise<void>(resolve => server.once("listening", resolve));
-  onTestFinished(() => server.close());
   const frames: Record<string, unknown>[] = [];
-  server.on("connection", ws => ws.on("message", raw => {
-    if (String(raw) === "ping") return ws.send("pong");
-    const frame = JSON.parse(String(raw));
-    frames.push(frame);
-    if (frame.type === "hello") ws.send(JSON.stringify({
-      type: "send", agent: "worker", turn: 1, session_id: sessionId, engine: "antigravity",
-      model: "", cwd: f.home, by: "board", text: "AGY_HOLD active",
-    } satisfies SendTurn));
-  }));
-  await f.runner("http://127.0.0.1:" + (server.address() as { port: number }).port);
+  await f.embedded(frame => frames.push(frame), {
+    type: "send", agent: "worker", turn: 1, session_id: sessionId, engine: "antigravity",
+    model: "", cwd: f.home, by: "board", text: "AGY_HOLD active",
+  });
   await vi.waitFor(() => expect(readFileSync(f.log, "utf8"), f.output()).toContain("AGY_HOLD active"), wait);
   const note = (title: string) => Buffer.from(field(114, field(2, field(1, [...Buffer.from(title)]))));
   insert.run(1, 14, userStep(new Date(), "[System check] Continue"));
@@ -360,18 +327,12 @@ it.each([false, true])("reports a pending local wake immediately on adoption (er
   insert.run(1, 15, plannerDone(new Date()));
   insert.run(2, 101, Buffer.from(field(114, field(2, field(1, [...Buffer.from("Message from helper (child)")])))));
   if (withError) insert.run(3, 17, Buffer.from(field(24, field(3, field(2, [...Buffer.from("Retry")])))));
-  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-  await new Promise<void>(resolve => server.once("listening", resolve));
-  onTestFinished(() => server.close());
   const wakes: string[] = [];
   let opened = 0;
-  server.on("connection", ws => ws.on("message", raw => {
-    if (String(raw) === "ping") return ws.send("pong");
-    const frame = JSON.parse(String(raw));
+  await f.embedded(frame => {
     if (frame.type === "own_turn" && frame.session_id === sessionId) opened = performance.now();
-    if (frame.role === "wake") wakes.push(frame.key);
-  }));
-  await f.runner("http://127.0.0.1:" + (server.address() as { port: number }).port);
+    if (frame.type === "step" && frame.role === "wake") wakes.push(frame.key ?? "");
+  });
   await vi.waitFor(() => expect(opened, f.output()).toBeGreaterThan(0), wait);
   await vi.waitFor(() => expect(wakes, f.output()).toEqual([`h-${sessionId}:s2`]), { timeout: 500 });
   await delay(1100);

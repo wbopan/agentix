@@ -1,3 +1,6 @@
+import { memoryHub } from "./memory-hub";
+import { TestEngine } from "./local-engine";
+import { attach } from "../src/hub/local";
 import { push as deliverPush } from "../src/hub/routes";
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
 import { DatabaseSync } from "node:sqlite";
@@ -44,7 +47,7 @@ function makeBoard(configuredRepos: string[] = ["infra"]) {
     antigravity: { models: ["gemini-3.8-pro-high"], default: "gemini-3.8-pro-high" },
     "claude-code": { models: ["opus", "haiku"], default: "opus" },
   };
-  board.receive("cloud", { type: "hello", home: "~", engines, busy: [], default: true });
+  board.receive("cloud", { type: "hello", home: "~", engines, busy: [] });
   const call = (agent: string, tool: string, args: any = {}) => board.call(board.agent(agent)!, tool, args);
   const end = (agent: string, stop = "end_turn", error?: string) =>
     board.receive("cloud", { type: "turn_end", agent, turn: board.agent(agent)!.turn, stop, error });
@@ -53,77 +56,26 @@ function makeBoard(configuredRepos: string[] = ["infra"]) {
 }
 
 function makeHub() {
-  (globalThis as any).WebSocketRequestResponsePair ??= class { constructor(public req: string, public res: string) {} };
-  const { sql } = makeSql();
-  const sockets: { ws: any; tags: string[] }[] = [];
-  const ctx: any = {
-    storage: { sql, async getAlarm() { return null; }, setAlarm() {} },
-    setWebSocketAutoResponse() {},
-    getWebSocketAutoResponseTimestamp() { return null; },
-    acceptWebSocket(ws: any, tags: string[]) { sockets.push({ ws, tags }); },
-    getWebSockets(tag?: string) { return (tag ? sockets.filter((s) => s.tags.includes(tag)) : sockets).map((s) => s.ws); },
-    getTags(ws: any) { return sockets.find((s) => s.ws === ws)?.tags ?? []; },
-    waitUntil(p: Promise<unknown>) { void p; },
-  };
-  const env: any = { HUB_KEY: "hub-secret", APP_KEY: "app-secret" };
-  const hub = new Hub(ctx, env);
-
+  const hub = memoryHub();
+  const sql = hub.board.sql;
   const connectRunner = (
     machine: string,
-    attachment: Record<string, unknown>,
     onHttp: (req: { method: string; path: string; body: any }) => { status?: number; body: any } | Promise<{ status?: number; body: any }>,
   ) => {
-    let att = attachment;
-    const inbound: any[] = [];
-    const ws: any = {
-      readyState: 1,
-      serializeAttachment(v: any) { att = v; },
-      deserializeAttachment() { return att; },
-      close() { ws.readyState = 3; },
-      send(raw: string) {
-        const msg = JSON.parse(raw);
-        inbound.push(msg);
-        if (msg.type === "http") {
-          if (msg.path.startsWith("/v1/events")) return;
-          const req = { id: msg.id, method: msg.method, path: msg.path, chunks: msg.chunks ?? 0, parts: [] as Uint8Array[] };
-          if (req.chunks === 0) {
-            queueMicrotask(async () => {
-              const res = await onHttp({ method: req.method, path: req.path, body: undefined });
-              const bytes = new TextEncoder().encode(JSON.stringify(res.body));
-              hub.webSocketMessage(ws, JSON.stringify({ type: "http_head", id: req.id, status: res.status ?? 200, headers: { "Content-Type": "application/json" } }));
-              hub.webSocketMessage(ws, JSON.stringify({ type: "http_body", id: req.id, data: Buffer.from(bytes).toString("base64") }));
-              hub.webSocketMessage(ws, JSON.stringify({ type: "http_end", id: req.id }));
-            });
-          } else {
-            pending.set(req.id, req);
-          }
-        } else if (msg.type === "http_data") {
-          const req = pending.get(msg.id);
-          if (req) {
-            req.parts.push(new Uint8Array(Buffer.from(msg.data, "base64")));
-            if (req.parts.length === req.chunks) {
-              pending.delete(msg.id);
-              const joined = Buffer.concat(req.parts).toString("utf8");
-              let body: any = joined;
-              try { body = JSON.parse(joined); } catch { /* raw */ }
-              queueMicrotask(async () => {
-                const res = await onHttp({ method: req.method, path: req.path, body });
-                const bytes = new TextEncoder().encode(JSON.stringify(res.body));
-                hub.webSocketMessage(ws, JSON.stringify({ type: "http_head", id: req.id, status: res.status ?? 200, headers: { "Content-Type": "application/json" } }));
-                hub.webSocketMessage(ws, JSON.stringify({ type: "http_body", id: req.id, data: Buffer.from(bytes).toString("base64") }));
-                hub.webSocketMessage(ws, JSON.stringify({ type: "http_end", id: req.id }));
-              });
-            }
-          }
-        }
-      },
+    const engine = new TestEngine(machine, { home: "~", engines: { "claude-code": { models: ["opus"], default: "opus" } } });
+    engine.request = async (method, path, _headers, bytes) => {
+      let body;
+      if (bytes.length) {
+        const raw = new TextDecoder().decode(bytes);
+        try { body = JSON.parse(raw); } catch { body = raw; }
+      }
+      const reply = await onHttp({ method, path, body });
+      return Response.json(reply.body, { status: reply.status ?? 200 });
     };
-    const pending = new Map<number, any>();
-    sockets.push({ ws, tags: [machine, "runner"] });
-    return { ws, inbound };
+    attach(hub, engine);
+    return engine.frames;
   };
-
-  return { hub, sql, sockets, connectRunner };
+  return { hub, sql, connectRunner };
 }
 
 describe("App default pin", () => {
@@ -411,8 +363,8 @@ describe("flat-arch stop vs kill, pure channel bounce, and peersOf", () => {
 
 describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
   it("serves flat pin tree, reorder, kill, peers, push gating and rejects removed legacy routes", async () => {
-    const { hub, sockets, connectRunner } = makeHub();
-    const { ws } = connectRunner("cloud", { always_on: true, default: true }, (req) => {
+    const { hub, connectRunner } = makeHub();
+    connectRunner("cloud", (req) => {
       if (req.path === "/v1/sessions" || req.path.startsWith("/v1/sessions?")) {
         return {
           status: 200,
@@ -451,11 +403,6 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
       }
       return { status: 404, body: { error: "not found" } };
     });
-    hub.webSocketMessage(ws, JSON.stringify({
-      type: "hello", home: "~", default: true,
-      engines: { "claude-code": { models: ["opus"], default: "opus" } },
-      busy: [],
-    }));
 
     const board: Board = (hub as any).board;
     const host = board.adopt("cloud", { session_id: "S-HOST", engine: "claude-code", model: "opus" }).name;
@@ -472,7 +419,7 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
 
     // Attach SSE feed
     const feedEvents: string[] = [];
-    sockets.push({ ws: { readyState: 1, send(raw: string) { const p = JSON.parse(raw); feedEvents.push(typeof p?.e === "string" ? p.e : raw); }, close() {} }, tags: ["feed"] });
+    hub.feeds.add({ send: text => feedEvents.push(text), close() {} });
 
     // 1) GET /v1/sessions (with or without ?v=2) returns flat pinned list (host + kid)
     const v2: any = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
@@ -561,7 +508,7 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
     let releaseSlow: (() => void) | null = null;
     let slowMode = false;
     let subTitle = "Inventory 1";
-    const { ws } = connectRunner("cloud", { always_on: true, default: true }, async (req) => {
+    connectRunner("cloud", async (req) => {
       if (req.path === "/v1/board") {
         boardCalls += 1;
         if (slowMode) {
@@ -591,12 +538,7 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
       }
       return { status: 404, body: { error: "not found" } };
     });
-    hub.webSocketMessage(ws, JSON.stringify({
-      type: "hello", home: "~", default: true,
-      engines: { "claude-code": { models: ["opus"], default: "opus" } },
-      busy: [],
-    }));
-    const board: Board = (hub as any).board;
+    const board: Board = hub.board;
     const pinned = board.adopt("cloud", { session_id: "S-HOST", engine: "claude-code", model: "opus" });
     board.setPin(pinned.name, "toplevel");
 
@@ -635,12 +577,12 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
   });
 
   it("POST /v1/sessions/:id/kill supports atomic unpin and never blocks on slow runner /cancel", async () => {
-    const { hub, sockets, connectRunner } = makeHub();
+    const { hub, connectRunner } = makeHub();
     const feedEvents: string[] = [];
-    sockets.push({ ws: { readyState: 1, send(raw: string) { const p = JSON.parse(raw); feedEvents.push(typeof p?.e === "string" ? p.e : raw); }, close() {} }, tags: ["feed"] });
+    hub.feeds.add({ send: text => feedEvents.push(text), close() {} });
     let cancelReceived = 0;
     let releaseCancel: (() => void) | null = null;
-    const { ws } = connectRunner("cloud", { always_on: true, default: true }, async (req) => {
+    connectRunner("cloud", async (req) => {
       if (req.path.endsWith("/cancel")) {
         cancelReceived += 1;
         await new Promise<void>((r) => { releaseCancel = r; });
@@ -648,12 +590,7 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
       }
       return { status: 404, body: { error: "not found" } };
     });
-    hub.webSocketMessage(ws, JSON.stringify({
-      type: "hello", home: "~", default: true,
-      engines: { "claude-code": { models: ["opus"], default: "opus" } },
-      busy: [],
-    }));
-    const board: Board = (hub as any).board;
+    const board: Board = hub.board;
     const host = board.adopt("cloud", { session_id: "S-ARCH-HOST", engine: "claude-code", model: "opus" }).name;
     board.setPin(host, "toplevel");
     const kid = board.adopt("cloud", { session_id: "S-ARCH-KID", engine: "claude-code", model: "opus" }).name;
@@ -688,7 +625,7 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
     let unreadPair: [number, number] = [4000, 3000];
     let holdBoard = false;
     let releaseBoard: (() => void) | null = null;
-    const { ws } = connectRunner("cloud", { always_on: true, default: true }, async (req) => {
+    connectRunner("cloud", async (req) => {
       if (req.path === "/v1/board") {
         const snapshot = [...unreadPair] as [number, number];
         if (holdBoard) {
@@ -711,12 +648,7 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
       }
       return { status: 404, body: { error: "not found" } };
     });
-    hub.webSocketMessage(ws, JSON.stringify({
-      type: "hello", home: "~", default: true,
-      engines: { "claude-code": { models: ["opus"], default: "opus" } },
-      busy: [],
-    }));
-    const board: Board = (hub as any).board;
+    const board: Board = hub.board;
     const host = board.adopt("cloud", { session_id: "S-HOST-U", engine: "claude-code", model: "opus" }).name;
     board.setPin(host, "toplevel");
     const worker = board.adopt("cloud", { session_id: "S-UNPINNED", engine: "claude-code", model: "opus" }).name;
@@ -755,11 +687,8 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
 
 it.each(["before", "after", "manual", "unpinned", "quiet", "before-mixed", "after-mixed", "reopen"])("gates self-archive push delivery (%s)", async mode => {
   const { hub, connectRunner } = makeHub();
-  const { ws, inbound } = connectRunner("cloud", { default: true }, () => ({ body: {} }));
-  hub.webSocketMessage(ws, JSON.stringify({
-    type: "hello", home: "~", default: true, engines: { "claude-code": { models: ["opus"], default: "opus" } }, busy: [],
-  }));
-  const board: Board = (hub as any).board;
+  const inbound = connectRunner("cloud", () => ({ body: {} }));
+  const board: Board = hub.board;
   const sid = "S-DELIVERY";
   const name = board.adopt("cloud", { session_id: sid }).name;
   if (mode !== "unpinned") board.setPin(name, "toplevel");
@@ -789,7 +718,7 @@ it.each(["before", "after", "manual", "unpinned", "quiet", "before-mixed", "afte
     expect(board.archiveReplies.has(sid)).toBe(false);
   }
   const allowed = before || mode === "after" || mixed;
-  const entry = inbound.filter(m => m.type === "names").at(-1).agents[name];
+  const entry = inbound.filter(m => m.type === "names").at(-1)!.agents[name];
   expect(entry.notify).toBe(false);
   expect(entry.archive_reply).toBe(allowed || mode === "reopen" ? id : undefined);
   const push = async (message_id: string) => {

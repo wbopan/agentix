@@ -1,12 +1,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { WebSocketServer } from "ws";
 import { clock } from "../src/env/log";
-import { listen, setup, wait } from "./cli-fixture";
+import { setup, wait } from "./cli-fixture";
 
 const failure = "agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after 4 attempts";
 function uint(n: number): number[] {
@@ -175,20 +173,13 @@ async function retryFixture(delayMs: number) {
 
 it("keeps a board turn open between failed AGY attempts and reports the final error", async () => {
   const { f, sessionId, add, fail } = await retryFixture(12000);
-  const srv = createServer((_, res) => res.end('{"files":{}}'));
-  const ws = new WebSocketServer({ server: srv });
-  onTestFinished(() => { ws.close(); });
   const ends: unknown[] = [];
-  ws.on("connection", peer => peer.on("message", data => {
-    if (String(data) === "ping") return peer.send("pong");
-    const frame = JSON.parse(String(data));
-    if (frame.type === "hello") peer.send(JSON.stringify({
-      type: "send", agent: "test", turn: 1, engine: "antigravity", cwd: f.home,
-      model: "", by: "board", text: "PARKED", session_id: sessionId,
-    }));
+  const { base } = await f.embedded(frame => {
     if (frame.type === "turn_end") ends.push(frame);
-  }));
-  const { base } = await f.runner("http://127.0.0.1:" + await listen(srv));
+  }, {
+    type: "send", agent: "test", turn: 1, engine: "antigravity", cwd: f.home,
+    model: "", by: "board", text: "PARKED", session_id: sessionId,
+  });
   await vi.waitFor(() => expect(readFileSync(f.log, "utf8"), f.output()).toContain("PARKED"), wait);
   // The failed attempt has been quiet long enough for the answered heuristic.
   // AGY won't write the next attempt until it finishes generating.

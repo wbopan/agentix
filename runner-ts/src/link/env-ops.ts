@@ -34,16 +34,6 @@ export interface TurnState {
   cancelled: boolean;
 }
 
-export interface PendingTunnelReq {
-  head: Extract<HubMessage, { type: "http" }>;
-  chunks: Buffer[];
-  left: number;
-}
-
-export function wsUrl(httpBase: string): string {
-  return httpBase.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://");
-}
-
 export const BOOTSTRAP_PATH = process.env.AGENTIX_BOOTSTRAP_SCRIPT || "/opt/agentix/bootstrap.py";
 
 export const FALLBACK_ENGINES: Record<string, { models: string[]; default: string; family: string }> = {
@@ -121,16 +111,11 @@ export function stepFrame(s: Session, item: Item, text: string): StepMessage {
   return step;
 }
 
-export function resolveTurnCwd(rawPath: string, instance: string, repo?: string): string {
+export function resolveTurnCwd(rawPath: string, repo?: string): string {
   const rawCwd = expandHome(rawPath || "");
   const worktreesPrefix = join(HOME, "worktrees") + sep;
   const isWorktreeTarget = Boolean(repo) || rawCwd.startsWith(worktreesPrefix);
   if (isWorktreeTarget) return rawCwd;
-  if (instance && !existsSync(rawCwd)) {
-    const ws = join(HOME, "workspace");
-    mkdirSync(ws, { recursive: true });
-    return ws;
-  }
   mkdirSync(rawCwd, { recursive: true });
   try { return realpathSync(rawCwd); } catch { return rawCwd; }
 }

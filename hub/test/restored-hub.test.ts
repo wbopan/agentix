@@ -9,7 +9,6 @@ import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { SCHEMA } from "../src/board/schema";
 import { sqlOver } from "../src/node-db";
-import { Shared } from "../src/shared";
 
 it("boots a restored SQLite board, rebuilds search and delivers a pending post exactly once", async () => {
   const directory = mkdtempSync(join(tmpdir(), "hub-restore-"));
@@ -52,7 +51,8 @@ it("boots a restored SQLite board, rebuilds search and delivers a pending post e
     `);
     const shared = { hash: "value", body: "a\0b🌅\ufffd", exec: false };
     const endpoint = "/sync/shared?machine=m";
-    new Shared(sqlOver(db)).put({ file: shared }, []);
+    db.exec("CREATE TABLE shared (path TEXT PRIMARY KEY, hash TEXT NOT NULL, body TEXT NOT NULL, exec INTEGER NOT NULL, ts INTEGER NOT NULL)");
+    db.prepare("INSERT INTO shared VALUES ('file', ?, ?, 0, 1)").run(shared.hash, shared.body);
     db.close();
     const child = launch();
     try {
@@ -80,7 +80,7 @@ it("boots a restored SQLite board, rebuilds search and delivers a pending post e
       }
       expect(await exited).toEqual([0, null]);
       const live = new DatabaseSync(target);
-      expect(new Shared(sqlOver(live)).get(["file"])).toEqual({ file: shared });
+      expect(sqlOver(live).exec("SELECT * FROM shared").toArray()).toEqual([{ path: "file", ...shared, exec: 0, ts: 1 }]);
       expect(live.prepare("SELECT at FROM host_alarm").get()?.at).toBe(4102444800000);
       expect(live.prepare("SELECT text FROM steps WHERE step=1002").get()?.text).toBe("🌅1002");
       expect(live.prepare("SELECT session, fingerprint, status, body FROM client_sends WHERE id='cid-1'").get())

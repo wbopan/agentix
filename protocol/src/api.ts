@@ -1,5 +1,4 @@
-// Request bodies of the app's API (`/v1/...`, answered by the hub or tunneled to a runner) and of the runners' shared files, notifications and configuration
-// (`/sync/...`). Fields the hub does not read stay loose: the runner validates what it owns.
+// Request bodies for the app API and local engine notifications.
 
 import { z } from "zod";
 
@@ -87,19 +86,7 @@ export const ConfigImport = z.looseObject({ configs: z.record(z.string(), z.unkn
 /** `POST /v1/devices/push`: a device's APNs token. */
 export const PushDevice = z.looseObject({ device_id: z.string().nullish(), token: z.string().nullish(), platform: z.string().nullish(), env: z.string().nullish() });
 
-/** A shared file as runners send it: the hash of its bytes, the bytes in base64, whether it is executable. */
-export const SharedFile = z.object({ hash: z.string(), body: z.string(), exec: z.boolean() });
-export type SharedFile = z.infer<typeof SharedFile>;
-
-/** `POST /sync/shared`: read some shared files (`get`) or write and delete some (`put`, `gone`). */
-export const SyncShared = z.looseObject({
-  get: z.array(z.string()).nullish(),
-  put: z.record(z.string(), SharedFile).nullish(),
-  gone: z.array(z.string()).nullish(),
-});
-export type SyncShared = z.infer<typeof SyncShared>;
-
-/** `POST /sync/push`: a notification a runner hands over for the devices. */
+/** A notification the local engine hands to the Hub for delivery. */
 export const SyncPush = z.looseObject({
   push_type: z.enum(["alert", "background"]),
   priority: z.string().nullish(),

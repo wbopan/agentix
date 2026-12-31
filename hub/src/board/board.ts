@@ -1,5 +1,5 @@
 // The board itself: flat peer agents, channels, posts, the 2-level pin tree, waking and the wake/kill lifecycle.
-// The Hub gives it SQLite and the runners' sockets.
+// The Hub gives it SQLite and the local engine.
 
 import { policyDefaults, type EffectivePolicies, type BoardMessage, type Hello } from "@agentix/protocol";
 import { ablation } from "../ablation";
@@ -123,18 +123,6 @@ export class Board {
     return Object.fromEntries(this.all("SELECT * FROM machines ORDER BY name").map((m) => [m.name, { home: m.home, engines: JSON.parse(m.engines) }]));
   }
 
-  /** Machines that host pinned top-level agents (or any non-external agents), newest first. */
-  topMachines(): string[] {
-    const top = this.all("SELECT machine FROM agents WHERE pin = 'toplevel' AND machine != 'external' GROUP BY machine ORDER BY max(created) DESC").map((r) => String(r.machine));
-    if (top.length) return top;
-    return this.all("SELECT machine FROM agents WHERE machine != 'external' GROUP BY machine ORDER BY max(created) DESC").map((r) => String(r.machine));
-  }
-
-  /** How many agents are working on each machine. */
-  busy(): Record<string, number> {
-    return Object.fromEntries(this.all("SELECT machine, sum(CASE WHEN working > 0 THEN 1 ELSE 0 END) AS n FROM agents GROUP BY machine").map((r) => [r.machine, Number(r.n) || 0]));
-  }
-
   /** Each agent's id by the id of its conversation. */
   idsBySession(): Record<string, string> {
     return Object.fromEntries(this.all("SELECT session_id, name FROM agents WHERE session_id IS NOT NULL").map((a) => [a.session_id, a.name]));
@@ -175,21 +163,13 @@ export class Board {
     return this.agent(name)!;
   }
 
-  /** Every new agent starts in the default cloud machine's ~/workspace: prefer the machine whose hello marked
-   *  `default`, falling back to an online machine (caller's machine first) or the caller's own machine. */
-  defaultPlace(own: Row | null): { machine: string; path: string } {
-    const rows = this.all("SELECT name, is_default, seen FROM machines ORDER BY is_default DESC, seen DESC");
-    const known = new Set(rows.map((r) => String(r.name)));
-    const fixed = rows.find((r) => r.is_default)?.name as string | undefined;
-    if (fixed) return { machine: fixed, path: "~/workspace" };
-    const hinted = this.link.defaultMachine?.();
-    if (hinted && known.has(hinted)) return { machine: hinted, path: "~/workspace" };
-    if (own && known.has(own.machine) && this.link.connected(own.machine)) return { machine: own.machine, path: "~/workspace" };
-    const online = rows.find((r) => this.link.connected(String(r.name)))?.name as string | undefined;
-    if (online) return { machine: online, path: "~/workspace" };
-    if (own && known.has(own.machine)) return { machine: own.machine, path: "~/workspace" };
-    if (rows[0]) return { machine: String(rows[0].name), path: "~/workspace" };
-    return refuse("no machine has connected yet");
+  /** Imported agents can name another machine. Spawn only on this host. */
+  defaultPlace(): { machine: string; path: string } {
+    // Restored boards can have a host row without a recorded default.
+    const machine = this.link.defaultMachine?.()
+      ?? this.one("SELECT name FROM machines ORDER BY is_default DESC, seen DESC LIMIT 1")?.name;
+    if (!machine) return refuse("no machine has connected yet");
+    return { machine, path: "~/workspace" };
   }
 
   model(input: unknown, own: Row | null, machine: string): { engine: string; model: string } {

@@ -9,13 +9,13 @@ export type { CitedItem, EngineInfo, PeerAgent };
 export type Row = Record<string, any>;
 /** The board's SQLite interface, implemented in node-db.ts. */
 export interface Sql { exec(query: string, ...bindings: unknown[]): { toArray(): Row[] } }
-/** The runners' connections, by machine name. */
+/** The local engine link. Historical agents may name an unavailable machine. */
 export interface Link {
   transaction?<T>(run: () => T): T;
   githubEnabled?: boolean;
   syncSearch?(): void;
   connected(machine: string): boolean; send(machine: string, message: object): boolean;
-  /** The default cloud machine, when known from hub state before its next hello. */
+  /** The local machine recorded by the Hub. */
   defaultMachine?(): string | undefined;
   /** Persistent board identity, independent of the current runner session. */
   homeAgent?(): string | undefined;

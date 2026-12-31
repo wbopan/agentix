@@ -1,82 +1,66 @@
-// Bridge the Hub event socket to the app response at GET /v1/events.
-//
-//   {"h": status, "headers": {...}}   the stream began (the app gets this status and headers)
-//   {"e": text}                       whole events, numbered by the Hub for every machine (src/events.ts)
-//
-// The Hub closing the socket ends the app's stream, and the app connects again. The runners' keepalives are not
-// forwarded (each would wake the Hub); this side sends its own.
+import type { WebSocket } from "ws";
+import type { Hub } from "./hub";
 
-import { say } from "./text";
-
-const KEEPALIVE_MS = 15_000;
-const HEAD_TIMEOUT_MS = 45_000;
-
-export interface FeedSocket {
-  accept?(): void;
-  addEventListener(type: "message" | "close" | "error", listener: (event: any) => void): void;
-  close(code?: number, reason?: string): void;
+export interface EventFeed {
+  send(text: string): void;
+  close(code: number, reason: string): void;
 }
 
-/** The app's response for a feed socket the Hub accepted: waits for the head, then streams numbered events. */
-export function feedResponse(ws: FeedSocket, keepaliveMs = KEEPALIVE_MS): Promise<Response> {
-  ws.accept?.();
-  const encoder = new TextEncoder();
-  let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
-  let closed = false;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  const early: Uint8Array[] = [];
+/** Replay and subscribe in the same turn so live events cannot overtake the replay. */
+function subscribe(hub: Hub, url: URL, feed: EventFeed): void {
+  const since = Number(url.searchParams.get("since") ?? -1);
+  const missed = hub.events.since(Number.isFinite(since) ? since : -1, url.searchParams.get("boot") ?? "");
+  const replay = missed ?? [hub.events.reset()];
+  for (let i = 0; i < replay.length;) {
+    let text = "";
+    while (i < replay.length && text.length < 256 * 1024) text += replay[i++];
+    feed.send(text);
+  }
+  hub.feeds.add(feed);
+  hub.trace("feed_open", { feeds: hub.feeds.size, since, missed: missed?.length ?? null });
+}
 
-  const enqueue = (bytes: Uint8Array) => {
-    if (closed) return;
-    if (!controller) return void early.push(bytes);
-    try { controller.enqueue(bytes); } catch { finish(); }
-  };
-  const finish = () => {
-    if (closed) return;
-    closed = true;
-    clearInterval(timer);
-    try { controller?.close(); } catch { /* already closed */ }
-    try { ws.close(1000, "done"); } catch { /* already closed */ }
-  };
+function unsubscribe(hub: Hub, feed: EventFeed): void {
+  if (hub.feeds.delete(feed)) hub.trace("feed_close", { feeds: hub.feeds.size });
+}
 
-  return new Promise<Response>((resolve) => {
-    let headed = false;
-    const fail = (status: number, error: string) => {
-      if (headed) return finish();
-      headed = true;
-      finish();
-      resolve(Response.json({ error }, { status }));
-    };
-    const giveUp = setTimeout(() => fail(504, "no answer"), HEAD_TIMEOUT_MS);
-    ws.addEventListener("message", (event) => {
-      const m = JSON.parse(typeof event.data === "string" ? event.data : new TextDecoder().decode(event.data));
-      if (m.h !== undefined) {
-        clearTimeout(giveUp);
-        if (headed) return;
-        headed = true;
-        if (m.h < 200 || m.h >= 300) {
-          finish();
-          return resolve(new Response(null, { status: m.h, headers: m.headers }));
-        }
-        const stream = new ReadableStream<Uint8Array>({
-          start: (c) => {
-            controller = c;
-            for (const bytes of early.splice(0)) c.enqueue(bytes);
-            timer = setInterval(() => enqueue(encoder.encode(": ping\n\n")), keepaliveMs);
-          },
-          cancel: () => finish(),
-        });
-        // no-transform: a cloudflared tunnel compresses an
-        // answer a browser accepts compressed, and holds a stream back until it ends to do so.
-        const headers = new Headers(m.headers);
-        headers.set("Cache-Control", "no-cache, no-transform");
-        headers.set("X-Accel-Buffering", "no");
-        resolve(new Response(stream, { status: m.h, headers }));
-      } else if (m.e !== undefined) {
-        enqueue(encoder.encode(m.e));
-      }
-    });
-    ws.addEventListener("close", () => { clearTimeout(giveUp); fail(503, say("机器离线", "machine offline")); });
-    ws.addEventListener("error", () => { clearTimeout(giveUp); fail(503, say("机器离线", "machine offline")); });
+export function socketFeed(hub: Hub, url: URL, socket: WebSocket): void {
+  const feed: EventFeed = {
+    send: text => socket.send(JSON.stringify({ e: text })),
+    close: (code, reason) => socket.close(code, reason),
+  };
+  socket.on("close", () => unsubscribe(hub, feed));
+  socket.on("error", () => unsubscribe(hub, feed));
+  socket.on("message", (data, binary) => {
+    if (!binary && data.toString() === "ping") socket.send("pong");
   });
+  socket.send(JSON.stringify({ h: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } }));
+  subscribe(hub, url, feed);
+}
+
+export function feedResponse(hub: Hub, url: URL, keepaliveMs = 15_000): Response {
+  const encoder = new TextEncoder();
+  let timer: ReturnType<typeof setInterval>;
+  let feed: EventFeed;
+  const finish = () => {
+    clearInterval(timer);
+    unsubscribe(hub, feed);
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      feed = {
+        send: text => controller.enqueue(encoder.encode(text)),
+        close() { finish(); controller.close(); },
+      };
+      subscribe(hub, url, feed);
+      timer = setInterval(() => feed.send(": ping\n\n"), keepaliveMs);
+    },
+    cancel: finish,
+  });
+  // Avoid proxy compression and buffering of an indefinitely open response.
+  return new Response(stream, { headers: {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache, no-transform",
+    "X-Accel-Buffering": "no",
+  } });
 }

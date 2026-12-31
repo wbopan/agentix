@@ -289,7 +289,7 @@ async function collectForAgent(
   }
 
   // 2) Local or imported files. Checking approvals must never modify them.
-  if (opts.includeFiles && opts.sessionId && (h.local || h.env.STATE)) {
+  if (opts.includeFiles && opts.sessionId && (h.local?.hasTranscript(opts.sessionId) || h.env.STATE)) {
     const arts = await overviewArtifacts(h, opts.sessionId, opts.imported);
     for (const a of arts) {
       if (!a.userFacing) continue;

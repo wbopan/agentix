@@ -1,11 +1,5 @@
-// The app's stream of changes, numbered here for every machine (2026-12-03, mac-free).
-//
-// Each runner numbers its own changes; the app follows one numbering and resumes from it after a drop. Until now that
-// was the main machine's, so another machine's changes carried no number and a resumed stream could not bring back
-// what the app missed from it. Now the Hub follows every runner's stream itself, from where it last stopped on that
-// runner (the runner keeps its last 4000 changes), and gives each change a number of its own, kept here for the app
-// to resume from. Numbers start at 1e12, above anything a runner numbers, so that an app still holding a runner's
-// number reloads once and a detail's number (rewritten here too) stays comparable with the stream's.
+// Number local engine events and Hub changes together for client replay.
+// Keep per-machine epochs so imported cursors remain comparable across restarts.
 
 import type { Row, Sql } from "./board";
 
@@ -27,9 +21,6 @@ function isResetBody(body: string): boolean {
 export interface Cursor { boot: string; seq: number }
 
 export class EventLog {
-  /** Bytes of a runner's stream that end mid-change, until the rest comes. */
-  private partial = new Map<string, string>();
-
   constructor(private sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS hub_events (g INTEGER PRIMARY KEY, machine TEXT NOT NULL, rseq INTEGER, body TEXT NOT NULL, epoch INTEGER NOT NULL DEFAULT 0)");
     sql.exec("CREATE TABLE IF NOT EXISTS hub_cursors (machine TEXT PRIMARY KEY, boot TEXT NOT NULL, seq INTEGER NOT NULL, epoch INTEGER NOT NULL DEFAULT 0)");
@@ -83,34 +74,6 @@ export class EventLog {
     return row ? { boot: String(row.boot), seq: Number(row.seq), epoch: Number(row.epoch) || 0 } : null;
   }
 
-  /** The runner request that follows a machine's stream from where it stopped. */
-  path(machine: string): string {
-    const at = this.cursor(machine);
-    // A cursor without a boot cannot tell the runner that it restarted since: it starts over (a reset, the app reloads).
-    return at?.boot ? `/v1/events?since=${at.seq}&boot=${encodeURIComponent(at.boot)}` : "/v1/events?since=-1";
-  }
-
-  /** Bytes of a machine's stream: returns the changes numbered from them, as the app reads them. */
-  take(machine: string, text: string): string[] {
-    text = (this.partial.get(machine) ?? "") + text;
-    const changes: Record<string, unknown>[] = [];
-    for (let end = text.indexOf("\n\n"); end >= 0; end = text.indexOf("\n\n")) {
-      const block = text.slice(0, end);
-      text = text.slice(end + 2);
-      if (!block.startsWith("data: ")) continue;
-      let event: Record<string, unknown>;
-      try {
-        event = JSON.parse(block.slice(6));
-      } catch {
-        continue;  // the start of it was lost (this object restarted halfway)
-      }
-      changes.push(event);
-    }
-    if (text) this.partial.set(machine, text);
-    else this.partial.delete(machine);
-    return this.append(machine, changes);
-  }
-
   append(machine: string, changes: Record<string, unknown>[]): string[] {
     const out: string[] = [];
     let at = this.cursorRow(machine);
@@ -153,11 +116,6 @@ export class EventLog {
     const body = JSON.stringify({ ...event, seq: g });
     this.sql.exec("INSERT INTO hub_events (g, machine, rseq, body) VALUES (?, '', NULL, ?)", g, body);
     return `data: ${body}\n\n`;
-  }
-
-  /** A machine's stream ended: whatever half change it left is dropped. */
-  ended(machine: string): void {
-    this.partial.delete(machine);
   }
 
   /** What an app resuming from `since` under `boot` missed, or null when it must reload. */

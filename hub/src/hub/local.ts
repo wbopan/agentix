@@ -9,14 +9,13 @@ export function attach(hub: Hub, local: LocalEngine): void {
   const { machine } = local;
   hub.local = local;
   hub.appState.setDefaultMachine(machine);
-  if (hub.appState.fallbackAt() !== undefined) hub.appState.setFallbackAt(undefined);
   local.activate({
     receive(raw) {
       const msg = RunnerMessage.parse(raw);
       switch (msg.type) {
         case "whose_answer": return answered(hub, machine, msg);
-        case "http_body": case "http_end": case "http_head": case "hello": case "handed_off":
-          throw new Error("Unexpected transport message from local engine");
+        case "hello":
+          throw new Error("Unexpected second hello from local engine");
         default: hub.receive(machine, msg);
       }
     },
@@ -34,7 +33,8 @@ export function attach(hub: Hub, local: LocalEngine): void {
   });
   const policies = hub.configs.get("policies");
   if (policies) local.dispatch({ type: "config", name: "policies", version: policies.version, body: policies.body });
+  if (hub.events.takeOfflineReads(machine)) hub.broadcastEvent({ type: "reset", boot: hub.events.boot() });
   hub.receive(machine, local.hello);
   hub.board.link.syncSearch?.();
-  hub.ctx.waitUntil(giveShared(hub, local));
+  void giveShared(hub).catch(error => console.error("Local preferences failed", error));
 }

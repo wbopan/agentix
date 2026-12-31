@@ -183,7 +183,7 @@ function stripError(a: UsageAccount): UsageAccount {
   return rest;
 }
 
-/** Merge `/v1/usage` answers from online runners (in `liveRunners` order) with persisted snapshots. */
+/** Merge current account readings with persisted usage snapshots. */
 export function mergeUsage(
   answers: [string, Row][],
   previous: StoredUsage | undefined,

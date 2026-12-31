@@ -1,5 +1,5 @@
 // The runner's /v1 API as plain values: a request in, a response out. The localhost HTTP server (server.ts) and the
-// hub tunnel (link/tunnel.ts) both drive the same router, so a request from the app never makes a loopback hop.
+// embedded Hub (local.ts) both drive the same router, so a request from the app never makes a loopback hop.
 
 import { api, parseJsonOr, type z } from "@agentix/protocol";
 

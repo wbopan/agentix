@@ -61,7 +61,7 @@ export async function githubWebhook(h: Hub, request: Request): Promise<Response>
   // Delivery headers are unsigned. Deduplicate by signed content even across re-registration.
   const hash = await crypto.subtle.digest("SHA-256", verified.bytes);
   const digest = btoa(String.fromCharCode(...new Uint8Array(hash)));
-  const wake = h.ctx.storage.transactionSync(() => enqueueCI(h.board, verified.c, digest));
+  const wake = h.storage.transactionSync(() => enqueueCI(h.board, verified.c, digest));
   for (const agent of wake) h.board.pump(agent);
   return new Response(null, { status: 204 });
 }

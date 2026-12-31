@@ -1,5 +1,4 @@
-// The localhost listener (127.0.0.1:$RUNNER_PORT). The app reaches the runner through the hub tunnel, which calls the
-// router in process; this listener serves local tools (the headless CLI, health checks of a deployment) and tests.
+// Loopback listener for local tools. The Hub calls the same router in process.
 
 import { createServer, IncomingMessage, Server, ServerResponse } from "node:http";
 import { ApiRequest, ApiResponse, HttpError } from "./http";

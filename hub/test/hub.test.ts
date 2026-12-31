@@ -3,20 +3,13 @@ import { attach } from "../src/hub/local";
 import { seedHistory } from "./history-fixtures";
 import { shouldRecycle } from "../src/board/recycle";
 import { startAgent } from "./fixtures";
-// @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
-import { DatabaseSync } from "node:sqlite";
+import { memoryHub } from "./memory-hub";
 import { describe, expect, it } from "vitest";
 import { Hub } from "../src/hub";
 import { setAblation } from "../src/ablation";
 import * as mcp from "../src/hub/mcp";
 import { TOOL_USE_RETRY } from "../src/hub/mcp";
 import { person, setPerson } from "../src/text";
-
-if (typeof (globalThis as any).WebSocketRequestResponsePair === "undefined") {
-  (globalThis as any).WebSocketRequestResponsePair = class {
-    constructor(public request: string, public response: string) {}
-  };
-}
 
 interface CapturedHttp {
   machine: string;
@@ -27,39 +20,7 @@ interface CapturedHttp {
 }
 
 function makeHub(env: Record<string, unknown> = {}) {
-  const db = new DatabaseSync(":memory:");
-  const sql = {
-    exec(query: string, ...bindings: any[]) {
-      if (!bindings.length && query.includes(";")) { db.exec(query); return { toArray: () => [] }; }
-      const statement = db.prepare(query);
-      const rows = /^\s*(SELECT|INSERT[^;]*RETURNING)/i.test(query) ? statement.all(...bindings) : (statement.run(...bindings), []);
-      return { toArray: () => rows as any[] };
-    },
-  };
-
-  const sockets: { ws: any; tags: string[] }[] = [];
-  let alarmAt: number | null = null;
-  const ctx = {
-    storage: {
-      sql,
-      async getAlarm() { return alarmAt; },
-      async setAlarm(at: number) { alarmAt = at; },
-    },
-    setWebSocketAutoResponse() {},
-    acceptWebSocket(ws: any, tags: string[] = []) {
-      sockets.push({ ws, tags });
-    },
-    getWebSockets(tag?: string) {
-      return (tag ? sockets.filter((s) => s.tags.includes(tag)) : sockets).map((s) => s.ws);
-    },
-    getTags(ws: any) {
-      return sockets.find((s) => s.ws === ws)?.tags ?? [];
-    },
-    getWebSocketAutoResponseTimestamp() { return new Date(); },
-    waitUntil(_p: Promise<unknown>) {},
-  };
-
-  const hub = new Hub(ctx as any, env as any);
+  const hub = memoryHub(env);
   const requests: CapturedHttp[] = [];
 
   function connectRunner(
@@ -67,59 +28,18 @@ function makeHub(env: Record<string, unknown> = {}) {
     hello: Record<string, unknown>,
     handler: (req: CapturedHttp) => { status?: number; body?: unknown },
   ) {
-    let attachment: unknown = null;
-    const pending = new Map<number, { method: string; path: string; contentType: string | null; chunks: number; parts: string[] }>();
-    const ws = {
-      readyState: 1,
-      serializeAttachment(v: unknown) { attachment = v; },
-      deserializeAttachment() { return attachment; },
-      close() {
-        ws.readyState = 3;
-        const idx = sockets.findIndex((s) => s.ws === ws);
-        if (idx >= 0) sockets.splice(idx, 1);
-      },
-      send(raw: string) {
-        const m = JSON.parse(raw);
-        if (m.type === "http") {
-          // Ignore background event-stream follows and shared-state pushes in these tests.
-          if (m.path.startsWith("/v1/events")) return;
-          if (m.chunks === 0) {
-            respond(m.id, { machine, method: m.method, path: m.path, contentType: m.content_type ?? null, body: "" });
-          } else {
-            pending.set(m.id, { method: m.method, path: m.path, contentType: m.content_type ?? null, chunks: m.chunks, parts: [] });
-          }
-        } else if (m.type === "http_data") {
-          const p = pending.get(m.id);
-          if (!p) return;
-          p.parts.push(Buffer.from(m.data, "base64").toString("utf8"));
-          if (p.parts.length >= p.chunks) {
-            pending.delete(m.id);
-            respond(m.id, { machine, method: p.method, path: p.path, contentType: p.contentType, body: p.parts.join("") });
-          }
-        }
-      },
-    };
-    function respond(id: number, req: CapturedHttp) {
+    const engine = new TestEngine(machine, { home: "~", ...hello });
+    engine.request = async (method, path, headers, bytes) => {
+      const req = { machine, method, path, contentType: headers["content-type"] ?? null, body: new TextDecoder().decode(bytes) };
       requests.push(req);
       const out = handler(req);
-      const status = out.status ?? 200;
-      const text = JSON.stringify(out.body ?? {});
-      queueMicrotask(() => {
-        hub.webSocketMessage(ws as any, JSON.stringify({ type: "http_head", id, status, headers: { "Content-Type": "application/json" } }));
-        hub.webSocketMessage(ws as any, JSON.stringify({ type: "http_body", id, data: Buffer.from(text).toString("base64") }));
-        hub.webSocketMessage(ws as any, JSON.stringify({ type: "http_end", id }));
-      });
-    }
-    // Replace any existing socket for the same machine name.
-    for (let i = sockets.length - 1; i >= 0; i--) {
-      if (sockets[i].tags[0] === machine) sockets.splice(i, 1);
-    }
-    sockets.push({ ws, tags: [machine] });
-    hub.webSocketMessage(ws as any, JSON.stringify({ type: "hello", home: "~", engines: {}, busy: [], ...hello }));
-    return ws;
+      return Response.json(out.body ?? {}, { status: out.status ?? 200 });
+    };
+    attach(hub, engine);
+    return engine;
   }
 
-  return { hub, requests, connectRunner, sockets };
+  return { hub, requests, connectRunner };
 }
 
 describe("Hub /v1/sessions and /v1/meta", () => {
@@ -142,9 +62,9 @@ describe("Hub /v1/sessions and /v1/meta", () => {
 
   it("backfills home once on list reads after an upgrade with a live runner", async () => {
     const { hub, connectRunner, requests } = makeHub();
-    connectRunner("local", { default: false, engines: { codex: { default: "m", models: ["m"] } } },
+    connectRunner("local", { engines: { codex: { default: "m", models: ["m"] } } },
       () => ({ body: { sessions: [] } }));
-    // Restore the pre-upgrade database shape while leaving the socket ready.
+    // Restore the pre-upgrade database shape while leaving the local engine ready.
     hub.board.sql.exec("DELETE FROM agents WHERE name = 'everything'");
     hub.board.sql.exec("DELETE FROM app_state WHERE key = 'home_agent'");
     for (let read = 0; read < 2; read++) {
@@ -155,17 +75,14 @@ describe("Hub /v1/sessions and /v1/meta", () => {
     expect(requests.filter(r => r.method === "POST" && r.path === "/v1/sessions")).toEqual([]);
   });
 
-  it("opens home on an ordinary runner and prefers a later default until the first send", async () => {
+  it("rebinds an unused home slot when the host is renamed", () => {
     const { hub, connectRunner } = makeHub();
     const engines = { codex: { default: "m", models: ["m"] } };
-    const connect = (name: string, fixed: boolean) => connectRunner(name, { default: fixed, engines },
-      () => ({ body: { sessions: [] } }));
-    connect("local", false);
-    expect(hub.appState.defaultMachine()).toBeUndefined();
+    connectRunner("local", { engines }, () => ({ body: {} }));
+    expect(hub.appState.defaultMachine()).toBe("local");
     expect(hub.board.agent("everything")).toMatchObject({ machine: "local", engine: "codex" });
-    connect("cloud", true);
-    connect("other", false);
-    expect(hub.board.agent("everything")).toMatchObject({ machine: "cloud", session_id: "home-everything" });
+    connectRunner("renamed", { engines }, () => ({ body: {} }));
+    expect(hub.board.agent("everything")).toMatchObject({ machine: "renamed", session_id: "home-everything" });
   });
 
   it("keeps home messages out of existing channels and active, retired or mirrored sessions", async () => {
@@ -177,7 +94,7 @@ describe("Hub /v1/sessions and /v1/meta", () => {
     await hub.fetch(new Request("https://hub.test/v1/sessions"));
     seedHistory(hub.board.sql, { machine: "local", id: "home-everything-4", summary: {}, detail: {}, items: [] });
     b.sql.exec("INSERT INTO subscriptions (agent, channel, since, created) VALUES (?, 'everything-5', 0, 1)", owner.name);
-    connectRunner("local", { default: true, recycle: 2, message_id: 2, engines: { codex: { default: "m", models: ["m"] } } },
+    connectRunner("local", { recycle: 2, message_id: 2, engines: { codex: { default: "m", models: ["m"] } } },
       () => ({ body: { session: { id: "first" } } }));
     expect(hub.appState.homeAgent()).toBe("everything-6");
     const sent = await hub.fetch(new Request("https://hub.test/v1/sessions/home-everything-6/messages", {
@@ -207,12 +124,12 @@ describe("Hub /v1/sessions and /v1/meta", () => {
   it("keeps a dormant home through engine discovery, name collisions and model changes", async () => {
     const { hub, requests, connectRunner } = makeHub();
     hub.board.create("everything", { machine: "local", path: "~" }, { engine: "codex", model: "m" }, null);
-    connectRunner("cloud", { default: true }, () => ({ body: {} }));
+    connectRunner("cloud", {}, () => ({ body: {} }));
     const name = hub.appState.homeAgent()!;
     expect(name).toBe("everything-2");
     expect(hub.board.agent("everything")?.pin).toBe("none");
     expect(hub.board.agent(name)?.session_id).toBe("home-everything-2");
-    connectRunner("cloud", { default: true, engines: {
+    connectRunner("cloud", { engines: {
       codex: { models: ["m"], default: "m" }, "claude-code": { models: ["n", "p"], default: "n" },
     } }, () => ({ body: {} }));
     for (const [route, body] of [["engine", { engine: "claude-code", model: "n" }], ["model", { model: "p" }]]) {
@@ -227,7 +144,7 @@ describe("Hub /v1/sessions and /v1/meta", () => {
 
   it("reserves one permanent home, binds the first send and preserves its identity across cold recycle", async () => {
     const { hub, requests, connectRunner } = makeHub();
-    const hello = { default: true, recycle: 2, message_id: 2, engines: { codex: { default: "m", models: ["m"] } } };
+    const hello = { recycle: 2, message_id: 2, engines: { codex: { default: "m", models: ["m"] } } };
     let starts = 0;
     const connect = () => connectRunner("cloud", hello, req => {
       if (req.method === "POST" && req.path === "/v1/sessions") return { body: { session: { id: "real-" + ++starts } } };
@@ -271,8 +188,8 @@ describe("Hub /v1/sessions and /v1/meta", () => {
       method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" },
     }));
     expect((await post("/v1/sessions", { text: "offline" })).status).toBe(405);
-    connectRunner("mac", { default: false }, () => ({ status: 500 }));
-    connectRunner("cloud", { default: true }, () => ({ status: 500 }));
+    connectRunner("mac", {}, () => ({ status: 500 }));
+    connectRunner("cloud", {}, () => ({ status: 500 }));
     const before = hub.board.list();
     for (const extra of [{}, { cwd: "" }, { cwd: "~" }, { cwd: "mac:~/Projects/infra" },
       { cwd: "/Users/ada/Projects/infra" }, { agent: "everything", recycle_from: "home-everything" }]) {
@@ -286,12 +203,10 @@ describe("Hub /v1/sessions and /v1/meta", () => {
     expect(requests.filter(r => r.path === "/v1/sessions")).toEqual([]);
   });
 
-  it("starts Everything on the default machine during on_demand fallback and lists its bound id", async () => {
+  it("starts Everything on the local machine and lists its bound id", async () => {
     const { hub, requests, connectRunner } = makeHub();
     const engines = { codex: { default: "m", models: ["m"] } };
-    connectRunner("mac", { default: false, engines }, () => ({ status: 404 }));
-    connectRunner("cloud", { always_on: true, default: true, engines }, () => ({ status: 404 }));
-    connectRunner("cloud", { always_on: true, default: false, on_demand: true, engines }, req =>
+    connectRunner("cloud", { engines }, req =>
       req.method === "POST" ? { body: { session: { id: "cloud-od" } } } : { body: { sessions: [] } });
     const res = await hub.fetch(new Request("https://hub.test/v1/sessions/home-everything/messages", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -323,12 +238,9 @@ describe("Hub /v1/sessions and /v1/meta", () => {
     expect(requests).toEqual([]);
   });
 
-  it("GET /v1/meta queries only the default cloud machine", async () => {
+  it("GET /v1/meta queries the local engine", async () => {
     const { hub, requests, connectRunner } = makeHub();
-    connectRunner("mac", { always_on: false, default: false }, () => ({
-      body: { models: ["mac-m"] },
-    }));
-    connectRunner("cloud", { always_on: true, default: true }, () => ({
+    connectRunner("cloud", {}, () => ({
       body: { models: ["cloud-m"] },
     }));
 
@@ -343,34 +255,18 @@ describe("Hub /v1/sessions and /v1/meta", () => {
 });
 
 describe("Hub /v1/usage", () => {
-  it("merges accounts across runners, prefers healthy OAuth over 429, drops unsigned placeholders, and caches", async () => {
+  it("merges accounts across slots, prefers healthy OAuth over 429, drops unsigned placeholders, and caches", async () => {
     const { hub, requests, connectRunner } = makeHub();
-    connectRunner("cloud", { always_on: true, default: true }, () => ({
+    connectRunner("cloud", {}, () => ({
       body: {
-        groups: [{ name: "Gemini Models", models: "Gemini 4 Neon", buckets: [{ id: "gemini-weekly", window: "weekly", remaining: 0.45, reset: 100 }] }],
+        groups: [],
         note: "quota note",
         accounts: [
           { name: "Claude 1", kind: "claude", plan: null, limits: [], note: "a@example.com", error: "Claude usage answered 429" },
           { name: "Antigravity", kind: "antigravity", email: "g@example.com", plan: "Google AI Ultra", limits: [{ id: "gemini-weekly", title: "Gemini, Week", remaining: 0.45, reset: 100, key: true }], note: "Gemini 4 Neon" },
-        ],
-      },
-    }));
-    connectRunner("mac", { always_on: false, default: false }, () => ({
-      body: {
-        groups: [{ name: "Gemini Models", models: "Gemini 4 Neon", buckets: [{ id: "gemini-weekly", window: "weekly", remaining: 0.53, reset: 100 }] }],
-        note: "quota note",
-        accounts: [
           { name: "Claude 1", kind: "claude", plan: "Max 5x", limits: [{ id: "weekly_all", title: "Week", remaining: 0.75, reset: 200, key: true }], note: "a@example.com", updated: 1000 },
           { name: "Claude 2", kind: "claude", plan: "Max 20x", limits: [{ id: "weekly_all", title: "Week", remaining: 0.9, reset: 200, key: true }], note: "b@example.com", updated: 1000 },
           { name: "Antigravity", kind: "antigravity", email: "g@example.com", plan: "Google AI Ultra", limits: [{ id: "gemini-weekly", title: "Gemini, Week", remaining: 0.53, reset: 100, key: true }], note: "Gemini 4 Neon" },
-        ],
-      },
-    }));
-    connectRunner("codelab", { always_on: true, default: false }, () => ({
-      body: {
-        groups: [],
-        note: "",
-        accounts: [
           { name: "Claude", kind: "claude", plan: null, limits: [], note: "", error: "Claude Code is not signed in" },
           { name: "Antigravity", kind: "antigravity", email: "g@example.com", plan: null, limits: [], note: "", error: "Antigravity quota unavailable: agy is not running" },
         ],
@@ -386,7 +282,7 @@ describe("Hub /v1/usage", () => {
       ["Antigravity", "Google AI Ultra", 0.45, null],
     ]);
     const usageCountAfterFirst = requests.filter((r) => r.path === "/v1/usage").length;
-    expect(usageCountAfterFirst).toBe(3);
+    expect(usageCountAfterFirst).toBe(1);
 
     // Second request immediately uses hub cache without polling any runner again.
     const res2 = await hub.fetch(new Request("https://hub.test/v1/usage"));
@@ -395,20 +291,9 @@ describe("Hub /v1/usage", () => {
     expect(requests.filter((r) => r.path === "/v1/usage")).toHaveLength(usageCountAfterFirst);
   });
 
-  it("falls back to persisted snapshot when Mac goes offline and cloud still answers 429", async () => {
+  it("falls back to persisted snapshot when the local host changes name and answers 429", async () => {
     const { hub, connectRunner } = makeHub();
-    let cloudAg = 0.45;
-    connectRunner("cloud", { always_on: true, default: true }, () => ({
-      body: {
-        groups: [],
-        note: "",
-        accounts: [
-          { name: "Claude 1", kind: "claude", plan: null, limits: [], note: "a@example.com", error: "Claude usage answered 429" },
-          { name: "Antigravity", kind: "antigravity", email: "g@example.com", plan: "Google AI Ultra", limits: [{ id: "gemini-weekly", title: "Gemini, Week", remaining: cloudAg, reset: 100, key: true }], note: "Gemini 4 Neon" },
-        ],
-      },
-    }));
-    const macWs = connectRunner("mac", { always_on: false, default: false }, () => ({
+    connectRunner("mac", {}, () => ({
       body: {
         groups: [],
         note: "",
@@ -422,10 +307,10 @@ describe("Hub /v1/usage", () => {
     const first = await hub.fetch(new Request("https://hub.test/v1/usage"));
     expect(first.status).toBe(200);
 
-    // Mac disconnects, cloud reconnects (clearing short-term memory cache) and still returns 429 for Claude 1.
-    macWs.close();
-    cloudAg = 0.44;
-    connectRunner("cloud", { always_on: true, default: true }, () => ({
+    // Restart with an imported usage snapshot and a rate-limited account.
+    hub.usageCache = undefined;
+    const cloudAg = 0.44;
+    connectRunner("cloud", {}, () => ({
       body: {
         groups: [],
         note: "",
@@ -448,20 +333,15 @@ describe("Hub /v1/usage", () => {
 
   it("POST /v1/sessions/<id>/cancel marks the agent stopped so an immediate runner restart never auto-resumes it", async () => {
     const { hub, connectRunner } = makeHub();
-    const received: any[] = [];
-    const ws = connectRunner("cloud", { always_on: true, default: true }, (req) => {
+    const engine = connectRunner("cloud", {}, (req) => {
       if (req.path === "/v1/sessions/S-TOP/cancel") return { status: 200, body: { ok: true } };
       return { status: 200, body: {} };
     });
-    const origSend = ws.send.bind(ws);
-    ws.send = (data: string) => {
-      try { received.push(JSON.parse(data)); } catch { /* ignore */ }
-      origSend(data);
-    };
+    const received = engine.frames;
 
     // Adopt top-level chat and start an app turn (working=2)
     hub.board.adopt("cloud", { session_id: "S-TOP", cwd: "~", engine: "antigravity", model: "gemini-4-neon-high" });
-    hub.webSocketMessage(ws as any, JSON.stringify({ type: "own_turn", session_id: "S-TOP" }));
+    engine.receive({ type: "own_turn", session_id: "S-TOP" });
 
     // Ada clicks Stop in the app
     const res = await hub.fetch(new Request("https://hub.test/v1/sessions/S-TOP/cancel", { method: "POST" }));
@@ -469,27 +349,22 @@ describe("Hub /v1/usage", () => {
 
     // Runner immediately reconnects with empty busy/own
     const before = received.length;
-    hub.webSocketMessage(ws as any, JSON.stringify({ type: "hello", home: "~", engines: {}, busy: [], own: [], always_on: true, default: true }));
+    attach(hub, engine);
     const sends = received.slice(before).filter((m) => m.type === "send");
     expect(sends).toEqual([]);
   });
 
   it("POST /v1/sessions/<id>/engine switches a board agent through the board and forwards other conversations", async () => {
     const { hub, requests, connectRunner } = makeHub();
-    const received: any[] = [];
     const engines = {
       "claude-code": { models: ["opus", "haiku"], default: "opus", family: "claude-code" },
       "claude-code-2": { models: ["opus", "haiku"], default: "opus", family: "claude-code" },
     };
-    const ws = connectRunner("cloud", { always_on: true, default: true, engines }, (req) => {
+    const engine = connectRunner("cloud", { engines }, (req) => {
       if (req.path === "/v1/sessions/LONE/model") return { status: 200, body: { ok: true } };
       return { status: 200, body: {} };
     });
-    const origSend = ws.send.bind(ws);
-    ws.send = (data: string) => {
-      try { received.push(JSON.parse(data)); } catch { /* ignore */ }
-      origSend(data);
-    };
+    const received = engine.frames;
     hub.board.adopt("cloud", { session_id: "S-AG", cwd: "~", engine: "claude-code", model: "opus" });
     const before = received.length;
     const res = await hub.fetch(new Request("https://hub.test/v1/sessions/S-AG/engine", {
@@ -515,7 +390,7 @@ describe("Hub /v1/usage", () => {
       gemini: "gemini style",
       claude: "claude notes",
     };
-    connectRunner("cloud", { always_on: true, default: true }, (req) => {
+    connectRunner("cloud", {}, (req) => {
       if (req.path.startsWith("/v1/instructions")) {
         const u = new URL("https://x" + req.path);
         const target = u.searchParams.get("target") ?? "gemini";
@@ -577,18 +452,17 @@ describe("Hub MCP caller", () => {
     return { session: res.headers.get("Mcp-Session-Id") ?? session ?? "", json: await res.json() };
   }
 
-  function answering(hub: any, ws: any, answer: (m: any) => Record<string, unknown>) {
-    const send = ws.send;
-    ws.send = (raw: string) => {
-      const m = JSON.parse(raw);
-      if (m.type !== "whose") return send(raw);
-      queueMicrotask(() => hub.webSocketMessage(ws, JSON.stringify({ type: "whose_answer", id: m.id, ...answer(m) })));
+  function answering(engine: TestEngine, answer: (m: { tool_use_id?: string | null }) => Record<string, unknown>) {
+    const dispatch = engine.dispatch.bind(engine);
+    engine.dispatch = m => {
+      if (m.type !== "whose") return dispatch(m);
+      queueMicrotask(() => engine.receive({ type: "whose_answer", id: m.id, ...answer(m) }));
     };
   }
 
   it("exposes scheduled actions and filtered headers through the MCP endpoint", async () => {
     const { hub, connectRunner } = makeHub();
-    connectRunner("cloud", { always_on: true, default: true, engines: { "claude-code": { default: "opus", models: ["opus"] } } }, () => ({ body: {} }));
+    connectRunner("cloud", { engines: { "claude-code": { default: "opus", models: ["opus"] } } }, () => ({ body: {} }));
     startAgent(hub.board, { name: "lead", text: "hello", model: "claude-code/opus" });
     hub.board.receive("cloud", { type: "session", agent: "lead", session_id: "s-lead" });
     const call = async (name: string, args: Record<string, unknown>) => {
@@ -614,9 +488,9 @@ describe("Hub MCP caller", () => {
     const { hub, connectRunner } = makeHub();
     const saved = TOOL_USE_RETRY.splice(0, Infinity, 1, 1, 1, 1);
     try {
-      const ws = connectRunner("cloud", { always_on: true, default: true }, () => ({ body: {} }));
+      const engine = connectRunner("cloud", {}, () => ({ body: {} }));
       // Claude Code writes parallel tool calls to its transcript one after another: only the first is there yet.
-      answering(hub, ws, (m) => (m.tool_use_id === "toolA" ? { session_id: "S-CC" } : {}));
+      answering(engine, (m) => (m.tool_use_id === "toolA" ? { session_id: "S-CC" } : {}));
       const name = (hub as any).board.adopt("cloud", { session_id: "S-CC", engine: "claude-code", model: "opus", cwd: "~" }).name;
       const { session } = await mcp(hub, { id: 1, method: "initialize", params: { clientInfo: { name: "claude-code", title: "Claude Code" } } });
       const call = (id: number, tool: string) => mcp(hub, { id, method: "tools/call", params: { name: "agents", arguments: {}, _meta: { "claudecode/toolUseId": tool } } }, session);
@@ -631,12 +505,12 @@ describe("Hub MCP caller", () => {
 
   it("a retired conversation's calls are refused and never take its agent back (app-bugs#155)", async () => {
     const { hub, connectRunner } = makeHub();
-    const ws = connectRunner("cloud", { always_on: true, default: true }, () => ({ body: {} }));
+    const engine = connectRunner("cloud", {}, () => ({ body: {} }));
     const board = (hub as any).board;
     const name = board.adopt("cloud", { session_id: "OLD", engine: "antigravity-2", model: "gemini-4-neon-medium", cwd: "~" }).name;
     // The runner still maps the old conversation to the agent.
-    answering(hub, ws, () => ({ session_id: "OLD", engine: "antigravity-2", model: "gemini-4-neon-medium", agent: name }));
-    const sql = (hub as any).ctx.storage.sql;
+    answering(engine, () => ({ session_id: "OLD", engine: "antigravity-2", model: "gemini-4-neon-medium", agent: name }));
+    const sql = hub.board.sql;
     sql.exec("UPDATE agents SET engine = 'claude-code', model = 'sonnet@low', session_id = NULL WHERE name = ?", name);
     sql.exec("INSERT INTO retired (session, machine, at, agent) VALUES ('OLD', 'cloud', ?, ?)", Date.now(), name);
     const { session } = await mcp(hub, { id: 1, method: "initialize", params: { clientInfo: { name: "antigravity" } } });
@@ -647,129 +521,12 @@ describe("Hub MCP caller", () => {
   });
 });
 
-describe("Hub WebSocket close resilience", () => {
-  it("Hub.live() skips closing/closed sockets, preferring an open socket or falling back offline", async () => {
-    const { hub, connectRunner, sockets } = makeHub();
-    connectRunner("cloud", { always_on: true, default: true }, () => ({ body: { models: ["m1"], folders: [] } }));
-    // Append a stale CLOSING socket after the open one (as getWebSockets() can retain during close handshake).
-    let staleSent = 0;
-    sockets.push({
-      ws: {
-        readyState: 2,
-        deserializeAttachment: () => ({ always_on: true, default: true }),
-        serializeAttachment() {},
-        send() { staleSent += 1; throw new TypeError("Can't call WebSocket send() after close()."); },
-        close() {},
-      },
-      tags: ["cloud"],
-    });
-
-    const okRes = await hub.fetch(new Request("https://hub.test/v1/meta"));
-    expect(okRes.status).toBe(200);
-    expect(staleSent).toBe(0);
-
-    // When the only socket is CLOSED, /v1/meta returns 503 offline instead of 500.
-    sockets.splice(0, 1);
-    sockets[0].ws.readyState = 3;
-    const offlineRes = await hub.fetch(new Request("https://hub.test/v1/meta"));
-    expect(offlineRes.status).toBe(503);
-    expect(staleSent).toBe(0);
-  });
-
-  it("Hub.carry() catches send() after close and falls back to copied() instead of throwing 500", async () => {
-    const { hub, connectRunner } = makeHub();
-    const ws = connectRunner("cloud", { always_on: true, default: true }, () => ({ body: { sessions: [], archived: [] } }));
-    // Simulate a socket whose readyState still looks OPEN at selection time, then throws on send().
-    ws.send = () => { throw new TypeError("Can't call WebSocket send() after close()."); };
-
-    const listRes = await hub.fetch(new Request("https://hub.test/v1/sessions"));
-    expect(listRes.status).toBe(200);
-    const listBody: any = await listRes.json();
-    expect(Array.isArray(listBody.sessions)).toBe(true);
-
-    // Re-attach a socket that throws on send() for an unmirrored POST endpoint: must fall back to 503, not 500.
-    const ws2 = connectRunner("cloud", { always_on: true, default: true }, () => ({ body: {} }));
-    ws2.send = () => { throw new TypeError("Can't call WebSocket send() after close()."); };
-    const presRes = await hub.fetch(new Request("https://hub.test/v1/presence", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ active: true }),
-    }));
-    expect(presRes.status).toBe(503);
-  });
-
-  it("POST /sync/shared ignores a peer socket that throws on send() and still notifies healthy peers", async () => {
-    const { hub, connectRunner } = makeHub();
-    connectRunner("cloud", { always_on: true, default: true }, () => ({ body: {} }));
-    const brokenPeer = connectRunner("mac", { always_on: false, default: false }, () => ({ body: {} }));
-    brokenPeer.send = () => { throw new TypeError("Can't call WebSocket send() after close()."); };
-    const healthyPeer = connectRunner("linux", { always_on: false, default: false }, () => ({ body: {} }));
-    const received: any[] = [];
-    const origSend = healthyPeer.send.bind(healthyPeer);
-    healthyPeer.send = (raw: string) => {
-      received.push(JSON.parse(raw));
-      origSend(raw);
-    };
-
-    const res = await hub.fetch(new Request("https://hub.test/sync/shared?machine=cloud", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ put: { "a.txt": { hash: "h1", body: "aGk=", exec: false } }, gone: [] }),
-    }));
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
-    expect(received.some((m) => m.type === "shared")).toBe(true);
-  });
-
-  it("GET /exec/<machine> requires Upgrade: websocket (400) and handoff survives a dead on-demand socket", async () => {
-    const { hub, connectRunner } = makeHub();
-    const badRes = await hub.fetch(new Request("https://hub.test/exec/cloud"));
-    expect(badRes.status).toBe(400);
-
-    // On-demand runner whose serializeAttachment throws because the socket died mid-handoff.
-    const onDemand = connectRunner("cloud", { always_on: true, default: false, on_demand: true }, () => ({ body: {} }));
-    onDemand.serializeAttachment = () => { throw new TypeError("WebSocket is closed"); };
-    const savedPair = (globalThis as any).WebSocketPair;
-    const savedResp = globalThis.Response;
-    let accepted = false;
-    (globalThis as any).WebSocketPair = class {
-      0 = { client: true };
-      1 = { readyState: 1, close() {}, send() {}, serializeAttachment() {}, deserializeAttachment: () => null };
-    };
-    (globalThis as any).Response = class FakeResponse {
-      constructor(public body: any, public init: any) {
-        if (init?.status === 101 && init?.webSocket) accepted = true;
-      }
-      get status() { return this.init?.status ?? 200; }
-    };
-    try {
-      const res = await hub.fetch(new Request("https://hub.test/exec/cloud", {
-        headers: { Upgrade: "websocket" },
-      }));
-      expect(res.status).toBe(101);
-      expect(accepted).toBe(true);
-    } finally {
-      (globalThis as any).WebSocketPair = savedPair;
-      (globalThis as any).Response = savedResp;
-    }
-  });
-
+describe("Hub environment", () => {
   it("feeds environment.repos from configs into board spawn and agents", async () => {
     const { hub, connectRunner } = makeHub();
-    const sent: any[] = [];
-    const ws = connectRunner("cloud", { always_on: true, default: true }, () => ({ body: {} }));
-    const origSend = ws.send.bind(ws);
-    ws.send = (raw: string) => {
-      sent.push(JSON.parse(raw));
-      origSend(raw);
-    };
-    hub.webSocketMessage(ws as any, JSON.stringify({
-      type: "hello",
-      home: "~",
-      default: true,
+    const sent = connectRunner("cloud", {
       engines: { "claude-code": { models: ["opus"], default: "opus" } },
-      busy: [],
-    }));
+    }, () => ({ body: {} })).frames;
 
     // Seed environment config with both named and URL-only repos.
     const putRes = await hub.fetch(new Request("https://hub.test/v1/configs/environment", {
@@ -855,7 +612,7 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
 
   it("falls back to Mirror on GET /v1/sessions/<id> (and pagination/item) when another machine is online and returns 404", async () => {
     const { hub, connectRunner } = makeHub();
-    connectRunner("cloud", { always_on: true, default: true }, (req) => {
+    connectRunner("cloud", {}, (req) => {
       if (req.path === "/v1/sessions") return { status: 200, body: { boot: "c1", seq: 1, sessions: [], archived: [] } };
       return { status: 404, body: { error: "not found" } };
     });
@@ -898,7 +655,7 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
   it("returns fast 503 without probing unrelated online runners when a session's known owner is offline (app-bugs#505)", async () => {
     const { hub, connectRunner } = makeHub();
     const otherReqs: string[] = [];
-    connectRunner("work-laptop", { always_on: false, default: false }, (req) => {
+    connectRunner("work-laptop", {}, (req) => {
       otherReqs.push(`${req.method} ${req.path}`);
       return { status: 404, body: { error: "not found" } };
     });
@@ -926,24 +683,16 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
   });
 
   it("supports POST /v1/sessions/<id>/organize (pin/rename) and /read on offline Mirror sessions while another runner is online, emitting pins/list events", async () => {
-    const { hub, connectRunner, sockets } = makeHub();
-    connectRunner("cloud", { always_on: true, default: true }, (req) => {
+    const { hub, connectRunner } = makeHub();
+    connectRunner("cloud", {}, (req) => {
       if (req.path === "/v1/sessions" || req.path.startsWith("/v1/sessions?")) return { status: 200, body: { boot: "c1", seq: 1, sessions: [], archived: [] } };
       return { status: 404, body: { error: "not found" } };
     });
     await seedMirrored(hub, "codelab-neo", "S-PONG", { title: "Reply with just the word pong", unread: true });
 
     hub.board.adopt("codelab-neo", { session_id: "S-PONG" });
-    // Attach a fake app feed socket to verify sidebar refresh events.
-    const feedEvents: any[] = [];
-    sockets.push({
-      ws: {
-        readyState: 1,
-        send(raw: string) { feedEvents.push(JSON.parse(raw)); },
-        close() {},
-      },
-      tags: ["feed"],
-    });
+    const feedEvents: string[] = [];
+    hub.feeds.add({ send: text => feedEvents.push(text), close() {} });
 
     // Pin + rename offline mirror session brings it into the pin sidebar and broadcasts pins/list.
     const renameRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-PONG/organize", {
@@ -953,7 +702,7 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     }));
     expect(renameRes.status).toBe(200);
     expect(await renameRes.json()).toEqual({ ok: true });
-    expect(feedEvents.some((e) => typeof e.e === "string" && e.e.includes('"type":"pins"'))).toBe(true);
+    expect(feedEvents.some((e) => e.includes('"type":"pins"'))).toBe(true);
 
     let list: any = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
     expect(list.sessions.map((s: any) => s.id)).toEqual(["home-everything", "S-PONG"]);
@@ -964,7 +713,7 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     feedEvents.length = 0;
     const readRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-PONG/read", { method: "POST" }));
     expect(readRes.status).toBe(200);
-    expect(feedEvents.some((e) => typeof e.e === "string" && e.e.includes('"type":"list"'))).toBe(true);
+    expect(feedEvents.some((e) => e.includes('"type":"list"'))).toBe(true);
     list = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
     expect(list.sessions[1].read_at).toBeGreaterThanOrEqual(list.sessions[1].unread_at);
 
@@ -977,7 +726,7 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     }));
     expect(unpinRes.status).toBe(200);
     expect(await unpinRes.json()).toEqual({ ok: true });
-    expect(feedEvents.some((e) => typeof e.e === "string" && e.e.includes('"type":"pins"'))).toBe(true);
+    expect(feedEvents.some((e) => e.includes('"type":"pins"'))).toBe(true);
 
     list = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
     expect(list.sessions.map((s: { id: string }) => s.id)).toEqual(["home-everything"]);
@@ -985,20 +734,16 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
 
   it("excludes unpinned retired sessions from pin sidebar while still allowing direct Mirror reads", async () => {
     const { hub, connectRunner } = makeHub();
-    const ws = connectRunner("cloud", { always_on: true, default: true }, (req) => {
+    const engine = connectRunner("cloud", {}, (req) => {
       if (req.path === "/v1/sessions" || req.path.startsWith("/v1/sessions?")) return { status: 200, body: { boot: "c1", seq: 1, sessions: [{ id: "S-LEAD", title: "大项目", updated: 2000 }], archived: [] } };
       return { status: 404, body: { error: "not found" } };
     });
-    hub.webSocketMessage(ws as any, JSON.stringify({
-      type: "hello", home: "~", default: true,
-      engines: { antigravity: { models: ["gemini-4-neon-high"], default: "gemini-4-neon-high" } },
-      busy: [],
-    }));
+    engine.receive({ type: "engines", engines: { antigravity: { models: ["gemini-4-neon-high"], default: "gemini-4-neon-high" } } });
 
     const board = (hub as any).board;
     const pinned = board.adopt("cloud", { session_id: "S-LEAD", cwd: "~/workspace", engine: "antigravity", model: "gemini-4-neon-high" });
     board.setPin(pinned.name, "toplevel");
-    const sql = (hub as any).ctx.storage.sql;
+    const sql = hub.board.sql;
     sql.exec(
       "INSERT INTO retired (session, machine, at, agent) VALUES ('S-OLD-RW', 'work-mac', ?, 'resource-watch')",
       Date.now(),
@@ -1042,84 +787,11 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     expect(list.sessions).toEqual([]);
   });
 
-  it("never routes requests into a pre-hello runner socket and routes immediately once hello completes", async () => {
-    const { hub, sockets } = makeHub();
-    const savedPair = (globalThis as any).WebSocketPair;
-    const savedResp = globalThis.Response;
-    let serverWs: any = null;
-    const sent: any[] = [];
-    (globalThis as any).WebSocketPair = class {
-      0: any;
-      1: any;
-      constructor() {
-        let attachment: unknown = null;
-        const pending = new Map<number, { path: string }>();
-        this[0] = {};
-        this[1] = {
-          readyState: 1,
-          serializeAttachment(v: unknown) { attachment = v; },
-          deserializeAttachment() { return attachment; },
-          send(raw: string) {
-            const msg = JSON.parse(raw);
-            sent.push(msg);
-            if (msg.type === "http") {
-              pending.set(msg.id, { path: msg.path });
-              if (msg.path === "/v1/meta") {
-                const wsSelf = this;
-                queueMicrotask(() => {
-                  hub.webSocketMessage(wsSelf as any, JSON.stringify({
-                    type: "http_head", id: msg.id, status: 200, headers: { "Content-Type": "application/json" },
-                  }));
-                  hub.webSocketMessage(wsSelf as any, JSON.stringify({
-                    type: "http_body", id: msg.id, data: Buffer.from(JSON.stringify({ models: ["m1"], folders: [] })).toString("base64"),
-                  }));
-                  hub.webSocketMessage(wsSelf as any, JSON.stringify({ type: "http_end", id: msg.id }));
-                });
-              }
-            }
-          },
-          close() { this.readyState = 3; },
-        };
-        serverWs = this[1];
-      }
-    };
-    (globalThis as any).Response = class extends savedResp {
-      constructor(body: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
-        super(body, init?.status === 101 ? { ...init, status: 200 } : init);
-      }
-    };
-    try {
-      const up = await hub.fetch(new Request("https://hub.test/exec/cloud", { headers: { Upgrade: "websocket" } }));
-      expect(up.status).toBe(200);
-      expect(sockets.length).toBe(1);
-      expect(serverWs.deserializeAttachment()).toMatchObject({ ready: false });
-
-      // Before `hello`, Hub must NOT tunnel /v1/meta into the half-open socket (no hang; returns 503 immediately).
-      const beforeMeta = await hub.fetch(new Request("https://hub.test/v1/meta"));
-      expect(beforeMeta.status).toBe(503);
-      expect(sent.filter((m) => m.type === "http")).toEqual([]);
-
-      // Once `hello` arrives, Hub calls `follow(ws)` and marks the socket ready for routing.
-      hub.webSocketMessage(serverWs, JSON.stringify({
-        type: "hello", home: "~", engines: {}, busy: [], own: [], always_on: true, default: true,
-      }));
-      expect(serverWs.deserializeAttachment()).toMatchObject({ ready: true });
-      expect(sent.some((m) => m.type === "http" && String(m.path).startsWith("/v1/events"))).toBe(true);
-
-      const afterMeta = await hub.fetch(new Request("https://hub.test/v1/meta"));
-      expect(afterMeta.status).toBe(200);
-      expect(await afterMeta.json()).toMatchObject({ models: ["m1"] });
-    } finally {
-      (globalThis as any).WebSocketPair = savedPair;
-      (globalThis as any).Response = savedResp;
-    }
-  });
-
   it("auto-recycles cold direct POST /v1/sessions/<id>/messages with capability gates, 409 fallback, concurrent queuing, and retired redirect", async () => {
     const { hub } = makeHub();
     const engine = new TestEngine("cloud", {
       home: "~", engines: { "claude-code": { models: ["opus@high"], default: "opus@high" } },
-      own: [], held: [], always_on: true, default: true, recycle: 1,
+      own: [], held: [], recycle: 1,
     });
     const httpCalls: { method: string; path: string; body: any }[] = [];
     let nextCreateMode: "ok" | "busy" | "defer" = "ok";
@@ -1147,7 +819,7 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     };
     attach(hub, engine);
     const board = (hub as any).board;
-    const sql = (hub as any).ctx.storage.sql;
+    const sql = hub.board.sql;
     board.adopt("cloud", {
       session_id: "S-OLD",
       cwd: "~/workspace",
@@ -1304,7 +976,7 @@ describe("MCP explicit messaging _meta forwarding", () => {
     ["post_widget", { text: "Results", widget: { type: "ui-card", widget_code: "<ui-card>Results</ui-card>" } }],
   ] as const)("closes a runner turn through MCP %s without a reply gate bounce", async (name, args) => {
     const { hub, connectRunner } = makeHub();
-    connectRunner("cloud", { always_on: true, default: true, messaging: 2, engines: { "claude-code": { default: "opus", models: ["opus"] } } }, () => ({ body: { ok: true } }));
+    connectRunner("cloud", { messaging: 2, engines: { "claude-code": { default: "opus", models: ["opus"] } } }, () => ({ body: { ok: true } }));
     startAgent(hub.board, { name: "lead", text: "hi", model: "claude-code/opus" });
     hub.board.receive("cloud", { type: "session", agent: "lead", session_id: "sess-lead" });
     const turn = hub.board.agent("lead")!.turn;
@@ -1321,7 +993,7 @@ describe("MCP explicit messaging _meta forwarding", () => {
 
   it("forwards _meta['claude/endTurn']=true on send_message(last_message=true) and no_reply_needed, and omits it on interim or errors", async () => {
     const { hub, connectRunner } = makeHub();
-    connectRunner("cloud", { always_on: true, default: true, messaging: 2, engines: { "claude-code": { default: "opus", models: ["opus"] } } }, () => ({ body: { ok: true } }));
+    connectRunner("cloud", { messaging: 2, engines: { "claude-code": { default: "opus", models: ["opus"] } } }, () => ({ body: { ok: true } }));
     startAgent(hub.board, { name: "lead", text: "hi", model: "claude-code/opus" });
     (hub as any).board.receive("cloud", { type: "session", agent: "lead", session_id: "sess-lead" });
 
@@ -1397,8 +1069,6 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     connectRunner(
       "cloud",
       {
-        always_on: true,
-        default: true,
         messaging: 2,
         recycle: 2,
         engines: {
@@ -1450,7 +1120,7 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     );
 
     const board = (hub as any).board;
-    const sql = (hub as any).ctx.storage.sql;
+    const sql = hub.board.sql;
     startAgent(hub.board, { name: "lead", text: "coordinate team", model: "claude-code/opus@high" });
     board.receive("cloud", { type: "session", agent: "lead", session_id: "S-LEAD-1" });
     startAgent(hub.board, { name: "ops", text: "watch deploys", model: "claude-code/opus@high" });
@@ -1682,7 +1352,7 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
 
     connectRunner(
       "cloud",
-      { always_on: true, default: true, messaging: 2, recycle: 2 },
+      { messaging: 2, recycle: 2 },
       (req) => {
         runnerCalls.push(`${req.method} ${req.path}`);
         const itemMatch = /^\/v1\/sessions\/([^/]+)\/items\/([^/?]+)/.exec(req.path);
@@ -1700,7 +1370,7 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     );
 
     const board = (hub as any).board;
-    const sql = (hub as any).ctx.storage.sql;
+    const sql = hub.board.sql;
     const now = Date.now();
 
     const adopted = board.adopt("cloud", { session_id: "S-CUR", cwd: "~/workspace", engine: "antigravity", model: "gemini-4-neon-high", title: "Lead" });
@@ -1904,7 +1574,7 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
 
     connectRunner(
       "cloud",
-      { always_on: true, default: true, messaging: 2, recycle: 2, message_id: 2 },
+      { messaging: 2, recycle: 2, message_id: 2 },
       (req) => {
         if (req.method === "POST" && req.path === "/v1/sessions/S-LEAD/messages") {
           const parsed = JSON.parse(req.body || "{}");
@@ -1917,7 +1587,7 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     );
 
     const board = (hub as any).board;
-    const sql = (hub as any).ctx.storage.sql;
+    const sql = hub.board.sql;
     const adopted = board.adopt("cloud", { session_id: "S-LEAD", cwd: "~/workspace", engine: "claude-code", model: "opus" });
     board.setPin(adopted.name, "toplevel");
     const leadName = String(adopted.name);
@@ -1964,7 +1634,7 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     const legacyBodies: any[] = [];
     connectRunner(
       "legacy",
-      { always_on: false, default: false, messaging: 2, recycle: 2, message_id: 1 },
+      { messaging: 2, recycle: 2, message_id: 1 },
       (req) => {
         if (req.method === "POST" && req.path === "/v1/sessions/S-OLD/messages") {
           legacyBodies.push(JSON.parse(req.body || "{}"));
@@ -1994,7 +1664,7 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
 
     connectRunner(
       "cloud",
-      { always_on: true, default: true, messaging: 2, recycle: 2, message_id: 2 },
+      { messaging: 2, recycle: 2, message_id: 2 },
       (req) => {
         if (req.method === "POST" && req.path === "/v1/sessions") {
           createBodies.push(JSON.parse(req.body || "{}"));
@@ -2010,7 +1680,7 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     );
 
     const board = (hub as any).board;
-    const sql = (hub as any).ctx.storage.sql;
+    const sql = hub.board.sql;
     const adopted = board.adopt("cloud", { session_id: "S-REC-1", cwd: "~/workspace", engine: "claude-code", model: "opus" });
     board.setPin(adopted.name, "toplevel");
     const name = String(adopted.name);
@@ -2048,32 +1718,11 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     ]);
   });
 
-  it("never schedules or starts the retired CLOUD container on default machine disconnect or alarm", async () => {
-    const startCalls: string[] = [];
-    const cloudNs = {
-      idFromName: (name: string) => name,
-      get: (id: string) => ({ start: async () => { startCalls.push(id); } }),
-    };
-    const { hub, connectRunner } = makeHub({ CLOUD: cloudNs as any });
-    const runner = connectRunner("cloud", { always_on: true, default: true, engines: { agy: { default: "g", models: ["g"] } } }, () => ({ body: {} }));
-    // Seed a stale legacy fallback_at row as if left over from an earlier deployment.
-    hub.appState.setFallbackAt(Date.now() - 10_000);
-    await hub.alarm();
-    expect(startCalls).toEqual([]);
-    expect(hub.appState.fallbackAt()).toBeUndefined();
-
-    // Disconnecting the default machine must NOT schedule fallback_at or start CLOUD.
-    hub.webSocketClose(runner as any);
-    expect(hub.appState.fallbackAt()).toBeUndefined();
-    expect(await hub.ctx.storage.getAlarm()).toBeNull();
-    await hub.alarm();
-    expect(startCalls).toEqual([]);
-  });
 });
 
 describe("client_msg_id idempotency", () => {
   function setupIdemHub() {
-    const { hub, sockets } = makeHub();
+    const { hub } = makeHub();
     let clock = 1_800_000_000_000;
     (hub.board as unknown as { now: () => number }).now = () => clock;
     const calls: { method: string; path: string; body: Record<string, unknown> | null }[] = [];
@@ -2081,119 +1730,47 @@ describe("client_msg_id idempotency", () => {
     let nextMode: "ok" | "defer" | "503" | "drop-body" | "slow-body" = "ok";
     let releaseDeferred: (() => void) | null = null;
 
-    let attachment: unknown = null;
-    const pending = new Map<number, { method: string; path: string; chunks: number; parts: string[] }>();
-    const ws = {
-      readyState: 1,
-      serializeAttachment(v: unknown) { attachment = v; },
-      deserializeAttachment() { return attachment; },
-      close() { ws.readyState = 3; },
-      send(raw: string) {
-        const m = JSON.parse(raw);
-        if (m.type === "http") {
-          if (m.path.startsWith("/v1/events")) return;
-          if (m.chunks === 0) handle(m.id, m.method, m.path, "");
-          else pending.set(m.id, { method: m.method, path: m.path, chunks: m.chunks, parts: [] });
-        } else if (m.type === "http_data") {
-          const p = pending.get(m.id);
-          if (!p) return;
-          p.parts.push(Buffer.from(m.data, "base64").toString("utf8"));
-          if (p.parts.length >= p.chunks) {
-            pending.delete(m.id);
-            handle(m.id, p.method, p.path, p.parts.join(""));
-          }
-        }
-      },
-    };
-    const sendHttp = (id: number, status: number, payload: unknown) => {
-      const text = JSON.stringify(payload);
-      queueMicrotask(() => {
-        hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
-          type: "http_head", id, status, headers: { "Content-Type": "application/json" },
-        }));
-        hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
-          type: "http_body", id, data: Buffer.from(text).toString("base64"),
-        }));
-        hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "http_end", id }));
-      });
-    };
-    const handle = (id: number, method: string, path: string, raw: string) => {
-      const body = raw ? JSON.parse(raw) as Record<string, unknown> : null;
-      calls.push({ method, path, body });
-      if (nextMode === "503") {
-        sendHttp(id, 503, { error: "runner restarting" });
-        return;
-      }
-      if (method === "POST" && path === "/v1/sessions") {
-        if (nextMode === "drop-body") {
-          queueMicrotask(() => {
-            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
-              type: "http_head", id, status: 200, headers: { "Content-Type": "application/json" },
-            }));
-            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
-              type: "http_end", id, error: "response stream lost",
-            }));
-          });
-          return;
-        }
-        createdSeq += 1;
-        const newSid = `S-NEW-${createdSeq}`;
-        const emit = () => sendHttp(id, 200, {
-          session: { id: newSid, title: "Icons", working: true, waiting_on_you: false, updated: clock / 1000, preview: "ok" },
-          item: { id: `live-${createdSeq}`, kind: "user", text: String(body?.text ?? "") },
-        });
-        if (nextMode === "defer") releaseDeferred = emit;
-        else emit();
-        return;
-      }
-      if (method === "POST" && path.endsWith("/messages")) {
-        if (nextMode === "drop-body") {
-          queueMicrotask(() => {
-            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
-              type: "http_head", id, status: 202, headers: { "Content-Type": "application/json" },
-            }));
-            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
-              type: "http_end", id, error: "response stream lost",
-            }));
-          });
-          return;
-        }
-        if (nextMode === "slow-body") {
-          const payloadText = JSON.stringify({ ok: true, item: { id: `msg-${calls.length}`, kind: "user", text: String(body?.text ?? "") } });
-          queueMicrotask(() => {
-            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
-              type: "http_head", id, status: 202, headers: { "Content-Type": "application/json" },
-            }));
-          });
-          releaseDeferred = () => {
-            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
-              type: "http_body", id, data: Buffer.from(payloadText).toString("base64"),
-            }));
-            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "http_end", id }));
-          };
-          return;
-        }
-        sendHttp(id, 202, { ok: true, item: { id: `msg-${calls.length}`, kind: "user", text: String(body?.text ?? "") } });
-      }
-    };
-
-    sockets.push({ ws, tags: ["cloud"] });
-    hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
-      type: "hello",
+    const engine = new TestEngine("cloud", {
       home: "~",
       engines: { antigravity: { models: ["gemini-4-neon-high"], default: "gemini-4-neon-high" } },
-      busy: [],
-      own: [],
-      held: [],
-      always_on: true,
-      default: true,
-      messaging: 2,
-      recycle: 2,
-      message_id: 2,
-    }));
+      busy: [], own: [], held: [], messaging: 2, recycle: 2, message_id: 2,
+    });
+    const dropped = (status: number) => new Response(new ReadableStream({
+      start(controller) { controller.error(new Error("response stream lost")); },
+    }), { status, headers: { "Content-Type": "application/json" } });
+    engine.request = async (method, path, _headers, bytes) => {
+      const body = bytes.length ? JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown> : null;
+      calls.push({ method, path, body });
+      if (nextMode === "503") return Response.json({ error: "runner restarting" }, { status: 503 });
+      if (method === "POST" && path === "/v1/sessions") {
+        if (nextMode === "drop-body") return dropped(200);
+        createdSeq++;
+        const session = { id: "S-NEW-" + createdSeq, title: "Icons", working: true, waiting_on_you: false, updated: clock / 1000, preview: "ok" };
+        const item = { id: "live-" + createdSeq, kind: "user", text: String(body?.text ?? "") };
+        if (nextMode === "defer") await new Promise<void>(resolve => { releaseDeferred = resolve; });
+        return Response.json({ session, item });
+      }
+      if (method === "POST" && path.endsWith("/messages")) {
+        if (nextMode === "drop-body") return dropped(202);
+        const item = { id: "msg-" + calls.length, kind: "user", text: String(body?.text ?? "") };
+        if (nextMode === "slow-body") {
+          return new Response(new ReadableStream({
+            start(controller) {
+              releaseDeferred = () => {
+                controller.enqueue(new TextEncoder().encode(JSON.stringify({ ok: true, item })));
+                controller.close();
+              };
+            },
+          }), { status: 202, headers: { "Content-Type": "application/json" } });
+        }
+        return Response.json({ ok: true, item }, { status: 202 });
+      }
+      throw new Error("Unexpected request " + method + " " + path);
+    };
+    attach(hub, engine);
 
     const board = hub.board;
-    const sql = hub.ctx.storage.sql;
+    const sql = hub.board.sql;
     board.adopt("cloud", {
       session_id: "S-OLD",
       cwd: "~/workspace",
@@ -2515,7 +2092,8 @@ describe("client_msg_id idempotency", () => {
     }));
     expect(r.status).toBe(202);
     expect(queries.filter((q) => q.includes("client_sends"))).toHaveLength(0);
-    expect(queries.filter((q) => q.includes("GROUP BY machine"))).toHaveLength(1);
+    expect(queries.filter((q) => q.includes("GROUP BY machine"))).toHaveLength(0);
+    expect(t.calls.map(call => call.path)).toEqual(["/v1/sessions/S-OLD/messages"]);
   });
 
   it("never fabricates 200, auto-upgrades from unrelated recycles, or returns retryable 502 on unconfirmed recycle stream loss", async () => {
@@ -2657,7 +2235,7 @@ describe("client_msg_id idempotency", () => {
   it("POST /v1/sessions/<id>/organize forwards resolved automatic shape/color without conflicting null writes", async () => {
     const { hub, connectRunner } = makeHub();
     const runnerOrganizeBodies: Record<string, unknown>[] = [];
-    const runner = connectRunner("mac", { always_on: true, default: true }, (req) => {
+    const runner = connectRunner("mac", {}, (req) => {
       if (req.path === "/v1/sessions" || req.path.startsWith("/v1/sessions?")) {
         return {
           status: 200,
@@ -2676,17 +2254,12 @@ describe("client_msg_id idempotency", () => {
       return { status: 404, body: { error: "not found" } };
     });
 
-    const wsSent: Record<string, unknown>[] = [];
-    const origSend = runner.send.bind(runner);
-    runner.send = (raw: string) => {
-      try { wsSent.push(JSON.parse(raw)); } catch { /* ignore */ }
-      origSend(raw);
-    };
+    const frames = runner.frames;
 
     const adopted = hub.board.adopt("mac", { session_id: "S-ORG", cwd: "~", engine: "codex", model: "gpt-5" });
     hub.board.setPin(String(adopted.name), "toplevel");
     hub.board.restyle(hub.board.agent(String(adopted.name))!, { shape: "rocket", color: "#9A3550" });
-    wsSent.length = 0;
+    frames.length = 0;
 
     // Combined rename + Automatic reset: runner receives resolved `passport` and sibling color, never raw null.
     const res1 = await hub.fetch(new Request("https://hub.test/v1/sessions/S-ORG/organize", {
@@ -2700,8 +2273,8 @@ describe("client_msg_id idempotency", () => {
     expect(runnerOrganizeBodies[0].shape).toBe("passport");
     expect(typeof runnerOrganizeBodies[0].color).toBe("string");
     expect(String(runnerOrganizeBodies[0].color)).toMatch(/^#[0-9A-F]{6}$/);
-    // No separate WS organize echo races against the forwarded HTTP organize request.
-    expect(wsSent.filter((m) => m.type === "organize")).toHaveLength(0);
+    // No separate organize echo races against the forwarded HTTP organize request.
+    expect(frames.filter((m) => m.type === "organize")).toHaveLength(0);
 
     // Subsequent title-only rename on an automatic glyph atomically forwards the updated shape too.
     const res2 = await hub.fetch(new Request("https://hub.test/v1/sessions/S-ORG/organize", {
@@ -2712,7 +2285,7 @@ describe("client_msg_id idempotency", () => {
     expect(res2.status).toBe(200);
     expect(runnerOrganizeBodies).toHaveLength(2);
     expect(runnerOrganizeBodies[1]).toEqual({ title: "Keynote Slides", shape: "slides" });
-    expect(wsSent.filter((m) => m.type === "organize")).toHaveLength(0);
+    expect(frames.filter((m) => m.type === "organize")).toHaveLength(0);
 
     // Combined rename + manual color (without explicit shape) still refreshes the automatic glyph and forwards all three.
     const res3 = await hub.fetch(new Request("https://hub.test/v1/sessions/S-ORG/organize", {
@@ -2729,7 +2302,7 @@ describe("client_msg_id idempotency", () => {
       manualShape: false,
       manualColor: true,
     });
-    expect(wsSent.filter((m) => m.type === "organize")).toHaveLength(0);
+    expect(frames.filter((m) => m.type === "organize")).toHaveLength(0);
   });
 });
 

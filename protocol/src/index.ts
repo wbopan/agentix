@@ -3,10 +3,10 @@
 //   messaging  explicit messaging: cards and blocks, attachments, reply chips, stored user messages
 //   board      agents, posts, channels, peers, triggers, engines
 //   sessions   the conversation list, pages of a conversation, recycle results
-//   events     the app's stream of changes (SSE) and the Worker's feed frames
-//   runner     the runner's WebSocket, both ways
+//   events     the app's stream of changes (SSE) and WebSocket feed frames
+//   runner     in-process messages between the Hub and the engine
 //   mcp        the agentix MCP endpoint (JSON-RPC)
-//   api        request bodies of /v1 and /sync
+//   api        app requests and local push payloads
 //   usage      Settings > Usage
 //   telemetry  the app's telemetry
 //   bridge     the native app <-> web page bridge (WKWebView message handlers and SwarmChat.receive)

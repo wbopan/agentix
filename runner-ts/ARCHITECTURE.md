@@ -1,40 +1,37 @@
 # Runner on Node 22: architecture
 
-This package is the TypeScript runner on Node 22 that replaced the retired Python runner (`runner/*.py`, ~28k lines of Python standard library).
+The Node Hub opens the engine runtime through `dist/local.mjs`. The `runner.mjs`
+entry point also provides local tools and a standalone loopback HTTP listener.
 
 ## Goals
 
-- One process, one event loop. The Python runner runs 24 threads guarded by 13 locks. It also talks to itself over
-  HTTP: `link.py` reaches the rest of the runner through `127.0.0.1:41120` and polls it every second. Here the hub
-  link calls the store directly and follows its events.
-- Typed boundaries. Hub messages come from `@agentix/protocol` (`RunnerMessage`, `HubMessage`). App-facing JSON keeps
-  its current shape, so the hub and the app need no change.
+- One process and event loop for the Hub and the embedded runtime. The Hub calls
+  the router directly and subscribes to store events.
+- Typed messages through `@agentix/protocol` (`RunnerMessage` and `HubMessage`).
 - Compatible on disk across restarts. The runner reads and writes `~/.local/share/agentix`, taking `runner.lock` and
   persisting `in-place-restart.json`, `pending.json`, and detached engine host sockets so an in-place restart
   resumes without losing conversations or running turns.
-- Port behavior, not code. Dead code, duplicated implementations and workarounds that only exist because of Python
-  threads are not ported (see "Not ported" below).
 
 ## Process model
 
 ```
-runner.mjs (one Node process)
- ├─ http: node:http on 127.0.0.1:$RUNNER_PORT (default 41120) ─┐
- ├─ link: ws to <hub>/exec/<machine> ── tunnel ─────────────────┴─> api/router (in process, no loopback)
+hub-node.cjs --local
+ ├─ public HTTP API, MCP, event feeds (WebSocket and SSE)
+ ├─ local.mjs: in-process router and board callbacks
+ ├─ loopback HTTP on 127.0.0.1:$RUNNER_PORT (default 41120)
  ├─ store: sessions, turns, queues, notifications, board directory
  ├─ engines: EnginePool<key> per engine ── unix socket ──> engine host (detached, survives runner restarts)
  │                                                           └─ agy acp | claude-agent-acp | codex-acp
- └─ background tasks: shared sync, usage, plugin checks, cost index, updater (timers, no threads)
+ └─ background tasks: usage, plugin checks, cost index, updater (timers, no threads)
 ```
 
 - Engine hosts. Each engine process runs under a detached host (`dist/agyhost.mjs`) that holds its stdio and relays
   it to one runner over a Unix socket: the `{"agyhost": ...}` hello line, request renumbering, replay of unanswered
   engine requests, and `prompt_done` / receipt tracking. A restarted runner reconnects to and adopts surviving hosts
   (including hosts speaking the earlier protocol without `inherited_prompt_done`).
-- Handover. SIGUSR1 (in-place restart) and SIGTERM (stop) work as today: go silent, close the hub socket, free the
-  port, detach from every host, write `pending.json` and the in-place marker, exit. The successor takes
-  `runner.lock`, binds the port and adopts the hosts. The on-demand instance still logs `handed off: exiting`, which
-  `entrypoint.sh` waits for.
+- Restart. During an in-place restart the runtime detaches from surviving hosts,
+  records pending work and releases the local listener and lock. The successor
+  acquires `runner.lock` and adopts the hosts.
 - Sandbox. `runner.mjs sandbox exec --backend bwrap|seatbelt -- <cmd>` replaces `python3 sandbox.py exec`, with the
   same bwrap arguments and Seatbelt profile.
 
@@ -51,9 +48,9 @@ runner.mjs (one Node process)
 | `src/engines/codex/` | `CodexSession`, `codex_engine.py` | Codex adapter |
 | `src/transcript/` | `Session` base, commentary/paging/NO_REPLY/midstream-400 | engine-neutral step model and shaping |
 | `src/store/` | `Store` | sessions, send/steer/queue/cancel, models and accounts, pending, board directory, notifications, artifacts |
-| `src/api/` | `Handler` | router `(request) -> response` shared by the HTTP server and the tunnel; SSE |
-| `src/link/` | `link.py` | hub socket (`ws`), tunnel, board turns driven by store events |
-| `src/sync/` | `shared.py`, `services.py` | shared settings, container services |
+| `src/api/` | `Handler` | router `(request) -> response` shared by the HTTP server and the Hub, SSE |
+| `src/link/` | `link.py` | local board messages, turns driven by store events |
+| `src/sync/` | `services.py` | managed local services |
 | `src/usage/` | usage fetchers ×3, `Cost`, timelines, `agentuse.py` | one cached probe per engine, cost and timeline |
 | `src/plugins/` | `pluginstats.py`, settings/plugins/control | plugin inventory, checks, settings |
 | `src/home/` | `home.py`, `wiki.py`, `worktrees.py`, instructions | home seeding, Wiki, worktrees, standing instructions |

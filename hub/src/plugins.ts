@@ -70,8 +70,3 @@ export function mergeDetail(answers: [string, Plugin][]): Plugin | null {
     .sort((a, b) => b.calls - a.calls || a.name.localeCompare(b.name));
   return out;
 }
-
-/** The machines that stay on first, each kind in the order given (by conversations, most first). */
-export function keepersFirst<T>(machines: T[], alwaysOn: (m: T) => boolean): T[] {
-  return [...machines.filter(alwaysOn), ...machines.filter((m) => !alwaysOn(m))];
-}

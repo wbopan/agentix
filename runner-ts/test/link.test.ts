@@ -1,11 +1,7 @@
-import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
-import { WebSocketServer, type WebSocket } from "ws";
 import { buildRouter } from "../src/api/routes";
 import { acctCli } from "../src/cli/acct";
 import { buildTempAgyHome, buildTempCodexHome, enforceQuotaGuard, QuotaGuardError } from "../src/cli/headless";
@@ -29,8 +25,8 @@ afterEach(async () => {
   while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true });
 });
 
-describe("Link (in-process tunnel + event-driven watch)", () => {
-  it("connects via WS, sends hello, tunnels HTTP with raw deflate in-process, and answers whose", async () => {
+describe("Embedded Link", () => {
+  it("reports local capabilities, sessions, ownership and directory changes", async () => {
     const root = makeTemp();
     const state = join(root, "state");
     const agyDir = join(root, "agy");
@@ -66,95 +62,31 @@ describe("Link (in-process tunnel + event-driven watch)", () => {
     const agentUse = new AgentUse(join(state, "usage.db"), [agyDir], undefined, "", "");
     const router = buildRouter({ store, pluginStats, agentUse, startedAt: Date.now() / 1000, readOnly: true });
 
-    // Real HTTP + WebSocket mock Hub
-    const httpSrv = createServer((req, res) => {
-      res.writeHead(404);
-      res.end();
-    });
-
-    const wss = new WebSocketServer({ server: httpSrv });
-    const received: any[] = [];
-    let hubSocket: WebSocket | null = null;
-    const waiters: Array<() => void> = [];
-    const waitFor = (pred: () => boolean, timeoutMs = 4000) =>
-      new Promise<void>((resolve, reject) => {
-        if (pred()) return resolve();
-        const timer = setTimeout(() => reject(new Error("timeout waiting for WS message")), timeoutMs);
-        const check = () => {
-          if (pred()) {
-            clearTimeout(timer);
-            resolve();
-          }
-        };
-        waiters.push(check);
-      });
-
-    wss.on("connection", (ws) => {
-      hubSocket = ws;
-      ws.on("message", (d) => {
-        const txt = d.toString("utf8");
-        if (txt === "ping") {
-          ws.send("pong");
-          return;
-        }
-        received.push(JSON.parse(txt));
-        for (const fn of [...waiters]) fn();
-      });
-    });
-
-    await new Promise<void>((resolve) => httpSrv.listen(0, "127.0.0.1", resolve));
-    const port = (httpSrv.address() as AddressInfo).port;
-    const link = new Link(store, router, {
-      machine: "test-box",
-      key: "test-secret",
-      hubUrl: `http://127.0.0.1:${port}`,
-      enableServices: false,
-      stateDir: state,
-    });
-    cleanups.push(async () => {
+    const link = new Link(store, { enableServices: false, stateDir: state });
+    cleanups.push(() => {
       link.halt();
-      wss.close();
-      await new Promise<void>((r) => httpSrv.close(() => r()));
       pluginStats.stop();
       agentUse.stop();
       store.telemetry.close();
     });
-
-    void link.run();
-    await waitFor(() => received.some((m) => m.type === "hello"));
-    const hello = received.find((m) => m.type === "hello");
+    const received: import("@agentix/protocol").RunnerMessage[] = [];
+    const hello = await link.prepareLocal(msg => received.push(msg));
+    link.activateLocal();
     expect(hello.messaging).toBe(2);
     expect(hello.recycle).toBe(2);
-
-    // Send tunneled GET /v1/sessions with z=1 (raw deflate) — zero loopback HTTP!
-    hubSocket!.send(JSON.stringify({ type: "http", id: 7, method: "GET", path: "/v1/sessions", content_type: null, chunks: 0, z: 1 }));
-    await waitFor(() => received.some((m) => m.type === "http_end" && m.id === 7));
-    const head = received.find((m) => m.type === "http_head" && m.id === 7);
-    expect(head.status).toBe(200);
-    expect(head.z).toBe(1);
-    const bodyRaw = Buffer.concat(
-      received.filter((m) => m.type === "http_body" && m.id === 7).map((m) => Buffer.from(m.data, "base64")),
-    );
-    const bodyJson = JSON.parse(inflateRawSync(bodyRaw).toString("utf8"));
-    expect(bodyJson.sessions.length).toBe(1);
-    expect(bodyJson.sessions[0].id).toBe(sid);
-
-    // Send `whose`
-    hubSocket!.send(JSON.stringify({ type: "whose", id: 9, conversation_id: sid }));
-    await waitFor(() => received.some((m) => m.type === "whose_answer" && m.id === 9));
-    const whose = received.find((m) => m.type === "whose_answer" && m.id === 9);
-    expect(whose.session_id).toBe(sid);
-
-    // Send `names` and verify boardDirectory updated
-    hubSocket!.send(
-      JSON.stringify({
-        type: "names",
-        agents: { w: { session: sid, label: "W", notify: true, explicit_messaging: true } },
-        explicit_messaging_default: true,
-        caps: { recycle: 2 },
-      }),
-    );
-    await new Promise((r) => setTimeout(r, 80));
+    const response = await router.handle({
+      method: "GET", url: "/v1/sessions", headers: {}, body: Buffer.alloc(0),
+      signal: new AbortController().signal, viaHub: true,
+    });
+    expect(response.status).toBe(200);
+    if (!Buffer.isBuffer(response.body)) throw new Error("Expected a session list");
+    expect(JSON.parse(response.body.toString()).sessions).toMatchObject([{ id: sid }]);
+    link.handleHubMessage({ type: "whose", id: 9, conversation_id: sid });
+    expect(received).toContainEqual(expect.objectContaining({ type: "whose_answer", id: 9, session_id: sid }));
+    link.handleHubMessage({
+      type: "names", agents: { w: { session: sid, label: "W", notify: true, explicit_messaging: true } },
+      missing_titles: [], explicit_messaging_default: true, caps: { recycle: 2 },
+    });
     expect(store.boardNames.get("w")).toBe(sid);
   });
 });

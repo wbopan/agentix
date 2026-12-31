@@ -1,20 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { feedResponse, type FeedSocket } from "../src/feed";
+import { feedResponse } from "../src/feed";
+import { memoryHub } from "./memory-hub";
 
-const event = (data: object) => `data: ${JSON.stringify(data)}\n\n`;
-
-/** The Worker's end of a feed socket: the test plays the Hub. */
-function socket() {
-  const listeners: Record<string, ((e: any) => void)[]> = { message: [], close: [], error: [] };
-  let closed = false;
-  const ws: FeedSocket = {
-    accept() {},
-    addEventListener(type, l) { listeners[type].push(l); },
-    close() { closed = true; },
-  };
-  const send = (m: object) => listeners.message.forEach((l) => l({ data: JSON.stringify(m) }));
-  const end = () => listeners.close.forEach((l) => l({}));
-  return { ws, send, end, closed: () => closed };
+function open(keepalive = 60_000) {
+  const hub = memoryHub();
+  const url = new URL("https://hub.test/v1/events");
+  url.searchParams.set("since", String(hub.events.head()));
+  url.searchParams.set("boot", hub.events.boot());
+  const response = feedResponse(hub, url, keepalive);
+  return { hub, url, reader: response.body!.getReader() };
 }
 
 async function readEvents(reader: ReadableStreamDefaultReader<Uint8Array>, n: number) {
@@ -36,34 +30,30 @@ async function readEvents(reader: ReadableStreamDefaultReader<Uint8Array>, n: nu
 
 describe("feedResponse", () => {
   it("streams the Hub's numbered events as they come", async () => {
-    const s = socket();
-    const pending = feedResponse(s.ws, 60_000);
-    s.send({ h: 200, headers: { "content-type": "text/event-stream" } });
-    const reader = (await pending).body!.getReader();
-    s.send({ e: event({ type: "items", session: "a", seq: 1e12 }) + event({ type: "state", seq: 1e12 + 1 }) });
+    const { hub, reader } = open();
+    hub.broadcastEvent({ type: "items", session: "a" });
+    hub.broadcastEvent({ type: "state" });
     expect(await readEvents(reader, 2)).toEqual([{ type: "items", session: "a", seq: 1e12 }, { type: "state", seq: 1e12 + 1 }]);
-    s.end();
+    for (const feed of hub.feeds) feed.close(1001, "Going Away");
+    expect(hub.feeds.size).toBe(0);
     expect((await reader.read()).done).toBe(true);
   });
 
-  it("passes on a failed head, and a socket that closes first is the machine being offline", async () => {
-    const s = socket();
-    const pending = feedResponse(s.ws, 60_000);
-    s.send({ h: 404, headers: {} });
-    expect((await pending).status).toBe(404);
-    expect(s.closed()).toBe(true);
-    const t = socket();
-    const offline = feedResponse(t.ws, 60_000);
-    t.end();
-    expect((await offline).status).toBe(503);
+  it("replays missed changes on reconnect and releases cancelled streams", async () => {
+    const { hub, reader, url } = open();
+    await reader.cancel();
+    expect(hub.feeds.size).toBe(0);
+    hub.broadcastEvent({ type: "state" });
+    const next = feedResponse(hub, url).body!.getReader();
+    expect(await readEvents(next, 1)).toEqual([{ type: "state", seq: 1e12 }]);
+    await next.cancel();
+    expect(hub.feeds.size).toBe(0);
   });
 
   it("sends its own keepalive", async () => {
-    const s = socket();
-    const pending = feedResponse(s.ws, 5);
-    s.send({ h: 200, headers: {} });
-    const reader = (await pending).body!.getReader();
+    const { hub, reader } = open(5);
     expect(await readEvents(reader, 1)).toEqual([": ping"]);
-    s.end();
+    for (const feed of hub.feeds) feed.close(1001, "Going Away");
+    expect(hub.feeds.size).toBe(0);
   });
 });

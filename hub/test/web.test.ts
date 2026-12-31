@@ -78,9 +78,9 @@ describe("Node web security", () => {
     expect(await upgrade("/v1/events", same)).toBe(101);
     expect(await post({ Authorization: "Bearer " + APP_KEY })).toBe(200);
     const runner = { Cookie: WEB_COOKIE + "=" + RUNNER_KEY, Origin: base };
-    expect(await upgrade("/exec/m1", runner)).toBe(401);
-    expect((await fetch(base + "/sync/m1", { headers: runner })).status).toBe(401);
-    expect(calls).toHaveBeenCalledTimes(3);
+    expect(await upgrade("/exec/m1", runner)).toBe(404);
+    expect((await fetch(base + "/sync/m1", { headers: runner })).status).toBe(404);
+    expect(calls).toHaveBeenCalledTimes(2);
   });
 
   it("requires POST + same-origin for /logout and sets Secure over HTTPS", async () => {

@@ -1,11 +1,9 @@
 import { appendFileSync, copyFileSync, linkSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { buildSync } from "esbuild";
 import { SCHEMA } from "../../hub/src/board/schema";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, onTestFinished, vi } from "vitest";
-import WebSocket, { WebSocketServer } from "ws";
 import { dist, listen, port, setup, wait } from "./cli-fixture";
 
 function history({ home, state }: ReturnType<typeof setup>, count = 800) {
@@ -83,59 +81,6 @@ it("keeps the local Hub responsive while loading 835 titles", async () => {
     console.log({ atDispatch, timings });
     expect(atDispatch).toBeLessThan(834);
   });
-});
-
-it("keeps Hub requests responsive while syncing 835 titles over a compression-capable socket", async () => {
-  const { f, db, data } = titleHistory();
-  const hub = join(f.home, "hub.cjs");
-  buildSync({ entryPoints: [resolve(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true, outfile: hub });
-  const n = await port();
-  const url = "http://127.0.0.1:" + n;
-  f.launch([hub, "--port", String(n), "--data", data], { AGENTIX_TOKEN: "tok" });
-  await vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
-  // Relay actual frames in both directions. The Node host itself does not offer this extension.
-  const proxy = createServer((_, res) => res.writeHead(404).end());
-  const relay = new WebSocketServer({ server: proxy, perMessageDeflate: true });
-  const frames: string[] = [];
-  let extensions = "";
-  let hello = 0;
-  let ready!: () => void;
-  const routed = new Promise<void>(resolve => { ready = resolve; });
-  relay.on("connection", (runner, req) => {
-    extensions = runner.extensions;
-    const upstream = new WebSocket(url.replace("http:", "ws:") + req.url, { headers: { Authorization: "Bearer tok" } });
-    const pending: (string | WebSocket.RawData)[] = [];
-    runner.on("message", (raw, binary) => {
-      const type = binary ? "http_body" : JSON.parse(String(raw)).type;
-      const frame = binary ? raw : String(raw);
-      if (type === "hello") hello = performance.now();
-      frames.push(type);
-      if (upstream.readyState === WebSocket.OPEN) upstream.send(frame);
-      else pending.push(frame);
-    });
-    upstream.on("open", () => { for (const msg of pending) upstream.send(msg); });
-    upstream.on("message", raw => {
-      runner.send(String(raw));
-      if (JSON.parse(String(raw)).type === "http") ready();
-    });
-    runner.on("close", () => upstream.close());
-  });
-  onTestFinished(() => relay.close());
-  const config = join(f.home, ".config/agentix");
-  writeFileSync(join(config, "machine"), "m1");
-  writeFileSync(join(config, "runner.key"), "tok");
-  const local = await port();
-  f.launch([join(dist, "runner.mjs")], {
-    RUNNER_PORT: String(local), AGENTIX_RUNNER_URL: "http://127.0.0.1:" + local,
-    AGENTIX_SWARMD_HTTP: "http://127.0.0.1:" + await listen(proxy),
-  });
-  await routed;
-  const afterHello = performance.now() - hello;
-  const { timings } = await checkTitles(url, db);
-  console.log({ afterHello, timings, extensions, frames: frames.length });
-  expect(frames).toContain("http_body");
-  expect(extensions).toBe("");
-  expect(frames.length).toBeLessThan(24);
 });
 
 async function expectStartupReset(base: string) {
@@ -235,12 +180,7 @@ it.each([true, false])("serves metadata and the complete directory during histor
   const requests: string[] = [];
   const server = createServer((req, res) => { requests.push(req.method + " " + req.url); res.end('{"items":[]}'); });
   const hub = "http://127.0.0.1:" + await listen(server);
-  const ws = new WebSocketServer({ server });
-  onTestFinished(() => { ws.close(); });
-  let hello = 0;
-  ws.on("connection", peer => peer.on("message", raw => {
-    if (JSON.parse(String(raw)).type === "hello") hello = performance.now();
-  }));
+  server.on("upgrade", (req, socket) => { requests.push("upgrade " + req.url); socket.destroy(); });
   const n = await port();
   const base = "http://127.0.0.1:" + n;
   const start = performance.now();
@@ -262,12 +202,9 @@ it.each([true, false])("serves metadata and the complete directory during histor
   const directory = performance.now() - start;
   expect(await sessions("?all=1")).toEqual([...ids, "empty"].sort());
   for (const path of ["board", "plugins/overview", "processes"]) expect((await fetch(base + "/v1/" + path)).status).toBe(200);
-  if (!readOnly) await vi.waitFor(() => expect(hello, f.output()).toBeGreaterThan(0), wait);
-  console.log({ meta, directory, hello: hello && hello - start });
+  console.log({ meta, directory });
   expect(meta).toBeLessThan(2000);
   expect(directory).toBeLessThan(5000);
-  if (readOnly) expect(hello).toBe(0);
-  else expect(hello - start).toBeLessThan(2000);
   for (const [sid, count] of [["chat-798", 180], ["chat-799", 181], ["agy-31", 1000]] as const) {
     const res = await fetch(base + "/v1/sessions/" + sid);
     const detail = await res.json() as { session: { items: {text: string}[] } };
@@ -281,7 +218,7 @@ it.each([true, false])("serves metadata and the complete directory during histor
   child.kill(readOnly ? "SIGTERM" : "SIGUSR1");
   await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
   expect(JSON.parse(readFileSync(pending, "utf8"))).toEqual(saved);
-  expect(requests.filter(s => /DELETE|\/sync\/session/.test(s))).toEqual([]);
+  expect(requests).toEqual([]);
 });
 
 it("preserves unexamined queues and receipts when restarted during pending reconciliation", async () => {
@@ -313,7 +250,7 @@ it("preserves unexamined queues and receipts when restarted during pending recon
   expect(disk).toEqual(saved);
 });
 
-it("checks a cold recycle source before creating a replacement over HTTP or WebSocket", async () => {
+it("checks a cold recycle source before creating a replacement over HTTP or local dispatch", async () => {
   const f = setup();
   const { e } = await f.engine();
   e.detach();
@@ -329,22 +266,10 @@ it("checks a cold recycle source before creating a replacement over HTTP or WebS
   const config = join(f.home, ".config/agentix");
   writeFileSync(join(config, "machine"), "test");
   writeFileSync(join(config, "runner.key"), "test-key");
-  const hub = createServer((_req, res) => { res.end('{}'); });
-  const ws = new WebSocketServer({ server: hub });
-  onTestFinished(() => { ws.close(); });
   const frames: unknown[] = [];
-  ws.on("connection", peer => peer.on("message", raw => {
-    const frame = JSON.parse(String(raw));
-    frames.push(frame);
-    if (frame.type === "hello") peer.send(JSON.stringify({
-      type: "send", agent: "next", turn: 1, by: null, model: "", cwd: f.home, engine: "claude-code",
-      text: "recycle", session_id: null, recycle_from: "chat-798",
-    }));
-  }));
-  const n = await port();
-  const base = "http://127.0.0.1:" + n;
-  const child = f.launch([join(dist, "runner.mjs")], {
-    RUNNER_PORT: String(n), AGENTIX_RUNNER_URL: base, AGENTIX_SWARMD_HTTP: "http://127.0.0.1:" + await listen(hub),
+  const { child, base } = await f.embedded(frame => frames.push(frame), {
+    type: "send", agent: "next", turn: 1, by: null, model: "", cwd: f.home, engine: "claude-code",
+    text: "recycle", session_id: null, recycle_from: "chat-798",
   });
   await vi.waitFor(async () => expect((await fetch(base + "/v1/meta")).status).toBe(200), wait);
   const recycle = (sid: string) => fetch(base + "/v1/sessions", {

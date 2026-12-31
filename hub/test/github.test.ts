@@ -98,10 +98,10 @@ it("receipts alone never schedule a board alarm or restore one on startup", asyn
   expect(await hook(delivery())).toBe(204);
   expect(board.all("SELECT * FROM ci_receipts")).toHaveLength(1);
   expect(board.due()).toBeNull();
-  await host!.hub.ctx.storage.deleteAlarm();
+  await host!.hub.storage.deleteAlarm();
   await host!.close();
   await listen();
-  expect(await host!.hub.ctx.storage.getAlarm()).toBeNull();
+  expect(await host!.hub.storage.getAlarm()).toBeNull();
 });
 
 it("fails closed without a secret", async () => {

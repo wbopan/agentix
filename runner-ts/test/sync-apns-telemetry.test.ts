@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildAlertPayload, buildBackgroundClearPayload } from "../src/apns";
-import { isExcluded } from "../src/sync/shared";
 import { Telemetry } from "../src/telemetry";
 
 const temps: string[] = [];
@@ -31,19 +30,7 @@ describe("local tar archives", () => {
   });
 });
 
-describe("sync/shared, apns, and telemetry", () => {
-  it("excludes build/git paths", () => {
-    const prevInst = process.env.AGENTIX_INSTANCE;
-    process.env.AGENTIX_INSTANCE = "default";
-    try {
-      expect(isExcluded(".claude/settings.json")).toBe(false);
-      expect(isExcluded(".gemini/config/plugins/foo")).toBe(true);
-    } finally {
-      if (prevInst === undefined) delete process.env.AGENTIX_INSTANCE;
-      else process.env.AGENTIX_INSTANCE = prevInst;
-    }
-  });
-
+describe("APNs and telemetry", () => {
   it("builds valid APNs alert and background-clear payloads", () => {
     const alert = buildAlertPayload({
       title: "Agentix",

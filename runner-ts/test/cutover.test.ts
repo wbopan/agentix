@@ -1,13 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { symlinkSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { buildSync } from "esbuild";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { WebSocketServer } from "ws";
 import { seedWiki } from "../src/home/home";
-import { dist, listen, node, port, setup, wait } from "./cli-fixture";
+import { dist, node, port, setup, wait } from "./cli-fixture";
 
 it("survives connect-and-close probes during a turn", async () => {
   const f = setup();
@@ -57,7 +55,7 @@ it.each(["restored", "extra", "read-only"])("preserves an active turn and its qu
     ts: Date.now() / 1000, ord: 2e9, live: true, _queue: [{ type: "text", text: "second" }] }] });
   writeFileSync(path, queued);
   if (!readOnly) e.detach();
-  const { post, child } = await f.runner("", readOnly ? { RUNNER_NO_AGY: "1" } : {});
+  const { post, child } = await f.runner(readOnly ? { RUNNER_NO_AGY: "1" } : {});
   if (readOnly) {
     expect((await post("/v1/sessions/" + sessionId + "/messages", { text: "new" })).status).toBe(403);
     expect(await pending).toMatchObject({ stopReason: "end_turn" });
@@ -129,23 +127,16 @@ it("binds a late local session on an unchanged directory after restart", async (
   expect(persisted()).toEqual({ [sid]: "localpeer" });
 });
 
-it.each(["remote", "local"])("binds direct sessions once on first MCP use and delivers a spawned peer’s replies together (%s)", async mode => {
+it("binds direct sessions once on first MCP use and delivers a spawned peer's replies together", async () => {
   const f = setup();
   const hub = join(f.home, "hub/dist/hub.cjs");
   buildSync({ entryPoints: [resolve(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true, outfile: hub });
   const n = await port();
   const url = "http://127.0.0.1:" + n;
   const args = [hub, "--port", String(n)];
-  const ready = async () => vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
-  if (mode === "remote") {
-    f.launch(args, { AGENTIX_TOKEN: "tok" });
-    await ready();
-  }
   const wiki = join(f.home, "personal-wiki");
-  if (mode === "local") {
-    seedWiki(wiki, {});
-    writeFileSync(join(wiki, "topics/guide.md"), "索引测试 reference");
-  }
+  seedWiki(wiki, {});
+  writeFileSync(join(wiki, "topics/guide.md"), "\u7d22\u5f15\u6d4b\u8bd5 reference");
   // Keep the reviewer active through the parent’s own_end quiet window.
   const { e } = await f.engine({ FAKE_SLOW_MS: "9000" });
   e.detach();
@@ -183,7 +174,7 @@ it.each(["remote", "local"])("binds direct sessions once on first MCP use and de
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     }) };
   };
-  const { post } = await (mode === "local" ? local() : f.runner(url));
+  const { post } = await local();
   const listAgents = async () => {
     const res = await fetch(url + "/api/agents", { headers: { Authorization: "Bearer tok" } });
     expect(res.status).toBe(200);
@@ -223,13 +214,11 @@ it.each(["remote", "local"])("binds direct sessions once on first MCP use and de
   expect(direct, f.output()).toMatchObject([{ session_id: sid, machine: "m1", engine: "claude-code", model: "m1" }]);
   await vi.waitFor(() => expect(JSON.parse(readFileSync(join(f.state, "board.json"), "utf8")).agents[sid]).toBe(direct[0].name), wait);
 
-  if (mode === "local") {
-    for (const query of ["索", "索引", "索引测试", "REFERENCE"]) {
-      expect(JSON.parse(await call("search_wiki", { query }))).toContainEqual(expect.objectContaining({ path: "topics/guide.md" }));
-    }
-    writeFileSync(join(wiki, "topics/guide.md"), "Updated reference");
-    writeFileSync(join(wiki, "recent.md"), "Updated resident");
+  for (const query of ["\u7d22", "\u7d22\u5f15", "\u7d22\u5f15\u6d4b\u8bd5", "REFERENCE"]) {
+    expect(JSON.parse(await call("search_wiki", { query }))).toContainEqual(expect.objectContaining({ path: "topics/guide.md" }));
   }
+  writeFileSync(join(wiki, "topics/guide.md"), "Updated reference");
+  writeFileSync(join(wiki, "recent.md"), "Updated resident");
   // Use the bound session over HTTP and observe prompts delivered to the engine host.
   const task = { name: "Reviewer", brief_title: "Review", brief: "SLOW review", repo: "none" };
   await call("spawn", { ...task, id: "reviewer", channel: "review" });
@@ -254,49 +243,10 @@ it.each(["remote", "local"])("binds direct sessions once on first MCP use and de
   expect(prompts()).toEqual([]);
   await vi.waitFor(() => expect(f.output()).toContain("turn 1 of reviewer end_turn"), { timeout: 15_000 });
   await vi.waitFor(() => expect(prompts(), f.output()).toEqual([expect.stringMatching(/review-complete.*review-report/)]), wait);
-  if (mode === "local") {
-    expect(prompts()[0]).toMatch(/review-report.*<memory_updates>.*guide.md.*recent.md.*<\/memory_updates>/);
-    expect(prompts()[0]).not.toContain("Updated resident");
-  }
+  expect(prompts()[0]).toMatch(/review-report.*<memory_updates>.*guide.md.*recent.md.*<\/memory_updates>/);
+  expect(prompts()[0]).not.toContain("Updated resident");
   await call("spawn", { ...task, id: "blind", channel: "blind", subscribe: false });
   expect(await call("subscribe")).not.toContain("blind");
-});
-
-it("backs off after 409 and 503 upgrades and sends hello on reconnect", async () => {
-  const f = setup();
-  const srv = createServer((_, res) => res.end("{}"));
-  const ws = new WebSocketServer({ noServer: true });
-  const attempts: number[] = [];
-  let hello = false;
-  srv.on("upgrade", (req, socket, head) => {
-    attempts.push(Date.now());
-    const status = [409, 503][attempts.length - 1];
-    if (status) socket.end("HTTP/1.1 " + status + " Busy\r\nContent-Length: 0\r\n\r\n");
-    else ws.handleUpgrade(req, socket, head, peer => {
-      peer.on("message", data => { if (data.toString().includes('"hello"')) hello = true; });
-    });
-  });
-  onTestFinished(() => { ws.close(); });
-  const { child } = await f.runner("http://127.0.0.1:" + await listen(srv));
-  await vi.waitFor(() => expect(hello, f.output()).toBe(true), { timeout: 10000 });
-  expect(child.exitCode).toBeNull();
-  expect(attempts[2] - attempts[0]).toBeGreaterThan(5000);
-});
-
-it("does not acknowledge a failed WebSocket handoff", async () => {
-  const f = setup();
-  mkdirSync(join(f.state, "pending.json"));
-  const srv = createServer((req, res) => res.end("{}"));
-  const ws = new WebSocketServer({ server: srv });
-  onTestFinished(() => { ws.close(); });
-  const frames: string[] = [];
-  ws.on("connection", peer => peer.on("message", data => frames.push(String(data))));
-  const { child } = await f.runner("http://127.0.0.1:" + await listen(srv));
-  await vi.waitFor(() => expect(frames.some(frame => frame.includes('"hello"'))).toBe(true), wait);
-  for (const peer of ws.clients) peer.send(JSON.stringify({ type: "handoff" }));
-  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(1), wait);
-  expect(f.output()).toContain("pending save failed");
-  expect(frames.join("")).not.toContain("handed_off");
 });
 
 it.each(["resume", "prompt"])("delivers once across SIGUSR1 during %s", async phase => {
@@ -398,30 +348,17 @@ it("keeps an unconfirmed delivery on disk until the successor receives hello", a
   ]);
 });
 
-it("persists local changes and finishes one handoff", async () => {
+it("persists local changes across a runner restart", async () => {
   const f = setup();
   writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
-  const srv = createServer((req, res) => {
-    req.resume();
-    res.end('{"items":[]}');
-  });
-  const ws = new WebSocketServer({ server: srv });
-  onTestFinished(() => { ws.close(); });
-  const frames: string[] = [];
-  ws.on("connection", peer => peer.on("message", data => {
-    const type = JSON.parse(String(data)).type;
-    frames.push(type);
-    if (type === "handed_off") peer.close(1000);
-  }));
-  const { child, post } = await f.runner("http://127.0.0.1:" + await listen(srv));
-  await vi.waitFor(() => expect(frames).toContain("hello"), wait);
+  const { child, post } = await f.runner();
   expect((await post("/v1/sessions/chat/organize", { title: "changed" })).status).toBe(200);
   expect(readFileSync(join(f.state, "organize.json"), "utf8")).toContain("changed");
-  for (const peer of ws.clients) peer.send('{"type":"handoff"}');
-  await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), { timeout: 8000 });
-  expect.soft(frames.filter(t => t === "hello")).toHaveLength(1);
-  expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(1);
-  expect(child.exitCode, f.output()).toBe(0);
+  child.kill("SIGUSR1");
+  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), { timeout: 8000 });
+  const next = await f.runner();
+  const detail = await fetch(next.base + "/v1/sessions/chat");
+  expect(await detail.json()).toMatchObject({ session: { title: "changed" } });
 });
 
 it("keeps guard usage JSON clean with an overlay and an isolated read-only runner", async () => {
@@ -431,7 +368,7 @@ it("keeps guard usage JSON clean with an overlay and an isolated read-only runne
   writeFileSync(join(f.state, "agy-usage.json"), JSON.stringify({
     antigravity: { at: 123, groups: [], plan: "fixture" },
   }));
-  const { base } = await f.runner("", { RUNNER_NO_AGY: "1" });
+  const { base } = await f.runner({ RUNNER_NO_AGY: "1" });
   const stdout = execFileSync(node, [join(dist, "runner.mjs"), "acct", "guard", "antigravity", "usage", "--json"], {
     env: { HOME: f.home, PATH: process.env.PATH, AGENTIX_RUNNER_URL: base, AGENTIX_RUNNER_OVERLAY: overlay },
     cwd: f.home, encoding: "utf8", stdio: "pipe", timeout: 5000,
@@ -446,7 +383,7 @@ it("only reads cached quotas and leaves inspection state unchanged", async () =>
     "claude-code": { at: 123, data: { kind: "claude", limits: [{ used: 27 }] } },
   }));
   const before = readdirSync(f.state);
-  const { child, base } = await f.runner("", { RUNNER_NO_AGY: "1" });
+  const { child, base } = await f.runner({ RUNNER_NO_AGY: "1" });
   const usage = await (await fetch(base + "/v1/usage")).json() as { accounts: unknown[] };
   expect.soft(usage.accounts).toContainEqual(expect.objectContaining({ kind: "claude", stale: true, limits: [{ used: 27 }] }));
   for (const path of ["plugins/overview", "usage/agents"]) expect((await fetch(base + "/v1/" + path)).status).toBe(200);

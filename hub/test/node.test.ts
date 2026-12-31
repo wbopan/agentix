@@ -60,106 +60,6 @@ describe("swarmd on Node", () => {
     }
   });
 
-  it.each(["never pinged", "stopped pinging", "ping during GET", "shutdown"])("handles relay timeouts (%s)", async mode => {
-    const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
-    await new Promise(r => host.server.once("listening", r));
-    const base = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
-    const headers = { Authorization: "Bearer tok" };
-    const ws = new WebSocket(base.replace("http", "ws") + "/exec/m1", { headers });
-    const closed = new Promise(resolve => ws.once("close", (code, reason) => resolve([code, String(reason)])));
-    const send = (frame: object) => ws.send(JSON.stringify(frame));
-    const frame = (type: string, path?: string) => new Promise<number>(resolve => {
-      const receive = (data: WebSocket.RawData) => {
-        const m = String(data) === "pong" ? { type: "pong" } : JSON.parse(String(data));
-        if (m.type !== type || (path && m.path !== path)) return;
-        ws.off("message", receive);
-        resolve(m.id);
-      };
-      ws.on("message", receive);
-    });
-    const ping = () => {
-      const pong = frame("pong");
-      ws.send("ping");
-      return pong;
-    };
-    const get = (path: string) => {
-      const id = frame("http", path);
-      const response = fetch(base + path, { headers });
-      return { id, response };
-    };
-    let stopped = false;
-    const warn = vi.spyOn(console, "warn");
-    try {
-      await new Promise((r, j) => { ws.once("open", r); ws.once("error", j); });
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      send({ type: "hello", engines: {}, busy: [] });
-      if (mode === "stopped pinging") {
-        await ping();
-        const slow = get("/v1/fs/private/file?token=secret");
-        const slowId = await slow.id;
-        vi.advanceTimersByTime(40_000);
-        await ping();
-        const other = get("/v1/settings");
-        const otherId = await other.id;
-        const abort = frame("http_abort");
-        vi.advanceTimersByTime(5_000);
-        const res = await slow.response;
-        expect(res.status).toBe(504);
-        expect(await res.json()).toEqual({ error: "runner request timed out" });
-        expect(await abort).toBe(slowId);
-        const log = warn.mock.calls.find(([kind]) => kind === "no_answer");
-        expect(JSON.parse(log?.[1])).toMatchObject({
-          machine: "m1", id: slowId, method: "GET", path: "/v1/fs/*", ms: 45_000,
-        });
-        send({ type: "http_head", id: slowId, status: 200 });
-        send({ type: "http_head", id: otherId, status: 204 });
-        send({ type: "http_end", id: otherId });
-        expect((await other.response).status).toBe(204);
-        await ping();
-
-        vi.advanceTimersByTime(30_000);
-      } else {
-        await frame("names");
-      }
-      if (mode === "shutdown") {
-        const requests = Array.from({ length: 5 }, (_, i) => get("/v1/settings?i=" + i));
-        await Promise.all(requests.map(r => r.id));
-        vi.advanceTimersByTime(45_000);
-        expect(await Promise.all(requests.map(async r => (await r.response).status))).toEqual(Array(5).fill(504));
-        const pending = vi.getTimerCount();
-        await host.close();
-        stopped = true;
-        const live = vi.spyOn(host.hub, "live");
-        vi.advanceTimersByTime(80_000);
-        expect({ pending, afterClose: live.mock.calls.length }).toEqual({ pending: 1, afterClose: 0 });
-        return;
-      }
-      const lost = get("/v1/settings");
-      await lost.id;
-      if (mode === "ping during GET") {
-        vi.advanceTimersByTime(10_000);
-        await ping();
-        vi.advanceTimersByTime(35_000);
-      } else {
-        vi.advanceTimersByTime(45_000);
-      }
-      expect((await lost.response).status).toBe(504);
-      if (mode !== "stopped pinging") {
-        expect(ws.readyState).toBe(WebSocket.OPEN);
-        vi.advanceTimersByTime(mode === "never pinged" ? 25_001 : 35_001);
-      }
-      // runners() observes raw registration without triggering the lazy heartbeat check in live().
-      expect(host.hub.runners()).toHaveLength(0);
-      expect(await closed).toEqual([1011, "silent"]);
-      expect(host.hub.live("m1")).toBeUndefined();
-    } finally {
-      vi.useRealTimers();
-      warn.mockRestore();
-      ws.close();
-      if (!stopped) await host.close();
-    }
-  });
-
   it("invalidates read-only snapshots when an idle runner resumes the same event stream", async () => {
     const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
     await new Promise(r => host.server.once("listening", r));
@@ -172,28 +72,16 @@ describe("swarmd on Node", () => {
       return socket;
     };
     const detail = () => fetch(base + "/v1/sessions/chat?limit=80", { headers }).then(r => r.json());
-    const connect = async (machine: string) => {
-      const socket = open("/exec/" + machine);
-      const paths: string[] = [];
-      socket.on("message", data => {
-        const m = JSON.parse(String(data));
-        if (m.type !== "http") return;
-        paths.push(m.path);
-        socket.send(JSON.stringify({ type: "http_head", id: m.id, status: 200 }));
-        if (m.path.startsWith("/v1/events")) return;
-        const body = { boot: "same", seq: 7, session: { id: "chat", can_send: true, items: [] } };
-        socket.send(JSON.stringify({ type: "http_body", id: m.id, data: Buffer.from(JSON.stringify(body)).toString("base64") }));
-        socket.send(JSON.stringify({ type: "http_end", id: m.id }));
-      });
-      await new Promise((r, j) => { socket.once("open", r); socket.once("error", j); });
-      socket.send(JSON.stringify({ type: "hello", engines: {}, busy: [] }));
-      await vi.waitFor(() => expect(paths.some(p => p.startsWith("/v1/events"))).toBe(true));
-      return paths;
+    const connect = (machine: string) => {
+      const engine = new TestEngine(machine);
+      engine.hasTranscript = id => machine === "m1" && id === "chat";
+      engine.request = async () => Response.json({ boot: "same", seq: 7, session: { id: "chat", can_send: true, items: [] } });
+      attach(host.hub, engine);
     };
     try {
       seedHistory(host.hub.board.sql, { machine: "m1", id: "chat", summary: {}, detail: { id: "chat" }, items: [] });
       const { events } = host.hub;
-      events.take("m1", 'data: {"type":"reset","boot":"same","seq":7}\n\n');
+      events.append("m1", [{ type: "reset", boot: "same", seq: 7 }]);
       const since = events.head(), boot = events.boot();
       const feed = open("/v1/events?since=" + since + "&boot=" + boot);
       const resets: number[] = [];
@@ -209,14 +97,15 @@ describe("swarmd on Node", () => {
       for (let i = 0; i < 2; i++) {
         expect(await detail()).toMatchObject({ session: { offline: true, can_send: false } });
       }
-      await connect("m2");
+      connect("m2");
       expect(resets).toEqual([]);
-      expect(await connect("m1")).toContain("/v1/events?since=7&boot=same");
+      connect("m1");
+      expect(events.cursor("m1")).toEqual({ seq: 7, boot: "same" });
       await vi.waitFor(() => expect(resets).toHaveLength(1));
       expect(resets[0]).toBeGreaterThan(since);
       expect(events.since(since, boot)).toBeNull();
       expect(await detail()).toMatchObject({ session: { id: "chat", can_send: true } });
-      await connect("m1");
+      connect("m1");
       expect(events.since(resets[0], boot)).not.toBeNull();
     } finally {
       await Promise.all(sockets.filter(s => s.readyState !== WebSocket.CLOSED).map(s =>
@@ -255,7 +144,7 @@ describe("swarmd on Node", () => {
       expect(missing).not.toContain("s-named");
       expect(missing).not.toContain("s-other");
       engine.receive({ type: "titles", entries: [["s-other", "Wrong"], ["s-named", "Wrong"], ["s-idle-5", "First"]] });
-      engine.receive({ type: "title", session_id: "s-idle-6", title: "Legacy" });
+      engine.receive({ type: "titles", entries: [["s-idle-6", "Legacy"]] });
       await vi.waitFor(() => expect(board.agent("idle-6")?.brief_title).toBe("Legacy"));
       expect(board.agent("idle-5")?.brief_title).toBe("First");
       expect(board.agent("named")?.brief_title).toBe("Keep");
@@ -550,15 +439,15 @@ describe("swarmd on Node", () => {
       expect(((await (await get("/manifest.webmanifest", { Cookie: cookie })).json()) as any).start_url).toBe("/");
       expect(((await (await get("/manifest.webmanifest")).json()) as any).start_url).toBe("/");
 
-      // Cookie CSRF protection on writes, plus Bearer bypasses Origin check; no ?token= on API; /exec & /sync Bearer-only.
+      // Cookie CSRF protection on writes, plus Bearer bypasses Origin check; no ?token= on API; retired routes always return 404.
       expect((await fetch(base + "/v1/sessions", { method: "POST", headers: { Cookie: cookie, Origin: "http://127.0.0.1:9999" }, body: "{}" })).status).toBe(403);
       expect((await fetch(base + "/v1/sessions", { method: "POST", headers: { Cookie: cookie }, body: "{}" })).status).toBe(403);
       expect((await get("/api/machines?token=tok")).status).toBe(401);
       const execCookie = new WebSocket(base.replace("http", "ws") + "/exec/m-bad", { headers: { Cookie: cookie, Origin: base } });
-      expect(await new Promise((r) => execCookie.once("unexpected-response", (_q, res) => r(res.statusCode)))).toBe(401);
+      expect(await new Promise((r) => execCookie.once("unexpected-response", (_q, res) => r(res.statusCode)))).toBe(404);
       const execQuery = new WebSocket(base.replace("http", "ws") + "/exec/m-bad?token=tok");
-      expect(await new Promise((r) => execQuery.once("unexpected-response", (_q, res) => r(res.statusCode)))).toBe(401);
-      expect((await get("/sync/m-bad", { Cookie: cookie })).status).toBe(401);
+      expect(await new Promise((r) => execQuery.once("unexpected-response", (_q, res) => r(res.statusCode)))).toBe(404);
+      expect((await get("/sync/m-bad", { Cookie: cookie })).status).toBe(404);
 
       // Edge cases: double-slash open redirect blocked, malformed URI returns 400 (not 500), plain HTTP Upgrade does not leak FEED socket.
       const redir = await get("//evil.com?token=tok");
@@ -657,18 +546,18 @@ describe("swarmd on Node", () => {
   it("keeps its alarm across a restart of the process", async () => {
     const file = path.join(tmp(), "hub.db");
     const fired: number[] = [];
-    const hub = { alarm: async () => void fired.push(Date.now()), webSocketMessage() {}, webSocketClose() {} };
+    const hub = { alarm: async () => void fired.push(Date.now()) };
     const first = new DatabaseSync(file);
-    const before = hostState(first, () => hub as any);
-    await before.storage.setAlarm(Date.now() + 80);
+    const before = hostState(first, () => hub);
+    await before.setAlarm(Date.now() + 80);
     before.stop();
     first.close(); // the process stops before the alarm is due
     const second = new DatabaseSync(file);
-    const state = hostState(second, () => hub as any);
-    expect(await state.storage.getAlarm()).not.toBeNull();
+    const state = hostState(second, () => hub);
+    expect(await state.getAlarm()).not.toBeNull();
     await new Promise((r) => setTimeout(r, 200));
     expect(fired.length).toBe(1);
-    expect(await state.storage.getAlarm()).toBeNull();
+    expect(await state.getAlarm()).toBeNull();
     state.stop();
     second.close();
   });
