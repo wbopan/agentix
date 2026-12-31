@@ -31,7 +31,9 @@ extension AppModel {
             }
         }
         if badgeDirty { syncBadge(force: badgeForce) }
-        if needsListRefresh && !replaying { syncSidebar() }
+        // Advancing the cursor consumes the event even if the stream ends before
+        // caught-up. Queue the refresh now. The replay gate defers the actual GET.
+        if needsListRefresh { syncSidebar() }
     }
 
     private func reloadAfterReset() {
@@ -78,6 +80,7 @@ extension AppModel {
             appliedListFetchGeneration = listFetchGeneration
             if replaying {
                 stale.formUnion(details.keys)
+                needsListRefresh = true
             } else {
                 reloadAfterReset()
             }

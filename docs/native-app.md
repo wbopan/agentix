@@ -116,4 +116,13 @@ tests, which run on any Mac without the app:
 swift test --package-path app/Packages/AgentixCore
 ```
 
+To check sidebar recovery with the native app and a local Hub, start with a cached
+sidebar and an unpinned chat. Use a loopback proxy to close the first resumed
+event stream just after the caught-up marker and return HTTP 503 on the next
+attempt. After the fallback list request completes, pin the chat from another
+client. Forward the replayed pins event on the third attempt, then close the
+stream before the marker. Let the fourth attempt through unchanged. Without a
+manual refresh, verify that the sidebar and mention directory match a fresh
+session list, even when the last replay is empty.
+
 Design rules for the app's UI are in [`app/DESIGN.md`](../app/DESIGN.md).

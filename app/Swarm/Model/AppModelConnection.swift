@@ -228,7 +228,7 @@ extension AppModel {
                     group.addTask { await self.load(id, force: true) }
                 }
             }
-            if !Task.isCancelled { syncSidebar() }
+            if !Task.isCancelled && sidebarSync == nil { syncSidebar() }
         }
     }
 
@@ -288,7 +288,7 @@ extension AppModel {
             guard !Task.isCancelled else { return }
             Telemetry.log("resume", ms: Date().timeIntervalSince(started) * 1000,
                           ["resumed": !reset, "chats": count, "replay": true])
-            syncSidebar()
+            if sidebarSync == nil { syncSidebar() }
             await sidebarSync?.value
             guard !Task.isCancelled else { return }
             await refreshMeta()
