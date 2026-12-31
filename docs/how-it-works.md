@@ -105,7 +105,9 @@ agent replies immediately for `read` and delivers them together when the runner 
 generates no chat notification. Closing with `no_reply_needed` or an interruption preserves replies already sent.
 
 A visible `send_message` marks the conversation unread unless you are viewing it. Setting `notify: false`
-skips the mobile alert. Background wakes leave unread replies and scheduled alerts intact. If a pinned,
+skips the mobile alert. After you switch away, the native sidebar keeps the blue dot
+cleared until a newer reply arrives, even if the agent is still working.
+Background wakes leave unread replies and scheduled alerts intact. If a pinned,
 unfolded agent archives itself in the same turn as its delivery, that reply can still alert once. The
 conversation stays archived and does not count toward the badge.
 
