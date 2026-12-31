@@ -206,7 +206,7 @@ export function parseR2Range(h: Hub, hdr: string | null): R2Range | undefined {
 }
 
 /** Overview artifacts and controlled brain files: forwards to the owning runner when online, records approvals in
- *  Hub DO, and falls back directly to R2 artifacts/<key>/ (or legacy durable/<key>/) when the owning machine is offline or returns 404/503. */
+ *  Hub, and falls back directly to R2 artifacts/<key>/ (or legacy durable/<key>/) when the owning machine is offline or returns 404/503. */
 export async function sessionArtifacts(h: Hub, request: Request, id: string, parts: string[], url: URL, copied: () => Response): Promise<Response> {
   // POST /v1/sessions/<id>/artifacts/<rel...>/feedback
   if (request.method === "POST" && parts[2] === "artifacts" && parts.length >= 5 && parts[parts.length - 1] === "feedback") {

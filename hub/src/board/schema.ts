@@ -1,5 +1,4 @@
-// The board's tables, created on first use, and the columns added to them since (a live Durable Object's database
-// is never rebuilt).
+// The board's tables, created on first use, and the columns added to them since.
 
 import { person } from "../text";
 import type { Sql } from "./base";
@@ -18,7 +17,7 @@ CREATE TABLE IF NOT EXISTS ci_receipts (digest TEXT PRIMARY KEY, expires INTEGER
 CREATE INDEX IF NOT EXISTS ci_receipts_expiry ON ci_receipts (expires);
 `;
 
-// Imports replay tables in name order. Defer references to messages until commit.
+// Defer references to messages until commit.
 const FEATURE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS decisions (
   message_id TEXT NOT NULL PRIMARY KEY REFERENCES user_messages(id) DEFERRABLE INITIALLY DEFERRED,
@@ -169,8 +168,7 @@ ${FEATURE_SCHEMA}
 `;
 
 
-/** Idempotent column migrations for live Durable Object SQLite instances upgrading to explicit messaging.
- *  Uses direct ALTER TABLE with duplicate-column swallow (never pragma_table_info, which Cloudflare DO restricts). */
+/** Idempotent column migrations for SQLite boards upgrading to explicit messaging. */
 export function migrate(sql: Sql, now = Date.now()): void {
   sql.exec(CI_SCHEMA);
   sql.exec(FEATURE_SCHEMA);

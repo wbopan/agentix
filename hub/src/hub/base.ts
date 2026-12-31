@@ -27,9 +27,9 @@ export const showsPerson = (url: URL) => url.searchParams.get("person") === "1";
 /** A machine's answer to `whose`: the conversation a call came from, and the machine that has it. */
 export type Whose = WhoseAnswer & { machine: string; session_id: string };
 
-/** The tag of the sockets the Worker opens for the app's streams of changes (src/feed.ts). */
+/** The tag of the sockets the host opens for the app's streams of changes (src/feed.ts). */
 export const FEED = "feed";
-/** WebSocket.READY_STATE_OPEN / WebSocket.OPEN (1 in both Cloudflare Workers and Node). */
+/** WebSocket.READY_STATE_OPEN / WebSocket.OPEN (1). */
 export const WS_OPEN = 1;
 
 
@@ -59,7 +59,7 @@ export interface RunnerState {
   events?: number;
   /** The machine new conversations start on (the cloud runtime's hello says so; its name is its own config). */
   default?: boolean;
-  /** Started by swarmd when the default machine was gone (a Cloudflare Container): it gives way to the usual one. */
+  /** An on-demand runner gives way to the usual one. */
   on_demand?: boolean;
   /** When it was asked to give way (ms): it finishes its turns, saves its state and leaves; nothing new goes to it. */
   handoff?: number;

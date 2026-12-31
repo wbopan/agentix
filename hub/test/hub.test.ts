@@ -1366,9 +1366,10 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
 });
 
 describe("the person the board works for", () => {
-  it("comes from PERSON, and the channels page shows their posts with ?person=1", async () => {
+  it("uses the configured identity, and the channels page shows their posts with ?person=1", async () => {
     try {
-      const { hub } = makeHub({ PERSON: "grace/Grace/he" });
+      setPerson("grace", "Grace", "he");
+      const { hub } = makeHub();
       expect(person).toMatchObject({ id: "grace", name: "Grace", him: "him", his: "his" });
       const shown: boolean[] = [];
       (hub as any).board.channels = (_hours: number, withPerson: boolean) => (shown.push(withPerson), {});

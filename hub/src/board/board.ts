@@ -1,5 +1,5 @@
 // The board itself: flat peer agents, channels, posts, the 2-level pin tree, waking and the wake/kill lifecycle.
-// It knows nothing about Workers; hub.ts gives it SQLite and the runners' sockets.
+// The Hub gives it SQLite and the runners' sockets.
 
 import { policyDefaults, type EffectivePolicies, type BoardMessage, type Hello } from "@agentix/protocol";
 import { ablation } from "../ablation";
@@ -24,7 +24,7 @@ export class Board {
   policies: EffectivePolicies = { ...policyDefaults };
   /** The MCP tools' handlers (tools.ts), by name. */
   readonly tools = tools.createTools(this);
-  /** In-flight user-message recycles (in-memory on the DO; guards against concurrent pump() or double-send). */
+  /** In-flight user-message recycles (in memory, guards against concurrent pump() or double-send). */
   userRecycling = new Set<string>();
 
   readonly archiveReplies = new Map<string, { archivedAt: number; id?: string; closed?: boolean; delivered?: boolean }>();

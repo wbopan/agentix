@@ -4,9 +4,7 @@ import { completion, enqueueCI } from "./board/ci";
 export const GITHUB_PATH = "/hooks/github";
 const LIMIT = 2 * 1024 * 1024;
 
-// Both the public Worker and the Hub verify the signed bytes. Only a matching
-// completion needs to cross the Durable Object boundary.
-export async function verifyGithub(request: Request, secret?: string) {
+async function verifyGithub(request: Request, secret?: string) {
   if (!secret) return new Response(null, { status: 404 });
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
   const sig = request.headers.get("X-Hub-Signature-256") ?? "";

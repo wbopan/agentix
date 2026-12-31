@@ -1,4 +1,4 @@
-// The Hub Durable Object: one SQLite database, the runners' WebSockets, the MCP endpoint and the app's API. Its
+// The Hub: one SQLite database, the runners' WebSockets, the MCP endpoint and the app's API. Its
 // routes and helpers live beside it: routes.ts (/v1, /api, /sync), sessions.ts (conversations), fileserve.ts (files
 // and artifacts), machines.ts (asking every runner), mcp.ts (the agentix MCP endpoint), relay.ts (HTTP over a socket).
 
@@ -8,7 +8,6 @@ import { BADGE_COLORS } from "../badges";
 import { reservationID } from "../board/home";
 import { installSearch, syncSearch } from "../board/search-index";
 import { Board, Refusal, type Row } from "../board";
-import { exportPage, PAUSED } from "../export";
 import { GITHUB_PATH, githubWebhook } from "../github";
 import { Mirror } from "../mirror";
 import { Shared } from "../shared";
@@ -16,7 +15,7 @@ import { AppState } from "../appstate";
 import { Pusher, type PushPost } from "../push";
 import { EventLog } from "../events";
 import { Configs, type ConfigFile } from "../configs";
-import { say, setPersonFrom, uniqueName } from "../text";
+import { say, uniqueName } from "../text";
 import { Telemetry } from "../telemetry";
 import { type UsagePayload } from "../usage";
 import { FEED, json, WS_OPEN, type ClientSendInFlight, type RunnerState, type Whose } from "./base";
@@ -34,7 +33,7 @@ const HANDOFF_MS = 15 * 60_000;
 
 export type Target = LocalEngine | WebSocket;
 
-export class Hub implements DurableObject {
+export class Hub {
   local?: LocalEngine;
 
   machine(target: Target): string {
@@ -90,7 +89,7 @@ export class Hub implements DurableObject {
 
   publish(text: string): void {
     for (const feed of this.ctx.getWebSockets(FEED)) {
-      try { feed.send(JSON.stringify({ e: text })); } catch { /* the Worker left */ }
+      try { feed.send(JSON.stringify({ e: text })); } catch { /* the client disconnected */ }
     }
   }
 
@@ -123,7 +122,7 @@ export class Hub implements DurableObject {
 
   artifactsStore?: Artifacts;
 
-  /** Offline Overview artifacts from R2 and approval state in DO SQLite (src/artifacts.ts). */
+  /** Offline Overview artifacts from R2 and approval state in SQLite (src/artifacts.ts). */
   get artifacts(): Artifacts {
     return (this.artifactsStore ??= new Artifacts(this.ctx.storage.sql, this.env.STATE));
   }
@@ -148,16 +147,7 @@ export class Hub implements DurableObject {
     return out;
   }
 
-  constructor(readonly ctx: DurableObjectState, readonly env: { GITHUB_WEBHOOK_SECRET?: string; HUB_KEY?: string; APNS?: string; pushPost?: PushPost; CLOUD?: DurableObjectNamespace; STATE?: R2Bucket; PERSON?: string; APNS_TOPIC?: string; EXPLICIT_MESSAGING?: string } = {}) {
-    // PERSON is "<id>/<name>/<pronoun>/<lang>", the person the board works for (src/text.ts).
-    setPersonFrom(env.PERSON);
-    // The first normal activation after an export-only deployment resumes overdue work.
-    if (ctx.storage.kv?.get(PAUSED)) {
-      ctx.blockConcurrencyWhile(async () => {
-        await ctx.storage.setAlarm(Date.now());
-        ctx.storage.kv.delete(PAUSED);
-      });
-    }
+  constructor(readonly ctx: DurableObjectState, readonly env: { GITHUB_WEBHOOK_SECRET?: string; APNS?: string; pushPost?: PushPost; STATE?: R2Bucket; APNS_TOPIC?: string; EXPLICIT_MESSAGING?: string } = {}) {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.board = new Board(ctx.storage.sql, {
       transaction: ctx.storage.transactionSync?.bind(ctx.storage),
@@ -304,7 +294,7 @@ export class Hub implements DurableObject {
 
   /** Posts written for later whose time has come. */
   async alarm(): Promise<void> {
-    // Clear any legacy fallback timer from earlier deployments; never auto-start a Cloudflare Container.
+    // Clear any legacy fallback timer from earlier deployments.
     if (this.appState.fallbackAt() !== undefined) this.appState.setFallbackAt(undefined);
     const next = this.board.due();
     if (next !== null) await this.ctx.storage.setAlarm(next);
@@ -322,14 +312,9 @@ export class Hub implements DurableObject {
     return this.ctx.getWebSockets(machine).filter((ws) => this.isReady(ws) && !this.state(ws).handoff);
   }
 
-  private readonly instance = crypto.randomUUID();
-
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === GITHUB_PATH) return githubWebhook(this, request);
-    if (url.pathname === "/api/admin/export") {
-      return exportPage(request, this.env.HUB_KEY, this.ctx.storage.sql, this.instance);
-    }
     this.shared ??= new Shared(this.ctx.storage.sql);
     mcp.ensureMcpSessions(this.ctx.storage.sql);
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -472,7 +457,6 @@ export class Hub implements DurableObject {
     const free = uniqueName(name || "everything", candidate => {
       const sid = reservationID(candidate);
       return this.board.machineOf(sid) !== undefined || this.mirror.owner(sid) !== undefined ||
-        // Workers SQLite rejects a six-way compound SELECT. Check each namespace independently.
         !!this.board.one(`SELECT 1 FROM (SELECT ? AS candidate) WHERE
           EXISTS (SELECT 1 FROM agents WHERE name = candidate OR channel = candidate)
           OR EXISTS (SELECT 1 FROM posts WHERE channel = candidate)

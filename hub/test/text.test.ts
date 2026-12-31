@@ -59,7 +59,7 @@ describe("sameEngineFamily", () => {
 describe("the person the board works for", () => {
   it("is the user by default and can be set once per deployment", async () => {
     vi.resetModules();  // a fresh copy, without what test/setup.ts set
-    const { person, setPerson, setPersonFrom, say, RESERVED } = await import("../src/text");
+    const { person, setPerson, say, RESERVED } = await import("../src/text");
     const { instructions, tools } = await import("../src/prompts");
     expect(person).toEqual({ id: "user", name: "the user", Name: "The user", he: "they", him: "them", his: "their", lang: "en" });
     expect(RESERVED.has("user")).toBe(true);
@@ -75,7 +75,7 @@ describe("the person the board works for", () => {
     expect(instructions(null)).toContain('<cited from="grace">');
     expect(text).toContain("notify him");
     expect(JSON.stringify(tools())).toContain("Grace's language");
-    setPersonFrom("grace/Grace/he/zh");
+    setPerson("grace", "Grace", "he", "zh");
     expect(say("回合失败", "turn failed")).toBe("回合失败");
     expect(JSON.stringify(tools())).toContain("(登录超时的根因已找到)");
     vi.resetModules();

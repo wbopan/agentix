@@ -1,6 +1,6 @@
 import { CI_PREFIX } from "./ci";
 import { api, parseOr, Routine, Webhook } from "@agentix/protocol";
-import { CronExpressionParser } from "cron-parser/dist/CronExpressionParser.js";
+import { CronExpressionParser } from "cron-parser";
 import type { Board } from "./board";
 import { refuse, type Row } from "./base";
 import { SCHEDULED } from "./schema";

@@ -1,5 +1,5 @@
 // Offline Overview artifacts from R2 (artifacts/<key>/<relPath>, with legacy durable/<key>/<relPath> read fallback)
-// and approval state in Hub DO SQLite.
+// and approval state in Hub SQLite.
 // Keeps the exact JSON shape and security rules of runner.py's /v1/sessions/<id>/(artifacts|brain) endpoints
 // so App Overview stays fast and readable even while a container is restarting or offline.
 
@@ -273,7 +273,7 @@ export class Artifacts {
     return { approved: check.approved, approvedAt: check.approvedAt };
   }
 
-  /** Overlays Hub DO approval state onto an artifact summary returned by a live runner, and syncs live approvals back into DO. */
+  /** Overlays Hub approval state onto an artifact summary returned by a live runner, and syncs live approvals back into SQLite. */
   mergeApproval(session: string, artifact: Row | null | undefined): Row | null | undefined {
     if (!artifact || typeof artifact.relPath !== "string") return artifact;
     const mtime = Number(artifact.mtime) || 0;

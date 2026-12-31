@@ -1,9 +1,4 @@
-// The app's stream of changes (GET /v1/events), held by the Worker rather than the Hub object.
-//
-// A request open inside a Durable Object keeps it awake and billed for as long as it lasts, and the Mac app keeps
-// this stream open all day: the Hub was awake 23 to 24 hours a day (2026-12-02). So the Worker answers the app and
-// takes the changes from the Hub over a WebSocket the Hub accepts as hibernatable: the Hub then wakes only for what
-// the runners send and sleeps in between. The Hub sends:
+// Bridge the Hub event socket to the app response at GET /v1/events.
 //
 //   {"h": status, "headers": {...}}   the stream began (the app gets this status and headers)
 //   {"e": text}                       whole events, numbered by the Hub for every machine (src/events.ts)
@@ -71,7 +66,7 @@ export function feedResponse(ws: FeedSocket, keepaliveMs = KEEPALIVE_MS): Promis
           },
           cancel: () => finish(),
         });
-        // no-transform: Cloudflare (a Worker's own answers, a cloudflared tunnel to the Node host) compresses an
+        // no-transform: a cloudflared tunnel compresses an
         // answer a browser accepts compressed, and holds a stream back until it ends to do so.
         const headers = new Headers(m.headers);
         headers.set("Cache-Control", "no-cache, no-transform");

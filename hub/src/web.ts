@@ -1,4 +1,4 @@
-// The web client, served the same way by both hosts (src/index.ts on Workers, src/node.ts on Node): the shell
+// The web client, served by src/node.ts: the shell
 // (../web: a sidebar of channels, the Wiki and the agents, with a composer) at the root and the app's own pages
 // (the transcript, Channels and the Wiki, ../ios/Swarm/Web) under /app/. scripts/web.mjs builds both into public/.
 //
@@ -29,7 +29,7 @@ export interface WebHost {
 
 export const isApi = (path: string): boolean => API.some((prefix) => path.startsWith(prefix));
 
-/** Constant-time string comparison over UTF-8 bytes (runtime-agnostic across Node and Workers). */
+/** Constant-time string comparison over UTF-8 bytes. */
 export function safeEqual(a: string, b: string): boolean {
   const ab = UTF8.encode(a);
   const bb = UTF8.encode(b);
