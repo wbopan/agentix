@@ -1,6 +1,4 @@
-// The browser shell (web/), driven through a real hub that serves it the way production does. A stand-in
-// runner answers the hub at its protocol (support/hub.ts), so the shell, the hub and the app pages in its
-// frames all run their real code.
+// Drive the shell and app pages through a real Node Hub with a controlled local engine.
 import { expect, test, type Page } from "@playwright/test";
 import { composeQuoted, MAX_QUOTE_LENGTH, normalizeQuote, previewQuote, quoteLines, splitQuotedDraft } from "../src/shell/quote";
 import { buildHub, startHub, type TestHub } from "./support/hub";

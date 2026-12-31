@@ -2,6 +2,7 @@ import { appendFileSync, copyFileSync, linkSync, mkdirSync, readFileSync, rename
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { buildSync } from "esbuild";
+import { SCHEMA } from "../../hub/src/board/schema";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, onTestFinished, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
@@ -34,7 +35,7 @@ function history({ home, state }: ReturnType<typeof setup>, count = 800) {
   return [...ids, "thread", ...Array.from({ length: 32 }, (_, i) => "agy-" + i)].sort();
 }
 
-it("keeps Hub requests responsive while syncing 835 titles over a compression-capable socket", async () => {
+function titleHistory() {
   const f = setup();
   const ids = history(f, 802);
   expect(ids).toHaveLength(835);
@@ -42,21 +43,49 @@ it("keeps Hub requests responsive while syncing 835 titles over a compression-ca
   writeFileSync(join(f.state, "organize.json"), JSON.stringify({
     sessions: Object.fromEntries(ids.map(id => [id, { title: "Title " + id }])),
   }));
-  const hub = join(f.home, "hub.cjs");
-  buildSync({ entryPoints: [resolve(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true, outfile: hub });
-  const n = await port();
-  const url = "http://127.0.0.1:" + n;
-  const data = join(f.home, "data");
-  f.launch([hub, "--port", String(n), "--data", data], { AGENTIX_TOKEN: "tok" });
-  await vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
+  const data = join(f.home, ".agentix/hub");
+  mkdirSync(data, { recursive: true });
   const db = new DatabaseSync(join(data, "hub.db"));
   onTestFinished(() => db.close());
+  db.exec(SCHEMA);
   db.exec("BEGIN");
   const add = db.prepare(`INSERT INTO agents(name, token, channel, session_id, machine, cwd, engine, model, delivered, created, brief_title)
     VALUES (?, ?, ?, ?, 'm1', '~', 'claude-code', 'model', 0, 0, ?)`);
   for (const id of ids) add.run(id, id, id, id, id === "thread" ? "Original" : "");
   db.exec("COMMIT");
+  return { f, data, db };
+}
 
+async function checkTitles(url: string, db: DatabaseSync) {
+  const timings = await Promise.all(["meta", "processes"].map(async path => {
+    const start = performance.now();
+    const res = await fetch(url + "/v1/" + path, { headers: { Authorization: "Bearer tok" }, signal: AbortSignal.timeout(5000) });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    if (path === "meta") expect(body).toMatchObject({ machine: "m1", models: expect.any(Array) });
+    else expect(body).toMatchObject({ machines: [{ machine: "m1", groups: expect.any(Array) }] });
+    return performance.now() - start;
+  }));
+  await vi.waitFor(() => expect(db.prepare("SELECT count(*) AS n FROM agents WHERE brief_title = 'Title ' || session_id").get()?.n).toBe(834), wait);
+  expect(db.prepare("SELECT brief_title FROM agents WHERE session_id = 'thread'").get()?.brief_title).toBe("Original");
+  for (const ms of timings) expect(ms).toBeLessThan(1500);
+  return timings;
+}
+
+it("keeps the local Hub responsive while loading 835 titles", async () => {
+  const { f, db } = titleHistory();
+  const { url } = await f.local();
+  await checkTitles(url, db);
+});
+
+it("keeps Hub requests responsive while syncing 835 titles over a compression-capable socket", async () => {
+  const { f, db, data } = titleHistory();
+  const hub = join(f.home, "hub.cjs");
+  buildSync({ entryPoints: [resolve(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true, outfile: hub });
+  const n = await port();
+  const url = "http://127.0.0.1:" + n;
+  f.launch([hub, "--port", String(n), "--data", data], { AGENTIX_TOKEN: "tok" });
+  await vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
   // Relay actual frames in both directions. The Node host itself does not offer this extension.
   const proxy = createServer((_, res) => res.writeHead(404).end());
   const relay = new WebSocketServer({ server: proxy, perMessageDeflate: true });
@@ -95,22 +124,11 @@ it("keeps Hub requests responsive while syncing 835 titles over a compression-ca
   });
   await routed;
   const afterHello = performance.now() - hello;
-  const timings = await Promise.all(["meta", "processes"].map(async path => {
-    const start = performance.now();
-    const res = await fetch(url + "/v1/" + path, { headers: { Authorization: "Bearer tok" }, signal: AbortSignal.timeout(5000) });
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    if (path === "meta") expect(body).toMatchObject({ machine: "m1", models: expect.any(Array) });
-    else expect(body).toMatchObject({ machines: [{ machine: "m1", groups: expect.any(Array) }] });
-    return performance.now() - start;
-  }));
-  await vi.waitFor(() => expect(db.prepare("SELECT count(*) AS n FROM agents WHERE brief_title = 'Title ' || session_id").get()?.n).toBe(834), wait);
-  expect(db.prepare("SELECT brief_title FROM agents WHERE session_id = 'thread'").get()?.brief_title).toBe("Original");
+  const timings = await checkTitles(url, db);
   console.log({ afterHello, timings, extensions, frames: frames.length });
   expect(frames).toContain("http_body");
   expect(extensions).toBe("");
   expect(frames.length).toBeLessThan(24);
-  for (const ms of timings) expect(ms).toBeLessThan(1500);
 });
 
 async function expectStartupReset(base: string) {

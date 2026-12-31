@@ -1,3 +1,4 @@
+import { push as deliverPush } from "../src/hub/routes";
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
@@ -495,19 +496,11 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
     }));
     expect(feedEvents.some((e) => e.includes('"type":"pins"'))).toBe(true);
     expect(feedEvents.some((e) => e.includes('"type":"list"'))).toBe(false);
-    const suppressed: any = await (await hub.fetch(new Request("https://hub.test/sync/push?machine=cloud", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer hub-secret" },
-      body: JSON.stringify({ push_type: "alert", session: "S-KID", title: "Kid", body: "done", badge: 1 }),
-    }))).json();
+    const suppressed = await (await deliverPush(hub, "cloud", { push_type: "alert", session: "S-KID", title: "Kid", body: "done", badge: 1 })).json();
     expect(suppressed).toMatchObject({ sent: 0, suppressed: true });
 
-    const bgClear: any = await (await hub.fetch(new Request("https://hub.test/sync/push?machine=cloud", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer hub-secret" },
-      body: JSON.stringify({ push_type: "background", session: "S-KID", badge: 0 }),
-    }))).json();
-    expect(bgClear.suppressed).toBeUndefined();
+    const bgClear = await (await deliverPush(hub, "cloud", { push_type: "background", session: "S-KID", badge: 0 })).json();
+    expect(bgClear).not.toHaveProperty("suppressed");
 
     const agents = async () => (await hub.fetch(new Request("https://hub.test/api/agents"))).json() as Promise<any[]>;
     const before = await agents();
@@ -800,10 +793,9 @@ it.each(["before", "after", "manual", "unpinned", "quiet", "before-mixed", "afte
   expect(entry.notify).toBe(false);
   expect(entry.archive_reply).toBe(allowed || mode === "reopen" ? id : undefined);
   const push = async (message_id: string) => {
-    const res = await hub.fetch(new Request("https://hub.test/sync/push?machine=cloud", {
-      method: "POST", headers: { Authorization: "Bearer hub-secret" },
-      body: JSON.stringify({ push_type: "alert", session: sid, message_id, payload: { aps: {} }, badge: 0 }),
-    }));
+    const res = await deliverPush(hub, "cloud", {
+      push_type: "alert", session: sid, message_id, payload: { aps: {} }, badge: 0,
+    });
     expect(res.status).toBe(200);
     return await res.json() as { suppressed?: boolean };
   };

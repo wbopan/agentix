@@ -52,6 +52,24 @@ export function setup() {
     });
     return child;
   };
+  async function local(extra: NodeJS.ProcessEnv = {}) {
+    writeFileSync(join(config, "machine"), "m1");
+    writeFileSync(join(config, "runner.key"), "tok");
+    const n = await port();
+    let internal = await port();
+    while (internal === n) internal = await port();
+    const url = "http://127.0.0.1:" + n;
+    const base = "http://127.0.0.1:" + internal;
+    writeFileSync(join(config, "hub"), url);
+    const child = launch([join(dist, "../../hub/dist/hub-node.cjs"), "--local", "--port", String(n)],
+      { RUNNER_PORT: String(internal), AGENTIX_TOKEN: "tok", ...extra });
+    await vi.waitFor(async () => {
+      expect(child.exitCode, output).toBeNull();
+      expect((await fetch(url + "/health")).ok).toBe(true);
+      expect((await fetch(base + "/v1/sessions")).status).toBe(200);
+    }, wait);
+    return { child, url, base };
+  }
   async function runner(hub = "", extra: NodeJS.ProcessEnv = {}) {
     if (hub) {
       writeFileSync(join(config, "machine"), "m1");
@@ -84,5 +102,5 @@ export function setup() {
     writeFileSync(join(state, kind + ".json"), JSON.stringify({ [sessionId]: { cwd: home, created: Date.now() / 1000 } }));
     return { e, sessionId };
   }
-  return { home, state, socketPath, launch, runner, engine, log, output: () => output };
+  return { home, state, socketPath, launch, local, runner, engine, log, output: () => output };
 }

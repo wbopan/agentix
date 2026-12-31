@@ -1,3 +1,6 @@
+import { TestEngine } from "./local-engine";
+import { attach } from "../src/hub/local";
+import type { RunnerMessage } from "@agentix/protocol";
 import { seedHistory } from "./history-fixtures";
 // @ts-ignore: node:sqlite has no types here.
 import { DatabaseSync } from "node:sqlite";
@@ -14,6 +17,49 @@ const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "agentix-nod
 afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 
 describe("swarmd on Node", () => {
+  it("aborts only the slow local GET and keeps private paths out of the timeout log", async () => {
+    const engine = new TestEngine("m1");
+    let started!: () => void;
+    const pending = new Promise<void>(resolve => { started = resolve; });
+    let aborted = false;
+    engine.request = async (_method, path, _headers, _body, controller) => {
+      if (!path.startsWith("/v1/fs/")) return new Response(null, { status: 204 });
+      return new Promise(resolve => {
+        controller.signal.addEventListener("abort", () => {
+          aborted = true;
+          resolve(new Response(null, { status: 503 }));
+        });
+        started();
+      });
+    };
+    const host = start({ local: engine, port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
+    await new Promise(r => host.server.once("listening", r));
+    const base = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
+    const get = (path: string) => fetch(base + path, { headers: { Authorization: "Bearer tok" } });
+    const warn = vi.spyOn(console, "warn");
+    try {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const response = get("/v1/fs/private/file?token=secret");
+      await pending;
+      vi.advanceTimersByTime(44_999);
+      expect(aborted).toBe(false);
+      expect((await get("/v1/settings")).status).toBe(204);
+      vi.advanceTimersByTime(1);
+      const result = await response;
+      expect(result.status).toBe(504);
+      expect(await result.json()).toEqual({ error: "runner request timed out" });
+      expect(aborted).toBe(true);
+      const log = warn.mock.calls.find(([kind]) => kind === "no_answer");
+      expect(JSON.parse(log?.[1])).toMatchObject({ machine: "m1", method: "GET", path: "/v1/fs/*", ms: 45_000 });
+      expect(JSON.stringify(log)).not.toMatch(/private|secret/);
+      expect((await get("/v1/settings")).status).toBe(204);
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+      await host.close();
+    }
+  });
+
   it.each(["never pinged", "stopped pinging", "ping during GET", "shutdown"])("handles relay timeouts (%s)", async mode => {
     const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
     await new Promise(r => host.server.once("listening", r));
@@ -184,11 +230,8 @@ describe("swarmd on Node", () => {
     await new Promise(r => host.server.once("listening", r));
     const { board } = host.hub;
     const { sql } = board;
-    const address = host.server.address();
-    if (!address || typeof address === "string") throw Error("missing port");
-    const socket = new WebSocket(`ws://127.0.0.1:${address.port}/exec/m1`, { headers: { Authorization: "Bearer tok" } });
+    const engine = new TestEngine("m1", { held: ["s-idle-5"] });
     try {
-      await new Promise((r, j) => { socket.once("open", r); socket.once("error", j); });
       const names = ["direct", "sub", "mention", "move", "resume", "running", "other", "named",
         ...Array.from({ length: 835 }, (_, i) => "idle-" + i)];
       sql.exec("BEGIN");
@@ -202,40 +245,33 @@ describe("swarmd on Node", () => {
       sql.exec("INSERT INTO mentions(name, seq) VALUES ('mention', 1)");
       for (const a of ["move", "resume"]) sql.exec("INSERT INTO steps(agent, step, role, text, ts, key) VALUES (?, 1, 'system', 'resume work', 1, ?)", a, a + ":1");
       sql.exec("COMMIT");
-      const deliveries: string[] = [];
       const calls = vi.spyOn(sql, "exec");
-      const directory = new Promise<string[]>(resolve => socket.on("message", raw => {
-        const frame = JSON.parse(String(raw));
-        if (frame.type === "send") deliveries.push(frame.agent);
-        if (frame.type === "names") resolve(frame.missing_titles ?? []);
-      }));
-      socket.send(JSON.stringify({ type: "hello", held: ["s-idle-5"] }));
-      const missing = await directory;
-      expect(deliveries.sort()).toEqual(["direct", "mention", "move", "resume", "running", "sub"]);
+      attach(host.hub, engine);
+      const missing = engine.frames.find(f => f.type === "names")?.missing_titles;
+      expect(engine.turns.map(f => f.agent).sort()).toEqual(["direct", "mention", "move", "resume", "running", "sub"]);
       expect(calls.mock.calls.length).toBeLessThan(300);
       expect(board.agent("idle-5")?.local_busy).toBe(1);
       expect(missing).toContain("s-idle-5");
       expect(missing).not.toContain("s-named");
       expect(missing).not.toContain("s-other");
-      socket.send(JSON.stringify({ type: "titles", entries: [["s-other", "Wrong"], ["s-named", "Wrong"], ["s-idle-5", "First"]] }));
-      socket.send(JSON.stringify({ type: "title", session_id: "s-idle-6", title: "Legacy" }));
+      engine.receive({ type: "titles", entries: [["s-other", "Wrong"], ["s-named", "Wrong"], ["s-idle-5", "First"]] });
+      engine.receive({ type: "title", session_id: "s-idle-6", title: "Legacy" });
       await vi.waitFor(() => expect(board.agent("idle-6")?.brief_title).toBe("Legacy"));
       expect(board.agent("idle-5")?.brief_title).toBe("First");
       expect(board.agent("named")?.brief_title).toBe("Keep");
       expect(board.agent("other")?.brief_title).toBe("");
     } finally {
-      if (socket.readyState === WebSocket.OPEN) await new Promise(r => { socket.once("close", r); socket.close(); });
       await host.close();
     }
   });
 
-  it("recovers completed tool details and visible chat over the runner socket and MCP", async () => {
-    const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
+  it("recovers completed tool details and visible chat through the local engine and MCP", async () => {
+    const engine = new TestEngine("m1", { home: "~" });
+    const host = start({ local: engine, port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
     await new Promise(r => host.server.once("listening", r));
     const address = host.server.address();
     if (!address || typeof address === "string") throw Error("missing address");
     const base = `http://127.0.0.1:${address.port}`;
-    const runner = new WebSocket(base.replace("http", "ws") + "/exec/m1", { headers: { Authorization: "Bearer tok" } });
     const call = async (name: string, args: object) => {
       const res = await fetch(base + "/mcp/tok", {
         method: "POST", headers: { "Content-Type": "application/json", "X-Agentix-Session": "sess" },
@@ -246,21 +282,12 @@ describe("swarmd on Node", () => {
       return result.content[0].text;
     };
     try {
-      await new Promise((r, j) => { runner.once("open", r); runner.once("error", j); });
-      runner.send(JSON.stringify({ type: "hello", home: "~", engines: {}, busy: [] }));
-      const sync = async () => {
-        const pong = new Promise(r => runner.on("message", d => String(d) === "pong" && r(true)));
-        runner.send("ping");
-        await pong;
-      };
-      await sync();
       host.hub.board.adopt("m1", { session_id: "sess" });
       const agent = host.hub.board.bySession("sess")!.name;
-      const step = { type: "step", session_id: "sess", role: "tool", tool: "Bash", text: "Bash\nexit 7\nexit 7", key: "h-sess:2" };
-      runner.send(JSON.stringify({ ...step, role: "user", tool: null, key: "h-sess:1", text: "check it" }));
-      runner.send(JSON.stringify(step));
-      runner.send(JSON.stringify({ ...step, tool_io: { input: "exit 7", exit_code: 7, output: "failed here" } }));
-      await sync();
+      const step = { type: "step", session_id: "sess", role: "tool", tool: "Bash", text: "Bash\nexit 7\nexit 7", key: "h-sess:2" } as const;
+      engine.receive({ ...step, role: "user", tool: null, key: "h-sess:1", text: "check it" });
+      engine.receive(step);
+      engine.receive({ ...step, tool_io: { input: "exit 7", exit_code: 7, output: "failed here" } });
       await call("send_message", { text: "done" });
       const full = await call("read_conversation", { agent, steps: [2] });
       expect(full).toMatch(/exit 7[\s\S]*Exit code: 7[\s\S]*failed here/);
@@ -273,28 +300,16 @@ describe("swarmd on Node", () => {
       expect(messages).toContain("done");
       expect(messages).not.toContain("Bash");
     } finally {
-      runner.close();
       await host.close();
     }
   });
 
   it("rejects every board tool after closure until new runner input", async () => {
-    const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
+    const engine = new TestEngine("m1", { home: "~" });
+    const host = start({ local: engine, port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
     await new Promise(r => host.server.once("listening", r));
     const base = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
-    const runner = new WebSocket(base.replace("http", "ws") + "/exec/m1", { headers: { Authorization: "Bearer tok" } });
-    const send = async (frame: object) => {
-      runner.send(JSON.stringify(frame));
-      await new Promise<void>(resolve => {
-        function pong(data: WebSocket.RawData) {
-          if (String(data) !== "pong") return;
-          runner.off("message", pong);
-          resolve();
-        }
-        runner.on("message", pong);
-        runner.send("ping");
-      });
-    };
+    const send = (message: RunnerMessage) => engine.receive(message);
     const call = async (name: string, args: object = {}) => {
       const res = await fetch(base + "/mcp/tok", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -304,14 +319,12 @@ describe("swarmd on Node", () => {
       return (await res.json() as { result: { isError: boolean; content: { text: string }[] } }).result;
     };
     try {
-      await new Promise((r, j) => { runner.once("open", r); runner.once("error", j); });
-      await send({ type: "hello", home: "~", engines: {}, busy: [] });
       const board = host.hub.board;
       const agent = board.adopt("m1", { session_id: "sess" }).name;
       const post = { channel: agent, title: "Report", text: "Ready" };
-      await send({ type: "own_turn", session_id: "sess" });
+      send({ type: "own_turn", session_id: "sess" });
       expect((await call("no_reply_needed")).isError).toBe(false);
-      await send({ type: "step", session_id: "sess", role: "user", key: "u1", text: "Start" });
+      send({ type: "step", session_id: "sess", role: "user", key: "u1", text: "Start" });
       expect((await call("post", post)).isError).toBe(false);
       const closed = board.agent(agent);
       await new Promise(r => setTimeout(r, 3050));
@@ -333,13 +346,13 @@ describe("swarmd on Node", () => {
       expect(board.head(agent)).toBe(2);
       expect(board.all("SELECT id FROM user_messages")).toEqual([]);
       expect(board.agent("late")).toBeUndefined();
-      await send({ type: "step", session_id: "sess", role: "user", key: "u2", text: "Continue", turn_start: false });
+      send({ type: "step", session_id: "sess", role: "user", key: "u2", text: "Continue", turn_start: false });
       expect((await call("no_reply_needed")).isError).toBe(false);
       const clock = vi.spyOn(board, "now").mockReturnValue(Date.now() + 4000);
-      const steer = { type: "step", session_id: "sess", role: "user", turn_start: false };
-      await send({ ...steer, key: "u3", text: "/compact earlier notes" });
+      const steer = { type: "step", session_id: "sess", role: "user", turn_start: false } as const;
+      send({ ...steer, key: "u3", text: "/compact earlier notes" });
       expect((await call("post", post)).isError).toBe(true);
-      await send({ ...steer, key: "u4", text: "/plan new work" });
+      send({ ...steer, key: "u4", text: "/plan new work" });
       expect((await call("post", post)).isError).toBe(false);
       expect(board.agent(agent)?.turn_message_id).toBe("");
       clock.mockRestore();
@@ -353,32 +366,27 @@ describe("swarmd on Node", () => {
       expect((await call("post", post)).isError).toBe(false);
       now.mockRestore();
     } finally {
-      runner.close();
       await host.close();
     }
   }, 10000);
 
   it("passes user requests downstream through MCP and blocks circular citations", async () => {
-    const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
+    const engines = { "claude-code": { models: ["opus"], default: "opus" } };
+    const engine = new TestEngine("m1", { home: "~", engines, message_id: 2, recycle: 2 });
+    engine.request = async (method, path, _headers, bytes) => {
+      if (method !== "POST" || !bytes.length) return new Response(null, { status: 404 });
+      const input = JSON.parse(Buffer.from(bytes).toString());
+      const recycle = path === "/v1/sessions";
+      const item = { kind: "user", id: "live1", text: input.text, message_id: input.message_id };
+      return Response.json({ ok: true, item, ...(recycle && { session: { id: "fresh" } }) }, { status: recycle ? 200 : 202 });
+    };
+    const host = start({ local: engine, port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
     await new Promise(r => host.server.once("listening", r));
     const address = host.server.address();
     if (!address || typeof address === "string") throw Error("missing address");
     const base = `http://127.0.0.1:${address.port}`;
-    const runner = new WebSocket(base.replace("http", "ws") + "/exec/m1", { headers: { Authorization: "Bearer tok" } });
-    const frames: { type: string; agent: string; text: string }[] = [];
-    runner.on("message", d => { if (String(d) !== "pong") frames.push(JSON.parse(String(d))); });
-    async function send(...messages: object[]) {
-      for (const m of messages) runner.send(JSON.stringify(m));
-      await new Promise<void>(resolve => {
-        function pong(data: WebSocket.RawData) {
-          if (String(data) !== "pong") return;
-          runner.off("message", pong);
-          resolve();
-        }
-        runner.on("message", pong);
-        runner.send("ping");
-      });
-    }
+    const frames = engine.turns;
+    const send = (message: RunnerMessage) => engine.receive(message);
     async function call(session: string, name: string, args: object, expectError = false) {
       const res = await fetch(base + "/mcp/tok", {
         method: "POST", headers: { "Content-Type": "application/json", "X-Agentix-Session": session },
@@ -389,24 +397,7 @@ describe("swarmd on Node", () => {
       return result.content[0].text;
     }
     try {
-      await new Promise((r, j) => { runner.once("open", r); runner.once("error", j); });
-      const engines = { "claude-code": { models: ["opus"], default: "opus" } };
-      await send({ type: "hello", home: "~", engines, busy: [], message_id: 2, recycle: 2 });
       const lead = host.hub.board.adopt("m1", { engine: "claude-code", model: "opus", session_id: "root" }).name;
-      const paths = new Map<number, string>();
-      runner.on("message", data => {
-        if (String(data) === "pong") return;
-        const m = JSON.parse(String(data));
-        if (m.type === "http") paths.set(m.id, m.path);
-        if (m.type !== "http_data") return;
-        const input = JSON.parse(Buffer.from(m.data, "base64").toString());
-        const recycle = paths.get(m.id) === "/v1/sessions";
-        const item = { kind: "user", id: "live1", text: input.text, message_id: input.message_id };
-        const body = JSON.stringify({ ok: true, item, ...(recycle && { session: { id: "fresh" } }) });
-        runner.send(JSON.stringify({ type: "http_head", id: m.id, status: recycle ? 200 : 202, headers: {} }));
-        runner.send(JSON.stringify({ type: "http_body", id: m.id, data: Buffer.from(body).toString("base64") }));
-        runner.send(JSON.stringify({ type: "http_end", id: m.id }));
-      });
       async function submit(route: string, text: string, status: number) {
         const res = await fetch(base + "/v1/sessions/root/" + route, {
           method: "POST", headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
@@ -418,15 +409,15 @@ describe("swarmd on Node", () => {
       expect(await submit("messages", "Check the draft", 202)).toMatchObject({ item: { message_id: `${lead}#1` } });
       const task = { id: "writer", name: "Writer", brief: "Read it", brief_title: "Draft", channel: "draft", repo: "none" };
       expect(await call("root", "spawn", task)).toContain(`auto-attached ${lead}#1`);
-      await send({ type: "own_turn", session_id: "root" });
+      send({ type: "own_turn", session_id: "root" });
       expect(host.hub.board.agent(lead)?.turn_message_id).toBe(`${lead}#1`);
       expect(await call("root", "post", { channel: "draft", title: "First", text: "", to: ["writer"],
         auto_attach: null, context_message_ids: null })).toContain(`auto-attached ${lead}#1`);
-      await send({ type: "step", session_id: "root", role: "user", text: "Check the draft", key: "u1", message_id: `${lead}#1` });
+      send({ type: "step", session_id: "root", role: "user", text: "Check the draft", key: "u1", message_id: `${lead}#1` });
       expect(host.hub.board.head(lead)).toBe(1);
-      await send({ type: "session", agent: "writer", session_id: "s-w" });
+      send({ type: "session", agent: "writer", session_id: "s-w" });
       const post = { title: "Check", text: "review", channel: "draft", to: [lead] };
-      expect(frames.find(f => f.type === "send" && f.agent === "writer")?.text)
+      expect(frames.find(f => f.agent === "writer")?.text)
         .toContain(`ref="${lead}#1" lines="1">\nCheck the draft\n</cited>`);
       expect(await call("s-w", "post", post)).toContain("Posted draft#3.");
       expect(await call("s-w", "post", { ...post, auto_attach: false })).toContain("Posted draft#4.");
@@ -436,8 +427,8 @@ describe("swarmd on Node", () => {
         .toContain("Its brief is draft#6.");
       const downstream = { ...task, channel: "checks", id: "editor", name: "Editor" };
       expect(await call("s-w", "spawn", downstream)).toContain(`auto-attached ${lead}#1`);
-      await send({ type: "session", agent: "editor", session_id: "s-e" });
-      expect(frames.find(f => f.type === "send" && f.agent === "editor")?.text)
+      send({ type: "session", agent: "editor", session_id: "s-e" });
+      expect(frames.find(f => f.agent === "editor")?.text)
         .toContain(`ref="${lead}#1" lines="1">\nCheck the draft\n</cited>`);
       const context_message_ids = [`${lead}#1`];
       for (const to of [[lead], ["writer"]]) {
@@ -448,30 +439,30 @@ describe("swarmd on Node", () => {
       expect(await call("s-e", "spawn", { ...downstream, id: "proof", name: "Proof", context_message_ids }))
         .toContain(`citing ${lead}#1`);
       await call("root", "no_reply_needed", {});
-      await send({ type: "own_end", session_id: "root", stop: "end_turn" });
-      const wake = frames.find(f => f.type === "send" && f.agent === lead);
+      send({ type: "own_end", session_id: "root", stop: "end_turn" });
+      const wake = frames.find(f => f.agent === lead);
       expect(wake?.text).toContain("[Message from other agent(s)]");
       expect(wake?.text).not.toContain("<cited");
       await call("root", "no_reply_needed", {});
-      await send({ type: "turn_end", agent: lead, turn: 1, stop: "end_turn" });
+      send({ type: "turn_end", agent: lead, turn: 1, stop: "end_turn" });
       expect(host.hub.board.agent(lead)?.turn_message_id).toBe("");
       await call("s-w", "post", { ...post, auto_attach: false });
       await call("s-w", "no_reply_needed", {});
-      await send({ type: "turn_end", agent: "writer", turn: 1, stop: "end_turn" });
-      expect(frames.filter(f => f.type === "send" && f.agent === lead).at(-1)?.text).toContain("[Message from other agent(s)]");
+      send({ type: "turn_end", agent: "writer", turn: 1, stop: "end_turn" });
+      expect(frames.filter(f => f.agent === lead).at(-1)?.text).toContain("[Message from other agent(s)]");
       expect(await call("root", "post", { ...post, to: ["writer"] })).toContain("Posted draft#8.");
       await call("root", "no_reply_needed", {});
-      await send({ type: "turn_end", agent: lead, turn: 2, stop: "end_turn" });
+      send({ type: "turn_end", agent: lead, turn: 2, stop: "end_turn" });
       expect(await submit("recycle", "Check again", 200)).toMatchObject({ recycled_to: "fresh" });
       expect(await call("fresh", "post", { ...post, to: ["writer"] })).toContain(`auto-attached ${lead}#2`);
     } finally {
-      runner.close();
       await host.close();
     }
   });
 
-  it("serves the board with one token, takes a runner over WebSocket and answers MCP", async () => {
-    const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
+  it("serves the board with one token, attaches a local engine and answers MCP", async () => {
+    const engine = new TestEngine("m1", { home: "~" });
+    const host = start({ local: engine, port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
     await new Promise((r) => host.server.once("listening", r));
     const base = `http://127.0.0.1:${(host.server.address() as any).port}`;
     try {
@@ -490,16 +481,9 @@ describe("swarmd on Node", () => {
       expect(tools).not.toContain("forward");
       expect((await fetch(base + "/mcp/wrong", { method: "POST", body: "{}" })).status).toBe(401);
 
-      const runner = new WebSocket(base.replace("http", "ws") + "/exec/m1", { headers: { Authorization: "Bearer tok" } });
-      await new Promise((r, j) => { runner.once("open", r); runner.once("error", j); });
-      const pong = new Promise((r) => runner.on("message", (d) => String(d) === "pong" && r(true)));
-      runner.send("ping");
-      expect(await pong).toBe(true);
-      runner.send(JSON.stringify({ type: "hello", home: "~", engines: {}, busy: [] }));
-      await new Promise((r) => setTimeout(r, 50));
+      expect(host.hub.live("m1")).toBe(engine);
       const machines = await (await fetch(base + "/api/machines", { headers: { Authorization: "Bearer tok" } })).json();
       expect(Object.keys(machines as object)).toContain("m1");
-      runner.close();
     } finally {
       await host.close();
     }

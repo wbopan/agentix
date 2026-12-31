@@ -1,29 +1,32 @@
-// After build:node, run with Node 22. Talks to a real CLI over HTTP and the
-// runner socket. Only the runner's engine outcome is injected. Takes up to a minute.
+// Run after build:node with Node 22. Use the real local CLI and HTTP API.
+// Inject engine outcomes at the embedded engine boundary. Takes up to a minute.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import WebSocket from "ws";
+import { buildSync } from "esbuild";
 
 const home = mkdtempSync(join(tmpdir(), "trigger-check-"));
 const data = join(home, ".agentix", "hub");
-let child, base, key, socket, db;
+const bundle = join(home, "hub/dist/hub-node.cjs");
+let child, base, key, db;
 const deadline = AbortSignal.timeout(85_000);
 const listen = async () => {
-  child = spawn(process.execPath, [fileURLToPath(new URL("../dist/hub-node.cjs", import.meta.url)), "--port", "0"],
-    { env: { HOME: home }, stdio: ["ignore", "pipe", "inherit"] });
+  child = spawn(process.execPath, [bundle, "--local", "--port", "0"],
+    { env: { HOME: home }, stdio: ["ignore", "pipe", "inherit", "ipc"] });
+  child.on("message", frame => {
+    if (frame.type === "send") wakes.push(frame);
+  });
   const [chunk] = await once(child.stdout, "data", { signal: deadline });
   base = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
   key = readFileSync(join(data, "token"), "utf8").trim();
   db = new DatabaseSync(join(data, "hub.db"));
 };
 const stop = async () => {
-  socket?.terminate();
   db?.close();
   if (child?.exitCode === null) {
     const closed = once(child, "exit");
@@ -41,53 +44,35 @@ async function api(path, method = "GET", body, expected = 200, token = key) {
 }
 const wakes = [];
 async function wake() {
-  while (!wakes.length) await once(socket, "message", { signal: deadline });
+  while (!wakes.length) await once(child, "message", { signal: deadline });
   const m = wakes.shift();
   assert.equal(m.session_id, "existing");
   assert.equal(m.agent, "observer");
   assert.equal(m.person_turn, undefined);
   return m;
 }
-async function connect() {
-  socket = new WebSocket(base.replace("http:", "ws:") + "/exec/local", { headers: { Authorization: "Bearer " + key } });
-  socket.on("message", raw => {
-    if (String(raw) === "pong") return;
-    const frame = JSON.parse(String(raw));
-    if (frame.type === "send") wakes.push(frame);
-  });
-  await once(socket, "open", { signal: deadline });
-  await check({ type: "hello", engines: {}, busy: [] });
-}
-const send = frame => socket.send(JSON.stringify(frame));
 async function check(frame) {
-  const pong = new Promise((resolve, reject) => {
-    const abort = () => reject(deadline.reason);
-    deadline.addEventListener("abort", abort, { once: true });
-    const receive = raw => {
-      if (String(raw) !== "pong") return;
-      deadline.removeEventListener("abort", abort);
-      socket.off("message", receive);
-      resolve();
-    };
-    socket.on("message", receive);
-  });
-  send(frame);
-  socket.send("ping");
-  await pong;
+  child.send(frame);
+  while (true) {
+    const [reply] = await once(child, "message", { signal: deadline });
+    if (reply.type === "processed") return;
+  }
 }
 const agents = () => db.prepare("SELECT name,session_id FROM agents ORDER BY name").all();
 try {
+  mkdirSync(join(home, "hub/dist"), { recursive: true });
+  copyFileSync(fileURLToPath(new URL("../dist/hub-node.cjs", import.meta.url)), bundle);
+  buildSync({ entryPoints: [fileURLToPath(new URL("../test/local-cli.ts", import.meta.url))],
+    bundle: true, platform: "node", format: "esm", outfile: join(home, "runner-ts/dist/local.mjs") });
   await listen();
   db.exec(`INSERT INTO agents(name,token,channel,machine,cwd,engine,model,delivered,created,session_id)
     VALUES ('observer','fixture','observer','local','.','codex','default',0,1,'existing')`);
-  await connect();
   const before = agents();
   assert.ok(before.some(a => a.name === "observer" && a.session_id === "existing"));
   const r = await api("routines", "POST", { agent: "observer", cron: "* * * * *", text: "Scheduled check" });
   const path = "routines/" + r.id;
   await stop();
   await listen();
-  await connect();
   const scheduled = await wake();
   assert.match(scheduled.text, /Scheduled check/);
   assert.ok(Date.now() >= r.next_run_at);
@@ -132,7 +117,6 @@ try {
   assert.equal(db.prepare("SELECT trigger_id FROM inbox").get().trigger_id, hook.id);
   await stop();
   await listen();
-  await connect();
   assert.equal((await post(1, 200)).duplicate, true);
   const retry = await wake();
   assert.equal(retry.text, event.text);

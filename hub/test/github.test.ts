@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import WebSocket from "ws";
+import { attach } from "../src/hub/local";
+import { TestEngine } from "./local-engine";
 import { start } from "../src/node";
 
 const secret = randomBytes(32).toString("hex");
@@ -139,14 +140,14 @@ it("authenticates exact bytes, bounds input and ignores unrelated events", async
   expect(board.all("SELECT * FROM inbox")).toHaveLength(1);
 });
 
-it.each([false, true])("aggregates across restarts and delivers once over the runner socket (cold=%s)", async cold => {
+it.each([false, true])("aggregates across restarts and delivers once to the local engine (cold=%s)", async cold => {
   const first = await listen();
   expect((await first.register({ ...target, ids: [11, 12] })).isError).toBe(false);
   expect(await first.hook(delivery())).toBe(204);
   expect(first.board.all("SELECT pending FROM ci_watches")).toEqual([{ pending: "[12]" }]);
   expect(first.board.all("SELECT * FROM inbox")).toHaveLength(0);
   await host!.close();
-  const { board, base, register, hook } = await listen();
+  const { board, register, hook } = await listen();
   expect(await hook(delivery("workflow_run", 13, "failure"))).toBe(204);
   expect((await register({ ...target, ids: [12, 11] })).isError).toBe(false);
   const last = delivery("workflow_run", 12);
@@ -158,26 +159,19 @@ it.each([false, true])("aggregates across restarts and delivers once over the ru
   expect(await hook(last)).toBe(204);
   expect(board.all("SELECT * FROM ci_watches")).toHaveLength(1);
   if (cold) board.sql.exec("UPDATE agents SET context_used=200000, last_idle_at=? WHERE name='worker'", Date.now() - 3600_000);
-  const socket = new WebSocket(base.replace("http", "ws") + "/exec/machine", { headers: { Authorization: "Bearer board" } });
-  const frames: { recycle_from?: string; agent: string; by: string; text: string }[] = [];
-  try {
-    await once(socket, "open");
-    socket.on("message", raw => {
-      const frame = JSON.parse(String(raw));
-      if (frame.type === "send") frames.push(frame);
-    });
-    socket.send(JSON.stringify({ type: "hello", recycle: 2, engines: {}, busy: [] }));
-    await vi.waitFor(() => expect(frames).toHaveLength(1));
-    expect(frames[0]).toMatchObject({ agent: "worker", by: "board", text: expect.stringContaining("workflow_run 12: success") });
-    expect(frames[0].recycle_from).toBe(cold ? "session" : undefined);
-    if (cold) expect(frames[0].text).toContain("example/project " + sha);
-    expect(frames[0].text).not.toContain("untrusted");
-    expect(board.agent("worker")?.turn_source).toBe("self");
-  } finally { socket.close(); }
+  const engine = new TestEngine("machine", { recycle: 2 });
+  attach(host!.hub, engine);
+  const frames = engine.turns;
+  await vi.waitFor(() => expect(frames).toHaveLength(1));
+  expect(frames[0]).toMatchObject({ agent: "worker", by: "board", text: expect.stringContaining("workflow_run 12: success") });
+  expect(frames[0].recycle_from).toBe(cold ? "session" : undefined);
+  if (cold) expect(frames[0].text).toContain("example/project " + sha);
+  expect(frames[0].text).not.toContain("untrusted");
+  expect(board.agent("worker")?.turn_source).toBe("self");
 });
 
-it("delivers user input, CI and private timers in separate turns after reconnect", async () => {
-  const { board, base, register, hook } = await listen();
+it("delivers user input, CI and private timers in separate turns on attachment", async () => {
+  const { board, register, hook } = await listen();
   expect((await register(target)).isError).toBe(false);
   expect(await hook(delivery())).toBe(204);
   board.post("worker", "log", "Start", "ready", []);
@@ -189,26 +183,19 @@ it("delivers user input, CI and private timers in separate turns after reconnect
   board.sql.exec("UPDATE later SET at=0 WHERE sender='worker'");
   board.due();
   board.say("worker", "direct");
-  const socket = new WebSocket(base.replace("http", "ws") + "/exec/machine", { headers: { Authorization: "Bearer board" } });
-  const frames: { by: string | null; text: string; message_id?: string; turn: number }[] = [];
-  try {
-    await once(socket, "open");
-    socket.on("message", raw => {
-      const frame = JSON.parse(String(raw));
-      if (frame.type === "send") frames.push(frame);
-    });
-    socket.send(JSON.stringify({ type: "hello", recycle: 2, engines: {}, busy: [] }));
-    await vi.waitFor(() => expect(frames).toHaveLength(1));
-    expect(frames[0]).toMatchObject({ by: null, text: "direct", message_id: "worker#1" });
-    for (const [index, expected] of ["workflow_run 11: success", "timer note"].entries()) {
-      board.call(board.agent("worker")!, "no_reply_needed", { reason: "nothing_to_add" });
-      socket.send(JSON.stringify({ type: "turn_end", agent: "worker", turn: frames[index].turn, stop: "end_turn" }));
-      await vi.waitFor(() => expect(frames).toHaveLength(index + 2));
-      expect(frames[index + 1]).toMatchObject({ by: "board", text: expect.stringContaining(expected) });
-      expect(frames[index + 1].message_id).toBeUndefined();
-    }
-    expect(board.all("SELECT * FROM inbox")).toHaveLength(0);
-  } finally { socket.close(); }
+  const engine = new TestEngine("machine", { recycle: 2 });
+  attach(host!.hub, engine);
+  const frames = engine.turns;
+  await vi.waitFor(() => expect(frames).toHaveLength(1));
+  expect(frames[0]).toMatchObject({ by: null, text: "direct", message_id: "worker#1" });
+  for (const [index, expected] of ["workflow_run 11: success", "timer note"].entries()) {
+    board.call(board.agent("worker")!, "no_reply_needed", { reason: "nothing_to_add" });
+    engine.receive({ type: "turn_end", agent: "worker", turn: frames[index].turn, stop: "end_turn" });
+    await vi.waitFor(() => expect(frames).toHaveLength(index + 2));
+    expect(frames[index + 1]).toMatchObject({ by: "board", text: expect.stringContaining(expected) });
+    expect(frames[index + 1].message_id).toBeUndefined();
+  }
+  expect(board.all("SELECT * FROM inbox")).toHaveLength(0);
 });
 
 it("fails fast, filters by PR, cancels, expires and clears watches on kill", async () => {

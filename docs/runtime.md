@@ -28,20 +28,19 @@ Without a service manager, use `runtime/install.sh --manager none`, then run `ru
 
 ### Existing two-service installations
 
-Existing service files retain their previous behavior. To migrate a local installation, stop and disable
-both services first. Move the old `agentix-runner.service` or `org.agentix.runner.plist` out of the service
+The installer supports one Hub with embedded engines. Before upgrading, stop and disable
+both services. Move the old `agentix-runner.service` or `org.agentix.runner.plist` out of the service
 directory before running the installer. It refuses to replace a split installation while that file exists.
-Keep the data directories intact. To keep the split layout during migration, pass `--runner node` explicitly.
-The installer rejects `--runner-only` alongside a single Hub service. To switch back, stop the Hub
-first and install both services together with `--runner node`.
+Keep the data directories intact. Regenerate any optional watch service with `--watch-memory`.
+The separate Hub and runner service commands no longer start.
 
 ## Run the single-process Hub in the foreground
 
 `./agentix up` starts the single-process Hub by default. It reuses the local machine identity, board,
 token and engine state, and stops any separate runner started by an earlier launcher. It rejects
-`AGENTIX_STATE=r2` and `RUNNER_NO_AGY` before stopping anything. The separate runner also rejects
-`AGENTIX_STATE=r2`. State uploads and transcript synchronization have been retired. Before upgrading,
-make sure local transcripts and attachments are available and backed up. Existing objects in
+`AGENTIX_STATE=r2` and `RUNNER_NO_AGY` before stopping anything. State uploads and transcript
+synchronization have been retired. Before upgrading, make sure local transcripts and attachments
+are available and backed up. Existing objects in
 `state/objects.db` and imported conversations in `hub.db` remain readable.
 
 To run manually after setting up the local identity with `./agentix up`, run `./agentix down` first.
@@ -84,26 +83,16 @@ continue to acquire the lock themselves.
 
 ## Diagnose a slow request
 
-The runner logs `http_inflight` when a handler is still waiting after 20 seconds. If a relayed GET
-has no response headers after 45 seconds, the hub logs `no_answer` and returns HTTP 504 for that
-request. Both logs include the method, a redacted route and elapsed milliseconds. Other requests
-can continue on the same connection. The hub checks for more than 70 seconds of missing runner
-heartbeats before closing an open socket as silent.
-
-## Legacy remote runners
-
-Use `runtime/install.sh --runner-only` with a configured `~/.config/agentix/` directory.
-Supply `machine` (unique machine name), `hub` (HTTP origin, HTTPS for remote hosts) and
-`runner.key` (private runner credential, mode 0600). Use a separate MCP endpoint via
-`AGENTIX_MCP_URL` in the service environment if the hub has a separate plugin key.
+The engine logs `http_inflight` when a handler is still waiting after 20 seconds. If a GET
+has no response headers after 45 seconds, the Hub logs `no_answer`, aborts that request and
+returns HTTP 504. Both logs include the method, a redacted route and elapsed milliseconds.
 
 ## Refresh registered repositories
 
-On environment updates, the single Hub service calls `runtime/local_refresh.py --refresh` using
-the loopback board API. The separate runner uses `runtime/bootstrap.py --refresh` and its own
-sync credential, even when it shares a machine with the Hub. Both fetch registered
-repositories whose names and origin URLs match existing clones in
-`~/projects`. Neither checks out a branch, creates a clone from a remote instruction or resets local edits.
+On environment updates, the Hub service calls `runtime/local_refresh.py --refresh` using
+the loopback board API. It fetches only registered repositories whose names and origin URLs
+match existing clones in `~/projects`. It never checks out a branch, creates a clone from
+a remote instruction or resets local edits.
 Run `python3 runtime/bootstrap.py local --refresh` for a manual refresh on a single Hub.
 Custom deployments can set `AGENTIX_BOOTSTRAP_SCRIPT` to a trusted absolute path. Without that setting,
 the runner checks `/opt/agentix/bootstrap.py` and otherwise skips refresh.

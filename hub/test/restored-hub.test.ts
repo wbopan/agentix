@@ -15,9 +15,14 @@ it("boots a restored SQLite board, rebuilds search and delivers a pending post e
   const directory = mkdtempSync(join(tmpdir(), "hub-restore-"));
   const data = join(directory, "data");
   const target = join(data, "hub.db");
+  const bundle = join(directory, "hub/dist/hub-node.cjs");
+  const launch = () => spawn(process.execPath, [bundle, "--local", "--data", data, "--port", "0"],
+    { env: { HOME: directory, AGENTIX_TOKEN: "local" }, timeout: 10000 });
   try {
     buildSync({ entryPoints: ["src/node.ts"], bundle: true, platform: "node", target: "node22",
-      outfile: join(directory, "hub-node.cjs") });
+      outfile: bundle });
+    buildSync({ entryPoints: ["test/local-cli.ts"], bundle: true, platform: "node", format: "esm",
+      outfile: join(directory, "runner-ts/dist/local.mjs") });
     mkdirSync(data);
     // Existing imports may include embedded NULs, high-water marks above the
     // largest surviving sequence and no derived search or host alarm tables.
@@ -49,8 +54,7 @@ it("boots a restored SQLite board, rebuilds search and delivers a pending post e
     const endpoint = "/sync/shared?machine=m";
     new Shared(sqlOver(db)).put({ file: shared }, []);
     db.close();
-    const child = spawn(process.execPath, [join(directory, "hub-node.cjs"), "--data", data, "--port", "0"],
-      { env: { AGENTIX_TOKEN: "local" }, timeout: 10000 });
+    const child = launch();
     try {
       const [line] = await once(child.stdout, "data");
       const base = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)![0];
@@ -58,14 +62,14 @@ it("boots a restored SQLite board, rebuilds search and delivers a pending post e
       expect((await fetch(base + "/api/admin/export", { headers: auth })).status).toBe(404);
       expect(await (await fetch(base + "/health")).text()).toBe("agentix\n");
       expect((await fetch(base + "/api/agents", { headers: auth })).status).toBe(200);
-      expect(await (await fetch(base + endpoint, { method: "POST", headers: auth,
-        body: JSON.stringify({ get: ["file"] }) })).json()).toEqual({ files: { file: shared } });
+      expect((await fetch(base + endpoint, { method: "POST", headers: auth,
+        body: JSON.stringify({ get: ["file"] }) })).status).toBe(404);
       expect(await (await fetch(base + "/api/agents/a/steps?from=1001", { headers: auth })).json())
         .toMatchObject([{ text: "x\0y" }, { text: "🌅1002" }]);
       const search = async (q: string) => (await fetch(base + "/v1/search?q=" + q, { headers: auth })).json();
       expect(await search("choose")).toMatchObject({ hits: [{ source: "message", snippet: "Choose" }] });
       expect(await search("中文搜")).toEqual({ hits: [] });
-      const sockets = ["/exec/m", "/v1/events"].map(path => new WebSocket(base.replace("http", "ws") + path, { headers: auth }));
+      const sockets = ["/v1/events", "/v1/events?since=0"].map(path => new WebSocket(base.replace("http", "ws") + path, { headers: auth }));
       await Promise.all(sockets.map(s => once(s, "open")));
       const closed = sockets.map(s => once(s, "close"));
       const exited = once(child, "exit");
@@ -76,6 +80,7 @@ it("boots a restored SQLite board, rebuilds search and delivers a pending post e
       }
       expect(await exited).toEqual([0, null]);
       const live = new DatabaseSync(target);
+      expect(new Shared(sqlOver(live)).get(["file"])).toEqual({ file: shared });
       expect(live.prepare("SELECT at FROM host_alarm").get()?.at).toBe(4102444800000);
       expect(live.prepare("SELECT text FROM steps WHERE step=1002").get()?.text).toBe("🌅1002");
       expect(live.prepare("SELECT session, fingerprint, status, body FROM client_sends WHERE id='cid-1'").get())
@@ -95,8 +100,7 @@ it("boots a restored SQLite board, rebuilds search and delivers a pending post e
     due.exec("UPDATE later SET at=1 WHERE title='scheduled'; DELETE FROM host_alarm");
     due.close();
     for (let boot = 0; boot < 2; boot++) {
-      const server = spawn(process.execPath, [join(directory, "hub-node.cjs"), "--data", data, "--port", "0"],
-        { env: { AGENTIX_TOKEN: "local" }, timeout: 10000 });
+      const server = launch();
       try {
         const [line] = await once(server.stdout, "data");
         const base = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)![0];

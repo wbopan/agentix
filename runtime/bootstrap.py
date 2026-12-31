@@ -9,14 +9,13 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
-import urllib.error
 from urllib.parse import quote, urlsplit
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
-from common import board_mcp_url, hub_address, swarmd
+from common import hub_address
 import worktrees
 
 CONFIG = Path.home() / ".config/agentix"
@@ -54,16 +53,11 @@ def local_environment_config():
         connection.close()
 
 
-def refresh(*, local=False):
+def refresh():
     """Fetch registered local origins. Never let a remote setting select a command or a new URL."""
-    try:
-        config = local_environment_config() if local else swarmd("configs/environment", retries=0, timeout=15)
-        if config is None:
-            return
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return
-        raise
+    config = local_environment_config()
+    if config is None:
+        return
     failures = []
     for repo in config["body"].get("repos", []):
         if not isinstance(repo, dict):
@@ -96,62 +90,42 @@ def verify_sandbox():
         raise SystemExit(backend.removeprefix("unavailable:").strip())
 
 
-def command(component, engine="node"):
+def command(component):
     if component == "watch":
         return [sys.executable, str(ROOT / "runtime/watch_memory.py")]
-    if component in ("hub", "local"):
-        url = urlsplit(read("hub"))
-        if (url.scheme != "http" or url.hostname not in LAUNCH["LOOPBACK"] or not url.port
-                or url.username is not None or url.path not in ("", "/") or url.query or url.fragment):
-            raise SystemExit("Local service requires the loopback hub from ./agentix up")
-        if read("runner.key") != (DATA / "hub/token").read_text().strip():
-            raise SystemExit("Local hub and runner keys differ")
-        args = ["node", LAUNCH["BUNDLE"], "--port", str(url.port), "--host", url.hostname,
-                "--data", LAUNCH["HUB_DATA"], "--ablate", LAUNCH["read"](LAUNCH["ABLATE"])]
-        who = person()
-        for key in LAUNCH["PERSON_DEFAULTS"]:
-            args.extend(["--" + key, who[key]])
-        if component == "local":
-            if os.environ.get("AGENTIX_STATE") == "r2" or os.environ.get("RUNNER_NO_AGY"):
-                raise SystemExit("The local Hub needs writable local state")
-            if not read("machine") or not read("runner.key") or not Path(LAUNCH["LOCAL"]).is_file():
-                raise SystemExit("Configure the local identity and build the engine runtime with ./agentix up")
-            if hub_address() != read("hub").rstrip("/"):
-                raise SystemExit("The service requires the configured local Hub address")
-            verify_sandbox()
-            os.environ["AGENTIX_MCP_URL"] = hub_address() + "/mcp/" + quote(read("runner.key"), safe="")
-            os.environ["AGENTIX_BOOTSTRAP_SCRIPT"] = str(HERE / "local_refresh.py")
-            args.append("--local")
-        return args
-    if not read("machine") or not read("runner.key") or not read("hub"):
-        raise SystemExit("Configure machine, runner.key and hub first")
-    if not Path(LAUNCH["RUNNER"]).is_file():
-        raise SystemExit(
-            f"Missing Node runner bundle: {LAUNCH['RUNNER']} (run runtime/install.sh or npm run build -w runner-ts)"
-        )
+    url = urlsplit(read("hub"))
+    if (url.scheme != "http" or url.hostname not in LAUNCH["LOOPBACK"] or not url.port
+            or url.username is not None or url.path not in ("", "/") or url.query or url.fragment):
+        raise SystemExit("Local service requires the loopback hub from ./agentix up")
+    if read("runner.key") != (DATA / "hub/token").read_text().strip():
+        raise SystemExit("Local hub and runner keys differ")
+    args = ["node", LAUNCH["BUNDLE"], "--port", str(url.port), "--host", url.hostname,
+            "--data", LAUNCH["HUB_DATA"], "--ablate", LAUNCH["read"](LAUNCH["ABLATE"])]
+    who = person()
+    for key in LAUNCH["PERSON_DEFAULTS"]:
+        args.extend(["--" + key, who[key]])
+    if os.environ.get("AGENTIX_STATE") == "r2" or os.environ.get("RUNNER_NO_AGY"):
+        raise SystemExit("The local Hub needs writable local state")
+    if not read("machine") or not read("runner.key") or not Path(LAUNCH["LOCAL"]).is_file():
+        raise SystemExit("Configure the local identity and build the engine runtime with ./agentix up")
+    if hub_address() != read("hub").rstrip("/"):
+        raise SystemExit("The service requires the configured local Hub address")
     verify_sandbox()
-    if urlsplit(hub_address()).hostname in LAUNCH["LOOPBACK"]:
-        os.environ["AGENTIX_MCP_URL"] = board_mcp_url()
-    os.environ["AGENTIX_BOOTSTRAP_SCRIPT"] = str(Path(__file__).resolve())
-    return ["node", LAUNCH["RUNNER"]]
+    os.environ["AGENTIX_MCP_URL"] = hub_address() + "/mcp/" + quote(read("runner.key"), safe="")
+    os.environ["AGENTIX_BOOTSTRAP_SCRIPT"] = str(HERE / "local_refresh.py")
+    args.append("--local")
+    return args
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("component", nargs="?", choices=("local", "hub", "runner", "watch"))
-    parser.add_argument("--runner", choices=("node", "python"), default="node")
+    parser.add_argument("component", choices=("local", "watch"))
     parser.add_argument("--refresh", action="store_true")
     args = parser.parse_args()
     if args.refresh:
-        return refresh(local=args.component == "local")
-    if not args.component:
-        parser.error("choose a component")
-    if args.runner == "python":
-        print(
-            "bootstrap.py: --runner python is deprecated; using the Node runner "
-            "(re-run runtime/install.sh to update service files)",
-            file=sys.stderr,
-        )
+        if args.component != "local":
+            parser.error("refresh requires the local Hub")
+        return refresh()
     components = ("hub", "runner") if args.component == "local" else (args.component,)
     with ExitStack() as stack:
         for component in components:
@@ -159,7 +133,7 @@ def main():
             if LAUNCH["pid_of"](component):
                 parser.error("launcher already running, stop it with ./agentix down")
             os.set_inheritable(lock, True)
-        cmd = command(args.component, args.runner)
+        cmd = command(args.component)
         os.chdir(ROOT)
         os.execvp(cmd[0], cmd)
 

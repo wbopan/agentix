@@ -3,8 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { SendTurn } from "@agentix/protocol";
-import { WebSocketServer } from "ws";
+import type { RunnerMessage, SendTurn } from "@agentix/protocol";
 import { buildRouter } from "../src/api/routes";
 import { Link } from "../src/link/index";
 import { PluginStats } from "../src/plugins/pluginstats";
@@ -63,31 +62,11 @@ describe("shutdown, service lifecycle, and Link follow/gateway switch", () => {
     const au = new AgentUse(join(stateDir, "usage.db"), [agyDir]);
     const router = buildRouter({ store, pluginStats: ps, agentUse: au, startedAt: Date.now() / 1000, machineName: "m-link", readOnly: false });
 
-    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
-    await new Promise<void>((r) => wss.once("listening", () => r()));
-    const port = (wss.address() as { port: number }).port;
-
-    const received: Array<Record<string, any>> = [];
-    wss.on("connection", (ws) => {
-      ws.on("message", (data) => {
-        const s = data.toString("utf8");
-        if (s === "ping") { ws.send("pong"); return; }
-        received.push(JSON.parse(s));
-      });
-    });
-
-    const link = new Link(store, router, {
-      machine: "m-link",
-      key: "k-link",
-      hubUrl: `http://127.0.0.1:${port}`,
-      stateDir,
-      enableServices: false,
-    });
-    const runP = link.run();
-    for (let i = 0; i < 40 && !received.some((m) => m.type === "hello"); i++) {
-      await new Promise((r) => setTimeout(r, 30));
-    }
-    expect(received.some((m) => m.type === "hello")).toBe(true);
+    const received: RunnerMessage[] = [];
+    const link = new Link(store, router, { machine: "m-link", stateDir, enableServices: false });
+    const hello = await link.prepareLocal(message => received.push(message));
+    expect(hello.type).toBe("hello");
+    link.activateLocal();
 
     // Verify P1-5: custom claude-* account detection in Link source behavior via set_engine/send
     const sid = "00000000-0000-4000-8000-000000000555";
@@ -99,8 +78,7 @@ describe("shutdown, service lifecycle, and Link follow/gateway switch", () => {
       throw new Error("stop-after-switch-check");
     };
 
-    const client = [...wss.clients][0];
-    client.send(JSON.stringify({
+    link.handleHubMessage({
       type: "send",
       agent: "test-agent",
       turn: 1,
@@ -110,7 +88,7 @@ describe("shutdown, service lifecycle, and Link follow/gateway switch", () => {
       model: "opus@high",
       cwd: dir,
       text: "ping",
-    } satisfies SendTurn));
+    } satisfies SendTurn);
 
     for (let i = 0; i < 40 && !setModelArgs; i++) await new Promise((r) => setTimeout(r, 25));
     expect(setModelArgs).toEqual(["opus@high", "claude-deepseek"]);
@@ -124,7 +102,7 @@ describe("shutdown, service lifecycle, and Link follow/gateway switch", () => {
     const origSend = store.send.bind(store);
     store.send = (sess, opts) => ({ id: "p-burst", kind: "user", text: opts.text, step: 1, ts: Date.now() / 1000 });
     const tStart = Date.now();
-    client.send(JSON.stringify({
+    link.handleHubMessage({
       type: "send",
       agent: "burst-agent",
       turn: 2,
@@ -134,7 +112,7 @@ describe("shutdown, service lifecycle, and Link follow/gateway switch", () => {
       engine: "claude-code",
       cwd: dir,
       text: "burst check",
-    } satisfies SendTurn));
+    } satisfies SendTurn);
 
     // Wait past the 5s initial follow window, then fire 8 rapid session events 40ms apart (320ms total).
     // Under the old bug, 3 rapid wakes finished follow() in ~120ms (<5.5s). Monotonic 3s rest must hold until >= ~7.0s!
@@ -156,8 +134,6 @@ describe("shutdown, service lifecycle, and Link follow/gateway switch", () => {
 
     store.send = origSend;
     link.halt();
-    await runP.catch(() => undefined);
-    wss.close();
     store.telemetry.close();
   }, 15_000);
 

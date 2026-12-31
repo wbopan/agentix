@@ -2,12 +2,15 @@
 // setNotice/clearNotice single-emit wire hygiene (P1-8), Store.catalog() untitled preservation (P1-7),
 // and TZ/overlay.timezone in <sent-at> (P1-9).
 
+import { once } from "node:events";
+import { createRequire } from "node:module";
+import { TestEngine } from "../../hub/test/local-engine";
 import { spawnSync } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, inject, it } from "vitest";
+import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import { loadOverlay, overlay, resetOverlay } from "../src/overlay";
 import { Store } from "../src/store/index";
 import { onAcpNotify, sendMessage } from "../src/store/turns";
@@ -85,74 +88,43 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
     expect(r.detail).toBe("sensor-1");
   });
 
-  it("dispatches real APNs alert and background-clear pushes over HTTP /sync/push when pushViaSwarmd is enabled (P0-3)", async () => {
+  it("delivers alerts and background clears to the embedded Hub, including presence checks", async () => {
     const dir = makeTemp();
     const stateDir = join(dir, "state");
     const agyDir = join(dir, "agy");
-    const cfgDir = join(dir, "cfg");
-    mkdirSync(stateDir, { recursive: true });
-    mkdirSync(agyDir, { recursive: true });
-    mkdirSync(cfgDir, { recursive: true });
-
-    const received: Array<{ url: string; auth: string; body: Record<string, any> }> = [];
-    const srv = createServer((req: IncomingMessage, res: ServerResponse) => {
-      const chunks: Buffer[] = [];
-      req.on("data", (c) => chunks.push(c));
-      req.on("end", () => {
-        received.push({
-          url: req.url || "",
-          auth: String(req.headers.authorization || ""),
-          body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
-        });
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ sent: 1, devices: 1 }));
-      });
-    });
-    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
-    const port = (srv.address() as { port: number }).port;
-
-    const prevHub = process.env.AGENTIX_HUB;
-    const prevKey = process.env.AGENTIX_RUNNER_KEY;
-    const prevMachine = process.env.AGENTIX_MACHINE;
-    process.env.AGENTIX_HUB = `http://127.0.0.1:${port}`;
-    process.env.AGENTIX_RUNNER_KEY = "test-push-key";
-    process.env.AGENTIX_MACHINE = "test-host";
-
+    mkdirSync(stateDir);
+    mkdirSync(agyDir);
+    const engine = new TestEngine("test-host");
+    const bundle = join(inject("dist" as never) as string, "../../hub/dist/hub-node.cjs");
+    const { start } = createRequire(import.meta.url)(bundle);
+    const hub = start({ local: engine, data: dir, port: 0, host: "127.0.0.1", credentials: {} });
+    await once(hub.server, "listening");
+    const store = new Store({ stateDir, agyDir, readOnly: true });
     try {
-      const store = new Store({ stateDir, agyDir, readOnly: true });
+      const received = vi.spyOn(engine.callbacks, "push");
+      store.notifications.localPush = engine.callbacks.push;
       store.notifications.pushViaSwarmd = true;
-      store.notifications.pushHub = `http://127.0.0.1:${port}`;
-      store.notifications.pushKey = "test-push-key";
-      store.notifications.pushMachine = "test-host";
+      const sid = "00000000-0000-4000-8000-000000000111";
       store.notifications.dispatchApns([
-        {
-          kind: "alert",
-          session_id: "00000000-0000-4000-8000-000000000111",
-          title: "Agent",
-          body: "Finished task",
-          badge: 1,
-          collapse_id: "turn-1",
-          category: "TURN_DONE",
-        },
+        { kind: "alert", session_id: sid, title: "Agent", body: "Finished task",
+          badge: 1, collapse_id: "turn-1", category: "TURN_DONE" },
+        { kind: "clear", session_id: sid, badge: 0 },
       ]);
-      for (let i = 0; i < 40 && !received.length; i++) await new Promise((r) => setTimeout(r, 25));
-      expect(received.length).toBe(1);
-      expect(received[0].url).toBe("/sync/push?machine=test-host");
-      expect(received[0].auth).toBe("Bearer test-push-key");
-      expect(received[0].body.push_type).toBe("alert");
-      expect(received[0].body.session).toBe("00000000-0000-4000-8000-000000000111");
+      await vi.waitFor(() => expect(received).toHaveBeenCalledTimes(2));
+      expect(received.mock.calls[0][0]).toMatchObject({ push_type: "alert", session: sid, badge: 1 });
+      expect(received.mock.calls[1][0]).toMatchObject({ push_type: "background", session: sid, badge: 0 });
+      for (const result of received.mock.results) {
+        await expect(result.value).resolves.toMatchObject({ sent: 0, devices: 0 });
+      }
 
       // Presence validation throws ValidationError on empty device_id
       expect(() => store.notifications.updatePresence("", null, true)).toThrow(/device_id/);
       const ok = store.notifications.updatePresence("iphone-1", "00000000-0000-4000-8000-000000000111", true);
       expect(ok.ok).toBe(true);
       expect(store.notifications.hasActiveViewer("00000000-0000-4000-8000-000000000111")).toBe(true);
-      store.telemetry.close();
     } finally {
-      if (prevHub === undefined) delete process.env.AGENTIX_HUB; else process.env.AGENTIX_HUB = prevHub;
-      if (prevKey === undefined) delete process.env.AGENTIX_RUNNER_KEY; else process.env.AGENTIX_RUNNER_KEY = prevKey;
-      if (prevMachine === undefined) delete process.env.AGENTIX_MACHINE; else process.env.AGENTIX_MACHINE = prevMachine;
-      await new Promise<void>((r) => srv.close(() => r()));
+      store.telemetry.close();
+      await hub.close();
     }
   });
 

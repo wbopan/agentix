@@ -1,3 +1,4 @@
+import { TestEngine } from "./local-engine";
 import { seedObject } from "./history-fixtures";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -47,18 +48,18 @@ it("persists opaque keys, metadata, range reads, grouped pagination across resta
   } finally { saved.close(); }
 });
 
-async function listen() {
+async function listen(local?: TestEngine) {
   const data = temp();
-  const host = start({ data, port: 0, host: "127.0.0.1", token: "single" });
+  const host = start({ local, data, port: 0, host: "127.0.0.1", token: "single" });
   await once(host.server, "listening");
   const base = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
   return { host, base, data };
 }
 const auth = (key: string) => ({ Authorization: "Bearer " + key });
 
-it("separates runner, app, hub and plugin access and serves scoped HTML grants from disk", async () => {
+it.each([true, false])("separates keys and serves scoped HTML grants from disk (local=%s)", async local => {
   for (const key of ["runner", "app", "hub", "plugin"]) vi.stubEnv(key.toUpperCase() + "_KEY", key);
-  const { host, base, data } = await listen();
+  const { host, base, data } = await listen(local ? new TestEngine("m") : undefined);
   const file = "/home/ada/artifacts/demo/index.html";
   seedObject(join(data, "state"), "artifacts/demo/index.html", "abcdef", { httpMetadata: { contentType: "text/html" } });
   try {
@@ -67,8 +68,8 @@ it("separates runner, app, hub and plugin access and serves scoped HTML grants f
       const headers = auth(key);
       expect((await fetch(base + "/api/agents", { headers })).status).toBe(["hub", "app"].includes(key) ? 200 : 401);
       const shared = base + "/sync/shared";
-      expect((await fetch(shared, { headers })).status).toBe(key === "runner" ? 200 : 401);
-      expect((await fetch(shared, { headers: { Cookie: "agentix_web=" + key } })).status).toBe(401);
+      expect((await fetch(shared, { headers })).status).toBe(local ? 404 : key === "runner" ? 200 : 401);
+      expect((await fetch(shared, { headers: { Cookie: "agentix_web=" + key } })).status).toBe(local ? 404 : 401);
       expect((await fetch(base + "/mcp/" + key, { method: "POST", body: '{"jsonrpc":"2.0","id":1,"method":"ping"}' })).status)
         .toBe(key === "plugin" ? 200 : 401);
     }
@@ -124,12 +125,13 @@ it("delivers runner pushes over TLS h2, refreshes on 403 and removes 400/410 dev
   const client = new NodeApns({ ca: cert, servername: "localhost" });
   vi.stubEnv("APNS", JSON.stringify({ key_id: "test", team_id: "test", key }));
   vi.stubEnv("APNS_TOPIC", "io.example.test");
-  const { host, base } = await listen();
+  const engine = new TestEngine("m");
+  const { host, base } = await listen(engine);
   host.hub.env.pushPost = (url, init) => client.post("https://127.0.0.1:" + port + new URL(url).pathname, init);
   const post = (path: string, body: unknown) => fetch(base + path, { method: "POST", body: JSON.stringify(body), headers: auth("single") });
   try {
     for (const token of ["old", "bad", "good"]) expect((await post("/v1/devices/push", { device_id: token, token })).status).toBe(200);
-    const send = () => post("/sync/push?machine=m", { push_type: "alert", payload: { aps: {} }, badge: 4 }).then(r => r.json());
+    const send = () => engine.callbacks.push({ push_type: "alert", payload: { aps: {} }, badge: 4 });
     expect(await send()).toMatchObject({ sent: 1, devices: 3 });
     expect(await send()).toMatchObject({ sent: 1, devices: 1 });
     expect(tokens).toHaveLength(3);

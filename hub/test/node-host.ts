@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onTestFinished } from "vitest";
 import { person } from "../src/text";
-import { start } from "../src/node";
+import { start, type HostOptions } from "../src/node";
 
-export async function testHub(credentials: NodeJS.ProcessEnv = {}) {
+export async function testHub(credentials: NodeJS.ProcessEnv = {}, local?: HostOptions["local"]) {
   const data = mkdtempSync(join(tmpdir(), "hub-test-"));
   const web = join(data, "web");
   const previousPerson = { ...person };
-  const host = start({ data, web, host: "127.0.0.1", port: 0, credentials });
+  const host = start({ data, web, host: "127.0.0.1", port: 0, credentials, local });
   onTestFinished(async () => {
     Object.assign(person, previousPerson);
     await host.close();
