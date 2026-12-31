@@ -102,7 +102,9 @@ export function closedTurnError(me: Row, receivedAt: number): ToolResult | undef
   }
 }
 
-export class Refusal extends Error {}
+export class Refusal extends Error {
+  constructor(message: string, readonly status: 400 | 404 = 400) { super(message); }
+}
 export const refuse = (message: string): never => { throw new Refusal(message); };
 
 /** A title or name: one line, at most 80 characters. */

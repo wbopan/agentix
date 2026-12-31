@@ -1924,11 +1924,18 @@ describe("auto-resume on restart", () => {
     expect(updated.cwd).toBe("~/workspace");
     expect(updated.session_id).toBe("S-LEAD");
 
-    // adminMove hands off to another machine/cwd/model and retires old session.
-    t.board.receive("cloud", { type: "hello", engines: { "antigravity-2": { models: ["gemini-4-neon-high"], default: "gemini-4-neon-high" } } });
-    const moved = t.board.adminMove("lead", { machine: "cloud", cwd: "~/workspace", model: "antigravity-2/gemini-4-neon-high" });
-    expect(moved.machine).toBe("cloud");
-    expect(moved.cwd).toBe("~/workspace");
+    // A historical machine entry does not make it a valid destination.
+    const engines = { "antigravity-2": { models: ["gemini-4-neon-high"], default: "gemini-4-neon-high" } };
+    t.board.receive("cloud", { type: "hello", engines });
+    const options = { cwd: "~/other", model: "antigravity-2/gemini-4-neon-high" };
+    expect(() => t.board.adminMove("lead", { ...options, machine: "cloud" })).toThrow(/local/);
+    expect(t.board.agent("lead")).toEqual(updated);
+    expect(t.board.isRetired("S-LEAD")).toBe(false);
+
+    t.board.receive("mac", { type: "hello", engines });
+    const moved = t.board.adminMove("lead", options);
+    expect(moved.machine).toBe("mac");
+    expect(moved.cwd).toBe("~/other");
     expect(moved.engine).toBe("antigravity-2");
     expect(moved.session_id).toBeNull();
     expect(t.board.isRetired("S-LEAD")).toBe(true);

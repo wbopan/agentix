@@ -17,6 +17,52 @@ const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "agentix-nod
 afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 
 describe("swarmd on Node", () => {
+  it("rejects inactive move targets without detaching sessions and can move an imported agent here", async () => {
+    const engines = { codex: { models: ["default"], default: "default" }, "claude-code": { models: ["opus"], default: "opus" } };
+    const local = new TestEngine("current", { engines });
+    const host = start({ local, port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
+    try {
+      await new Promise(r => host.server.once("listening", r));
+      const base = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
+      const headers = { Authorization: "Bearer tok", "Content-Type": "application/json" };
+      const post = (path: string, body: object) => fetch(base + path, { method: "POST", headers, body: JSON.stringify(body) });
+      const move = (name: string, body: object) => post("/api/agents/" + name + "/move", body);
+      const { board } = host.hub;
+      board.sql.exec("INSERT INTO machines(name,home,engines,seen) VALUES ('retired','~',?,1)", JSON.stringify(engines));
+      for (const machine of ["current", "retired"]) {
+        board.sql.exec(`INSERT INTO agents(name,token,channel,session_id,machine,cwd,engine,model,delivered,created,pin)
+          VALUES (?,?,?,?,?,'~','codex','default',0,1,'toplevel')`, machine, machine, machine, "sid-" + machine, machine);
+      }
+      const snapshot = () => ({
+        agents: board.all("SELECT * FROM agents ORDER BY name"), retired: board.all("SELECT * FROM retired"),
+        steps: board.all("SELECT * FROM steps"), posts: board.all("SELECT * FROM posts"), frames: local.frames.length,
+      });
+      const before = snapshot();
+      for (const machine of [null, 1, " "]) expect((await move("current", { machine })).status).toBe(400);
+      for (const name of ["current", "everything", "retired"]) {
+        for (const machine of ["retired", " unknown "]) {
+          const response = await move(name, { machine, cwd: "~/other", model: "claude-code/opus" });
+          expect(response.status).toBe(404);
+        }
+      }
+      expect((await move("retired", { cwd: "~/other" })).status).toBe(404);
+      expect((await post("/v1/sessions/sid-retired/engine", { engine: "claude-code", model: "opus" })).status).toBe(404);
+      const update = await post("/api/agents/current/call", { tool: "update", args: {
+        agent: "retired", name: "Should not persist", model: "claude-code/opus",
+      } });
+      expect(await update.json()).toMatchObject({ isError: true });
+      expect(snapshot()).toEqual(before);
+      expect((await (await fetch(base + "/v1/sessions", { headers })).json()).sessions)
+        .toContainEqual(expect.objectContaining({ is_home: true, id: "home-everything" }));
+
+      const restored = await move("retired", { machine: "current", cwd: "~/workspace", model: "claude-code/opus" });
+      expect(restored.status).toBe(200);
+      expect(await restored.json()).toMatchObject({ machine: "current", cwd: "~/workspace", engine: "claude-code", session_id: null });
+      expect(board.isRetired("sid-retired")).toBe(true);
+      expect(local.turns).toContainEqual(expect.objectContaining({ agent: "retired", engine: "claude-code", session_id: null }));
+    } finally { await host.close(); }
+  });
+
   it("aborts only the slow local GET and keeps private paths out of the timeout log", async () => {
     const engine = new TestEngine("m1");
     let started!: () => void;

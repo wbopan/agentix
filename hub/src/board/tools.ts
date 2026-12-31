@@ -758,8 +758,7 @@ export function createTools(b: Board) {
       const engineChanged = targetModel.engine !== a.engine;
       const machEngines = b.machines()[String(a.machine)]?.engines;
       const moving = engineChanged && !sameEngineFamily(a.engine, targetModel.engine, machEngines);
-      if (moving && a.archived_at) refuse("unarchive before moving this agent");
-      if (moving && a.working) refuse(`${a.name} is in a turn; stop it first, then move it`);
+      if (moving) b.checkMove(a, a.machine);
 
       if (args.archived !== undefined) {
         if (![true, false, "true", "false"].includes(args.archived)) refuse("archived must be boolean");

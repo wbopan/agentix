@@ -5,7 +5,7 @@ import { policyDefaults, type EffectivePolicies, type BoardMessage, type Hello }
 import { ablation } from "../ablation";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
 import { channelOf, engineFamily, parseModel, person, sameEngineFamily, uniqueName } from "../text";
-import { PAGE, RETIRED_PER_AGENT_MAX, SUB_LOOP_WINDOW, SYSTEM, oneLine, refuse, type EngineInfo, type Link, type PeerAgent, type ReservedUserChat, type ResolvedContext, type Row, type Sql, type ToolResult, type TurnTarget, type UserRecyclePlan } from "./base";
+import { PAGE, RETIRED_PER_AGENT_MAX, SUB_LOOP_WINDOW, SYSTEM, oneLine, Refusal, refuse, type EngineInfo, type Link, type PeerAgent, type ReservedUserChat, type ResolvedContext, type Row, type Sql, type ToolResult, type TurnTarget, type UserRecyclePlan } from "./base";
 import * as lifecycle from "./lifecycle";
 import { flushIdle, matchesChat, nextChat, releaseChat } from "./chat";
 import { ALARM_TIMES, SCHEMA, migrate } from "./schema";
@@ -658,9 +658,14 @@ export class Board {
     if (!resend) this.step(name, "user", null, text, null);
   }
 
-  /** Moves an idle agent to another engine, machine or directory. */
-  private move(a: Row, place: { machine: string; path: string }, model: { engine: string; model: string }): void {
+  /** Check before retiring a session or applying other changes in the same request. */
+  checkMove(a: Row, machine: string): void {
     if (a.archived_at) refuse("unarchive before moving this agent");
+    if (a.working) refuse(`${a.name} is in a turn; stop it first, then move it`);
+    if (!this.link.connected(machine)) throw new Refusal("Moves require the local engine", 404);
+  }
+
+  private move(a: Row, place: { machine: string; path: string }, model: { engine: string; model: string }): void {
     this.finishChat(a.name);
     const placeChanged = place.machine !== a.machine || place.path !== a.cwd;
     const summary = placeChanged
@@ -768,14 +773,15 @@ export class Board {
     this.pump(name);
   }
 
-  /** Admin-only: move an idle agent to another machine, directory, or engine/model via Board.move() handoff. */
+  /** Change directory or engine locally, or bring an imported agent onto this host. */
   adminMove(name: string, opts: { machine?: string; cwd?: string; model?: string }): Row {
     const a = this.existing(name);
-    if (a.working) refuse(`${a.name} is in a turn; stop it first, then move it`);
+    if (opts.machine !== undefined && (typeof opts.machine !== "string" || !opts.machine.trim())) refuse("machine must be a non-empty string");
     const targetPlace = {
-      machine: typeof opts.machine === "string" && opts.machine.trim() ? opts.machine.trim() : String(a.machine),
+      machine: opts.machine?.trim() ?? String(a.machine),
       path: typeof opts.cwd === "string" && opts.cwd.trim() ? opts.cwd.trim() : String(a.cwd),
     };
+    this.checkMove(a, targetPlace.machine);
     const targetModel = opts.model !== undefined
       ? this.model(opts.model, a, targetPlace.machine)
       : { engine: String(a.engine), model: String(a.model) };
@@ -799,7 +805,7 @@ export class Board {
     const engineChanged = model.engine !== a.engine;
     const moving = engineChanged && !sameEngineFamily(a.engine, model.engine, this.machines()[String(a.machine)]?.engines);
     if (moving) {
-      if (a.working) refuse(`${a.name} is in a turn; stop it first, then move it`);
+      this.checkMove(a, a.machine);
       this.move(a, { machine: a.machine, path: a.cwd }, model);
       return "moved";
     }

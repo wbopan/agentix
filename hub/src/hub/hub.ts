@@ -196,7 +196,7 @@ export class Hub {
       if (parts[0] === "api") return await routes.api(this, request, parts.slice(1), url);
       if (parts[0] === "v1") return await routes.v1(this, request, parts.slice(1), url);
     } catch (error) {
-      if (error instanceof Refusal) return json({ error: error.message }, 400);
+      if (error instanceof Refusal) return json({ error: error.message }, error.status);
       throw error;
     }
     return json({ error: "not found" }, 404);

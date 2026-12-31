@@ -18,6 +18,10 @@ import { hook, hookPath, triggers } from "./triggers";
 import { parseHistoryItemId } from "./sessions";
 
 export async function v1(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
+  // Node serves the canonical path. Aliases must never reach the runner's independent event log.
+  if (request.method === "GET" && parts.length === 1 && parts[0] === "events") {
+    return json({ error: "Use /v1/events" }, 400);
+  }
   if (request.method === "GET" && url.pathname === "/v1/triggers/summary") {
     const counts = (table: "webhooks" | "routines") => h.board.one(
       `SELECT count(*) FILTER (WHERE enabled=1) AS active, count(*) FILTER (WHERE enabled=0) AS paused FROM ${table}`);
