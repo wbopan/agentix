@@ -433,8 +433,9 @@ final class OverviewTests: XCTestCase {
                     rightOverhead: margin
                 )
                 XCTAssertTrue(plan.showCounts)
-                // The Picker's middle stays on the pane's middle (1120 - 477 / 2) as counts change.
-                XCTAssertEqual(1120 - margin - plan.trailingWidth - width / 2, 881.5, accuracy: 1)
+                // At this width the trailing controls keep their minimum room, which is a little more
+                // than centering would leave, so the Picker's trailing edge holds still.
+                XCTAssertEqual(1120 - margin - plan.trailingWidth, 1024)
             }
         }
         // A real change to toolbar margins must still be applied.
