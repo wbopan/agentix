@@ -232,6 +232,34 @@ try {
   await expect(remote).toContainText("Withdrawn", { timeout: 8000 });
   console.log("PASS shell reconnect reconciles a withdrawal during disconnection");
 
+  // Hold historical GETs open so a switch must not wait for the old page to drain.
+  const past = (await ask("Past?")).msg.head_id;
+  const history = [];
+  for (let i = 0; i < 40; i++) {
+    const tool = await call("lead", "send_message", { text: "Past " + i, decision_ids: [past] });
+    history.push({ ...item, id: "past" + i, ord: i + 1, tool });
+  }
+  await close(past, { chose: 0, answer_message_id: ref });
+  const slow = await show("lead", []);
+  const held = [];
+  const historyIds = new Set(history.map(it => it.tool.msg.head_id));
+  await slow.route("**/v1/decisions/*", route => {
+    if (historyIds.has(route.request().url().split("/").at(-1))) held.push(route);
+    else return route.continue();
+  });
+  const load = (sessionId, items) => slow.evaluate(({ sessionId, items }) =>
+    window.SwarmChat.receive({ type: "setSession", sessionId, items, working: false, state: "idle" }),
+    { sessionId, items });
+  await load("lead", history);
+  await expect(slow.locator(".decision-stack")).toHaveCount(history.length);
+  await expect.poll(() => held.length).toBeGreaterThan(1);
+  await load("other", [item]);
+  await expect(slow.locator(".live-decision")).toHaveCount(2);
+  assert.ok(held.length <= 4, "Only the newest stack and three historical reads may start");
+  await Promise.all(held.map(route => route.continue()));
+  await slow.close();
+  console.log("PASS switching away from blocked decision history keeps reads bounded");
+
   const latest = await ask("Final?", { allow_custom_reply: false, last_message: true });
   const id = latest.msg.head_id;
   const post = args => fetch(base + "/v1/decisions/" + id, { method: "POST", headers, body: JSON.stringify(args) });
