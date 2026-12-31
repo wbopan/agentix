@@ -3,6 +3,7 @@
 import { installFileDropForwarder } from "./drop";
 import { L as LBase } from "./format";
 import { cardFold, layoutDocTop, motionMs, readerFoldAnchor, type FoldAnchor, type PinState } from "./motion";
+import { createWheelTracker } from "./wheel";
 import type { AppState, DockState, ProgressRow } from "./types";
 
 export interface ScrollDeps {
@@ -37,8 +38,7 @@ export function createScrollController(deps: ScrollDeps) {
   let lastScrollY = 0;
   let lastReaderScroll = -1e9;
   let ownScrollY = -1;
-  let lastWheel = -1e9;
-  let wheelPending = false;
+  const wheel = createWheelTracker();
   let lastScrollKey = -1e9;
 
   const glideMs = 80;
@@ -242,7 +242,9 @@ export function createScrollController(deps: ScrollDeps) {
     const anchor = pin.anchors.find((a) => a.el.isConnected && !a.el.classList.contains("leaving") && !a.el.classList.contains("kept"));
     if (!anchor) return;
     const docTop = layoutDocTop(anchor.el);
-    const moved = stickToBottom && foldAnchor?.el === anchor.el ? docTop - foldAnchor.top - pin.y : docTop - anchor.top;
+    const moved = stickToBottom && foldAnchor?.el === anchor.el
+      ? docTop - foldAnchor.top - pin.y
+      : docTop - anchor.top;
     const short = pin.y + moved - (document.documentElement.scrollHeight - window.innerHeight);
     if (short > 0.5 && !folds.size && floorHeight() > 0) {
       const n = contentHeight();
@@ -402,9 +404,8 @@ export function createScrollController(deps: ScrollDeps) {
     bottomJump = null;
     if (smooth) {
       lastReaderScroll = -1e9;
-      lastWheel = -1e9;
+      wheel.reset();
       lastScrollKey = -1e9;
-      wheelPending = false;
       releasedAt = 0;
       const end = floorTotal - window.innerHeight;
       const jump: BottomJump = bottomJump = { start: performance.now(), end, gap: end - window.scrollY, force: false };
@@ -852,13 +853,9 @@ export function createScrollController(deps: ScrollDeps) {
   }
 
   window.addEventListener("wheel", (e) => {
-    lastWheel = lastReaderScroll = performance.now();
+    lastReaderScroll = performance.now();
+    wheel.start(e, lastReaderScroll, lastScrollY);
     if (e.deltaY < 0) readerGoesUp();
-    const start = lastWheel;
-    wheelPending = true;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (lastWheel === start) wheelPending = false;
-    }));
   }, { passive: true });
 
   window.addEventListener("keydown", (e) => {
@@ -870,7 +867,7 @@ export function createScrollController(deps: ScrollDeps) {
 
   function isReaderScroll(): boolean {
     const now = performance.now();
-    return touching || releasedAt > 0 || wheelPending || now - lastWheel < 300 || now - lastScrollKey < 600 ||
+    return touching || releasedAt > 0 || wheel.active(now) || now - lastScrollKey < 600 ||
       now - lastReaderScroll < 160;
   }
 
@@ -878,9 +875,10 @@ export function createScrollController(deps: ScrollDeps) {
     const y = window.scrollY;
     const now = performance.now();
     const own = isAutoScrolling && Math.abs(y - ownScrollY) < 1;
-    const reader = !own && isReaderScroll();
+    const input = isReaderScroll();
+    const tail = wheel.scroll(lastScrollY, y, own, input);
+    const reader = !own && (input || (tail && !folds.size && contentHeight() === floorLastN));
     if (reader) {
-      wheelPending = false;
       if (touching || releasedAt > 0) lastNativeScroll = now;
       else lastReaderScroll = now;
       const end = document.documentElement.scrollHeight - window.innerHeight;
@@ -896,8 +894,6 @@ export function createScrollController(deps: ScrollDeps) {
         deps.onReaderScrollUpNearTop();
       }
     } else if (!own && appState.screen === "chat") {
-      // WebKit can deliver the last wheel step after the input window. Exclude end clamps and layout changes.
-      if (pin && !stickToBottom && !folds.size && distanceFromBottom() > 1 && contentHeight() === floorLastN) pin.y = y;
       followBottom(120);
     }
     lastScrollY = y;
@@ -972,7 +968,7 @@ export function createScrollController(deps: ScrollDeps) {
       }, jumpMs + 16);
     },
     isStickToBottom: () => stickToBottom,
-    setStickToBottom: (v: boolean) => { stickToBottom = v; },
+    setStickToBottom: (v: boolean) => { stickToBottom = v; wheel.reset(); },
     isAutoScrolling: () => isAutoScrolling,
     isReaderScroll,
     isLoopActive: () => Boolean(loopRaf),
