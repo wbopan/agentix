@@ -37,12 +37,42 @@ try {
         await document.fonts.ready;
         const errors = [];
         if (root.scrollWidth > root.clientWidth + 1) errors.push("horizontal overflow");
+        // Fixed content and negative offsets can fall outside the viewport
+        // without increasing the document's scrollWidth.
+        function outside(el, rect) {
+          if (!rect.width || !rect.height || rect.left >= -1 && rect.right <= root.clientWidth + 1) return false;
+          for (let node = el; node && node !== root; node = node.parentElement) {
+            const style = getComputedStyle(node);
+            if (node !== el && ["scroll", "auto"].includes(style.overflowX) && node.scrollWidth > node.clientWidth) {
+              const box = node.getBoundingClientRect();
+              if (box.left >= -1 && box.right <= root.clientWidth + 1 &&
+                  rect.left >= box.left - node.scrollLeft - 1 &&
+                  rect.right <= box.left - node.scrollLeft + node.scrollWidth + 1) return false;
+            }
+            if (style.position === "fixed") break;
+          }
+          return true;
+        }
+        const range = document.createRange();
         for (const el of document.querySelectorAll("*")) {
           const css = getComputedStyle(el);
-          if (!el.clientWidth || css.visibility === "hidden") continue;
+          if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+          const label = el.tagName + (el.id ? "#" + el.id : "");
           if (["hidden", "clip"].includes(css.overflowX) && el.scrollWidth > el.clientWidth + 1 ||
               ["hidden", "clip"].includes(css.overflowY) && el.scrollHeight > el.clientHeight + 1) {
-            errors.push("clipped " + el.tagName + (el.id ? "#" + el.id : ""));
+            errors.push("clipped " + label);
+          }
+          if (el.matches("button, input, textarea, select, [role=button], a[href], img, canvas")) {
+            if (outside(el, el.getBoundingClientRect())) errors.push("offscreen " + label);
+          } else {
+            for (const child of el.childNodes) {
+              if (child.nodeType !== Node.TEXT_NODE || !child.textContent.trim()) continue;
+              range.selectNodeContents(child);
+              if (outside(el, range.getBoundingClientRect())) {
+                errors.push("offscreen text in " + label);
+                break;
+              }
+            }
           }
         }
         return errors;
