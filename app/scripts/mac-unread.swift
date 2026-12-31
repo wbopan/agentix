@@ -14,13 +14,15 @@ struct SidebarUnreadTest {
                                  waitingOnYou: false, pin: host.id, updated: 2,
                                  unreadAt: 2, readAt: 1, preview: "First update")
         model.sessions = [host, child.summary]
+        model.loadedOnce = true
         func event(_ seq: Int) {
             model.applyBatch([ServerEvent(type: "state", seq: seq, session: child.id, state: child)])
         }
         func check(_ expected: Bool, _ stage: String) {
             let row = model.pinnedChildren(of: host.id).first!
             guard model.isUnread(row) == expected, model.hasUnread(child.id) == expected,
-                  model.notifiableUnreadCount == (expected ? 1 : 0) else {
+                  model.notifiableUnreadCount == (expected ? 1 : 0),
+                  NotificationManager.shared.lastBadgeCount == model.notifiableUnreadCount else {
                 print("FAIL \(stage): sidebar=\(model.isUnread(row)) tracked=\(model.hasUnread(child.id)) count=\(model.notifiableUnreadCount)")
                 exit(1)
             }
@@ -48,6 +50,10 @@ struct SidebarUnreadTest {
         child.readAt = 1
         event(4)
         check(false, "stale state")
+        guard read == 3 else {
+            print("FAIL local device clock advanced the read marker past the last reply")
+            exit(1)
+        }
         child.readAt = read
         child.unreadAt = read + 1
         child.preview = "New reply"
@@ -55,6 +61,28 @@ struct SidebarUnreadTest {
         check(true, "new reply after switch")
         model.sessions = staleList.map(model.applyingOptimisticRead)
         check(true, "late list after newer reply")
+        func peer(_ seq: Int, unread: Double, read: Double) {
+            let peer = PeerAgent(name: "child", session: child.id, state: "working",
+                                 unreadAt: unread, readAt: read)
+            model.applyBatch([ServerEvent(type: "peers", seq: seq, session: host.id, peers: [peer])])
+        }
+        peer(6, unread: 4, read: 5)
+        check(false, "read on another device")
+        peer(7, unread: 6, read: 5)
+        check(true, "peer-only reply")
+
+        // Both settings restart the connection. Reuse the same ID with an older history.
+        model.token = "test-only"
+        model.pauseForBackground()
+        child.unreadAt = 2
+        child.readAt = 3
+        event(1)
+        check(false, "token switch")
+        model.base = "http://127.0.0.1:9"
+        model.pauseForBackground()
+        child.readAt = 1
+        event(1)
+        check(true, "Hub switch")
         print("Sidebar unread regression passed")
     }
 }

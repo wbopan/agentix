@@ -357,18 +357,20 @@ final class AppModel {
         var unreadAt: Double = 0
         var readAt: Double = 0
     }
-    let readStates = Keyed<ReadState>()
+    private(set) var readStates = Keyed<ReadState>()
 
-    func recordReadState(_ id: String, unreadAt: Double?, readAt: Double?) {
-        guard !id.isEmpty else { return }
+    /// Returns whether a listed conversation changed unread status, for batched badge sync.
+    @discardableResult
+    func recordReadState(_ id: String, unreadAt: Double?, readAt: Double?) -> Bool {
+        guard !id.isEmpty else { return false }
         let prev = readStates.peek(id) ?? ReadState()
         let next = ReadState(
             unreadAt: max(prev.unreadAt, unreadAt ?? 0),
             readAt: max(prev.readAt, readAt ?? 0)
         )
-        if next != prev {
-            readStates[id] = next
-        }
+        guard next != prev else { return false }
+        readStates[id] = next
+        return (prev.unreadAt > prev.readAt) != (next.unreadAt > next.readAt) && listed.peek(id) != nil
     }
 
     /// True when any conversation (pinned or unpinned) has an unread visible reply.
@@ -410,8 +412,8 @@ final class AppModel {
         let wasUnread = existingUnreadAt > existingReadAt
         guard force || wasUnread else { return }
 
-        let now = Date().timeIntervalSince1970
-        let markTime = max(now, existingUnreadAt, existing?.effectiveSortAt ?? 0)
+        // Only acknowledge replies we have seen. Device time can be ahead of the Hub.
+        let markTime = max(existingReadAt, existingUnreadAt)
         recordReadState(id, unreadAt: existingUnreadAt, readAt: markTime)
 
         if let idx {
@@ -575,6 +577,21 @@ final class AppModel {
 
     private func resetForServerSwitch() {
         serverGeneration &+= 1
+        // A restored Hub may reuse session IDs with different read and reply timestamps.
+        readStates = Keyed<ReadState>()
+        for task in loading.values { task.cancel() }
+        sessions = sessions.map { row in
+            var copy = row
+            copy.readAt = nil
+            copy.unreadAt = nil
+            return copy
+        }
+        serverSessions = []
+        for id in details.keys {
+            details[id]?.state.readAt = nil
+            details[id]?.state.unreadAt = nil
+        }
+        syncBadge()
         archivedSessions.removeAll()
         localArchivedAt.removeAll()
         archiveTasks.removeAll()
@@ -589,7 +606,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(base, forKey: "base")
             resetForServerSwitch()
-            restart()
+            restart(fresh: true)
             NotificationManager.shared.syncPushRegistrationIfNeeded()
         }
     }
@@ -597,7 +614,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(token, forKey: "token")
             resetForServerSwitch()
-            restart()
+            restart(fresh: true)
             NotificationManager.shared.syncPushRegistrationIfNeeded()
         }
     }
