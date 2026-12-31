@@ -68,8 +68,8 @@ it.each([true, false])("separates keys and serves scoped HTML grants from disk (
       const headers = auth(key);
       expect((await fetch(base + "/api/agents", { headers })).status).toBe(["hub", "app"].includes(key) ? 200 : 401);
       const shared = base + "/sync/shared";
-      expect((await fetch(shared, { headers })).status).toBe(local ? 404 : key === "runner" ? 200 : 401);
-      expect((await fetch(shared, { headers: { Cookie: "agentix_web=" + key } })).status).toBe(local ? 404 : 401);
+      expect((await fetch(shared, { headers })).status).toBe(404);
+      expect((await fetch(shared, { headers: { Cookie: "agentix_web=" + key } })).status).toBe(404);
       expect((await fetch(base + "/mcp/" + key, { method: "POST", body: '{"jsonrpc":"2.0","id":1,"method":"ping"}' })).status)
         .toBe(key === "plugin" ? 200 : 401);
     }

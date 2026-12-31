@@ -1,5 +1,5 @@
 // APNs notification payload builders for the Agentix runner.
-// Delivery and cross-machine badge summation happen in hub (hub/src/push.ts, POST /sync/push).
+// The Hub handles badges and delivery through the local push callback.
 
 export interface AlertPayloadOptions {
   title: string;

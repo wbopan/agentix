@@ -215,18 +215,11 @@ export function hello(b: Board, machine: string, m: Hello): void {
     recycle: Number(m.recycle) || 0,
     message_id: Number(m.message_id) || 0,
   });
-  if (m.default) {
-    b.sql.exec("UPDATE machines SET is_default = 0 WHERE name != ?", machine);
-    b.sql.exec(
-      "INSERT INTO machines (name, home, engines, seen, is_default, caps) VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT (name) DO UPDATE SET home = excluded.home, engines = excluded.engines, seen = excluded.seen, is_default = 1, caps = excluded.caps",
-      machine, m.home ?? "~", JSON.stringify(m.engines ?? {}), b.now(), caps,
-    );
-  } else {
-    b.sql.exec(
-      "INSERT INTO machines (name, home, engines, seen, is_default, caps) VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT (name) DO UPDATE SET home = excluded.home, engines = excluded.engines, seen = excluded.seen, is_default = CASE WHEN ? THEN machines.is_default ELSE 0 END, caps = excluded.caps",
-      machine, m.home ?? "~", JSON.stringify(m.engines ?? {}), b.now(), caps, m.on_demand ? 1 : 0,
-    );
-  }
+  b.sql.exec("UPDATE machines SET is_default = 0 WHERE name != ?", machine);
+  b.sql.exec(
+    "INSERT INTO machines (name, home, engines, seen, is_default, caps) VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT (name) DO UPDATE SET home = excluded.home, engines = excluded.engines, seen = excluded.seen, is_default = 1, caps = excluded.caps",
+    machine, m.home ?? "~", JSON.stringify(m.engines ?? {}), b.now(), caps,
+  );
   const busyOnly = new Set<string>(m.busy ?? []);
   const ownSet = new Set<string>(m.own ?? []);
   const heldSet = Array.isArray(m.held) ? new Set<string>(m.held.map(String)) : null;
@@ -282,11 +275,6 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
   }
   const a = m.agent ? b.agent(m.agent) : b.one("SELECT * FROM agents WHERE session_id = ? AND machine = ?", m.session_id, machine);
   if (!a || a.machine !== machine) return;
-  if (m.type === "title") {
-    if (a.brief_title) return;
-    b.sql.exec("UPDATE agents SET brief_title = ? WHERE name = ?", String(m.title ?? "").slice(0, 80), a.name);
-    return;
-  }
   if (m.type === "model") {
     const model = String(m.model ?? "");
     if (model === a.model || !b.machines()[machine]?.engines?.[a.engine]?.models.includes(model)) return;

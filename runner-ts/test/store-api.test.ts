@@ -52,7 +52,7 @@ describe("Store + Router + real HTTP/SSE server", () => {
       expect((await fetch(base + "/v1/meta")).status).toBe(200);
       const response = fetch(base + "/v1/requests/private-id?token=secret");
       await entered;
-      // A cancelled tunnel can leave its handler pending. Its warning must be disarmed immediately.
+      // A cancelled request can leave its handler pending. Its warning must be disarmed immediately.
       const ac = new AbortController();
       const count = vi.getTimerCount();
       const cancelled = router.handle({

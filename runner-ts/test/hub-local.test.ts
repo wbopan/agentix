@@ -33,6 +33,30 @@ async function launch() {
   return { ...f, api, child, accounts };
 }
 
+it("keeps the runner event cursor private when a client adds slashes", async () => {
+  const { api } = await launch();
+  const { boot } = await (await api("/v1/sessions")).json() as { boot: string };
+  expect(boot).toMatch(/^hub-/);
+  for (const path of ["/v1/events", "/v1/events/", "/v1//events"]) {
+    const response = await api(path + "?since=-1&boot=other");
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      if (path === "/v1/events") {
+        expect(response.status).toBe(200);
+        let text = "";
+        while (!text.includes("\n")) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          text += value;
+        }
+        expect(JSON.parse(text.split("\n")[0].slice(6))).toMatchObject({ type: "reset", boot });
+      } else {
+        expect.soft(response.status, path).toBe(400);
+      }
+    } finally { await reader.cancel(); }
+  }
+});
+
 it("refreshes the board's engine choices after an account is added", async () => {
   const f = await launch();
   f.accounts(["claude-code", "claude-code-2"]);

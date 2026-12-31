@@ -2,7 +2,7 @@
 //
 //   node dist/hub-node.cjs [--port 41100] [--host 127.0.0.1] [--data ~/.agentix/hub] [--user id --name Name --pronoun they]
 //
-// By default one token (AGENTIX_TOKEN, or `<data>/token`, created on first start) is shared by all clients: runners,
+// By default one token (AGENTIX_TOKEN, or `<data>/token`, created on first start) is shared by all clients:
 // the app, the MCP address (/mcp/<token>) and the web client (src/web.ts, files from ../public) all use it.
 
 import { hookPath } from "./hub/triggers";
@@ -14,13 +14,13 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { Readable } from "node:stream";
 import { DatabaseSync } from "node:sqlite";
-import { WebSocketServer, type WebSocket as NodeSocket } from "ws";
+import { WebSocketServer } from "ws";
 import { ensureAlarm, restoreAlarm, sqlOver } from "./node-db";
 import { localCards } from "./local-cards";
 import { Hub } from "./hub";
 import { etagMatches } from "./artifacts";
 import { reply } from "./node-reply";
-import { feedResponse } from "./feed";
+import { feedResponse, socketFeed } from "./feed";
 import { setPerson } from "./text";
 import { setAblation } from "./ablation";
 import { authorizeApi, isApi, matchesKey, web } from "./web";
@@ -29,117 +29,9 @@ import { DiskBucket } from "./disk-bucket";
 import { NodeApns } from "./node-apns";
 import type { LocalEngine } from "@agentix/protocol";
 import { attach } from "./hub/local";
-import { FEED } from "./hub/base";
-
-/** What a pair end's listeners get: `data` on a message, `code` and `reason` on a close. */
-type PairEvent = { data?: string | ArrayBuffer; code?: number; reason?: string };
-type Listener = (event: PairEvent) => void;
-const OPEN = 1;
-const CLOSED = 3;
-
-/** One end of an in-process `WebSocketPair`. What one end sends, the other end receives. */
-class PairEnd {
-  peer!: PairEnd;
-  readyState = OPEN;
-  private attachment: unknown = null;
-  private listeners = new Map<string, Listener[]>();
-  /** Set by `acceptWebSocket` on the end the Hub keeps: where its incoming messages and remote close go. */
-  onMessage?: (data: string | ArrayBuffer) => void;
-  onRemoteClose?: (code: number, reason: string) => void;
-
-  private accepted = false;
-  private early: (string | ArrayBuffer)[] = [];
-
-  /** What arrives before `accept()` waits, and is handed over once listeners can be attached. */
-  accept(): void {
-    if (this.accepted) return;
-    this.accepted = true;
-    queueMicrotask(() => {
-      for (const data of this.early.splice(0)) this.emit("message", { data });
-    });
-  }
-  addEventListener(type: string, listener: Listener): void {
-    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
-  }
-  private emit(type: string, event: PairEvent): void {
-    for (const listener of this.listeners.get(type) ?? []) listener(event);
-  }
-  send(data: string | ArrayBuffer): void {
-    if (this.readyState !== OPEN) throw new Error("WebSocket is closed");
-    this.peer.receive(data);
-  }
-  private receive(data: string | ArrayBuffer): void {
-    if (this.readyState !== OPEN) return;
-    if (this.onMessage) this.onMessage(data);
-    else if (this.accepted) this.emit("message", { data });
-    else this.early.push(data);
-  }
-  close(code = 1000, reason = ""): void {
-    if (this.readyState === CLOSED) return;
-    this.readyState = CLOSED;
-    this.emit("close", { code, reason });
-    this.peer.closedByPeer(code, reason);
-  }
-  private closedByPeer(code: number, reason: string): void {
-    if (this.readyState === CLOSED) return;
-    this.readyState = CLOSED;
-    this.emit("close", { code, reason });
-    this.onRemoteClose?.(code, reason);
-  }
-  serializeAttachment(value: unknown): void {
-    this.attachment = value === undefined ? undefined : structuredClone(value);
-  }
-  deserializeAttachment(): unknown {
-    return this.attachment;
-  }
-}
-
-// Where this host meets the Workers types the Hub is written against: a Node Request for a Workers one, a pair end
-// for a Workers WebSocket, and the end a 101 answer carries back.
-const asWorkerRequest = (request: Request) => request as unknown as Parameters<Hub["fetch"]>[0];
-const asWorkerSocket = (ws: PairEnd) => ws as unknown as WebSocket;
-const upgradedEnd = (answer: Response) => (answer as Response & { webSocket?: unknown }).webSocket as PairEnd | null ?? null;
-
-function installRuntime(): void {
-  const g = globalThis as unknown as Record<string, unknown>;
-  g.WebSocketPair ??= function WebSocketPair() {
-    const a = new PairEnd();
-    const b = new PairEnd();
-    a.peer = b;
-    b.peer = a;
-    return { 0: a, 1: b };
-  };
-  g.WebSocketRequestResponsePair ??= class {
-    constructor(public request: string, public response: string) {}
-  };
-  // Node's Response refuses status 101. A 101 here only carries the client end of a pair back to this host.
-  const Base = g.Response as typeof Response & { agentix?: boolean };
-  if (!Base.agentix) {
-    class HostResponse extends Base {
-      static agentix = true;
-      private upgraded?: { webSocket: PairEnd };
-      constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: PairEnd }) {
-        const upgrade = init?.status === 101;
-        super(body, upgrade ? { ...init, status: 200 } : init);
-        if (upgrade) this.upgraded = { webSocket: init!.webSocket! };
-      }
-      get status(): number {
-        return this.upgraded ? 101 : super.status;
-      }
-      get webSocket(): WebSocket | null {
-        return this.upgraded ? asWorkerSocket(this.upgraded.webSocket) : null;
-      }
-    }
-    g.Response = HostResponse;
-  }
-}
-
-/** The runtime state the Hub sees: storage, tagged WebSockets, auto-response, waitUntil. */
-export function hostState(db: DatabaseSync, getHub: () => Pick<Hub, "alarm" | "webSocketMessage" | "webSocketClose">) {
+export function hostState(db: DatabaseSync, getHub: () => Pick<Hub, "alarm">) {
   const sql = sqlOver(db);
   ensureAlarm(db);
-  const sockets: { ws: PairEnd; tags: string[]; pong: Date | null }[] = [];
-  let auto: { request: string; response: string } | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const alarmAt = (): number | null => {
@@ -166,59 +58,18 @@ export function hostState(db: DatabaseSync, getHub: () => Pick<Hub, "alarm" | "w
     arm();
   };
 
-  const drop = (ws: PairEnd): void => {
-    const i = sockets.findIndex((s) => s.ws === ws);
-    if (i >= 0) sockets.splice(i, 1);
-  };
-
   const state = {
-    storage: {
-      sql,
-      transactionSync: sql.transaction,
-      async getAlarm() { return alarmAt(); },
-      async setAlarm(at: number | Date) {
-        db.prepare("INSERT INTO host_alarm (id, at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET at = excluded.at").run(Number(at));
-        arm();
-      },
-      async deleteAlarm() {
-        db.prepare("DELETE FROM host_alarm WHERE id = 1").run();
-        arm();
-      },
+    sql,
+    transactionSync: sql.transaction,
+    async getAlarm() { return alarmAt(); },
+    async setAlarm(at: number | Date) {
+      db.prepare("INSERT INTO host_alarm (id, at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET at = excluded.at").run(Number(at));
+      arm();
     },
-    setWebSocketAutoResponse(pair: { request: string; response: string }) { auto = pair; },
-    acceptWebSocket(ws: PairEnd, tags: string[] = []) {
-      const entry = { ws, tags, pong: null as Date | null };
-      sockets.push(entry);
-      ws.onMessage = (data) => {
-        if (auto && data === auto.request) {
-          entry.pong = new Date();
-          try { ws.send(auto.response); } catch { /* closed */ }
-          return;
-        }
-        try {
-          getHub().webSocketMessage(asWorkerSocket(ws), data);
-        } catch (e) {
-          console.error("webSocketMessage failed", e);
-        }
-      };
-      ws.onRemoteClose = () => {
-        // The close handler still needs the tags to distinguish a feed from the default runner.
-        try { getHub().webSocketClose(asWorkerSocket(ws)); } catch (e) { console.error("webSocketClose failed", e); }
-        finally { drop(ws); }
-      };
-      // The Hub closing its own end: forget it without calling the Hub back.
-      const close = ws.close.bind(ws);
-      ws.close = (code?: number, reason?: string) => {
-        if (ws.readyState !== CLOSED) drop(ws);
-        close(code, reason);
-      };
+    async deleteAlarm() {
+      db.prepare("DELETE FROM host_alarm WHERE id = 1").run();
+      arm();
     },
-    getWebSockets(tag?: string) {
-      return sockets.filter((s) => s.ws.readyState === OPEN && (!tag || s.tags.includes(tag))).map((s) => s.ws);
-    },
-    getTags(ws: PairEnd) { return sockets.find((s) => s.ws === ws)?.tags ?? []; },
-    getWebSocketAutoResponseTimestamp(ws: PairEnd) { return sockets.find((s) => s.ws === ws)?.pong ?? null; },
-    waitUntil(promise: Promise<unknown>) { promise.catch((e) => console.error("waitUntil failed", e)); },
     restoreAlarm() {
       restoreAlarm(db);
       arm();
@@ -228,24 +79,6 @@ export function hostState(db: DatabaseSync, getHub: () => Pick<Hub, "alarm" | "w
   };
   arm();
   return state;
-}
-
-/** Joins a real WebSocket from the network to the client end the Hub handed back. */
-function bridge(real: NodeSocket, end: PairEnd): void {
-  end.addEventListener("message", (event) => {
-    if (real.readyState === real.OPEN && event.data !== undefined) real.send(event.data);
-  });
-  end.addEventListener("close", (event) => {
-    if (real.readyState === real.OPEN || real.readyState === real.CONNECTING) real.close(event.code ?? 1000, event.reason ?? "");
-  });
-  real.on("message", (data, isBinary) => {
-    if (end.readyState !== OPEN) return;
-    const payload = isBinary ? new Uint8Array(data as Buffer).buffer : data.toString();
-    try { end.send(payload); } catch { /* closed */ }
-  });
-  real.on("close", (code, reason) => end.close(code || 1000, reason.toString()));
-  real.on("error", () => end.close(1011, "error"));
-  end.accept();
 }
 
 function hostForUrl(host: string): string {
@@ -322,7 +155,6 @@ function assetFrom(root: string) {
 
 /** Starts swarmd on Node. Returns the server and the token clients must present. */
 export function start(options: HostOptions): { server: http.Server; token: string; hub: Hub; close(signal?: string): Promise<void> } {
-  installRuntime();
   const who = options.person ?? { id: "user", name: "the user", pronoun: "they" };
   setPerson(who.id, who.name, who.pronoun, who.lang);
   setAblation(options.ablate);
@@ -338,7 +170,6 @@ export function start(options: HostOptions): { server: http.Server; token: strin
   db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000");
   const bucket = new DiskBucket(path.join(options.data, "state"));
   const apns = new NodeApns();
-  const runnerKey = credentials.RUNNER_KEY || token;
   const pluginKey = credentials.PLUGIN_KEY || token;
   const env = {
     STATE: bucket,
@@ -346,13 +177,13 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     HUB_KEY: credentials.HUB_KEY || token,
   };
   let hub!: Hub;
-  const ctx = hostState(db, () => hub);
-  hub = new Hub(ctx as unknown as ConstructorParameters<typeof Hub>[0], {
+  const storage = hostState(db, () => hub);
+  hub = new Hub(storage, {
     GITHUB_WEBHOOK_SECRET: credentials.GITHUB_WEBHOOK_SECRET,
     STATE: env.STATE, APNS: credentials.APNS, APNS_TOPIC: credentials.APNS_TOPIC, pushPost: apns.post,
   });
-  if (options.local) ctx.stop();
-  else ctx.restoreAlarm();
+  if (options.local) storage.stop();
+  else storage.restoreAlarm();
   const base = `http://${hostForUrl(options.host)}:${options.port}`;
   const sockets = new WebSocketServer({ noServer: true });
 
@@ -360,43 +191,27 @@ export function start(options: HostOptions): { server: http.Server; token: strin
   const cards = localCards(hub.board);
   const site = { keys: [env.HUB_KEY, env.APP_KEY], asset: assetFrom(root) };
 
-  const handle = async (request: Request, upgrading: boolean): Promise<Response> => {
+  const handle = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const p = url.pathname;
-    if ((p === GITHUB_PATH || hookPath.test(p)) && !upgrading) return hub.fetch(asWorkerRequest(request));
+    if (p === GITHUB_PATH || hookPath.test(p)) return hub.fetch(request);
     const plugin = /^\/mcp\/([^/]+)$/.exec(p);
     if (plugin) {
-      if (upgrading) return new Response("bad request\n", { status: 400 });
       if (!matchesKey(plugin[1], [pluginKey])) return new Response("unauthorized\n", { status: 401 });
       url.pathname = "/mcp";
-      return hub.fetch(asWorkerRequest(new Request(url, request)));
+      return hub.fetch(new Request(url, request));
     }
     if (!isApi(p)) {
-      if (upgrading) return new Response("bad request\n", { status: 400 });
       return web(request, url, site);
     }
-    if (p.startsWith("/__fs/") && !upgrading) return fsPage(request, env, url, (inner) => hub.fetch(asWorkerRequest(inner)));
-    if (p.startsWith("/__fs/") || p.startsWith("/mcp/")) return new Response("not available on this host\n", { status: 404 });
-    if (p.startsWith("/state/")) return new Response(null, { status: 404 });
-    const runnerPath = p.startsWith("/exec/") || p.startsWith("/sync/");
-    if (options.local && runnerPath) return new Response(null, { status: 404 });
-    const denied = authorizeApi(request, url, runnerPath ? [runnerKey] : site.keys, { allowCookie: !runnerPath, isUpgrade: upgrading });
+    if (p.startsWith("/__fs/")) return fsPage(request, env, url, (inner) => hub.fetch(inner));
+    if (p.startsWith("/mcp/")) return new Response("not available on this host\n", { status: 404 });
+    if (/^\/(state|exec|sync)\//.test(p)) return new Response(null, { status: 404 });
+    const denied = authorizeApi(request, url, site.keys);
     if (denied) return denied;
-    if (!upgrading && (p === "/v1/drafts" || p === "/v1/artifact-state")) return cards(request, p);
-    if (p.startsWith("/exec/") && !upgrading) return new Response("websocket upgrade required\n", { status: 400 });
-    if (request.method === "GET" && p === "/v1/events") {
-      // Only a real WebSocket upgrade takes the Hub's feed socket directly (a plain HTTP request with a spoofed
-      // Upgrade header must not return 101 and leak a FEED socket).
-      if (upgrading && request.headers.get("Upgrade")?.toLowerCase() === "websocket") return hub.fetch(asWorkerRequest(request));
-      if (upgrading) return new Response("bad request\n", { status: 400 });
-      const headers = new Headers(request.headers);
-      headers.set("Upgrade", "websocket");
-      const answer = await hub.fetch(asWorkerRequest(new Request(url, { headers })));
-      const end = upgradedEnd(answer);
-      return end ? feedResponse(end) : answer;
-    }
-    if (upgrading && !p.startsWith("/exec/")) return new Response("bad request\n", { status: 400 });
-    return hardenResponse(p, await hub.fetch(asWorkerRequest(request)));
+    if (p === "/v1/drafts" || p === "/v1/artifact-state") return cards(request, p);
+    if (request.method === "GET" && p === "/v1/events") return feedResponse(hub, url);
+    return hardenResponse(p, await hub.fetch(request));
   };
 
   const safePath = (raw: string | undefined) => (raw ?? "/").split("?")[0].replace(/^\/(mcp|__fs)\/.*/, "/$1/…");
@@ -405,7 +220,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     const controller = new AbortController();
     res.once("close", () => { if (!res.writableFinished) controller.abort(); });
     const request = toRequest(req, base, controller.signal);
-    handle(request, false)
+    handle(request)
       .then((answer) => {
         if (!req.complete && new URL(request.url).pathname === GITHUB_PATH) res.setHeader("Connection", "close");
         return reply(res, answer);
@@ -417,22 +232,23 @@ export function start(options: HostOptions): { server: http.Server; token: strin
       });
   });
 
-  // Runners dial /exec/<machine> and web clients dial /v1/events: the Hub accepts its end of a pair, this side joins it to the network.
+  // The app event feed is the only WebSocket endpoint.
   server.on("upgrade", (req, socket, head) => {
-    const request = toRequest(req, base);
-    handle(request, true)
-      .then((answer) => {
-        const end = upgradedEnd(answer);
-        if (answer.status !== 101 || !end) {
-          socket.end(`HTTP/1.1 ${answer.status} ${http.STATUS_CODES[answer.status] ?? ""}\r\nConnection: close\r\n\r\n`);
-          return;
-        }
-        sockets.handleUpgrade(req, socket, head, (real) => bridge(real, end));
-      })
-      .catch((e) => {
-        console.error("upgrade failed", safePath(req.url), e);
-        socket.destroy();
-      });
+    try {
+      const request = toRequest(req, base);
+      const url = new URL(request.url);
+      const status = url.pathname !== "/v1/events" ? 404
+        : request.method !== "GET" || request.headers.get("upgrade")?.toLowerCase() !== "websocket" ? 400
+        : authorizeApi(request, url, site.keys, true)?.status;
+      if (status) {
+        socket.end(`HTTP/1.1 ${status} ${http.STATUS_CODES[status] ?? ""}\r\nConnection: close\r\n\r\n`);
+        return;
+      }
+      sockets.handleUpgrade(req, socket, head, real => socketFeed(hub, url, real));
+    } catch (e) {
+      console.error("upgrade failed", safePath(req.url), e);
+      socket.destroy();
+    }
   });
 
   server.requestTimeout = 0;
@@ -442,7 +258,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     const local = options.local;
     server.once("listening", () => {
       attach(hub, local);
-      ctx.restoreAlarm();
+      storage.restoreAlarm();
     });
   }
   server.listen(options.port, options.host);
@@ -454,14 +270,14 @@ export function start(options: HostOptions): { server: http.Server; token: strin
       const stopped = new Promise<void>((done) => server.close(() => done()));
       const disconnected = new Promise<void>((done) => sockets.close(() => done()));
       for (const client of sockets.clients) client.close(1001, "Going Away");
-      for (const feed of ctx.getWebSockets(FEED)) feed.close(1001, "Going Away");
+      for (const feed of hub.feeds) feed.close(1001, "Going Away");
       const deadline = setTimeout(() => {
         for (const client of sockets.clients) client.terminate();
         server.closeAllConnections();
       }, 3000);
       await Promise.all([stopped, disconnected]);
       clearTimeout(deadline);
-      ctx.stop();
+      storage.stop();
       await options.local?.shutdown(signal, signal !== "SIGUSR1");
       apns.close();
       bucket.close();

@@ -4,13 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RunnerMessage, SendTurn } from "@agentix/protocol";
-import { buildRouter } from "../src/api/routes";
 import { Link } from "../src/link/index";
-import { PluginStats } from "../src/plugins/pluginstats";
 import { startRunner } from "../src/runner";
 import { Store } from "../src/store/index";
 import { Supervisor } from "../src/sync/services";
-import { AgentUse } from "../src/usage/agentuse";
 
 const temps: string[] = [];
 function makeTemp(prefix = "agx-shut-"): string {
@@ -58,12 +55,9 @@ describe("shutdown, service lifecycle, and Link follow/gateway switch", () => {
     mkdirSync(agyDir, { recursive: true });
 
     const store = new Store({ stateDir, agyDir, readOnly: false });
-    const ps = new PluginStats({ state: stateDir, convDirs: [agyDir], enabled: () => ({}) });
-    const au = new AgentUse(join(stateDir, "usage.db"), [agyDir]);
-    const router = buildRouter({ store, pluginStats: ps, agentUse: au, startedAt: Date.now() / 1000, machineName: "m-link", readOnly: false });
 
     const received: RunnerMessage[] = [];
-    const link = new Link(store, router, { machine: "m-link", stateDir, enableServices: false });
+    const link = new Link(store, { stateDir, enableServices: false });
     const hello = await link.prepareLocal(message => received.push(message));
     expect(hello.type).toBe("hello");
     link.activateLocal();
@@ -157,14 +151,11 @@ describe("shutdown, service lifecycle, and Link follow/gateway switch", () => {
       agyDir,
       readOnly: false,
       skipLock: true,
-      disableLink: true,
-      disableShared: true,
       disableBackground: true,
-      runnerKey: "k-test",
       machine: "isolated-test",
     });
 
-    expect(inst.store.notifications.pushViaSwarmd).toBe(true);
+    expect(inst.store.notifications.localPush).toBeUndefined();
     const res = await fetch(`http://127.0.0.1:${port}/v1/meta`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;

@@ -679,9 +679,9 @@ describe("board", () => {
     expect(t.board.retiredByAgent()).toEqual({ w: ["W2", "W1"] });
   });
 
-  it("spawn always lands on the default cloud machine at ~/workspace, ignoring caller machine/cwd and any cwd arg", () => {
+  it("spawn always lands on the local machine at ~/workspace, ignoring caller machine/cwd and any cwd arg", () => {
     t.online.add("cloud");
-    t.board.receive("cloud", { type: "hello", home: "~", engines: t.engines, busy: [], default: true });
+    t.board.receive("cloud", { type: "hello", home: "~", engines: t.engines, busy: [] });
     // Existing legacy agent living on mac:~/Projects/infra.
     const legacy = t.board.adopt("mac", { session_id: "MAC-1", cwd: "~/Projects/infra", engine: "claude-code", model: "opus" }).name;
     // Spawning from the legacy mac agent (even with a stale cwd arg) lands on cloud:~.
@@ -697,8 +697,8 @@ describe("board", () => {
     // Legacy agent keeps its own machine and cwd untouched.
     expect(t.board.agent(legacy)).toMatchObject({ machine: "mac", cwd: "~/Projects/infra" });
 
-    // On-demand fallback hello for cloud keeps cloud as the default machine.
-    t.board.receive("cloud", { type: "hello", home: "~", engines: t.engines, busy: [], default: false, on_demand: true });
+    // Restarting the default host retains its role.
+    t.board.receive("cloud", { type: "hello", home: "~", engines: t.engines, busy: [] });
     const res2 = t.call(legacy, "spawn", {
       repo: "none",
       id: "worker-2", name: "Worker 2", channel: "cloud-work", brief_title: "Fallback", brief: "still cloud",
@@ -738,7 +738,7 @@ describe("board", () => {
 
   it("update ignores cwd and preserves legacy agents' original machine and cwd across cross-engine model switches", () => {
     t.online.add("cloud");
-    t.board.receive("cloud", { type: "hello", home: "~", engines: t.engines, busy: [], default: true });
+    t.board.receive("cloud", { type: "hello", home: "~", engines: t.engines, busy: [] });
     const legacy = t.board.adopt("mac", { session_id: "MAC-OLD", cwd: "~/Projects/infra", engine: "claude-code", model: "opus" }).name;
     t.board.receive("mac", { type: "step", agent: legacy, role: "assistant", text: "legacy reply" });
 
@@ -836,8 +836,8 @@ describe("imported history", () => {
     // Flat peer model: no swarm snapshots are pushed to runners.
     expect(t.sent.filter((m) => m.type === "swarm")).toEqual([]);
     // The conversation Ada started takes its engine's title as its brief title, once; that starts no turn.
-    t.board.receive("mac", { type: "title", session_id: "S1", title: "Waiting Around" });
-    t.board.receive("mac", { type: "title", session_id: "S1", title: "Later" });
+    t.board.receive("mac", { type: "titles", entries: [["S1", "Waiting Around"]] });
+    t.board.receive("mac", { type: "titles", entries: [["S1", "Later"]] });
     expect(t.board.agent(id)).toMatchObject({ brief_title: "Waiting Around" });
     // A model the conversation moved to by itself (a refused turn retried on the fallback) becomes the agent's, so
     // its next turn does not switch it back; one the machine does not offer is ignored.
@@ -1924,11 +1924,18 @@ describe("auto-resume on restart", () => {
     expect(updated.cwd).toBe("~/workspace");
     expect(updated.session_id).toBe("S-LEAD");
 
-    // adminMove hands off to another machine/cwd/model and retires old session.
-    t.board.receive("cloud", { type: "hello", engines: { "antigravity-2": { models: ["gemini-4-neon-high"], default: "gemini-4-neon-high" } } });
-    const moved = t.board.adminMove("lead", { machine: "cloud", cwd: "~/workspace", model: "antigravity-2/gemini-4-neon-high" });
-    expect(moved.machine).toBe("cloud");
-    expect(moved.cwd).toBe("~/workspace");
+    // A historical machine entry does not make it a valid destination.
+    const engines = { "antigravity-2": { models: ["gemini-4-neon-high"], default: "gemini-4-neon-high" } };
+    t.board.receive("cloud", { type: "hello", engines });
+    const options = { cwd: "~/other", model: "antigravity-2/gemini-4-neon-high" };
+    expect(() => t.board.adminMove("lead", { ...options, machine: "cloud" })).toThrow(/local/);
+    expect(t.board.agent("lead")).toEqual(updated);
+    expect(t.board.isRetired("S-LEAD")).toBe(false);
+
+    t.board.receive("mac", { type: "hello", engines });
+    const moved = t.board.adminMove("lead", options);
+    expect(moved.machine).toBe("mac");
+    expect(moved.cwd).toBe("~/other");
     expect(moved.engine).toBe("antigravity-2");
     expect(moved.session_id).toBeNull();
     expect(t.board.isRetired("S-LEAD")).toBe(true);

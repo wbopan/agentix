@@ -607,7 +607,7 @@ export function createTools(b: Board) {
         const known = repos.length ? repos.join(", ") : "(none configured in environment.repos)";
         refuse(`unknown repo "${rawRepo}". Available repos: ${known}, or "none" for non-code tasks.`);
       }
-      const place = b.defaultPlace(me);
+      const place = b.defaultPlace();
       const model = b.model(args.model, me, place.machine);
       if (args.compact_at !== undefined) {
         refuse(`Per-agent compact_at is no longer supported. The shared compaction threshold is ${b.policies.compactTokens} tokens. Board policies can override it per engine.`);
@@ -758,8 +758,7 @@ export function createTools(b: Board) {
       const engineChanged = targetModel.engine !== a.engine;
       const machEngines = b.machines()[String(a.machine)]?.engines;
       const moving = engineChanged && !sameEngineFamily(a.engine, targetModel.engine, machEngines);
-      if (moving && a.archived_at) refuse("unarchive before moving this agent");
-      if (moving && a.working) refuse(`${a.name} is in a turn; stop it first, then move it`);
+      if (moving) b.checkMove(a, a.machine);
 
       if (args.archived !== undefined) {
         if (![true, false, "true", "false"].includes(args.archived)) refuse("archived must be boolean");

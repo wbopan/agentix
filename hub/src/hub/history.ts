@@ -1,18 +1,10 @@
 import type { Row } from "../board";
 import { artifactKeysFor } from "./base";
-import type { Hub, Target } from "./hub";
+import type { Hub } from "./hub";
 
 /** An imported machine name must not route a local transcript back to an old copy. */
 export function sessionOwner(h: Hub, id: string) {
   return h.local?.hasTranscript(id) ? h.local.machine : h.board.machineOf(id) ?? h.found.get(id) ?? h.archive.owner(id);
-}
-
-export function sessionTargets(h: Hub, id: string) {
-  const hint = sessionOwner(h, id);
-  if (h.local) return { hint, sockets: [h.local] as Target[] };
-  const order = [...new Set([hint, ...h.archive.machines(), ...h.runners().map((ws) => h.machine(ws))])];
-  const sockets = order.map((name) => h.live(name ?? undefined)).filter((ws): ws is Target => !!ws);
-  return { hint, sockets };
 }
 
 /** Overview needs tools and artifact references only. Avoid decoding a whole

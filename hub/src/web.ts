@@ -13,7 +13,7 @@ import { person } from "./text";
 export const WEB_COOKIE = "agentix_web";
 // Browsers keep a cookie at most 400 days.
 const COOKIE_SECONDS = 400 * 86400;
-// Paths of the API and the runners: everything else is the web client.
+// Keep retired API prefixes out of the web client fallback.
 const API = ["/v1/", "/api/", "/mcp/", "/exec/", "/sync/", "/state/", "/__fs/"];
 // What a browser fetches without the cookie: the install icons (manifest is handled separately below).
 const OPEN = new Set(["/icon.svg", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png"]);
@@ -88,23 +88,21 @@ export function sameOrigin(request: Request, url: URL): boolean {
   return origin === expectedOrigin(request, url);
 }
 
-/** Authorizes an API or runner request. Returns null when allowed, or a 401/403 Response when refused.
- *  Runners (`/exec/`, `/sync/`) pass `allowCookie: false` and must send a Bearer token.
+/** Authorizes an API request. Returns null when allowed, or a 401/403 Response when refused.
  *  Cookie-authenticated writes and WebSocket upgrades must pass `sameOrigin`. */
 export function authorizeApi(
   request: Request,
   url: URL,
   keys: readonly string[],
-  opts: { allowCookie?: boolean; isUpgrade?: boolean } = {},
+  isUpgrade = false,
 ): Response | null {
   const bearer = bearerOf(request);
   if (bearer) {
     return matchesKey(bearer, keys) ? null : new Response("unauthorized\n", { status: 401 });
   }
-  if (!opts.allowCookie) return new Response("unauthorized\n", { status: 401 });
   if (!matchesKey(cookieOf(request), keys)) return new Response("unauthorized\n", { status: 401 });
   const write = request.method !== "GET" && request.method !== "HEAD" && request.method !== "OPTIONS";
-  const ws = Boolean(opts.isUpgrade) || request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+  const ws = isUpgrade || request.headers.get("Upgrade")?.toLowerCase() === "websocket";
   if ((write || ws) && !sameOrigin(request, url)) return new Response("forbidden\n", { status: 403 });
   return null;
 }

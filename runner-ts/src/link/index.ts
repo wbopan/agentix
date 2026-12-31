@@ -1,21 +1,15 @@
-// The runner's WebSocket link to the Agentix hub (/exec/<machine>).
-// Port of runner/link.py using `ws` + `@agentix/protocol`, calling Store and Router directly in-process
-// (eliminating the loopback 127.0.0.1 HTTP hop and 1s/2s HTTP polling).
+// The local engine dispatches board turns and reports transcript changes to the Hub.
 
 import { applyPolicies } from "../policies";
 import { existsSync } from "node:fs";
-import WebSocket from "ws";
-import { type EngineInfo, HubMessage, issueText, type RunnerMessage } from "@agentix/protocol";
-import { type Router } from "../api/router";
-import { hubAddress, machineName, runnerKey } from "../env/identity";
+import { type EngineInfo, type HubMessage, type RunnerMessage } from "@agentix/protocol";
 import { shuttingDown } from "../env/lifecycle";
-import { log, sleep } from "../env/log";
+import { log } from "../env/log";
 import { STATE } from "../env/paths";
 import { type RunnerEvent } from "../events";
 import { BusyError } from "../store/errors";
 import { type Store } from "../store/index";
-import { servicesConnected, servicesDisconnected, startServices } from "../sync/services";
-import { nudge as nudgeShared } from "../sync/shared";
+import { servicesConnected, startServices } from "../sync/services";
 import { type Item } from "../transcript/shape";
 import { sessionInfo } from "../usage/info";
 import {
@@ -34,49 +28,28 @@ import {
   stepFrame,
   stepVersion,
   stepText,
-  wsUrl,
-  type PendingTunnelReq,
   type TurnState,
 } from "./env-ops";
-import { connectViaProxy, proxyForUrl } from "../env/proxy";
-import { runTunnelRequest, TunnelWindow } from "./tunnel";
 import { Progress } from "./progress";
 import { BoardTitles } from "./titles";
-import { acknowledgeHandoff } from "./handoff";
 
 export { stepText };
 
 export interface LinkOptions {
-  machine?: string;
-  key?: string;
-  hubUrl?: string;
-  instance?: string;
-  onHandoff?: () => void;
   enableServices?: boolean;
   stateDir?: string;
 }
 
 export class Link {
-  readonly machine: string;
-  readonly key: string;
-  readonly hubWsUrl: string;
-  readonly instance: string;
   private readonly enableServices: boolean;
   private readonly stateDir: string;
 
-  private ws: WebSocket | null = null;
-  private backlog: string[] = [];
   readonly turns = new Map<string, TurnState>();
   readonly own = new Map<string, TurnState>();
   private lastEnded = new Map<string, number>();
-  private pendingReqs = new Map<number, PendingTunnelReq>();
-  private tunnelWindow = new TunnelWindow();
-  private carrying = new Map<number, AbortController>();
   private offered: Record<string, EngineInfo> = {};
 
   private haltedFlag = false;
-  private handingOff = false;
-  private readonly onHandoff?: () => void;
   private swarmdRecycle = false;
   private progress = new Map<string, Progress>();
   private titles = new BoardTitles();
@@ -86,24 +59,14 @@ export class Link {
   private followWaiters = new Map<string, Set<() => void>>();
   private unsubEvents: (() => void) | null = null;
   private boardCheckScheduled = false;
-  private pingTimer: NodeJS.Timeout | null = null;
-  private pongTimer: NodeJS.Timeout | null = null;
-
   private reconcileRunning = false;
   private reconcilePending = false;
   private reconcileVersion: number | null = null;
 
   constructor(
     private readonly store: Store,
-    private readonly router: Router,
     opts: LinkOptions = {},
   ) {
-    this.onHandoff = opts.onHandoff;
-    this.machine = opts.machine ?? machineName();
-    this.key = opts.key ?? runnerKey();
-    const hubHttpUrl = (opts.hubUrl ?? hubAddress()).replace(/\/+$/, "");
-    this.hubWsUrl = wsUrl(hubHttpUrl);
-    this.instance = opts.instance ?? (process.env.AGENTIX_INSTANCE || "");
     this.enableServices = opts.enableServices ?? true;
     this.stateDir = opts.stateDir ?? STATE;
   }
@@ -112,27 +75,15 @@ export class Link {
     return this.haltedFlag || shuttingDown();
   }
 
-  halt(keepSocket = false): void {
+  halt(): void {
     this.haltedFlag = true;
     for (const tracker of this.progress.values()) tracker.close();
-    this.backlog = [];
-    for (const ac of this.carrying.values()) ac.abort();
-    this.carrying.clear();
-    this.pendingReqs.clear();
     if (this.unsubEvents) {
       this.unsubEvents();
       this.unsubEvents = null;
     }
-    if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
-    if (this.pongTimer) { clearTimeout(this.pongTimer); this.pongTimer = null; }
     for (const set of this.followWaiters.values()) for (const fn of set) fn();
     this.followWaiters.clear();
-    if (keepSocket) return;
-    const sock = this.ws;
-    this.ws = null;
-    if (sock) {
-      try { sock.terminate(); } catch { /* ignore */ }
-    }
   }
 
   private localReceive?: (message: RunnerMessage) => void;
@@ -155,35 +106,8 @@ export class Link {
 
   sendMessage(msg: RunnerMessage): void {
     if (this.halted) return;
-    if (this.localReceive) return this.localReceive(msg);
-    const raw = JSON.stringify(msg);
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.backlog.length === 0) {
-      try {
-        this.ws.send(raw);
-        return;
-      } catch {
-        /* fall through to backlog */
-      }
-    }
-    this.backlog.push(raw);
-    this.flushBacklog();
+    this.localReceive?.(msg);
   }
-
-  private flushBacklog(): void {
-    if (this.halted || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    while (this.backlog.length) {
-      if (this.halted || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-      const raw = this.backlog[0];
-      try {
-        this.ws.send(raw);
-        this.backlog.shift();
-      } catch {
-        break;
-      }
-    }
-  }
-
-  // ---- Engines & Hello --------------------------------------------------------------------
 
   engines(): Record<string, EngineInfo> {
     return buildOfferedEngines(this.store.allEnginesMeta());
@@ -223,9 +147,6 @@ export class Link {
       engines: this.offered,
       busy: [...this.turns.keys()].sort(),
       own: [...this.own.keys()].sort(),
-      always_on: process.platform === "linux",
-      default: this.instance === "default",
-      on_demand: this.instance === "on_demand",
       progress: 1,
       messaging: 2,
       recycle: 2,
@@ -332,191 +253,9 @@ export class Link {
     void this.runOwnTurn(sid);
   }
 
-  // ---- Main WebSocket lifecycle -----------------------------------------------------------
-
-  async run(): Promise<void> {
-    if (this.enableServices) startServices();
-    this.startEventWatch();
-
-    while (!this.halted && !this.handingOff) {
-      try {
-        const helloMsg = await this.buildHello();
-        if (this.halted) break;
-        const url = `${this.hubWsUrl}/exec/${encodeURIComponent(this.machine)}${this.instance === "on_demand" ? "?on_demand=1" : ""}`;
-        const ws = await this.dial(url);
-        if (this.halted) {
-          try { ws.terminate(); } catch { /* ignore */ }
-          break;
-        }
-        this.ws = ws;
-        this.tunnelWindow = new TunnelWindow();
-        this.heldSeen = new Set(helloMsg.held ?? []);
-        ws.send(JSON.stringify(helloMsg));
-        log("connected to", this.hubWsUrl);
-        if (this.enableServices) servicesConnected();
-        this.flushBacklog();
-        void this.syncBoardState();
-        const reason = await this.driveSocket(ws);
-        if (this.halted) break;
-        log("connection to hub lost:", reason);
-        if (this.enableServices) servicesDisconnected();
-      } catch (e: unknown) {
-        if (this.halted) break;
-        const emsg = e instanceof Error ? e.message : String(e);
-        log("hub unreachable:", emsg);
-        if (this.enableServices) servicesDisconnected();
-      } finally {
-        this.swarmdRecycle = false;
-        this.titles = new BoardTitles();
-        this.heldSeen.clear();
-        if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
-        if (this.pongTimer) { clearTimeout(this.pongTimer); this.pongTimer = null; }
-        if (this.ws) {
-          try { this.ws.terminate(); } catch { /* ignore */ }
-          this.ws = null;
-        }
-        for (const ac of this.carrying.values()) ac.abort();
-        this.carrying.clear();
-        this.pendingReqs.clear();
-        this.backlog = this.backlog.filter((t) => !t.startsWith('{"type":"http_'));
-      }
-      if (this.halted || this.handingOff) break;
-      await sleep(3000);
-    }
-  }
-
-  private async dial(url: string): Promise<WebSocket> {
-    const u = new URL(url);
-    const proxy = proxyForUrl(u);
-    const headers = {
-      Authorization: `Bearer ${this.key}`,
-      "User-Agent": "agentix-runner",
-    };
-
-    // HTTP bodies already use raw deflate. Per-frame compression serializes
-    // control messages and tunnel replies behind every pending zlib callback.
-    let wsOpts: WebSocket.ClientOptions = {
-      headers, handshakeTimeout: 20_000, maxPayload: 64 * 1024 * 1024, perMessageDeflate: false,
-    };
-    if (proxy) {
-      const sock = await connectViaProxy(proxy, u);
-      wsOpts = { ...wsOpts, createConnection: () => sock };
-    }
-
-    return new Promise((resolve, reject) => {
-      const ws = new WebSocket(url, wsOpts);
-      const onErr = (err: Error) => reject(err);
-      ws.on("error", onErr);
-      ws.once("close", () => ws.off("error", onErr));
-      ws.once("unexpected-response", (_req, res) => {
-        reject(new Error(`hub refused: HTTP ${res.statusCode}`));
-        // terminate() emits an asynchronous error while the handshake is pending.
-        res.resume();
-        ws.terminate();
-      });
-      ws.once("open", () => {
-        ws.off("error", onErr);
-        resolve(ws);
-      });
-    });
-  }
-
-  private driveSocket(ws: WebSocket): Promise<string> {
-    return new Promise((resolve) => {
-      let settled = false;
-      const finish = (reason: string) => {
-        if (settled) return;
-        settled = true;
-        if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
-        if (this.pongTimer) { clearTimeout(this.pongTimer); this.pongTimer = null; }
-        for (const tracker of this.progress.values()) tracker.close();
-        resolve(reason);
-      };
-
-      const resetPongTimeout = () => {
-        if (this.pongTimer) clearTimeout(this.pongTimer);
-        this.pongTimer = setTimeout(() => {
-          try { ws.terminate(); } catch { /* ignore */ }
-          finish("pong timeout (60s)");
-        }, 60_000);
-        this.pongTimer.unref?.();
-      };
-      resetPongTimeout();
-
-      this.pingTimer = setInterval(() => {
-        if (this.halted || ws.readyState !== WebSocket.OPEN) return;
-        try {
-          ws.send("ping");
-          this.refreshEngines();
-        } catch (e: unknown) {
-          finish(`send ping failed: ${e instanceof Error ? e.message : e}`);
-        }
-      }, 20_000);
-      this.pingTimer.unref?.();
-
-      ws.on("message", (data: WebSocket.RawData) => {
-        resetPongTimeout();
-        if (this.halted) return;
-        const bytes = Array.isArray(data) ? Buffer.concat(data) : data;
-        const text = Buffer.isBuffer(bytes) ? bytes.toString("utf8") : Buffer.from(bytes).toString("utf8");
-        if (text === "pong") return;
-        let raw: unknown;
-        try { raw = JSON.parse(text); }
-        catch { log("invalid hub JSON"); return; }
-        const msg = HubMessage.safeParse(raw);
-        if (!msg.success) { log("invalid hub message", issueText(msg.error)); return; }
-        this.handleHubMessage(msg.data);
-      });
-
-      ws.once("close", (code, reason) => finish(`closed (${code} ${reason.toString("utf8")})`));
-      ws.once("error", (err) => finish(`error: ${err.message}`));
-    });
-  }
-
-  // ---- Hub → Runner message dispatch ------------------------------------------------------
-
   handleHubMessage(m: HubMessage): void {
-    if (m.type === "http_ack") return this.tunnelWindow.ack();
     if (m.type === "progress") return this.progress.get(m.session)?.event(m.event);
-    if (this.handingOff && m.type !== "cancel" && m.type !== "http_abort") {
-      if (m.type === "send") this.sendMessage({ type: "turn_end", agent: m.agent, turn: m.turn,
-        stop: "error", error: "Runner is handing off", undelivered: true });
-      if (m.type === "http") {
-        this.sendMessage({ type: "http_head", id: m.id, status: 503, headers: {} });
-        this.sendMessage({ type: "http_end", id: m.id });
-      }
-      return;
-    }
     switch (m.type) {
-      case "http": {
-        const entry: PendingTunnelReq = { head: m, chunks: [], left: m.chunks || 0 };
-        if (entry.left <= 0) {
-          void this.carryTunnel(m, Buffer.alloc(0));
-        } else {
-          this.pendingReqs.set(m.id, entry);
-        }
-        return;
-      }
-      case "http_data": {
-        const req = this.pendingReqs.get(m.id);
-        if (!req) return;
-        req.chunks.push(Buffer.from(m.data, "base64"));
-        req.left -= 1;
-        if (req.left <= 0) {
-          this.pendingReqs.delete(m.id);
-          void this.carryTunnel(req.head, Buffer.concat(req.chunks));
-        }
-        return;
-      }
-      case "http_abort": {
-        this.pendingReqs.delete(m.id);
-        const ac = this.carrying.get(m.id);
-        if (ac) ac.abort();
-        return;
-      }
-      case "shared":
-        nudgeShared();
-        return;
       case "config":
         if (m.name === "environment") this.reconcileEnvironment(m.version);
         if (m.name === "policies" && applyPolicies(m.body)) this.refreshEngines();
@@ -557,10 +296,6 @@ export class Link {
           })();
         }
         return;
-      case "handoff":
-        this.handingOff = true;
-        this.onHandoff?.();
-        return;
       case "whose":
         this.sendMessage(identify(this.store, this.turns, m));
         return;
@@ -593,25 +328,6 @@ export class Link {
         return;
       }
     }
-  }
-
-  // ---- In-process HTTP Tunnel (zero loopback!) --------------------------------------------
-
-  private carryTunnel(m: Extract<HubMessage, { type: "http" }>, body: Buffer): Promise<void> {
-    if (!this.ws) return Promise.resolve();
-    return runTunnelRequest(
-      {
-        socket: this.ws,
-        window: this.tunnelWindow,
-        router: this.router,
-        carrying: this.carrying,
-        isHalted: () => this.halted,
-        sendMessage: (msg) => this.sendMessage(msg),
-        adoptRecycledSession: (sid) => this.ensureOwnTurn(sid, null, false),
-      },
-      m,
-      body,
-    );
   }
 
   private async follow(sid: string, seen: Map<string, string>, emit: (msg: Record<string, unknown>) => void,
@@ -800,7 +516,7 @@ export class Link {
           sendText = m.fallback_text || sendText;
           recycleFrom = null;
         } else {
-          const cwd = resolveTurnCwd(m.cwd, this.instance, m.repo);
+          const cwd = resolveTurnCwd(m.cwd, m.repo);
           given = true;
           const made = await this.store.newSession({
             text: sendText,
@@ -842,7 +558,7 @@ export class Link {
         });
         handed = true;
       } else if (!handed) {
-        const cwd = resolveTurnCwd(m.cwd, this.instance, m.repo);
+        const cwd = resolveTurnCwd(m.cwd, m.repo);
         given = true;
         const made = await this.store.newSession({
           text: sendText,
@@ -889,20 +605,6 @@ export class Link {
     if (!(stop === "error" && undelivered)) this.reportContextAsync(turn.sessionId);
   }
 
-  // ---- Handoff & environment reconciliation -----------------------------------------------
-
-  async drainTurns(): Promise<void> {
-    log("handing off: waiting for", this.turns.size + this.own.size, "turns");
-    const deadline = performance.now() + 14 * 60_000;
-    while ((this.turns.size || this.own.size) && performance.now() < deadline) {
-      await sleep(2000);
-    }
-  }
-
-  acknowledgeHandoff(): Promise<void> {
-    return acknowledgeHandoff(this.ws);
-  }
-
   private reconcileEnvironment(version?: number): void {
     if (!existsSync(BOOTSTRAP_PATH)) return;
     this.reconcileVersion = version ?? null;
@@ -929,16 +631,4 @@ export class Link {
       this.reconcileRunning = false;
     }
   }
-}
-
-export function startLink(store: Store, router: Router, opts: LinkOptions = {}): Link | null {
-  const name = opts.machine ?? machineName();
-  const key = opts.key ?? runnerKey();
-  if (!name || !key) {
-    log("no key or machine name in ~/.config/agentix: not linked to hub");
-    return null;
-  }
-  const link = new Link(store, router, { ...opts, machine: name, key });
-  void link.run();
-  return link;
 }

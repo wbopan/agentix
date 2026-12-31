@@ -2,32 +2,22 @@
 
 import type { Attachment, ByteRange } from "../disk-bucket";
 import type { Row } from "../board";
-import type { Hub, Target } from "./hub";
+import type { Hub } from "./hub";
 import { artifactDirPrefixes, artifactKeys, hardenFileHeaders, mimeOf } from "../fspage";
 import { artifactKeysFor, json, objectOf, withMachine } from "./base";
 import * as relay from "./relay";
 import * as sessions from "./sessions";
 import { sessionItems, sessionOwner } from "./history";
 
-/** A file an agent linked (`/v1/file?path=`, `/v1/fs/<path>`, `/v1/archive?path=`) is on the machine the agent
- *  runs on. The app names it (`?machine=`, from the conversation's `X-Agentix-Machine` or a `machine:/path` link)
- *  when it knows; that machine is asked first, then the main one, then each other online one, and the first that
- *  has it answers (`X-Agentix-Machine`). When all runners are offline or answer 404/503/5xx, `~/artifacts/` (and
- *  legacy `~/durable/`) paths fall back directly to the local attachment database so artifacts stay readable offline. */
-export async function file(h: Hub, main: Target | undefined, request: Request, url: URL, copied: () => Response): Promise<Response> {
-  const named = url.searchParams.get("machine");
+/** Keep machine labels for app links. Fall back to imported attachments on missing or unavailable files. */
+export async function file(h: Hub, request: Request, url: URL, copied: () => Response): Promise<Response> {
   url.searchParams.delete("machine");
   const range = request.headers.get("Range");
-  const first = named ? h.live(named) : undefined;
-  const sockets = [...(first ? [first] : []), ...(main ? [main] : []), ...h.runners().filter((ws) => ws !== main)];
-  const seen = new Set<string>();
   let response: Response | undefined;
-  for (const socket of sockets) {
-    const machine = h.machine(socket);
-    if (seen.has(machine)) continue;
-    seen.add(machine);
-    if (response) await response.body?.cancel();
-    response = await relay.carry(h, socket, "GET", url.pathname + url.search, null, new Uint8Array(), copied, request.headers);
+  const engine = h.local;
+  if (engine) {
+    const { machine } = engine;
+    response = await relay.carry(h, engine, "GET", url.pathname + url.search, null, new Uint8Array(), request.headers);
     if (response.status !== 404 && response.status !== 503 && response.status < 500) {
       const answer = withMachine(response, machine);
       if (url.pathname.startsWith("/v1/fs/") && answer.status >= 200 && answer.status < 300) {

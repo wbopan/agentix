@@ -1,7 +1,4 @@
-// Named configuration files, kept here with a version each (2026-12-03, cloud-move): the app's Environments page and
-// the agents' `configs` tool edit the same file, a runner reads it (`/sync/configs/<name>`) and is told when it
-// changes. The first is `environment`, everything a runtime container needs to set itself up; any other name holds
-// any JSON object. Each write keeps the one before it, so a bad edit can be taken back.
+// Named configuration files shared by the app and MCP. Each write retains the previous version.
 
 import { PoliciesConfig, policyDefaults } from "@agentix/protocol";
 import type { Row, Sql } from "./board";

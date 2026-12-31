@@ -67,7 +67,6 @@ export interface InstructionPaths {
   codexRulesDir: string;
   pluginsDir: string;
   enabledPlugins: () => string[];
-  onChanged?: () => void;
 }
 
 const FRONTMATTER_RE = /^---[ \t]*\n([\s\S]*?)\n?---[ \t]*(?:\n|$)/;
@@ -76,7 +75,6 @@ export function defaultInstructionPaths(
   home = HOME,
   state = home === HOME ? STATE : join(home, ".local", "share", "agentix"),
   enabledPlugins: () => string[] = () => [],
-  onChanged?: () => void,
 ): InstructionPaths {
   return {
     home,
@@ -92,7 +90,6 @@ export function defaultInstructionPaths(
     codexRulesDir: join(home, ".codex", "rules"),
     pluginsDir: join(home, ".gemini", "config", "plugins"),
     enabledPlugins,
-    onChanged,
   };
 }
 
@@ -467,7 +464,6 @@ export function createInstructionRule(body: Record<string, unknown>, cfg: Instru
     key = `codex-rule:${name}`;
   }
 
-  cfg.onChanged?.();
   log("instruction rule created", key, engines);
   const list = scanGroundTruthRules(cfg).map(publicRecord);
   const item = list.find((it) => it.key === key) ?? getInstructionRecord(key, cfg);
@@ -518,7 +514,6 @@ export function deleteInstructionRule(target: string, cfg: InstructionPaths): { 
     }
   }
 
-  cfg.onChanged?.();
   log("instruction rule deleted", key);
   return { deleted: key, list: scanGroundTruthRules(cfg).map(publicRecord) };
 }
@@ -554,7 +549,6 @@ export function writeInstructions(
     writeAtomic(path, text, 0o644);
     try { chmodSync(path, 0o644); } catch { /* ignore */ }
   }
-  cfg.onChanged?.();
   log("instructions written", name, text.length);
   return getInstructionRecord(name, cfg);
 }

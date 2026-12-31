@@ -43,7 +43,7 @@ export function parseFeedEvent(data: string): FeedEvent | null {
   }
 }
 
-/** Frames of the hibernatable socket the Worker holds for the app's stream: the head first, then whole SSE text. */
+/** WebSocket frames for the app event stream: the head first, then whole SSE text. */
 export const FeedFrame = z.union([
   z.object({ h: z.number(), headers: z.record(z.string(), z.string()).optional() }),
   z.object({ e: z.string() }),

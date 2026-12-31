@@ -1,3 +1,6 @@
+import { memoryHub } from "./memory-hub";
+import { TestEngine } from "./local-engine";
+import { attach } from "../src/hub/local";
 import type { AttachmentStore } from "../src/disk-bucket";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
@@ -173,30 +176,13 @@ describe("Artifacts offline Overview & approvals", () => {
 
 describe("Hub offline Overview integration & prompts", () => {
   function makeHub() {
-    (globalThis as any).WebSocketRequestResponsePair ??= class { constructor(public request: string, public response: string) {} };
-    const sql = makeSql();
     const { r2, putFile } = makeBucket();
-    const sockets: { ws: any; tags: string[] }[] = [];
-    const ctx = {
-      storage: {
-        sql,
-        async getAlarm() { return null; },
-        async setAlarm() {},
-      },
-      setWebSocketAutoResponse() {},
-      getWebSocketAutoResponseTimestamp() { return new Date(); },
-      getWebSockets(tag?: string) {
-        return sockets.filter((s) => !tag || s.tags.includes(tag)).map((s) => s.ws);
-      },
-      getTags(ws: any) { return sockets.find((s) => s.ws === ws)?.tags ?? []; },
-      waitUntil(p: Promise<unknown>) { p.catch(() => {}); },
-    } as unknown as DurableObjectState;
-    const hub = new Hub(ctx, { STATE: r2 });
-    return { hub, sockets, putFile };
+    const hub = memoryHub({ STATE: r2 });
+    return { hub, putFile };
   }
 
   it("serves offline Overview from disk and records online proceed approvals in the Hub", async () => {
-    const { hub, sockets, putFile } = makeHub();
+    const { hub, putFile } = makeHub();
     // Register conversation on the board under a cloud agent
     const adopted = hub.board.adopt("cloud", { session_id: "sess-1", cwd: "/home/ada" });
     expect(adopted.name).toBeTruthy();
@@ -219,34 +205,15 @@ describe("Hub offline Overview integration & prompts", () => {
     expect(rawRes.headers.get("Content-Type")).toBe("text/markdown; charset=utf-8");
 
     // 2) Machine "cloud" comes online, handles POST feedback (proceed), then goes offline again
-    let wsMock: any;
-    wsMock = {
-      deserializeAttachment: () => ({ always_on: true }),
-      send(raw: string) {
-        const msg = JSON.parse(raw);
-        if (msg.type === "http" && msg.method === "POST" && msg.path.endsWith("/feedback")) {
-          const payload = JSON.stringify({
-            ok: true,
-            mode: "message",
-            artifact: { relPath: "spec.md", mtime: 1733280100, approved: true, approvedAt: 1733289999 },
-          });
-          queueMicrotask(() => {
-            hub.webSocketMessage(wsMock, JSON.stringify({ type: "http_head", id: msg.id, status: 200, headers: { "Content-Type": "application/json" } }));
-            hub.webSocketMessage(wsMock, JSON.stringify({ type: "http_body", id: msg.id, data: btoa(payload) }));
-            hub.webSocketMessage(wsMock, JSON.stringify({ type: "http_end", id: msg.id }));
-          });
-        } else if (msg.type === "http" && msg.method === "GET" && msg.path.includes("/brain/spec.md")) {
-          // Simulate runner returning 404 (e.g. fresh container before background restore finished)
-          queueMicrotask(() => {
-            hub.webSocketMessage(wsMock, JSON.stringify({ type: "http_head", id: msg.id, status: 404, headers: { "Content-Type": "application/json" } }));
-            hub.webSocketMessage(wsMock, JSON.stringify({ type: "http_body", id: msg.id, data: btoa('{"error":"not found"}') }));
-            hub.webSocketMessage(wsMock, JSON.stringify({ type: "http_end", id: msg.id }));
-          });
-        }
-      },
-      close() {},
+    const engine = new TestEngine("cloud");
+    engine.request = async (method, path) => {
+      if (method === "POST" && path.endsWith("/feedback")) return Response.json({
+        ok: true, mode: "message",
+        artifact: { relPath: "spec.md", mtime: 1733280100, approved: true, approvedAt: 1733289999 },
+      });
+      return Response.json({ error: "not found" }, { status: 404 });
     };
-    sockets.push({ ws: wsMock, tags: ["cloud"] });
+    attach(hub, engine);
 
     const fbRes = await hub.fetch(new Request("https://x/v1/sessions/sess-1/artifacts/spec.md/feedback", {
       method: "POST",
@@ -262,7 +229,7 @@ describe("Hub offline Overview integration & prompts", () => {
     expect(await fbRaw.text()).toBe("# Design Spec\nReady");
 
     // Machine goes offline again -> approval recorded in the Hub survives!
-    sockets.length = 0;
+    hub.local = undefined;
     const afterOffline = await (await hub.fetch(new Request("https://x/v1/sessions/sess-1/artifacts"))).json() as any;
     expect(afterOffline.artifacts[0].approved).toBe(true);
     expect(afterOffline.artifacts[0].approvedAt).toBe(1733289999);

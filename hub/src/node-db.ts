@@ -25,7 +25,7 @@ export function decodeText(row: Record<string, unknown>) {
   }
 }
 
-/** `ctx.storage.sql` over node:sqlite, with the board's `exec(...).toArray()` interface. */
+/** `Hub storage` over node:sqlite, with the board's `exec(...).toArray()` interface. */
 export function sqlOver(db: DatabaseSync) {
   const preserveNul = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='host_nul_text'").get());
   return {

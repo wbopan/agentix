@@ -47,7 +47,7 @@ export async function plugin(h: Hub, request: Request): Promise<Response> {
     session = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
     headers["Mcp-Session-Id"] = session;
     const info = ClientInfo.catch({}).parse(params.clientInfo ?? {});
-    h.ctx.storage.sql.exec("INSERT OR REPLACE INTO mcp_sessions (id, agent, client, title, created) VALUES (?, NULL, ?, ?, ?)",
+    h.storage.sql.exec("INSERT OR REPLACE INTO mcp_sessions (id, agent, client, title, created) VALUES (?, NULL, ?, ?, ?)",
       session, String(info.name ?? ""), String(info.title ?? ""), Date.now());
   }
   const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id: message.id, result }, { headers });
@@ -194,7 +194,7 @@ export async function settings(h: Hub, args: Record<string, unknown>): Promise<{
 /** The agent making an MCP call to the plugin's address, made one when its conversation is new to the board. `act`:
  *  the call does something, so a client known only by its MCP session becomes an agent too. */
 export async function caller(h: Hub, meta: Record<string, unknown>, session: string, act: boolean): Promise<Row | undefined> {
-  const sql = h.ctx.storage.sql;
+  const sql = h.storage.sql;
   const bound = session ? sql.exec("SELECT agent, client, title FROM mcp_sessions WHERE id = ?", session).toArray()[0] : undefined;
   const bind = (a: Row | undefined) => {
     if (a && session) sql.exec("UPDATE mcp_sessions SET agent = ? WHERE id = ?", a.name, session);
@@ -272,26 +272,20 @@ export async function adoptConversation(h: Hub, ask: { conversation_id?: string;
   return h.board.agent(made.name);
 }
 
-/** The first machine that knows the conversation answers; none within four seconds is no answer. */
+/** Resolve a conversation with the local engine within four seconds. */
 export function whose(h: Hub, ask: { conversation_id?: string; tool_use_id?: string; nonce?: string }): Promise<Whose | undefined> {
-  const sockets = h.runners();
-  if (!sockets.length) return Promise.resolve(undefined);
+  const engine = h.local;
+  if (!engine) return Promise.resolve(undefined);
   const id = ++h.askId;
   return new Promise((resolve) => {
-    let left = sockets.length;
     const done = (answer: Whose | null) => {
-      if (!h.asks.has(id)) return;
-      if (answer?.session_id || --left <= 0) {
-        h.asks.delete(id);
-        clearTimeout(timer);
-        resolve(answer?.session_id ? answer : undefined);
-      }
+      h.asks.delete(id);
+      clearTimeout(timer);
+      resolve(answer ?? undefined);
     };
-    const timer = setTimeout(() => { h.asks.delete(id); resolve(undefined); }, 4000);
+    const timer = setTimeout(() => done(null), 4000);
     h.asks.set(id, done);
-    for (const ws of sockets) {
-      try { h.dispatch(ws, { type: "whose", id, ...ask }); } catch { done(null); }
-    }
+    try { h.dispatch(engine, { type: "whose", id, ...ask }); } catch { done(null); }
   });
 }
 

@@ -303,7 +303,7 @@ it("cleans orphaned reminders only on exclusive runner startup", async () => {
   const paths = ["old.json", "used.json.sent"].map(name => join(dir, name));
   for (const path of paths) writeFileSync(path, JSON.stringify({ source: "cli", text: "[agentix] <agentix-nudge>old</agentix-nudge>", pid: 123 }));
   writeFileSync(join(dir, "other.json"), "{}");
-  await f.runner("", { RUNNER_NO_AGY: "1" });
+  await f.runner({ RUNNER_NO_AGY: "1" });
   expect(paths.map(path => existsSync(path))).toEqual([true, true]);
   await f.runner();
   expect(paths.map(path => existsSync(path))).toEqual([false, false]);

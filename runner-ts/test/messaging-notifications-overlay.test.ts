@@ -103,7 +103,6 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
     try {
       const received = vi.spyOn(engine.callbacks, "push");
       store.notifications.localPush = engine.callbacks.push;
-      store.notifications.pushViaSwarmd = true;
       const sid = "00000000-0000-4000-8000-000000000111";
       store.notifications.dispatchApns([
         { kind: "alert", session_id: sid, title: "Agent", body: "Finished task",

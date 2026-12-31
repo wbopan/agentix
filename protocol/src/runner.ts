@@ -1,7 +1,4 @@
-// The runner's WebSocket to the hub (`/exec/<machine>`): JSON messages both ways, one per frame. The board's turns go
-// down as `send`, the runner reports conversations' progress back; HTTP requests from the app are tunneled through
-// the same socket (`http` → `http_head`, `http_body`…, `http_end`). Every message may carry `agent` (a board turn) or
-// `session_id` (a conversation the runner follows); objects stay loose so an older or newer runner keeps working.
+// Typed messages between the Hub and its embedded engines.
 
 import { z } from "zod";
 import { utf8Bytes } from "./messaging";
@@ -27,11 +24,8 @@ export const Hello = z.looseObject({
   busy: z.array(z.string()).nullish(),
   /** Conversations running a turn of their own (the person typed in them). */
   own: z.array(z.string()).nullish(),
-  /** Conversations holding background tasks, subagents or a question (no recycle while held); absent on old runners. */
+  /** Conversations holding background tasks, subagents or a question (no recycle while held). */
   held: z.array(z.string()).nullish(),
-  always_on: z.boolean().nullish(),
-  default: z.boolean().nullish(),
-  on_demand: z.boolean().nullish(),
   /** Capability versions: explicit messaging, recycle, pre-recorded message ids (read with `Number()`). */
   progress: capability.nullish(),
   messaging: capability.nullish(),
@@ -41,8 +35,7 @@ export const Hello = z.looseObject({
 export type Hello = z.infer<typeof Hello>;
 
 export const EnginesChanged = z.looseObject({ type: z.literal("engines"), engines: Engines });
-export const TitleChanged = z.looseObject({ type: z.literal("title"), ...about, title: z.string().nullable() });
-/** Only after a names frame requests missing titles. Older hubs receive individual title updates. */
+/** Only after a names frame requests missing titles. */
 export const TITLE_BATCH_SIZE = 128;
 export const Titles = z.object({
   type: z.literal("titles"),
@@ -86,23 +79,18 @@ export const TurnEnd = z.looseObject({
   undelivered: opt(z.boolean()),
   context_used: opt(z.number().nullable()),
 });
-export const HttpHead = z.looseObject({ type: z.literal("http_head"), id: z.number(), status: z.number(), headers: opt(z.record(z.string(), z.string())), z: opt(z.number()) });
-export const HttpBody = z.looseObject({ type: z.literal("http_body"), id: z.number(), data: z.string(), z: opt(z.number()) });
-export const HttpEnd = z.looseObject({ type: z.literal("http_end"), id: z.number(), error: opt(z.string().nullable()) });
 export const WhoseAnswer = z.looseObject({
   type: z.literal("whose_answer"), id: z.number(),
   session_id: z.string().nullish(), cwd: z.string().nullish(), engine: z.string().nullish(), model: z.string().nullish(), agent: z.string().nullish(),
 });
 export type WhoseAnswer = z.infer<typeof WhoseAnswer>;
-export const HandedOff = z.looseObject({ type: z.literal("handed_off") });
 
 export const RunnerMessage = z.discriminatedUnion("type", [
-  Hello, EnginesChanged, TitleChanged, Titles, ModelChanged, SessionHeld, SessionContext, OwnTurn, OwnEnd,
-  SessionStarted, StepMessage, TurnEnd, HttpHead, HttpBody, HttpEnd, WhoseAnswer, HandedOff,
+  Hello, EnginesChanged, Titles, ModelChanged, SessionHeld, SessionContext, OwnTurn, OwnEnd,
+  SessionStarted, StepMessage, TurnEnd, WhoseAnswer,
 ]);
 export type RunnerMessage = z.infer<typeof RunnerMessage>;
 export type EnginesChanged = z.infer<typeof EnginesChanged>;
-export type TitleChanged = z.infer<typeof TitleChanged>;
 export type ModelChanged = z.infer<typeof ModelChanged>;
 export type SessionHeld = z.infer<typeof SessionHeld>;
 export type SessionContext = z.infer<typeof SessionContext>;
@@ -111,13 +99,7 @@ export type OwnEnd = z.infer<typeof OwnEnd>;
 export type SessionStarted = z.infer<typeof SessionStarted>;
 export type StepMessage = z.infer<typeof StepMessage>;
 export type TurnEnd = z.infer<typeof TurnEnd>;
-export type HttpHead = z.infer<typeof HttpHead>;
-export type HttpBody = z.infer<typeof HttpBody>;
-export type HttpEnd = z.infer<typeof HttpEnd>;
-export type HandedOff = z.infer<typeof HandedOff>;
-/** What the board takes from a runner (everything but the tunnel's own messages). */
-export type BoardMessage = Exclude<RunnerMessage, { type: "http_head" | "http_body" | "http_end" | "whose_answer" | "handed_off" }>;
-export type TunnelMessage = Extract<RunnerMessage, { type: "http_head" | "http_body" | "http_end" }>;
+export type BoardMessage = Exclude<RunnerMessage, { type: "whose_answer" }>;
 
 // Only static route labels can enter diagnostics. Even path segments may be filenames or credentials.
 const routeLabels = new Set((
@@ -127,7 +109,7 @@ const routeLabels = new Set((
   "timeline turn uploads usage agents whose write"
 ).split(" "));
 
-export function tunnelLogPath(url: string): string {
+export function requestLogPath(url: string): string {
   const path = url.split(/[?#]/, 1)[0].replace(/\/$/, "");
   const [root, version, ...parts] = path.split("/", 7);
   if (root !== "" || version !== "v1") return "/*";
@@ -180,7 +162,7 @@ export const NamesEntry = z.object({
 export const Names = z.object({
   type: z.literal("names"),
   agents: z.record(z.string(), NamesEntry),
-  missing_titles: opt(z.array(sid)),
+  missing_titles: z.array(sid),
   explicit_messaging_default: z.boolean(),
   caps: z.object({ recycle: z.number() }),
 });
@@ -194,36 +176,6 @@ export const HubMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("error"), session: z.string(), text: z.string() }),
   z.object({ type: z.literal("set_engine"), session_id: z.string(), engine: z.string(), model: z.string() }),
   z.object({ type: z.literal("config"), name: z.string(), version: z.number(), body: z.unknown().optional() }),
-  z.object({ type: z.literal("shared") }),
-  z.object({ type: z.literal("handoff") }),
-  z.object({
-    type: z.literal("http"), id: z.number(), method: z.string(), path: z.string(), content_type: z.string().nullable(),
-    chunks: z.int().nonnegative(), z: opt(z.number()), range: opt(z.string()), if_none_match: opt(z.string()), binary: opt(z.literal(1)),
-  }),
-  z.object({ type: z.literal("http_data"), id: z.number(), data: z.string() }),
-  z.object({ type: z.literal("http_ack") }),
-  z.object({ type: z.literal("http_abort"), id: z.number() }),
   z.object({ type: z.literal("whose"), id: z.number(), conversation_id: opt(z.string()), tool_use_id: opt(z.string()), nonce: opt(z.string()) }),
 ]);
 export type HubMessage = z.infer<typeof HubMessage>;
-
-/** Opt-in binary http_body v1: version/flags byte, big-endian uint64 tunnel id,
- * then payload. The JSON head still selects compression. Each flagged frame
- * consumes one socket-wide credit until http_ack, even if its GET was canceled. */
-export function encodeHttpBody(id: number, bytes: Uint8Array, ack: boolean): Uint8Array<ArrayBuffer> {
-  if (!Number.isSafeInteger(id) || id < 0) throw new RangeError("invalid tunnel id");
-  if (!bytes.length) throw new RangeError("empty tunnel frame");
-  const frame = new Uint8Array(9 + bytes.length);
-  frame[0] = ack ? 0x11 : 0x10;
-  new DataView(frame.buffer).setBigUint64(1, BigInt(id));
-  frame.set(bytes, 9);
-  return frame;
-}
-
-export function decodeHttpBody(frame: ArrayBuffer) {
-  const view = new DataView(frame);
-  if (frame.byteLength <= 9 || (view.getUint8(0) & 0xfe) !== 0x10) return null;
-  const id = Number(view.getBigUint64(1));
-  if (!Number.isSafeInteger(id)) return null;
-  return { id, ack: view.getUint8(0) === 0x11, bytes: new Uint8Array(frame, 9) };
-}

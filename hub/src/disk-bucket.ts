@@ -43,7 +43,7 @@ export class DiskBucket {
       throw new RangeError("Invalid object range");
     }
     const row = this.db.prepare("SELECT substr(body,?,?) AS data FROM objects WHERE key=?").get(offset + 1, length, key)!;
-    const response = new Response(row.data as Uint8Array | null ?? new Uint8Array());
+    const response = new Response(row.data as Uint8Array<ArrayBuffer> | null ?? new Uint8Array());
     return { ...obj, range: range && { offset, length }, body: response.body!,
       text: () => response.text(), arrayBuffer: () => response.arrayBuffer() };
   }

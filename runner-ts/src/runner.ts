@@ -1,8 +1,8 @@
-// Top-level runner orchestrator: lock, HTTP server, engine pools, Store, Link, background timers, and SIGUSR1/SIGTERM handover.
+// Top-level runner orchestrator: lock, HTTP server, engine pools, Store, background timers, and SIGUSR1/SIGTERM handover.
 // Port of runner/runner.py main() + _begin_shutdown().
 
 import { type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { type Server } from "node:http";
 import { join } from "node:path";
 import { json } from "./api/http";
@@ -18,14 +18,12 @@ import { log, now as nowSec, sleep, STARTED } from "./env/log";
 import { AGY_CLI, HOME, PORT, STATE } from "./env/paths";
 import { installEnvProxyFetch } from "./env/proxy";
 import { clearOrphanedNudges } from "./link/progress";
-import { Link, startLink } from "./link/index";
 import { loadOverlay } from "./overlay";
 import { PluginStats } from "./plugins/pluginstats";
 import { pluginsEnabled, settleQueuedMessages } from "./plugins/settings";
 import { sandboxBackend, type Backend } from "./sandbox/index";
 import { Store } from "./store/index";
 import { servicesHalt } from "./sync/services";
-import { start as startShared } from "./sync/shared";
 import { AgentUse } from "./usage/agentuse";
 import { startOauthKeepalive, warmAgyUsage } from "./usage/probes";
 
@@ -36,7 +34,6 @@ export interface RunnerInstance {
   readonly server: Server;
   readonly pluginStats: PluginStats;
   readonly agentUse: AgentUse;
-  readonly link: Link | null;
   shutdown(reason: string, full: boolean): Promise<void>;
 }
 
@@ -47,12 +44,8 @@ export interface StartRunnerOptions {
   readOnly?: boolean;
   skipLock?: boolean;
   runnerLockFd?: number;
-  disableLink?: boolean;
-  disableShared?: boolean;
   disableBackground?: boolean;
-  hubUrl?: string;
   machine?: string;
-  runnerKey?: string;
   sandbox?: Backend;
   onHostReplaced?: (engine: EngineProcess) => void;
 }
@@ -136,8 +129,6 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
   }
 
   let stopKeepalive: (() => void) | null = null;
-  let link: Link | null = null;
-  let sharedStop: (() => void) | null = null;
 
   if (!readOnly) {
     log("sandbox:", backend);
@@ -159,37 +150,10 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
     agentUse.start();
   }
 
-  if (!readOnly) {
-    if (existsSync(join(HOME, ".config", "agentix", "runner.key")) || Boolean(opts.runnerKey)) {
-      store.notifications.pushViaSwarmd = true;
-      if (opts.hubUrl) store.notifications.pushHub = opts.hubUrl;
-      if (opts.runnerKey) store.notifications.pushKey = opts.runnerKey;
-      if (opts.machine) store.notifications.pushMachine = opts.machine;
-    }
-    if (!opts.disableLink) {
-      link = startLink(store, router, {
-        onHandoff: () => exitAfter(shutdown("handoff", true)),
-        machine: opts.machine,
-        key: opts.runnerKey,
-        hubUrl: opts.hubUrl,
-        stateDir,
-        enableServices: !opts.disableBackground,
-      });
-    }
-    if (!opts.disableShared) {
-      const sharedAc = new AbortController();
-      const sh = startShared({ signal: sharedAc.signal });
-      if (sh) sharedStop = () => sharedAc.abort();
-    }
-    if (!opts.disableBackground) {
-      stopKeepalive = startOauthKeepalive();
-    }
-  }
+  if (!readOnly && !opts.disableBackground) stopKeepalive = startOauthKeepalive();
 
   const stop = async (reason: string, full: boolean): Promise<void> => {
     accepting = false;
-    const handoff = reason === "handoff" ? link : null;
-    if (handoff) await handoff.drainTurns();
     log(`${reason}: detaching engine hosts${full ? " and stopping services" : " (in-place restart)"}`);
     beginShutdown();
     store.events.close();
@@ -197,8 +161,6 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
     pluginStats.stop();
     agentUse.stop();
     if (stopKeepalive) stopKeepalive();
-    if (sharedStop) sharedStop();
-    link?.halt(Boolean(handoff));
 
     await new Promise<void>((resolve) => {
       server!.close(() => resolve());
@@ -214,7 +176,6 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
     }
 
     if (!pendingSaved) throw new Error("Pending message save failed");
-    await handoff?.acknowledgeHandoff();
   };
 
   let stopping: Promise<void> | undefined;
@@ -234,7 +195,7 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
   const displaced = store.pools.allHosts().find((h) => h.wasReplaced);
   if (displaced) handleHostReplaced(displaced);
 
-  return { port, store, router, server, pluginStats, agentUse, link, shutdown };
+  return { port, store, router, server, pluginStats, agentUse, shutdown };
 }
 
 function exitAfter(shutdown: Promise<void>): void {
@@ -267,4 +228,4 @@ export async function runRunner(): Promise<void> {
   });
 }
 
-export { shuttingDown, existsSync };
+export { shuttingDown };

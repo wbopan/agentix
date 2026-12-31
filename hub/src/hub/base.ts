@@ -1,6 +1,3 @@
-// What the hub's parts share: JSON answers and bodies, the feed sockets' tag, a runner socket's state, the answering
-// machine.
-
 import { parseJsonOr, type WhoseAnswer, type z } from "@agentix/protocol";
 import { refuse, type Row } from "../board";
 import { say } from "../text";
@@ -27,12 +24,6 @@ export const showsPerson = (url: URL) => url.searchParams.get("person") === "1";
 /** A machine's answer to `whose`: the conversation a call came from, and the machine that has it. */
 export type Whose = WhoseAnswer & { machine: string; session_id: string };
 
-/** The tag of the sockets the host opens for the app's streams of changes (src/feed.ts). */
-export const FEED = "feed";
-/** WebSocket.READY_STATE_OPEN / WebSocket.OPEN (1). */
-export const WS_OPEN = 1;
-
-
 /** Committed 2xx response cached for client-side idempotency (`client_msg_id`). */
 export interface ClientSendResult {
   status: number;
@@ -48,28 +39,9 @@ export interface ClientSendInFlight {
   promise: Promise<ClientSendResult | null>;
 }
 
-/** What a runner's socket carries across hibernation: whether the machine stays on, and the id of the runner request
- *  whose stream of changes this object follows (src/events.ts). */
-export interface RunnerState {
-  /** False after WebSocket upgrade until `hello` + `follow(ws)` finish; undefined on legacy pre-deploy sockets. */
-  ready?: boolean;
-  /** Heartbeat baseline until the first ping. */
-  helloAt?: number;
-  always_on?: boolean;
-  events?: number;
-  /** The machine new conversations start on (the cloud runtime's hello says so; its name is its own config). */
-  default?: boolean;
-  /** An on-demand runner gives way to the usual one. */
-  on_demand?: boolean;
-  /** When it was asked to give way (ms): it finishes its turns, saves its state and leaves; nothing new goes to it. */
-  handoff?: number;
-}
-
-
 /** The answer with the machine that gave it in `X-Agentix-Machine`: the app opens a conversation's localhost and
  *  `file://` links on that machine. */
 export function withMachine(response: Response, machine: string): Response {
-  if (response.status === 101 || (response as Response & { webSocket?: unknown }).webSocket) return response;
   const headers = new Headers(response.headers);
   headers.set("X-Agentix-Machine", machine);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });

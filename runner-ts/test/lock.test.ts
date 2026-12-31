@@ -88,7 +88,7 @@ with open(sys.argv[1], 'a') as lock:
     const second = f.launch([join(dist, "runner.mjs")], { RUNNER_PORT: String(n) });
     await vi.waitFor(() => expect(second.exitCode, f.output()).toBe(1), { timeout: 8000 });
     expect(f.output()).toContain("another runner holds the runner lock");
-    const reader = await f.runner("", { RUNNER_NO_AGY: "1" });
+    const reader = await f.runner({ RUNNER_NO_AGY: "1" });
     expect((await reader.post("/v1/sessions", {})).status).toBe(403);
     expect((await fetch(owner.base + "/v1/sessions")).status).toBe(200);
     expect(readFileSync(join(f.state, "runner.lock"), "utf8").trim()).toBe(String(owner.child.pid));

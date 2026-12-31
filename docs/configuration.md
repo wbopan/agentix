@@ -81,15 +81,11 @@ If that destination is missing or redirected, sending fails with HTTP 409 instea
 opening the conversation in another folder. The runner leaves readable paths and the
 original index unchanged.
 
-## Legacy runner networking
+## Local runtime networking
 
-These connection and sync options apply to separate runners. The default launcher uses
-in-process calls and leaves the remote execution and sync endpoints disabled.
-
-On reconnect, the hub requests missing conversation titles and the Node runner sends
-them in batches. Older hubs receive individual updates for their current sessions.
-HTTP responses retain tunnel compression. The Node runner disables WebSocket frame
-compression so that a backlog of title updates cannot hold up HTTP replies in the compressor.
+The Hub calls the engine in process. Remote execution and file synchronization routes
+return HTTP 404. Clients can subscribe to the same numbered event stream over WebSocket
+or SSE at `/v1/events`. The local engine supplies missing conversation titles in batches.
 
 The Node runner uses `HTTP_PROXY` for HTTP and WS, `HTTPS_PROXY` for HTTPS and WSS, and
 `ALL_PROXY` as a fallback. Lowercase names take precedence. Set `NO_PROXY` to a comma-separated
@@ -115,8 +111,8 @@ body to reset all policies. To restore an earlier version, read
 The Hub keeps 50 earlier versions. See [the schema](../protocol/src/policies.ts) for
 the accepted fields, units, ranges and default values.
 
-The Hub applies changes to subsequent decisions and sends a fresh snapshot to each
-runner on change and reconnect. The local copy at `~/.local/share/agentix/policies.json`
+The Hub applies changes to subsequent decisions and sends a fresh snapshot to the local
+engine at startup and on change. The local copy at `~/.local/share/agentix/policies.json`
 also serves the maintenance scripts. Existing deadlines and active turns keep their state.
 
 - **Context and coordination.** Automatic recycling requires both idle time and token

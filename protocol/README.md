@@ -9,10 +9,10 @@ render with the same ones.
 | `messaging` | explicit messaging: card blocks, attachments, reply chips, stored user-facing messages |
 | `board` | agents, posts, channels, peers, triggers, engines |
 | `sessions` | the conversation list (`GET /v1/sessions`), conversation pages, recycle results |
-| `events` | the app's stream of changes (`GET /v1/events`, SSE) and the Worker's feed frames |
-| `runner` | the runner's WebSocket to the hub, both ways |
+| `events` | the app's stream of changes (`GET /v1/events`, SSE) and WebSocket feed frames |
+| `runner` | messages between the Hub and the embedded engine |
 | `mcp` | the agentix MCP endpoint (JSON-RPC over HTTP) |
-| `api` | request bodies of `/v1/...` and `/sync/...` |
+| `api` | request bodies of `/v1/...` and local push payloads |
 | `usage`, `telemetry` | Settings > Usage, and the app's telemetry |
 | `bridge` | the native app and its web pages: `messageHandlers.swarm` / `.page` and `SwarmChat.receive` |
 

@@ -6,7 +6,6 @@ import { createServer as httpsServer } from "node:https";
 import { connect, createServer as tcpServer } from "node:net";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { WebSocketServer } from "ws";
 import { connectViaProxy } from "../src/env/proxy";
 import { dist, listen, setup, wait } from "./cli-fixture";
 
@@ -82,77 +81,23 @@ it("rejects invalid session input at both the Hub and runner before creating any
   expect(readFileSync(join(dir, files[0]), "utf8")).toBe("ok");
 });
 
-it("sends individual titles only for current sessions on older hubs", async () => {
-  const f = setup();
-  const srv = createServer((_, res) => res.end('{"files":{}}'));
-  const ws = new WebSocketServer({ server: srv });
-  onTestFinished(() => { ws.close(); });
-  writeFileSync(join(f.state, "board.json"), JSON.stringify({ agents: { old: "a", live: "a" } }));
-  writeFileSync(join(f.state, "claude.json"), JSON.stringify({ old: { cwd: f.home }, live: { cwd: f.home } }));
-  writeFileSync(join(f.state, "organize.json"), JSON.stringify({ sessions: { old: { title: "Old" }, live: { title: "Live" } } }));
-  const received: unknown[] = [];
-  ws.on("connection", peer => peer.on("message", data => {
-    const frame = JSON.parse(String(data));
-    if (frame.type === "hello") peer.send(JSON.stringify({
-      type: "names", agents: { a: { session: "live", notify: true } }, explicit_messaging_default: true, caps: { recycle: 1 },
-    }));
-    if (frame.type === "title" || frame.type === "titles") received.push(frame);
-  }));
-  await f.runner("http://127.0.0.1:" + await listen(srv));
-  await vi.waitFor(() => expect(received).toEqual([{ type: "title", session_id: "live", title: "Live" }]), wait);
-});
-
-it("ignores invalid WebSocket frames and handles the next valid request", async () => {
-  const f = setup();
-  const srv = createServer((_, res) => res.end('{"files":{}}'));
-  const ws = new WebSocketServer({ server: srv });
-  onTestFinished(() => { ws.close(); });
-  const ids: unknown[] = [];
-  ws.on("connection", peer => peer.on("message", data => {
-    const frame = JSON.parse(String(data));
-    if (frame.type === "hello") {
-      peer.send("{");
-      peer.send(JSON.stringify({
-        type: "send", agent: "invalid", engine: "claude-code", turn: "wrong", cwd: f.home,
-        session_id: "missing", by: null, text: "ping", model: "",
-      }));
-      peer.send(JSON.stringify({ type: "http", id: 1, method: "GET", path: "/v1/sessions", content_type: null, chunks: -1 }));
-      for (const id of ["invalid", 2]) peer.send(JSON.stringify({
-        type: "http", id, method: "GET", path: "/v1/sessions", content_type: null, chunks: 0,
-      }));
-    }
-    if (frame.type === "http_head") ids.push(frame.id);
-    if (frame.agent === "invalid") ids.push("invalid turn");
-  }));
-  const { child } = await f.runner("http://127.0.0.1:" + await listen(srv));
-  await vi.waitFor(() => expect(ids, f.output()).toContain(2), wait);
-  expect(ids).toEqual([2]);
-  expect(child.exitCode).toBeNull();
-});
-
-it.each(["http", "https", "bypass", "wss"])("uses a shared proxy policy for live runner HTTP and WS (%s)", async mode => {
+it.each(["http", "https", "bypass", "secure"])("uses the configured proxy for live runner fetches (%s)", async mode => {
   const f = setup();
   const cert = join(f.home, "cert.pem");
   const key = join(f.home, "key.pem");
-  const tls = mode === "https" || mode === "wss";
+  const tls = mode === "https" || mode === "secure";
   if (tls) execFileSync("openssl", [
     "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
     "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
   ], { stdio: "pipe" });
   const options = tls ? { key: readFileSync(key), cert: readFileSync(cert) } : {};
-  const srv = mode === "wss" ? httpsServer(options) : createServer();
+  const srv = mode === "secure" ? httpsServer(options) : createServer();
   const requestsAtTarget: string[] = [];
   srv.on("request", (req, res) => {
     requestsAtTarget.push(req.headers["proxy-authorization"] || "");
     res.end('{"files":{}}');
   });
   const target = await listen(srv);
-  const ws = new WebSocketServer({ server: srv });
-  onTestFinished(() => { ws.close(); });
-  let hello = false;
-  ws.on("connection", peer => peer.on("message", data => {
-    if (JSON.parse(String(data)).type === "hello") hello = true;
-  }));
   const proxy = tls ? httpsServer(options) : createServer();
   const requests: string[] = [];
   const tunnels: string[] = [];
@@ -172,20 +117,31 @@ it.each(["http", "https", "bypass", "wss"])("uses a shared proxy policy for live
     onTestFinished(() => { socket.destroy(); upstream.destroy(); });
   });
   const proxyUrl = (tls ? "https" : "http") + "://test:pass@127.0.0.1:" + await listen(proxy);
-  const { child } = await f.runner((mode === "wss" ? "https" : "http") + "://127.0.0.1:" + target, {
-    [mode === "wss" ? "HTTPS_PROXY" : "HTTP_PROXY"]: proxyUrl, NO_PROXY: mode === "bypass" ? "*" : "",
+  // Run fetches from a real runner overlay after proxy installation.
+  const overlay = join(f.home, "requests.mjs");
+  const url = (mode === "secure" ? "https" : "http") + "://127.0.0.1:" + target;
+  writeFileSync(overlay, `for (let i = 0; i < 2; i++) {
+    const res = await fetch(${JSON.stringify(url)});
+    if (!(await res.json()).files) throw new Error("bad proxy response");
+  }
+  console.log("fetches complete");`);
+  const { child } = await f.runner({
+    AGENTIX_RUNNER_OVERLAY: overlay,
+    [mode === "secure" ? "HTTPS_PROXY" : "HTTP_PROXY"]: proxyUrl, NO_PROXY: mode === "bypass" ? "*" : "",
     ...(tls ? { NODE_EXTRA_CA_CERTS: cert } : {}),
   });
-  await vi.waitFor(() => expect(hello, f.output()).toBe(true), wait);
+  expect(f.output()).toContain("fetches complete");
   const auth = "Basic " + Buffer.from("test:pass").toString("base64");
-  if (mode === "wss") {
+  if (mode === "secure") {
     expect(tunnels.length).toBeGreaterThanOrEqual(2);
     expect(new Set(tunnels)).toEqual(new Set([auth]));
     expect(new Set(requestsAtTarget)).toEqual(new Set([""]));
   } else {
-    expect(tunnels).toEqual(mode === "bypass" ? [] : [auth]);
-    if (mode === "bypass") expect(requests).toEqual([]);
-    else expect(requests).toContain(auth);
+    expect(tunnels).toEqual([]);
+    if (mode === "bypass") {
+      expect(requests).toEqual([]);
+      expect(requestsAtTarget).toEqual(["", ""]);
+    } else expect(requests).toEqual([auth, auth]);
   }
   expect(child.exitCode).toBeNull();
 });
@@ -199,7 +155,7 @@ it.each(["eof", "tls"])("bounds a proxy handshake ending in %s", async mode => {
     });
   });
   const proxy = new URL("http://127.0.0.1:" + await listen(srv));
-  await expect(connectViaProxy(proxy, new URL("wss://hub.test"), { timeoutMs: 250 })).rejects.toThrow(mode === "eof" ? /closed/ : /timed out/);
+  await expect(connectViaProxy(proxy, new URL("https://hub.test"), { timeoutMs: 250 })).rejects.toThrow(mode === "eof" ? /closed/ : /timed out/);
 }, 2000);
 
 it.each(["uplink", "state"])("rejects retired %s mode before startup", async mode => {

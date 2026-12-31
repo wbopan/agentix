@@ -1,13 +1,11 @@
-// The routes: the app's /v1 API, the board's /api, the runners' /sync API and the app's stream of changes.
-
 import { answerDecision, liveDecision } from "../board/decisions";
 import { DecisionAnswer, api as wire, parseOr } from "@agentix/protocol";
 import { takeArchiveReply } from "../board/lifecycle";
-import type { Hub, Target } from "./hub";
+import type { Hub } from "./hub";
 import { ManualRecycleError, closedTurnError, Refusal, refuse, type Row, type UserRecyclePlan } from "../board";
 import { channelOf, say } from "../text";
 import { mergeAgents } from "../usage";
-import { bodyOf, FEED, json, objectOf, offline, showsPerson } from "./base";
+import { bodyOf, json, objectOf, offline, showsPerson } from "./base";
 import * as fileserve from "./fileserve";
 import { search } from "../board/search";
 import { withClientSendIdempotency } from "./idempotency";
@@ -20,6 +18,10 @@ import { hook, hookPath, triggers } from "./triggers";
 import { parseHistoryItemId } from "./sessions";
 
 export async function v1(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
+  // Node serves the canonical path. Aliases must never reach the runner's independent event log.
+  if (request.method === "GET" && parts.length === 1 && parts[0] === "events") {
+    return json({ error: "Use /v1/events" }, 400);
+  }
   if (request.method === "GET" && url.pathname === "/v1/triggers/summary") {
     const counts = (table: "webhooks" | "routines") => h.board.one(
       `SELECT count(*) FILTER (WHERE enabled=1) AS active, count(*) FILTER (WHERE enabled=0) AS paused FROM ${table}`);
@@ -40,7 +42,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   }
   const copied = (): Response => {
     if (request.method === "GET" && parts.length === 1 && parts[0] === "sessions") {
-      return json(sessions.buildSessionList(h, [], [], h.events.head()));
+      return json(sessions.buildSessionList(h, null, h.events.head()));
     }
     if (request.method === "GET" && parts.length === 2 && parts[0] === "sessions") {
       const limit = url.searchParams.get("limit");
@@ -141,14 +143,12 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     if (unpin && a && a.name === h.appState.homeAgent()) return json({ error: "cannot archive home" }, 409);
     const res = a ? (unpin ? h.board.archive(a) : h.board.kill(a)) : { ok: true, cleared: { subs: 0, later: 0, inbox: 0 } };
     // Forward cancel to owning runner asynchronously so any non-board / in-flight turn stops
-    // without blocking the HTTP response on runner cold-starts or multi-runner probing.
+    // without blocking the HTTP response on engine cold starts.
     const targetSid = a?.session_id ? String(a.session_id) : sid;
     const cancelUrl = new URL(url.toString());
     cancelUrl.pathname = `/v1/sessions/${encodeURIComponent(targetSid)}/cancel`;
     cancelUrl.search = "";
-    const forwardCancel = sessions.forwardKillCancel(h, a, targetSid, cancelUrl);
-    if (typeof h.ctx.waitUntil === "function") h.ctx.waitUntil(forwardCancel);
-    else void forwardCancel;
+    void sessions.forwardKillCancel(h, a, targetSid, cancelUrl);
     return json(unpin ? { ...res, unpinned: true, ...(explicit && { archived: true }) } : res);
   }
   if ((parts[0] === "sessions" || parts[0] === "requests") && parts[1]) {
@@ -202,7 +202,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   if (request.method === "POST" && parts.length === 1 && parts[0] === "prefs") {
     const body = await bodyOf(request, wire.JsonObject);
     const answer = h.appState.setPrefs(body);
-    await machines.toEveryMachine(h, "/v1/prefs", answer);
+    await machines.updateLocal(h, "/v1/prefs", answer);
     return json(answer);
   }
   if (parts.length === 1 && parts[0] === "control" && (request.method === "GET" || request.method === "POST")) {
@@ -215,22 +215,20 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   if (request.method === "GET" && parts.length === 1 && parts[0] === "usage") return machines.usageApi(h, copied);
   if (request.method === "GET" && parts.length === 2 && parts[0] === "usage" && parts[1] === "agents") {
     const days = Math.min(14, Math.max(1, Number(url.searchParams.get("days")) || 7));
-    const answers = await machines.askAll(h, "GET", `/v1/usage/agents?days=${days}`);
+    const answers = await machines.askLocal(h, "GET", `/v1/usage/agents?days=${days}`);
     return json({ days, agents: mergeAgents(answers.map(([, a]) => a.agents ?? [])) });
   }
   // Runtime > Processes: each online machine's own snapshot, named by the machine.
   if (request.method === "GET" && parts.length === 1 && parts[0] === "processes") {
-    const answers = await machines.askAll(h, "GET", "/v1/processes");
+    const answers = await machines.askLocal(h, "GET", "/v1/processes");
     return json({ machines: answers.map(([machine, a]) => ({ ...a, machine })) });
   }
   if (request.method === "POST" && parts.length === 1 && parts[0] === "reports") return machines.report(h, request, url, copied);
-  if (request.method === "GET" && parts.length === 1 && parts[0] === "events") return feed(h, request, url);
   if (request.method === "GET" && parts.length === 1 && parts[0] === "search") {
     const hits = await search(h.board, Object.fromEntries(url.searchParams), request.signal);
     return json({ hits });
   }
   if (parts[0] === "configs") return machines.configsApi(h, request, parts, url);
-  // Push device tokens live in swarmd (`push.ts`); runners hand pushes here via /sync/push.
   if (parts[0] === "devices" && parts[1] === "push") {
     if (request.method === "POST" && parts.length === 2) {
       h.pusher.register(await bodyOf(request, wire.PushDevice));
@@ -243,11 +241,10 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   }
   if (request.method === "GET" && parts.length === 2 && parts[0] === "complete" && parts[1] === "commands") {
     const sid = (url.searchParams.get("session") ?? "").trim();
-    const owner = sid ? (h.board.machineOf(sid) ?? h.found.get(sid) ?? h.archive.owner(sid)) : undefined;
-    const targetSock = (owner ? h.live(owner) : undefined) ?? h.mainSocket();
+    const target = h.local;
     let commands: Array<Record<string, unknown>> = [];
-    if (targetSock) {
-      const r = await relay.carry(h, targetSock, "GET", url.pathname + url.search, null, new Uint8Array(), copied);
+    if (target) {
+      const r = await relay.carry(h, target, "GET", url.pathname + url.search, null, new Uint8Array());
       if (r.ok) {
         const d = await objectOf(r);
         if (Array.isArray(d?.commands)) commands = d.commands;
@@ -275,71 +272,33 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   if (request.method === "POST" && parts.length === 1 && parts[0] === "sessions") {
     return json({ error: "Use Everything or spawn to start a conversation" }, 405);
   }
-  const online = (machine: string) => h.live(machine);
-  const socket = h.mainSocket();
-  // `/v1/file`, `/v1/fs/...`, `/v1/archive` also fall back to local storage for `~/artifacts/` (and legacy `~/durable/`) paths when runners are offline.
+  const engine = h.local;
+  // Imported attachments under `~/artifacts/` and `~/durable/` can also be read from local storage.
   if (request.method === "GET" && (parts[0] === "file" || parts[0] === "fs" || parts[0] === "archive")) {
-    return fileserve.file(h, socket, request, url, copied);
+    return fileserve.file(h, request, url, copied);
   }
-  if (!socket) return copied();
-  if (request.method === "POST" && parts.length === 1 && parts[0] === "presence") {
-    return machines.everywhere(h, socket, request, url, copied);
-  }
-  // Which conversations have a notification still out, or cleared: each machine knows its own.
-  if (request.method === "GET" && parts.length === 2 && parts[0] === "notifications" && parts[1] === "state") {
-    return machines.notificationState(h, url);
-  }
+  if (!engine) return copied();
   const sent = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array();
-  const carry = (to: Target, path = url.pathname + url.search) => relay.carry(h, to, request.method, path, request.headers.get("Content-Type"), sent, copied, request.method === "GET" ? request.headers : undefined);
+  const carry = (path = url.pathname + url.search) => relay.carry(h, engine, request.method, path, request.headers.get("Content-Type"), sent, request.method === "GET" ? request.headers : undefined);
   if (request.method === "GET" && parts.length === 1 && parts[0] === "meta") {
-    // Meta comes solely from the default cloud machine; no folder list is offered for new conversations.
-    const target = h.newSocket() ?? socket;
-    const answer = await carry(target);
+    const answer = await carry();
     if (!answer.ok) return answer;
     const meta = (await answer.json()) as Row;
-    meta.machine = h.machine(target);
+    meta.machine = engine.machine;
     return json(meta);
   }
-  if (request.method !== "GET" || parts.length !== 1 || parts[0] !== "sessions") return carry(socket);
+  if (request.method !== "GET" || parts.length !== 1 || parts[0] !== "sessions") return carry();
 
-  // A restored socket may already be ready when the hub upgrades, without a new hello.
   if (!h.appState.homeAgent()) h.ensureHome();
 
-  // The conversation list asks every online machine for all non-subagent summaries, then projects Board's pin tree.
-  const main = h.machine(socket);
-  const names = [main, ...new Set(h.runners().map((ws) => h.machine(ws)).filter((name) => name !== main && h.live(name)))];
+  // Capture the cursor before reading so concurrent changes are replayed.
   const head = h.events.head();
-  const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000));
-  const listPath = "/v1/sessions?all=1";
-  const answers = await Promise.all(names.map((name, i) => (i === 0 ? carry(socket!, listPath) : Promise.race([carry(online(name)!, listPath), late]))));
-  const lists: Row[] = [];
-  const answered: string[] = [];
-  for (const [i, answer] of answers.entries()) {
-    if (!answer?.ok) {
-      await answer?.body?.cancel();
-      continue;
-    }
-    lists.push(await answer.json());
-    answered.push(names[i]);
+  const answer = await carry("/v1/sessions?all=1");
+  if (!answer.ok) {
+    await answer.body?.cancel();
+    return json(sessions.buildSessionList(h, null, head));
   }
-  return json(sessions.buildSessionList(h, lists, answered, head));
-}
-
-export function feed(h: Hub, request: Request, url: URL): Response {
-  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json({ error: "websocket upgrade required" }, 400);
-  const pair = new WebSocketPair();
-  h.ctx.acceptWebSocket(pair[1], [FEED]);
-  const since = Number(url.searchParams.get("since") ?? -1);
-  const missed = h.events.since(Number.isFinite(since) ? since : -1, url.searchParams.get("boot") ?? "");
-  pair[1].send(JSON.stringify({ h: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } }));
-  const replay = missed ?? [h.events.reset()];
-  for (let i = 0; i < replay.length; ) {
-    let text = "";
-    while (i < replay.length && text.length < 256 * 1024) text += replay[i++];
-    pair[1].send(JSON.stringify({ e: text }));
-  }
-  h.trace("feed_open", { feeds: h.ctx.getWebSockets(FEED).length, since, missed: missed?.length ?? null });
-  return new Response(null, { status: 101, webSocket: pair[0] });
+  return json(sessions.buildSessionList(h, await answer.json() as Row, head));
 }
 
 export async function push(h: Hub, machine: string, input: unknown): Promise<Response> {
@@ -351,34 +310,6 @@ export async function push(h: Hub, machine: string, input: unknown): Promise<Res
     return json({ sent: 0, devices: 0, suppressed: true, badge });
   }
   return json(await h.pusher.send(machine, pushBody));
-}
-
-export async function sync(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
-  const machine = url.searchParams.get("machine") ?? "";
-  if (request.method === "GET" && parts[0] === "shared") return json({ files: h.shared.manifest() });
-  if (request.method === "POST" && parts[0] === "shared") {
-    const body = await bodyOf(request, wire.SyncShared);
-    if (body.get) return json({ files: h.shared.get(body.get) });
-    h.shared.put(body.put ?? {}, body.gone ?? []);
-    // The other machines fetch what this one changed.
-    for (const ws of h.runners()) {
-      if (h.machine(ws) !== machine) {
-        try { h.dispatch(ws, { type: "shared" }); } catch { /* gone */ }
-      }
-    }
-    return json({ ok: true });
-  }
-  if (request.method === "POST" && parts[0] === "push") {
-    const pushBody = await bodyOf(request, wire.SyncPush);
-    return push(h, machine, pushBody);
-  }
-  if (request.method === "POST" && parts[0] === "configs" && parts[1] && parts[2] === "status") {
-    h.configs.report(parts[1], machine, await request.json());
-    h.broadcastEvent({ type: "config_status", name: parts[1], machine });
-    return json({ ok: true });
-  }
-  if (request.method === "GET" && parts[0] === "configs" && parts[1]) return json(h.configs.get(parts[1]) ?? { error: `no config named ${parts[1]}` }, h.configs.get(parts[1]) ? 200 : 404);
-  return json({ error: "not found" }, 404);
 }
 
 export async function api(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {

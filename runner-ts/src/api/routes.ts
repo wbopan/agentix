@@ -1,10 +1,10 @@
 import { runtimeSettings, writeRuntimeSetting } from "../plugins/runtime-settings";
-// All /v1 HTTP and SSE routes mounted on the shared Router (used by both the localhost HTTP server and the hub tunnel).
+// All /v1 HTTP and SSE routes mounted on the shared Router (used by both the localhost HTTP server and the embedded Hub).
 // Port of runner/runner.py Handler (skipping dead /v1/health and /v1/telemetry(/summary) per ARCHITECTURE.md).
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
-import { api as wire, tunnelLogPath } from "@agentix/protocol";
+import { api as wire, requestLogPath } from "@agentix/protocol";
 import { AcpDetached, AcpError } from "../acp/rpc";
 import { shuttingDown } from "../env/lifecycle";
 import { log, now as nowSec, RECENT, remember } from "../env/log";
@@ -39,7 +39,6 @@ import {
 import { WorktreeRegistrationError } from "../home/worktrees";
 import { BodyTooLargeError, BusyError, ConflictError, ForbiddenError, NotFoundError, ReadOnlyError, ValidationError } from "../store/errors";
 import { type Store } from "../store/index";
-import { nudge as nudgeShared } from "../sync/shared";
 import { sniffMime, validSid, withinDir } from "../transcript/text";
 import { AgentUse, dayStart } from "../usage/agentuse";
 import { sessionCalls, sessionInfo, turnStats } from "../usage/info";
@@ -151,7 +150,6 @@ export function buildRouter(deps: RouteDeps): Router {
       HOME,
       STATE,
       () => Object.entries(pluginsEnabled()).filter(([, en]) => en).map(([n]) => n),
-      () => nudgeShared(),
     );
 
   router.onError = (e: unknown, req: ApiRequest): ApiResponse => {
@@ -171,7 +169,7 @@ export function buildRouter(deps: RouteDeps): Router {
     const err = e as { code?: string; message?: string };
     if (err?.code === "ENOENT") return json(404, { error: "not found" });
     if (err?.code === "EACCES" || err?.code === "EPERM") return json(403, { error: String(err.message || err) });
-    log(req.method, tunnelLogPath(req.url), "failed", e);
+    log(req.method, requestLogPath(req.url), "failed", e);
     return json(500, { error: String(err?.message ?? e) });
   };
 
@@ -180,7 +178,7 @@ export function buildRouter(deps: RouteDeps): Router {
   router.handle = async (req: ApiRequest): Promise<ApiResponse> => {
     if (shuttingDown()) return json(503, { error: "runner restarting" });
     const started = Date.now();
-    const path = tunnelLogPath(req.url);
+    const path = requestLogPath(req.url);
     const timed = path !== "/v1/events" && !path.startsWith("/v1/telemetry");
     const warning = timed && !req.signal.aborted ? setTimeout(() => {
       if (shuttingDown()) return;

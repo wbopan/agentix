@@ -1,4 +1,4 @@
-// Notification, unread state, presence, and APNs dispatch queue (via hub POST /sync/push).
+// Notification, unread state, presence, and APNs dispatch queue through the local Hub.
 // Port of runner/runner.py notification state machine.
 
 import { policies } from "../policies";
@@ -9,7 +9,6 @@ import { shuttingDown } from "../env/lifecycle";
 import { log } from "../env/log";
 import { STATE } from "../env/paths";
 import { cleanNotificationText, folderLabel } from "../plugins/settings";
-import { hubCall } from "../sync/shared";
 import * as messaging from "../transcript/messaging";
 import { type Session } from "../transcript/session";
 import { DONE, type Item } from "../transcript/shape";
@@ -103,11 +102,7 @@ export function swarmdPushBody(job: PushJob): Record<string, unknown> {
 
 export class NotificationManager {
   readonly statePath: string;
-  pushViaSwarmd = false;
   localPush?: (body: unknown) => Promise<unknown>;
-  pushHub?: string;
-  pushKey?: string;
-  pushMachine?: string;
   sessionsMeta: Record<string, NotifyEntry> = {};
   presence = new Map<string, { session: string; expires: number }>();
   archiveReplies = new Map<string, string>();
@@ -220,7 +215,7 @@ export class NotificationManager {
   }
 
   dispatchApns(jobs: PushJob[]): void {
-    if (shuttingDown() || !jobs.length || !this.pushViaSwarmd) return;
+    if (shuttingDown() || !jobs.length || !this.localPush) return;
     for (const job of jobs) {
       if (this.pushQueue.length >= 1000) {
         log("push queue full, dropping", job.kind);
@@ -228,10 +223,10 @@ export class NotificationManager {
       }
       this.pushQueue.push(job);
     }
-    if (!this.pushDraining) void this.drainPushes();
+    if (!this.pushDraining) void this.drainPushes(this.localPush);
   }
 
-  private async drainPushes(): Promise<void> {
+  private async drainPushes(push: (body: unknown) => Promise<unknown>): Promise<void> {
     if (this.pushDraining) return;
     this.pushDraining = true;
     try {
@@ -239,13 +234,7 @@ export class NotificationManager {
         const job = this.pushQueue.shift()!;
         const body = swarmdPushBody(job);
         try {
-          const answer = (this.localPush ? await this.localPush(body) : await hubCall("push", body, {
-            hub: this.pushHub,
-            key: this.pushKey,
-            machine: this.pushMachine,
-            timeoutMs: 30_000,
-            retries: 1,
-          })) as Record<string, unknown>;
+          const answer = await push(body) as Record<string, unknown>;
           log("push via swarmd", body.push_type, body.collapse_id || "", `sent ${answer.sent} of ${answer.devices}`);
           this.host.recordTelemetry("push_swarmd", { session: body.session, push_type: body.push_type, sent: answer.sent });
         } catch (e) {

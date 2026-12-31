@@ -182,7 +182,7 @@ try {
     text: "Review once connected", decision_ids: [offlineId],
   })], true), offlineId);
   await expect(remote.locator(".icard-radio")).toHaveCount(2);
-  const feeds = host.hub.ctx.getWebSockets("feed");
+  const feeds = [...host.hub.feeds];
   assert.ok(feeds.length >= 2);
   for (const socket of feeds) socket.close(1001, "Going Away");
   await close(offlineId);
