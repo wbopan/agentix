@@ -177,8 +177,14 @@ enum Motion {
     /// Tactile button and row press/release spring.
     static let press = Animation.spring(response: 0.22, dampingFraction: 0.72)
     /// Floating surfaces (Command Center, popovers, panels) entering, dismissing and easing height.
-    static let surface = Animation.spring(response: 0.32, dampingFraction: 0.84)
-    /// Default UIKit/AppKit spring duration for composer height and dock synchronization.
+    static let surface = Animation.spring(response: surfaceResponse, dampingFraction: 1 - surfaceBounce)
+    /// `surface` for UIKit (`UIView.animate(springDuration:bounce:)`): the same spring.
+    static let surfaceResponse: TimeInterval = 0.32
+    static let surfaceBounce: CGFloat = 0.16
+    /// How long `surface` takes to come to rest: the page plays the same spring over this time
+    /// (`--ease-surface` in app.css).
+    static let surfaceSettle: TimeInterval = 0.42
+    /// Default AppKit duration for a floating view's frame (`animateFrame`).
     static let springDuration: TimeInterval = 0.28
 }
 

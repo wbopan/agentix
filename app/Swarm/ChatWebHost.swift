@@ -839,6 +839,7 @@ final class ChatWebHost {
             suspendVoiceInput()
         }
         currentVoiceSessionID = sessionId
+        if swapping { composer?.motionHeld = true }
         if isPromoted { composer?.promote(to: sessionId) }
         let next = ComposerConfig(screen: .chat, sessionId: sessionId, readOnly: readOnly, readOnlyText: readOnlyText,
                                   working: working, chip: chip, hasModels: !models.isEmpty)
@@ -964,6 +965,7 @@ final class ChatWebHost {
         let done: () -> Void = { [weak self] in
             guard let self, self.swapMark == mark else { return }
             self.endSwap()
+            self.releaseComposerMotion()
         }
         if !swapAwaitsArrived {
             webView.callAsyncJavaScript("await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))",
@@ -984,6 +986,16 @@ final class ChatWebHost {
             PageTransition.leave(cover)
         }
         if webView.alpha < 1 { PageTransition.arrive(webView) }
+    }
+
+    /// The new chat is all there: its composer may animate again, once what it was given has been
+    /// drawn. A chat still loading keeps holding (`motionHeld`) until its transcript comes.
+    func releaseComposerMotion() {
+        let key = contentKey
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self, self.contentKey == key, !self.swapPending else { return }
+            self.composer?.motionHeld = false
+        }
     }
 
     private func handleWebViewBoundsChange(_ size: CGSize) {
@@ -1185,7 +1197,7 @@ final class ChatWebHost {
         composerConfig = next
         let animated = sameSession && draft == nil
         webView.owner?.composerChanged(animated: animated)
-        syncComposerCovers(animated: animated ? (Motion.springDuration, 7) : nil)
+        syncComposerCovers(animated: animated ? (Motion.surfaceSettle, 7) : nil, spring: animated)
     }
 
     /// A chat's own changes reach the composer at once, whatever the page's 24 ms batching.
@@ -1278,7 +1290,7 @@ final class ChatWebHost {
             Mentions.picked(name, session: session)
         case .layout(let animated):
             webView.owner?.composerChanged(animated: animated)
-            syncComposerCovers(animated: animated ? (Motion.springDuration, 7) : nil)
+            syncComposerCovers(animated: animated ? (Motion.surfaceSettle, 7) : nil, spring: animated)
         case .interaction:
             if selectionAnchor.current != nil, composer?.isEditing == true {
                 selectionAnchor.clear()
@@ -1290,10 +1302,11 @@ final class ChatWebHost {
 
     /// Tells the page how much of its foot the composer covers (`--dock-height`) and how wide its
     /// side margin is now, so the transcript, the queued messages and the progress card keep clear.
+    /// `spring`: the panel is changing height with `Motion.surface`, so what hangs above it takes the same curve.
     /// `settled`: the keyboard's move is over and a pinned chat's offset is where it rides to. The page
     /// waits for this rather than for the duration on its own clock: its frames can come hundreds of
     /// milliseconds apart, and its follower then moved the chat before the app had.
-    func syncComposerCovers(animated: (duration: Double, curve: UInt)?, settled: Bool = false, keyboardMoving: Bool = false, dockSeq: Int? = nil) {
+    func syncComposerCovers(animated: (duration: Double, curve: UInt)?, settled: Bool = false, keyboardMoving: Bool = false, spring: Bool = false, dockSeq: Int? = nil) {
         guard let owner = webView.owner, owner.hostWebView === webView else { return }
         let half: (CGFloat) -> CGFloat = { ($0 * 2).rounded() / 2 }
         let frame = composer?.panelFrame ?? .zero
@@ -1305,6 +1318,7 @@ final class ChatWebHost {
         var msg: [String: Any] = ["type": "dock", "height": next[0], "keyboard": keyboard, "panel": panel]
         if let animated { msg["duration"] = animated.duration }
         if keyboardMoving { msg["keyboardMoving"] = true }
+        if spring { msg["spring"] = true }
         if settled { msg["settled"] = true }
         if let dockSeq { msg["dockSeq"] = dockSeq }
         sendOrQueue(msg)

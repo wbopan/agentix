@@ -631,6 +631,7 @@ extension ChatWebHost {
             endSwap()
             if body["loading"] as? Bool != true {
                 presentedSession = id
+                releaseComposerMotion()
                 onTranscriptReady?()
                 Perf.end("switch")
             }

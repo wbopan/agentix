@@ -547,7 +547,7 @@ export function createScrollController(deps: ScrollDeps) {
     syncDock(0, { deferLayout: false });
   }
 
-  function syncDock(duration?: number, opts?: { deferLayout?: boolean; ackSeq?: number }): void {
+  function syncDock(duration?: number, opts?: { deferLayout?: boolean; ackSeq?: number; spring?: boolean }): void {
     const rootStyle = document.documentElement.style;
     const covers = dockState.covers;
     const h = covers > 0 ? Math.round(covers + trayHeight()) : 0;
@@ -557,6 +557,9 @@ export function createScrollController(deps: ScrollDeps) {
     }
     const deferLayout = opts?.deferLayout ?? dockLayoutDeferred;
     rootStyle.setProperty("--dock-dur", `${Math.max(0, Math.round((duration || 0) * 1000))}ms`);
+    // The panel's own spring when it changes height, the keyboard's curve otherwise.
+    if (opts?.spring) rootStyle.setProperty("--dock-ease", "var(--ease-surface)");
+    else rootStyle.removeProperty("--dock-ease");
     rootStyle.setProperty("--dock-float", `${h}px`);
     rootStyle.setProperty("--kb-offset", `${dockState.keyboard}px`);
     let panelChanged = false;
@@ -657,7 +660,7 @@ export function createScrollController(deps: ScrollDeps) {
       dockDeferTimer = window.setTimeout(flushDeferredDock, busyMs);
     }
     const ackSeq = typeof msg.dockSeq === "number" ? msg.dockSeq : undefined;
-    syncDock(duration, { deferLayout: keyboardAnimating, ackSeq });
+    syncDock(duration, { deferLayout: keyboardAnimating, ackSeq, spring: msg.spring === true && !keyboardAnimating });
     if (msg.settled && appState.screen === "chat") followBottom(120);
     if (kbOpen) deps.dismissLiveCard();
   }
