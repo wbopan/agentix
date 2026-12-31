@@ -167,8 +167,8 @@ Use these; do not draw another version. Names are where the one implementation l
  primary ink (`.semibold` weight, `.primary`, matching standard inline navigation titles and
  `PaneTitle`, with no chevron and no context progress indicator). Tapping opens Agent Detail
  (`AgentCardSheet`). The avatar and title sit in one Liquid Glass capsule (`glassCapsule`), like the
- controls beside them: transparent at rest and brighter under the pointer, the way the Runtime
- section picker behaves. On Mac and wide iPad split views, the capsule is in the
+ controls beside them. On Mac the capsule fills light gray under the pointer, since the header bar is
+ white. On Mac and wide iPad split views, the capsule is in the
  leading/principal slot while the trailing edge of the main chat header carries one circular
  Liquid Glass `…` button (`ChatHeaderMoreButton` opening `AgentMenu`), and the right pane keeps
  grouped trailing Liquid Glass capsules (`[ + | Right Pane ]` on Overview and
@@ -188,8 +188,7 @@ Use these; do not draw another version. Names are where the one implementation l
  AppKit receives clicks in the title bar even when a button is visible underneath it.
  Keep the content clear of the toolbar without adding another row. On Mac both the main chat and
  the right pane (`SwarmPane`, all non-desktop states) share a standard 52 pt translucent glass
- titlebar (`MacChatHeaderBar`: in-window `MacHeaderGlass` under the light gray `Color.headerWash`,
- against which a hovered white capsule stands out, and an aligned 0.5 pt `Color.cardHairline`
+ titlebar (`MacChatHeaderBar`: in-window `MacHeaderGlass` and an aligned 0.5 pt `Color.cardHairline`
  bottom separator) with the web `.top-fade` gradient disabled (`suppressTopFade = true`), so
  scrolled messages, Overview cards, Artifacts, and document/PDF files remain softly visible through
  the glass and behind `PaneSafariBar`'s Liquid Glass controls with no opaque paper mask or white

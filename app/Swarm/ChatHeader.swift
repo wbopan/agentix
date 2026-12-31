@@ -75,7 +75,8 @@ struct ChatHeader: View {
     var glassCapsule = false
     var longPressMenu = false
 #if os(macOS)
-    /// The pointer is over the capsule, which fills white like the Runtime section picker.
+    /// The pointer is over the capsule, which then fills light gray: white would not show on the
+    /// white header bar.
     @State private var hovering = false
 #endif
     var onTap: (() -> Void)? = nil
@@ -103,7 +104,7 @@ struct ChatHeader: View {
                     if glassCapsule {
 #if os(macOS)
                         content
-                            .glassControl(.capsule, tint: hovering ? Color.headerHover : nil)
+                            .glassControl(.capsule, tint: hovering ? Color(.tertiarySystemFill) : nil)
                             .onHover { hovering = $0 }
                             .animation(Motion.quick, value: hovering)
 #else
@@ -143,8 +144,7 @@ struct ChatHeader: View {
 
 #if os(macOS)
 /// Native macOS standard column titlebar backdrop shared by the main chat column and the right
-/// pane (`SwarmPane`): edge-to-edge in-window translucent glass (`MacHeaderGlass`) under the light
-/// gray `Color.headerWash`, against which a white hovered capsule shows, and a crisp
+/// pane (`SwarmPane`): edge-to-edge in-window translucent glass (`MacHeaderGlass`) and a crisp
 /// 0.5 pt bottom hairline so both columns stay pixel-aligned. Non-interactive so `TitlebarBackground`
 /// owns window dragging and double-click zoom, while interactive controls live in native toolbar items.
 struct MacChatHeaderBar: View {
@@ -158,7 +158,6 @@ struct MacChatHeaderBar: View {
         if height > 0 {
             VStack(spacing: 0) {
                 MacHeaderGlass()
-                    .overlay(Color.headerWash)
                     .frame(height: height)
                 Rectangle()
                     .fill(Color.cardHairline)
