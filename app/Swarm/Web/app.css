@@ -1429,8 +1429,7 @@ html[data-platform="mac"] {
   > .agent-body h6,
   > .agent-body ol,
   > .agent-body ul,
-  > .agent-body blockquote,
-  > .agent-body hr
+  > .agent-body blockquote
 ) {
   width: 100%;
 }
@@ -1445,7 +1444,7 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
   --badge-under: var(--agent-bubble);
   overflow: hidden;
 }
-.transcript-blocks .agent-body:has(.md-code, .md-table-wrap, .md-mermaid, .md-math, .md-alert, .md-carousel, .agent-embed, h1, h2, h3, h4, h5, h6, ol, ul, blockquote, hr) { width: auto; }
+.transcript-blocks .agent-body:has(.md-code, .md-table-wrap, .md-mermaid, .md-math, .md-alert, .md-carousel, .agent-embed, h1, h2, h3, h4, h5, h6, ol, ul, blockquote) { width: auto; }
 .transcript-blocks .agent-body:empty { display: none; }
 /* Grouped consecutive agent bubbles tighten touching left-spine corners. */
 .transcript-blocks [data-block-type="agent"]:has(+ [data-block-type="agent"][data-cluster-cont="1"]) .agent-body {

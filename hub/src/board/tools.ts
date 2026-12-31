@@ -214,6 +214,8 @@ export function createTools(b: Board) {
 
     const storeDecisions = prepareDecisions(b, me, args);
     const bubbles = splitMessageBubbles(text, Boolean(args.card || widget), b.policies.maxBubbles);
+    if (!bubbles.length && attached.length) bubbles.push(text); // Keep the attachment editable.
+    if (!bubbles.length) refuse("Include text beyond horizontal rules or attach an output");
     const baseSeq = nextUserMessageSeq(b);
     const headId = `msg_${baseSeq}`;
     const channel = b.chatChannel(me);
