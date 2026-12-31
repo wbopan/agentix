@@ -208,19 +208,15 @@ struct FileViewerView: View {
             nav.activeFileBackTitle = nil
             controller?.clearCallbacks()
         }
-        .sheet(item: $previewImages) { req in
-            MediaPreviewSheet(
-                urls: req.urls,
-                initialIndex: req.index,
-                onAnnotateRegion: { ann, att in
-                    guard let draftID = req.draftID else { return false }
-                    return nav.deliverPreviewAnnotation(ann, attachment: att, expectedDraftID: draftID)
-                }
-            )
-                .modifier(PreviewShortcut(nav: nav))
-                .environment(model)
-                .sheetSize()
-        }
+        .modifier(MediaPreviewPresentation(
+            request: $previewImages,
+            nav: nav,
+            model: model,
+            onAnnotateRegion: { req, ann, att in
+                guard let draftID = req.draftID else { return false }
+                return nav.deliverPreviewAnnotation(ann, attachment: att, expectedDraftID: draftID)
+            }
+        ))
 #if os(macOS)
         .background(SharePicker(item: shareSheetBinding))
 #else
@@ -350,8 +346,8 @@ struct FileViewerView: View {
         }
         host.onAction = { action in
             switch action {
-            case .previewImage(let urls, let index):
-                previewImages = PreviewRequest(urls: urls, index: index, draftID: nav.previewTargetDraftID())
+            case .previewImage(let urls, let index, let sourceRect):
+                previewImages = PreviewRequest(urls: urls, index: index, draftID: nav.previewTargetDraftID(), sourceRect: sourceRect)
             case .openLink(let url):
                 nav.openWeb(url, in: scopeID.isEmpty ? nav.active : scopeID)
             case .openArtifact(let sid, let targetPath, _):
@@ -627,6 +623,7 @@ private struct ActivityShareSheet: UIViewControllerRepresentable {
 private struct FileImageView: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let ref: FileRef
     var topPadding: CGFloat
     var reloadTrigger: Int
@@ -687,7 +684,7 @@ private struct FileImageView: View {
                                 }
                             )
                         }
-                        .transition(.opacity)
+                        .transition(.spatialPop(scale: 0.95, anchor: .top, reduceMotion: reduceMotion))
                     }
                     if capturingRegion {
                         RegionCaptureOverlay(

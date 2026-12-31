@@ -18,6 +18,14 @@ struct PreviewRequest: Identifiable {
     let urls: [String]
     let index: Int
     let draftID: UUID?
+    let sourceRect: CGRect?
+
+    init(urls: [String], index: Int, draftID: UUID?, sourceRect: CGRect? = nil) {
+        self.urls = urls
+        self.index = index
+        self.draftID = draftID
+        self.sourceRect = sourceRect
+    }
 }
 
 struct AgentCardTarget: Identifiable, Equatable {
@@ -72,6 +80,7 @@ struct ChatView: View {
     @Environment(Nav.self) private var nav
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let sessionID: String
     private let sharedHost: ChatWebHost?
     /// A member's conversation in the pane beside its swarm: no navigation bar of its own.
@@ -274,9 +283,10 @@ struct ChatView: View {
             if isArchivedSession {
                 archivedBanner
                     .padding(.top, topPadding)
+                    .transition(.edgeSlide(.top, reduceMotion: reduceMotion))
             }
         }
-        .animatedSwap(isArchivedSession)
+        .animatedSwap(isArchivedSession, animation: Motion.toast)
         // Archiving this chat brings the banner in; opening an archived one just shows it.
         .id(sessionID)
     }
@@ -387,25 +397,21 @@ struct ChatView: View {
                 MarkdownSourceView(text: source.text)
                     .modifier(PreviewShortcut(nav: nav))
             }
-            .sheet(item: $previewImages) { req in
-                MediaPreviewSheet(
-                    urls: req.urls,
-                    initialIndex: req.index,
-                    onAnnotateRegion: { ann, att in
-                        guard let composer = host.composer, composer.draftID == req.draftID,
-                              composer.config.screen == .chat,
-                              !composer.config.readOnly else { return false }
-                        if composer.addAnnotation(ann, attachment: att, focus: false, unique: false) {
-                            Haptics.success()
-                            return true
-                        }
-                        return false
+            .modifier(MediaPreviewPresentation(
+                request: $previewImages,
+                nav: nav,
+                model: model,
+                onAnnotateRegion: { req, ann, att in
+                    guard let composer = host.composer, composer.draftID == req.draftID,
+                          composer.config.screen == .chat,
+                          !composer.config.readOnly else { return false }
+                    if composer.addAnnotation(ann, attachment: att, focus: false, unique: false) {
+                        Haptics.success()
+                        return true
                     }
-                )
-                    .modifier(PreviewShortcut(nav: nav))
-                    .environment(model)
-                    .sheetSize()
-            }
+                    return false
+                }
+            ))
             .sheet(item: $agentCard, onDismiss: {
                 if let action = pendingAgentCardAction {
                     pendingAgentCardAction = nil
@@ -951,8 +957,8 @@ struct ChatView: View {
             fileDraftID = host.composer?.draftID
             showFiles = true
 
-        case .previewImage(let urls, let index):
-            previewImages = PreviewRequest(urls: urls, index: index, draftID: host.composer?.draftID)
+        case .previewImage(let urls, let index, let sourceRect):
+            previewImages = PreviewRequest(urls: urls, index: index, draftID: host.composer?.draftID, sourceRect: sourceRect)
 
         case .draftChanged(let sid, let text):
             model.drafts[sid.isEmpty ? sessionID : sid] = text

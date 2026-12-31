@@ -61,7 +61,7 @@ enum WebAction: Sendable {
     case openArchiveMember(archivePath: String, member: String)
     case pickPhotos
     case pickFiles
-    case previewImage(urls: [String], index: Int)
+    case previewImage(urls: [String], index: Int, sourceRect: CGRect? = nil)
     case draftChanged(sessionId: String, text: String)
     case copyText(text: String)
     case showMarkdown(text: String)
@@ -839,7 +839,7 @@ final class ChatWebHost {
             suspendVoiceInput()
         }
         currentVoiceSessionID = sessionId
-        if swapping { composer?.motionHeld = true }
+        if swapping { holdComposerMotion() }
         if isPromoted { composer?.promote(to: sessionId) }
         let next = ComposerConfig(screen: .chat, sessionId: sessionId, readOnly: readOnly, readOnlyText: readOnlyText,
                                   working: working, chip: chip, hasModels: !models.isEmpty)
@@ -906,6 +906,7 @@ final class ChatWebHost {
     /// content fades out and the new fades in (`PageTransition`).
     var contentKey: String?
     private var swapMark = 0
+    private var motionHoldGen = 0
     var swapPending = false
     /// A still picture of the old content, over the web view until the page has taken the new one.
     var swapCover: PlatformView?
@@ -988,12 +989,35 @@ final class ChatWebHost {
         if webView.alpha < 1 { PageTransition.arrive(webView) }
     }
 
+    /// Holds composer transitions across a chat switch until the new transcript arrives, backed by
+    /// a session-generation timeout so a dropped terminal `arrived` (after `loading: true`) never
+    /// leaves `motionHeld` latched indefinitely.
+    func holdComposerMotion() {
+        composer?.motionHeld = true
+        refreshComposerMotionHoldTimeout()
+    }
+
+    /// Arms or refreshes the bounded generation-tied fallback timeout while `motionHeld` waits on
+    /// a loading transcript (`arrived` with `loading: true`).
+    func refreshComposerMotionHoldTimeout() {
+        guard composer?.motionHeld == true else { return }
+        motionHoldGen &+= 1
+        let gen = motionHoldGen
+        let key = contentKey
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            guard let self, self.motionHoldGen == gen, self.contentKey == key else { return }
+            self.releaseComposerMotion()
+        }
+    }
+
     /// The new chat is all there: its composer may animate again, once what it was given has been
     /// drawn. A chat still loading keeps holding (`motionHeld`) until its transcript comes.
     func releaseComposerMotion() {
         let key = contentKey
+        motionHoldGen &+= 1
+        let gen = motionHoldGen
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            guard let self, self.contentKey == key, !self.swapPending else { return }
+            guard let self, self.contentKey == key, self.motionHoldGen == gen, !self.swapPending else { return }
             self.composer?.motionHeld = false
         }
     }
@@ -1189,6 +1213,26 @@ final class ChatWebHost {
         configureComposer(composerConfig, draft: merged)
     }
 
+    /// Applies a composer height change on the container and notifies the web page. While the iOS
+    /// keyboard is moving or being dragged interactively, reuses the keyboard's remaining timing
+    /// and preserves `keyboardMoving: true` so Web keeps `--dock-height` deferred until `settled`.
+    private func syncComposerLayout(animated: Bool) {
+        webView.owner?.composerChanged(animated: animated)
+#if os(iOS)
+        let kbMoving = keyboardTrack != nil || keyboardScrollMotion != nil || (webView.owner?.isKeyboardAnimating == true)
+        if kbMoving {
+            let remaining = webView.owner?.keyboardAnimationRemaining
+            syncComposerCovers(
+                animated: remaining.map { ($0.duration, $0.curveRaw) },
+                keyboardMoving: true,
+                spring: false
+            )
+            return
+        }
+#endif
+        syncComposerCovers(animated: animated ? (Motion.surfaceSettle, 7) : nil, spring: animated)
+    }
+
     private func configureComposer(_ next: ComposerConfig, draft: String?) {
         guard let composer else { return }
         let sameSession = next.screen == composerConfig.screen && next.sessionId == composerConfig.sessionId && next.screen != .none
@@ -1196,8 +1240,7 @@ final class ChatWebHost {
         composer.configure(next, draft: draft)
         composerConfig = next
         let animated = sameSession && draft == nil
-        webView.owner?.composerChanged(animated: animated)
-        syncComposerCovers(animated: animated ? (Motion.surfaceSettle, 7) : nil, spring: animated)
+        syncComposerLayout(animated: animated)
     }
 
     /// A chat's own changes reach the composer at once, whatever the page's 24 ms batching.
@@ -1257,8 +1300,11 @@ final class ChatWebHost {
             onInteraction?()
             guard let composer else { return }
             onAction?(.openModelPicker(rect: composer.convert(rect, to: webView)))
-        case .previewImages(let urls, let index):
-            onAction?(.previewImage(urls: urls, index: index))
+        case .previewImages(let urls, let index, let sourceRect):
+            let converted = sourceRect.flatMap { rect in
+                composer.map { $0.convert(rect, to: webView) }
+            }
+            onAction?(.previewImage(urls: urls, index: index, sourceRect: converted))
         case .voiceStart:
             if selectionAnchor.current != nil {
                 selectionAnchor.clear()
@@ -1289,8 +1335,7 @@ final class ChatWebHost {
         case .mentioned(let name, let session):
             Mentions.picked(name, session: session)
         case .layout(let animated):
-            webView.owner?.composerChanged(animated: animated)
-            syncComposerCovers(animated: animated ? (Motion.surfaceSettle, 7) : nil, spring: animated)
+            syncComposerLayout(animated: animated)
         case .interaction:
             if selectionAnchor.current != nil, composer?.isEditing == true {
                 selectionAnchor.clear()
@@ -1698,6 +1743,7 @@ final class ChatWebHost {
     /// Interactive keyboard-dismiss tracking state (used by `ChatWebHostDelivery.swift`).
     var keyboardTrack: CADisplayLink?
     var keyboardTrackEnds: CFTimeInterval = .infinity
+    var lastKeyboardKeepalive: CFTimeInterval = 0
     weak var keyboardPlaceholder: UIView?
 #endif
 

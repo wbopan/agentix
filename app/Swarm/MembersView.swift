@@ -1,20 +1,14 @@
 import AgentixCore
 import SwiftUI
 
-/// Identity for in-place content crossfades inside the iPhone right drawer.
-private struct PhonePaneFace: Equatable {
-    let scope: String
-    let shown: Nav.Pane
-}
-
-/// iPhone full-width right drawer: standard hierarchical Overview + `<` Back navigation on one
-/// single 50pt Liquid Glass top bar (no multi-tab switcher). Tapping `<` returns to Overview
-/// (or closes to main chat from Overview), while a horizontal edge swipe always slides the whole
-/// right drawer off in one step directly back to main chat (preserving the active subpage for the
-/// next swipe in).
+/// iPhone full-width right drawer: hierarchical Overview + `<` Back spatial push stack on one
+/// single 50pt Liquid Glass top bar. Opening a subpage slides it in from the trailing edge while
+/// the underneath page parallaxes left; tapping `<` or dragging from the leading edge slides it
+/// back out with real edge depth.
 struct MembersView: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let scopeID: String
     let current: String
     let open: (String) -> Void
@@ -28,22 +22,168 @@ struct MembersView: View {
     @State private var windowTopInset: CGFloat = WindowTopSafeAreaObserver.initialTopInset
     @State private var agentCard: AgentCardTarget?
     @State private var pendingAgentCardAction: (@MainActor () -> Void)?
+    @State private var popDragOffset: CGFloat = 0
+    @State private var isDraggingPop = false
+    @State private var popDetentArmed = false
+    @State private var popCommitSeq = 0
+
+    private static let parallaxRatio: CGFloat = 0.28
 
     var body: some View {
         let _ = Perf.count("body.MembersView")
         let shown = nav.pane
+        let isSubpage = shown != .members
+        let canPopInDrawer = isSubpage && nav.phonePopsInDrawer
+        let underPage: Nav.Pane? = canPopInDrawer ? (nav.phoneDrawer.pageUnderTop ?? .members) : nil
+        let showLiveUnderSubpage: Bool = {
+            guard let underPage, underPage != .members else { return false }
+            return !underPage.sharesSingletonWebHost(with: shown)
+        }()
         GeometryReader { geo in
             let width = geo.size.width
-            layer(shown)
-                .frame(width: width, height: geo.size.height)
-                .background(Color.paper.ignoresSafeArea())
-                .fadeSwap(
-                    PhonePaneFace(scope: scopeID, shown: shown),
-                    top: windowTopInset + Self.topBarHeight,
-                    enabled: nav.drawer == .swarm
+            let popProgress: CGFloat = width > 1 ? max(0, min(1, popDragOffset / width)) : 0
+            let underShift: CGFloat = reduceMotion ? 0 : -width * Self.parallaxRatio * (1 - popProgress)
+            let edgeStrength: CGFloat = isDraggingPop ? min(1, (1 - popProgress) * 3) : 1
+
+            ZStack(alignment: .topLeading) {
+                // Keep Overview mounted as the root layer whenever it sits in the stack so pushing
+                // and popping subpages preserves Overview's scroll offset and parallaxes cleanly.
+                if !nav.phoneStackOverChat || !isSubpage {
+                    layer(.members)
+                        .frame(width: width, height: geo.size.height)
+                        .background(Color.paper.ignoresSafeArea())
+                        .offset(x: isSubpage ? (underPage == .members ? underShift : (reduceMotion ? 0 : -width * Self.parallaxRatio)) : 0)
+                        .opacity(!isSubpage || underPage == .members ? 1 : 0)
+                        .allowsHitTesting(!isSubpage && !isDraggingPop)
+                        .accessibilityHidden(isSubpage)
+                }
+
+                if showLiveUnderSubpage, let underPage {
+                    layer(underPage)
+                        .frame(width: width, height: geo.size.height)
+                        .background(Color.paper.ignoresSafeArea())
+                        .offset(x: underShift)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                } else if let underPage, underPage != .members,
+                          let snapshot = nav.phoneUnderSnapshots[underPage] {
+                    Image(platformImage: snapshot)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: width, height: geo.size.height)
+                        .offset(x: underShift)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+
+                if isSubpage {
+                    layer(shown)
+                        .frame(width: width, height: geo.size.height)
+                        .background(Color.paper.ignoresSafeArea())
+                        .overlay(alignment: .leading) {
+                            if !reduceMotion {
+                                Depth.edge.opacity(edgeStrength)
+                                    .frame(width: Depth.edgeWidth)
+                                    .offset(x: -Depth.edgeWidth)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .background {
+                            if !reduceMotion {
+                                Rectangle()
+                                    .fill(Color.paper)
+                                    .depthShadow(edgeStrength, toward: .leading)
+                            }
+                        }
+                        .offset(x: max(0, popDragOffset))
+                        .allowsHitTesting(!isDraggingPop)
+                        .id(shown)
+                        .transition(subpageTransition(width: width))
+                        .zIndex(1)
+                }
+            }
+            .frame(width: width, height: geo.size.height, alignment: .top)
+            .clipShape(HorizontalBoundsClip())
+            .drawerPan(
+                DrawerPanGesture(
+                    mode: .trailingOverlay(isOpen: true, canOpen: false, closeMaxX: Space.edgeSwipe),
+                    enabled: nav.drawer == .swarm && canPopInDrawer,
+                    onBegin: {
+                        popCommitSeq &+= 1
+                        nav.beginDrawerDrag()
+                        isDraggingPop = true
+                        popDetentArmed = false
+                        Haptics.prepareGesture()
+                        dismissKeyboard()
+                    },
+                    onChange: { tx in
+                        let clamped = max(0, min(width, tx))
+                        popDragOffset = clamped
+                        let progress = DrawerDetentPolicy.directionalProgress(
+                            translationX: clamped,
+                            activeWidth: width,
+                            expectsPositive: true
+                        )
+                        let step = DrawerDetentPolicy.step(progress: progress, wasArmed: popDetentArmed)
+                        popDetentArmed = step.armed
+                        if step.fireHaptic { Haptics.threshold() }
+                    },
+                    onEnd: { tx, vx in
+                        nav.endDrawerDrag()
+                        isDraggingPop = false
+                        let wasArmed = popDetentArmed
+                        popDetentArmed = false
+                        let passed = tx > width * 0.22 || (tx > 24 && vx > 420)
+                        let committed = passed && vx >= -100
+                        if DrawerDetentPolicy.shouldFireOnCommit(committed: committed, wasArmed: wasArmed) {
+                            Haptics.threshold()
+                        }
+                        if committed {
+                            popCommitSeq &+= 1
+                            let seq = popCommitSeq
+                            let expectedPane = shown
+                            let expectedScope = nav.active
+                            if reduceMotion {
+                                var quiet = Transaction()
+                                quiet.disablesAnimations = true
+                                withTransaction(quiet) {
+                                    popDragOffset = 0
+                                    nav.finishPhonePop(animated: false)
+                                }
+                            } else {
+                                withAnimation(Nav.slide) {
+                                    popDragOffset = width
+                                } completion: {
+                                    guard popCommitSeq == seq else { return }
+                                    var quiet = Transaction()
+                                    quiet.disablesAnimations = true
+                                    withTransaction(quiet) {
+                                        if nav.drawer == .swarm,
+                                           nav.active == expectedScope,
+                                           nav.pane == expectedPane,
+                                           nav.phoneStack.last == expectedPane {
+                                            nav.finishPhonePop(animated: false)
+                                        }
+                                        popDragOffset = 0
+                                    }
+                                }
+                            }
+                        } else {
+                            withAnimation(reduceMotion ? nil : Nav.slide) {
+                                popDragOffset = 0
+                            }
+                        }
+                    },
+                    onCancel: {
+                        nav.endDrawerDrag()
+                        isDraggingPop = false
+                        popDetentArmed = false
+                        withAnimation(reduceMotion ? nil : Nav.slide) {
+                            popDragOffset = 0
+                        }
+                    }
                 )
-                .frame(width: width, height: geo.size.height, alignment: .top)
-                .clipShape(HorizontalBoundsClip())
+            )
         }
         .background(Color.paper.ignoresSafeArea())
         .background {
@@ -53,11 +193,33 @@ struct MembersView: View {
         }
         .onChange(of: nav.pane, initial: true) { _, next in
             if case .web(let id) = next { nav.touch(id) }
+            popCommitSeq &+= 1
+            if !isDraggingPop && popDragOffset != 0 {
+                var quiet = Transaction()
+                quiet.disablesAnimations = true
+                withTransaction(quiet) { popDragOffset = 0 }
+            }
+        }
+        .onChange(of: nav.drawer) { _, drawer in
+            if drawer != .swarm {
+                popCommitSeq &+= 1
+                isDraggingPop = false
+                popDetentArmed = false
+                var quiet = Transaction()
+                quiet.disablesAnimations = true
+                withTransaction(quiet) { popDragOffset = 0 }
+            }
         }
         .onChange(of: scopeID) { oldScope, newScope in
             if SwarmRouting.resolvedSession(oldScope, replacements: model.createdNew) == newScope {
                 return
             }
+            popCommitSeq &+= 1
+            isDraggingPop = false
+            popDetentArmed = false
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) { popDragOffset = 0 }
             if nav.pane != .members { nav.resetPhonePane(afterSlide: true) }
         }
         .sheet(item: $agentCard, onDismiss: {
@@ -72,6 +234,24 @@ struct MembersView: View {
             .modifier(PreviewShortcut(nav: nav))
             .environment(model)
             .environment(nav)
+        }
+    }
+
+    private func subpageTransition(width: CGFloat) -> AnyTransition {
+        if reduceMotion { return .opacity }
+        switch nav.phoneTransition {
+        case .push:
+            return .asymmetric(
+                insertion: .move(edge: .trailing),
+                removal: .offset(x: -width * Self.parallaxRatio)
+            )
+        case .pop:
+            return .asymmetric(
+                insertion: .offset(x: -width * Self.parallaxRatio),
+                removal: .move(edge: .trailing)
+            )
+        case .none:
+            return .identity
         }
     }
 

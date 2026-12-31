@@ -8,6 +8,7 @@ struct IconPicker: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The conversation whose mark this is (a member's own conversation for a member).
     let id: String
     let name: String
@@ -71,7 +72,7 @@ struct IconPicker: View {
                         save(["shape": NSNull(), "color": NSNull()])
                         dismiss()
                     }
-                    .transition(.opacity)
+                    .transition(.spatialPop(scale: 0.88, anchor: .trailing, reduceMotion: reduceMotion))
                 }
                 if showClose {
                     ModalGlassCloseButton { dismiss() }

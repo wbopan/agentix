@@ -173,19 +173,21 @@ struct CodeBlock: View {
 struct CopyButton: View {
     let text: String
     @Binding var copied: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button {
             Pasteboard.string = text
-            withAnimation(Motion.quick) { copied = true }
+            withAnimation(reduceMotion ? nil : Motion.standard) { copied = true }
             Task {
                 try? await Task.sleep(for: .seconds(1.4))
-                withAnimation(Motion.quick) { copied = false }
+                withAnimation(reduceMotion ? nil : Motion.standard) { copied = false }
             }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .font(.system(size: ui(12), weight: .medium))
+                    .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                 Text(copied ? "Copied" : "Copy").font(.ui(size: 12, weight: .medium))
             }
             .foregroundStyle(copied ? Color.green : Color.ink2)

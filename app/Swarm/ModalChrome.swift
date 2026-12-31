@@ -63,12 +63,14 @@ struct ModalGlassIconButton: View {
     var activeTint: Color? = nil
     var foreground: Color = .primary
     let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
                 .foregroundStyle(activeTint != nil ? Color.white : foreground)
+                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                 .frame(width: ModalMetrics.buttonSize, height: ModalMetrics.buttonSize)
                 .glassControl(.circle, tint: activeTint)
         }
@@ -85,6 +87,7 @@ struct ModalGlassCapsuleButton: View {
     var symbol: String? = nil
     var isDisabled: Bool = false
     let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
@@ -92,6 +95,7 @@ struct ModalGlassCapsuleButton: View {
                 if let symbol {
                     Image(systemName: symbol)
                         .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
+                        .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                 }
                 Text(title)
                     .font(.ui(size: ModalMetrics.capsuleFontSize, weight: .medium))

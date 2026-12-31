@@ -594,9 +594,29 @@ replaces the one-frame swap of builds 281 to 308.
 - **Placeholders wait.** A spinner shows only when the wait passes 1 s (`Motion.wait`), fading in;
  the content that replaces it fades in the same way. No skeletons.
 - **Slides stay slides.** Drawers, the iPhone drawer's interactive left-edge swipe peel, sheets and
- the pane opening keep their own motion; opening or switching tabs and tapping Back inside an open
- iPhone drawer swap in place with `.fadeSwap` under the persistent tab strip, and what loads inside
- them follows the rules above.
+ the pane opening keep their own motion. Inside the open iPhone right drawer (`MembersView`),
+ subpages push from the trailing edge and pop back to the trailing edge (with `-28%` under-page
+ parallax, `Depth.edge` / `.depthShadow`, and interactive leading-edge swipe-back when popping
+ in-drawer), replacing the old `.fadeSwap` cross-fade.
+- **Spatial motion over generic fades (the user, 2026-12-31).** Reserve opacity-only transitions for
+ async content loads without a spatial origin (`.arrive`), full-screen spotlight dim masks, and
+ Reduce Motion fallbacks. Everywhere an element has a physical source or edge, express it spatially:
+  - **Image preview (iOS / iPadOS):** `MediaPreviewPresentation` zooms out from the tapped thumbnail
+    rect via `.navigationTransition(.zoom)` + `.matchedTransitionSource` and shrinks back on dismiss;
+    Mac keeps its modal sheet.
+  - **Composer attachments:** new tiles spring in (`scale` + `opacity`) and removals shrink out while
+    remaining tiles slide across to close the gap (`Composer.swift` keyed tile views on iOS,
+    `MacComposerViews.swift` on Mac).
+  - **Collapsible disclosures (`FoldReveal` + `Motion.fold`):** content unfolds from directly beneath
+    its header inside a clipped container while a single `chevron.right` rotates `90°` (`Archived`,
+    `Older Artifacts`, `RawFold`, `TraceItemReader`, `RuntimeProcessesView`).
+  - **Toasts and edge banners (`AnyTransition.edgeSlide` + `Motion.toast`):** slide in from and back
+    out to their nearest screen edge (`SettingsView`, `RuntimeView`, `ArchiveUndoToast`, and live
+    archive/unarchive of `ArchivedSessionBanner`; Mac stays short and non-bouncing, iOS uses a
+    gentle spring).
+  - **Small state cues:** progress counts roll vertically (`contentTransition(.numericText())` on
+    SwiftUI, clipped roll in UIKit `ProgressCapsule`, suppressed during chat switches), and Copy →
+    Checkmark / icon toggles use `.contentTransition(.symbolEffect(.replace))`.
 
 Where it applies: a chat to another chat, Wiki and Runtime, the pane's pages
 (Overview, a peer chat, a web page, an artifact, a file) and another chat's Overview,
@@ -610,7 +630,7 @@ How to build it (use these, do not write another):
  the page has painted and then fades in. A chat's transcript fades in by itself on `arrived`
  (`#root.arriving` in app.css).
 - An area SwiftUI swaps in one frame: `.fadeSwap(key)` on a container that outlives the swap
- (the main column in `Detail`, `SwarmPane`, and the iPhone `MembersView` drawer).
+ (the main column in `Detail` and `SwarmPane` on iPad).
 - Native content that loads: `WaitSpinner` as the placeholder, `.transition(.arrive)` on the
  content under `.animation(Motion.arrive, value:)`.
 - In a page: `.waits` on the placeholder, `.arrive` on what replaces it (tokens.css).

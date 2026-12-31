@@ -181,6 +181,17 @@ enum Motion {
     /// `surface` for UIKit (`UIView.animate(springDuration:bounce:)`): the same spring.
     static let surfaceResponse: TimeInterval = 0.32
     static let surfaceBounce: CGFloat = 0.16
+    /// Attachment tile pop-in bounce on iOS (subtle spring) and calm digit-roll bounce.
+    static let tileBounce: CGFloat = 0.22
+    static let rollBounce: CGFloat = 0.08
+    /// Edge toasts and banners: crisp and non-bouncing on Mac, gentle spring on iOS/iPadOS.
+#if os(macOS)
+    static let toast = standard
+#else
+    static let toast = surface
+#endif
+    /// Collapsible section reveals (content unfolds from under its header while chevron rotates).
+    static let fold = standard
     /// How long `surface` takes to come to rest: the page plays the same spring over this time
     /// (`--ease-surface` in app.css).
     static let surfaceSettle: TimeInterval = 0.42

@@ -760,7 +760,6 @@ struct SettingsPaneContent: View {
             Section {
                 Text(error).foregroundStyle(.red)
             }
-            .transition(.opacity)
         }
     }
 

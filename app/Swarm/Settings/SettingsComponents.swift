@@ -458,22 +458,32 @@ extension View {
 
     /// A short message at the bottom edge. Every sheet needs its own: the window's is behind it.
     func settingsToast(_ message: String?) -> some View {
-        overlay(alignment: .bottom) {
-            if let message {
-                Text(message)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .glassPanel(.capsule)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
-                    .transition(.opacity)
-                    .allowsHitTesting(false)
+        modifier(SettingsToastModifier(message: message))
+    }
+}
+
+private struct SettingsToastModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let message: String?
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if let message {
+                    Text(message)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .glassPanel(.capsule)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 16)
+                        .transition(.edgeSlide(.bottom, reduceMotion: reduceMotion))
+                        .allowsHitTesting(false)
+                }
             }
-        }
-        .animation(Motion.quick, value: message)
+            .animation(reduceMotion ? nil : Motion.toast, value: message)
     }
 }
 

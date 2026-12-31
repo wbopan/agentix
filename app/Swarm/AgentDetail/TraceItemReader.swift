@@ -24,6 +24,7 @@ func boundedInboxPreview(_ body: String, maxChars: Int = 240) -> String {
 
 struct TraceItemReader: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let item: Item
     let turn: TraceTurn?
@@ -119,12 +120,13 @@ struct TraceItemReader: View {
                             Rectangle().fill(Color.cardHairline).frame(height: 0.5)
                                 .padding(.top, 2)
                             Button {
-                                withAnimation(Motion.quick) { showMoreFields.toggle() }
+                                withAnimation(reduceMotion ? nil : Motion.fold) { showMoreFields.toggle() }
                             } label: {
                                 HStack(spacing: 7) {
-                                    Image(systemName: showMoreFields ? "chevron.down" : "chevron.right")
+                                    Image(systemName: "chevron.right")
                                         .font(.system(size: 9.5, weight: .semibold))
                                         .foregroundStyle(Color(.tertiaryLabel))
+                                        .rotationEffect(.degrees(showMoreFields ? 90 : 0))
                                         .frame(width: 10)
                                     Text(showMoreFields
                                          ? "Hide extra fields"
@@ -138,7 +140,7 @@ struct TraceItemReader: View {
                             }
                             .buttonStyle(.plain)
 
-                            if showMoreFields {
+                            FoldReveal(isExpanded: showMoreFields) {
                                 VStack(alignment: .leading, spacing: 0) {
                                     ForEach(Array(partitioned.rest.enumerated()), id: \.element.id) { idx, prop in
                                         propertyRow(prop, item: current, mutedKey: true)
@@ -282,15 +284,16 @@ struct TraceItemReader: View {
         Button {
             Pasteboard.string = TraceWireProperties.rawJSONString(for: current, stripInbox: StepText.inbox)
             Haptics.copied()
-            withAnimation(Motion.quick) { copied = true }
+            withAnimation(reduceMotion ? nil : Motion.standard) { copied = true }
             Task {
                 try? await Task.sleep(for: .milliseconds(1200))
-                await MainActor.run { withAnimation(Motion.quick) { copied = false } }
+                await MainActor.run { withAnimation(reduceMotion ? nil : Motion.standard) { copied = false } }
             }
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(copied ? Color.green : Color.ink2)
+                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                 .frame(width: 26, height: 26)
                 .contentShape(.rect)
         }

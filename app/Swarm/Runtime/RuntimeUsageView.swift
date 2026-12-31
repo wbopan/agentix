@@ -5,6 +5,7 @@ import SwiftUI
 struct RuntimeUsageView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: RuntimeStore
 
     private let maxVisibleAgents = 12
@@ -193,7 +194,7 @@ struct RuntimeUsageView: View {
             if !rest.isEmpty {
                 RuntimeHairline()
                 Button {
-                    withAnimation(Motion.quick) { store.showAllAgents = true }
+                    withAnimation(reduceMotion ? nil : Motion.fold) { store.showAllAgents = true }
                 } label: {
                     HStack(spacing: 12) {
                         Text(restLabel)
