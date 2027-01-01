@@ -28,14 +28,48 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Setup Pages
+        id: pages
         uses: actions/configure-pages@v5
       - name: Assemble static site
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+          BASE_PATH: ${{ steps.pages.outputs.base_path }}
         run: |
           mkdir -p _site
           cp site/index.html site/404.html _site/
           cp -R site/assets _site/assets
           cp docs/design-paper.pdf _site/assets/design-paper.pdf
           touch _site/.nojekyll
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          base_url = os.environ["BASE_URL"].rstrip("/")
+          if base_url.startswith("http://"):
+              base_url = "https://" + base_url[len("http://"):]
+          base_path = os.environ["BASE_PATH"].rstrip("/")
+          home_href = f"{base_path}/" if base_path else "/"
+
+          index = Path("_site/index.html")
+          index.write_text(
+              index.read_text("utf-8").replace(
+                  "https://wbopan.github.io/agentix/assets/hero.webp",
+                  f"{base_url}/assets/hero.webp",
+              ),
+              "utf-8",
+          )
+
+          err = Path("_site/404.html")
+          err.write_text(
+              err.read_text("utf-8")
+              .replace('href="/agentix/"', f'href="{home_href}"')
+              .replace(
+                  "else if(location.pathname.split('/')[1]!=='agentix')home.href='/'",
+                  f"else home.href='{home_href}'",
+              ),
+              "utf-8",
+          )
+          PY
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
