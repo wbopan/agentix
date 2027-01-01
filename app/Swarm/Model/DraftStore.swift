@@ -149,6 +149,26 @@ final class DraftStore {
         }
     }
 
+    /// A failed notification reply belongs to one conversation. If its windows
+    /// disagree or an input method owns the text, save a separate review copy
+    /// instead of replacing live input or duplicating the previous draft.
+    func restoreReply(_ text: String, in session: String) {
+        let targets = editors.allObjects.filter { $0.composer?.config.sessionId == session }
+        for editor in targets { editor.flushDraft() }
+        let previous = values[session] ?? ""
+        guard !text.isEmpty, previous != text, !previous.hasSuffix("\n" + text) else { return }
+        guard targets.allSatisfy({ $0.composer?.canReplaceSharedDraft(previous) == true }) else {
+            let copies = recoverable(session)
+            guard !copies.contains(where: { !$0.hasAttachments && $0.text == text }) else { return }
+            let entry = Interrupted(id: UUID().uuidString, session: session, text: text, hasAttachments: false)
+            awaiting.append(entry)
+            interrupted[session] = copies + [entry]
+            dirty = true
+            return
+        }
+        publish(previous.isEmpty ? text : previous + "\n" + text, for: session)
+    }
+
     /// File-only edits may not change the text at all. Forward those edits to other
     /// views of this draft without storing file data or replacing a divergent list.
     func publishFiles(_ files: [PendingFile], replacing previous: [String], for session: String, from sender: ChatWebHost) {

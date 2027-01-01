@@ -510,18 +510,15 @@ struct ChatView: View {
                     nav.keys.feedback.show("Microphone selection changed to automatic")
                 }
             }
-            .onChange(of: model.draftRevision) { _, _ in
-                if let draft = model.drafts[sessionID], !draft.isEmpty {
-                    host.applyExternalDraft(draft, for: sessionID)
+            .onChange(of: model.drafts.recoverable(sessionID).first, initial: true) { _, entry in
+                let keys = nav.keys
+                guard entry != nil, keys.draftReview?.session != sessionID else { return }
+                keys.feedback.show("Delivery unconfirmed", label: "Review") { [weak keys, weak model, sessionID] in
+                    guard model?.drafts.recoverable(sessionID).isEmpty == false else { return }
+                    keys?.draftReview = DraftReview(session: sessionID)
                 }
             }
             .task(id: sessionID) {
-                if !model.drafts.recoverable(sessionID).isEmpty {
-                    let keys = nav.keys
-                    keys.feedback.show("Delivery unconfirmed", label: "Review") { [weak keys, sessionID] in
-                        keys?.draftReview = DraftReview(session: sessionID)
-                    }
-                }
                 // Opening a chat puts the cursor in the composer wherever typing needs no on-screen
                 // keyboard (Mac, iPad or iPhone with a keyboard attached); on touch alone the keyboard
                 // would cover the transcript, so it waits for a tap.

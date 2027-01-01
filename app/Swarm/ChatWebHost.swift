@@ -1242,18 +1242,6 @@ final class ChatWebHost {
         configureComposer(composerConfig, draft: draft)
     }
 
-    /// Injects an externally updated draft (e.g. failed lock-screen notification reply) directly
-    /// into the active composer without triggering a full web transcript reload, preserving any
-    /// live text typed in the field that has not yet flushed back to `model.drafts`.
-    func applyExternalDraft(_ draft: String, for sessionID: String) {
-        guard composerConfig.screen == .chat, composerConfig.sessionId == sessionID else { return }
-        let live = (composer?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let incoming = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !incoming.isEmpty, live != incoming else { return }
-        let merged = live.isEmpty || incoming.contains(live) ? draft : "\(composer?.text ?? live)\n\(draft)"
-        configureComposer(composerConfig, draft: merged)
-    }
-
     /// Applies a composer height change on the container and notifies the web page. While the iOS
     /// keyboard is moving or being dragged interactively, reuses the keyboard's remaining timing
     /// and preserves `keyboardMoving: true` so Web keeps `--dock-height` deferred until `settled`.

@@ -62,7 +62,10 @@ away from the chat cancels that request. Return alone stops dictation for editin
 If the app closes before delivery is confirmed, select **Review Unconfirmed
 Messages** in the chat menu. Check the transcript before copying the text
 back into the composer. The app does not resend those copies on launch.
-Removing a failed message offers Undo, which restores the item for manual retry.
+A failed notification reply goes into that chat’s draft. If the editor has
+uncommitted input or the windows disagree, the reply appears under **Review
+Unconfirmed Messages** so you can check both copies first. Removing a failed
+message offers Undo, which restores the item for manual retry.
 
 ## Reconnecting
 

@@ -623,8 +623,6 @@ final class AppModel {
                                             message: "Keep this window open or copy your text before leaving.")
         }
     }
-    /// Bumped whenever a failed background notification reply injects a draft.
-    var draftRevision = 0
     /// Currently visible conversation ids (main column + right pane); ref-counted across transitions.
     @ObservationIgnored var visibleCounts: [String: Int] = [:]
     var visibleSessionIDs: Set<String> { Set(visibleCounts.keys) }
@@ -652,19 +650,10 @@ final class AppModel {
         let d = UserDefaults.standard
         guard let saved = d.dictionary(forKey: NotificationConstants.pendingDraftsKey) as? [String: String],
               !saved.isEmpty else { return }
-        drafts.flushEditors()
-        var changed = false
         for (sid, text) in saved where !text.isEmpty {
-            let current = drafts[sid] ?? ""
-            if current.isEmpty {
-                drafts[sid] = text
-            } else if current != text && !current.hasSuffix("\n" + text) {
-                drafts[sid] = current + "\n" + text
-            }
-            changed = true
+            drafts.restoreReply(text, in: sid)
         }
         if drafts.flush() { d.removeObject(forKey: NotificationConstants.pendingDraftsKey) }
-        if changed { draftRevision += 1 }
     }
 
     // MARK: Stored state for extensions (picker, connection, stream, sends)

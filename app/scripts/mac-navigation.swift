@@ -512,6 +512,30 @@ struct NavigationCheck {
         model.drafts.resolve(send)
         print("Cross-window draft updates, conflict protection and clearing on send passed")
 
+        let pending = NotificationConstants.pendingDraftsKey
+        func recover(_ text: String, in session: String) {
+            UserDefaults.standard.set([session: text], forKey: pending)
+            model.consumePendingNotificationDrafts()
+            precondition(UserDefaults.standard.object(forKey: pending) == nil)
+        }
+        recover("Lock screen reply", in: "second")
+        precondition(sibling.text == "Lock screen reply" && host.composer!.text == sibling.text)
+        recover("Another answer", in: "second")
+        precondition(sibling.text == "Lock screen reply\nAnother answer")
+        sibling.configure(sibling.config, draft: "Window edit")
+        recover("Reply to a different chat", in: "third")
+        precondition(sibling.text == "Window edit" && model.drafts["third"] == "Reply to a different chat")
+        recover("Separate copy", in: "second")
+        recover("Separate copy", in: "second")
+        let copies = model.drafts.recoverable("second")
+        precondition(copies.map(\.text) == ["Separate copy"])
+        precondition(sibling.text == "Window edit" && host.composer!.text == "Lock screen reply\nAnother answer")
+        model.drafts.resolve(copies[0].id)
+        sibling.configure(sibling.config, draft: host.composer!.text)
+        model.drafts.publish("", for: "second")
+        precondition(sibling.text.isEmpty && host.composer!.text.isEmpty)
+        print("Notification replies updated only matching drafts and preserved divergent input")
+
         let memo = Attachment(name: "memo.txt", mime: "text/plain", data: Data("shared memo".utf8))
         precondition(host.composer!.addFiles([memo]) == 1)
         precondition(model.drafts.hasDraft("second"))
