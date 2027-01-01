@@ -288,27 +288,23 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       const bubble = hoverBtn.closest<HTMLElement>(".agent-bubble");
       const body = bubble && bubble.querySelector<HTMLElement>(".agent-body");
       if (bubble && body) {
-        const slot = bubble.closest<HTMLElement>("[data-block-id]");
         const activeUnit = deps.getHoverUnit(bubble);
-        const isMultiUnit = Boolean(activeUnit && countAgentUnits(body) > 1);
-        const unitText = isMultiUnit && activeUnit ? extractUnitText(activeUnit) : "";
-        const fullText = deps.extractMessageText(body);
-        const bubbleMd = deps.getBlockMarkdown(slot);
-        const turn = deps.turnOfMessage(body);
+        const unitText = act !== "more" && activeUnit && countAgentUnits(body) > 1 ? extractUnitText(activeUnit) : "";
         if (act === "copy") {
-          const toCopy = unitText || bubbleMd || fullText;
+          const slot = bubble.closest<HTMLElement>("[data-block-id]");
+          const toCopy = unitText || deps.getBlockMarkdown(slot) || deps.extractMessageText(body);
           if (toCopy) {
             copyText(toCopy, flashCopied);
           }
         } else if (act === "reply") {
-          const toQuote = unitText || fullText;
+          const toQuote = unitText || deps.extractMessageText(body);
           if (toQuote) deps.applyQuoteReply(toQuote);
         } else if (act === "more") {
           const r = hoverBtn.getBoundingClientRect();
           const codeText = activeUnit?.classList.contains("md-code")
             ? (activeUnit.querySelector("pre code")?.textContent || "").replace(/\n+$/, "")
             : "";
-          deps.showContextMenu(r.left, r.bottom + 4, fullText, codeText, turn);
+          deps.showContextMenu(r.left, r.bottom + 4, deps.extractMessageText(body), codeText, deps.turnOfMessage(body));
         }
       }
       return;

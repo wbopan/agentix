@@ -20,9 +20,9 @@ Home and End move to the edges of the loaded conversation outside text fields.
 
 Long code listings fold in the transcript. Finding a line inside one expands
 it. Use **Expand** to inspect code, tables and diagrams in a larger view.
-Copying a table gives you tab-separated rows for a spreadsheet. Copying a
-diagram gives you its source. If a diagram cannot render, its source stays
-readable.
+Copying a table gives you tab-separated rows for a spreadsheet. Copying or
+quoting a diagram gives you its source. Use **Show code** to select just a
+few lines. If a diagram cannot render, its source stays readable.
 
 Hover over a time such as 09:30 UTC to see your local time. Chat uses the
 supplied date or today's date in the stated time zone. Ambiguous abbreviations

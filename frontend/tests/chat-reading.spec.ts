@@ -555,6 +555,70 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 
+  test("reply to a single diagram quotes only the source in both views @gate", async ({ page }) => {
+    const src = "graph TD\n  Start --> Finish";
+    await open(page, { items: [{ ...items[0], text: fence("mermaid", src) }] });
+    const diagram = page.locator(".agent-body .md-mermaid");
+    await expect(diagram.locator("svg")).toBeVisible();
+    await diagram.hover();
+    await page.locator('.agent-bubble [data-hover-action="reply"]').click();
+    const quotes = () => page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").map(m => m.text));
+    expect(await quotes()).toEqual([src]);
+    await diagram.getByRole("button", { name: "Show code" }).click();
+    await diagram.locator("pre").click({ button: "right" });
+    await page.locator('#msg-context-menu [data-ctx-action="reply"]').click();
+    expect(await quotes()).toEqual([src, src]);
+    await diagram.getByRole("button", { name: "Show diagram" }).click();
+    await expect(diagram.locator("svg")).toBeVisible();
+  });
+
+  test("a whole message quote preserves the text around a rendered diagram", async ({ page }) => {
+    const src = "graph TD\n  Start --> Finish";
+    const text = ["Before the graph.", fence("mermaid", src), "After the graph."].join("\n\n");
+    await open(page, { items: [{ ...items[0], text }] });
+    await expect(page.locator(".agent-body .md-mermaid svg")).toBeVisible();
+    await page.getByText("Before the graph.").click({ button: "right" });
+    await page.locator('#msg-context-menu [data-ctx-action="reply"]').click();
+    const quote = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1)?.text);
+    expect(quote?.split(/\n+/)).toEqual(["Before the graph.", ...src.split("\n"), "After the graph."]);
+  });
+
+  test("the context menu keeps paragraphs and line breaks in a whole message", async ({ page }) => {
+    const text = "First **point**.\n\nSecond point.  \nContinued.\n\n- One\n- Two";
+    await open(page, { items: [{ ...items[0], text }] });
+    await page.getByText("Continued.", { exact: false }).click({ button: "right" });
+    await page.locator('#msg-context-menu [data-ctx-action="reply"]').click();
+    const quote = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1)?.text);
+    expect(quote?.split(/\n+/)).toEqual(["First point.", "Second point.", "Continued.", "One", "Two"]);
+  });
+
+  test("selection across a diagram includes its source once, partial code stays partial", async ({ page }) => {
+    const src = "graph TD\n  Start --> Finish";
+    const text = ["Before.", fence("mermaid", src), "After."].join("\n\n");
+    await open(page, { items: [{ ...items[0], text }] });
+    const diagram = page.locator(".agent-body .md-mermaid");
+    await expect(diagram.locator("svg")).toBeVisible();
+    const selectedQuote = async () => {
+      await page.locator('#selection-reply.visible [data-sel-action="quote"]').click();
+      return page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1)?.text);
+    };
+    await page.locator(".agent-body").evaluate(el => getSelection()!.selectAllChildren(el));
+    expect((await selectedQuote())?.split(/\n+/)).toEqual(["Before.", ...src.split("\n"), "After."]);
+    await diagram.getByRole("button", { name: "Show code" }).click();
+    await diagram.locator("pre code").evaluate(el => {
+      const node = el.firstChild!;
+      const offset = node.textContent!.indexOf("Start");
+      getSelection()!.setBaseAndExtent(node, offset, node, offset + 5);
+    });
+    expect(await selectedQuote()).toBe("Start");
+    await diagram.locator("pre code").evaluate(el => {
+      const from = el.closest(".agent-body")!.querySelector("p")!.firstChild!;
+      const to = el.firstChild!;
+      getSelection()!.setBaseAndExtent(from, 0, to, to.textContent!.indexOf("Start") + 5);
+    });
+    expect((await selectedQuote())?.split(/\n+/)).toEqual(["Before.", "graph TD", "  Start"]);
+  });
+
   test("diagram source stays intact through theme switches and malformed input stays readable", async ({ page }) => {
     const src = "graph TD\n  Start --> Finish";
     const bad = "invalid diagram";
