@@ -126,6 +126,11 @@ extension AppModel {
                 report(st.summary, seq: e.seq)
                 return
             }
+            if !replaying, freshForDetail, visibleSessionIDs.contains(st.id),
+               let previous = details.peek(st.id)?.state,
+               (st.waitingOnYou && !previous.waitingOnYou) || (previous.working && !st.working) {
+                Haptics.arrival(in: st.id)
+            }
             if st.models == nil {
                 let prev = details.peek(st.id)?.state
                 let keepPrev = prev?.account == nil || st.account == nil || prev?.account == st.account

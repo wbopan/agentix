@@ -567,6 +567,16 @@ final class AppModel {
     var loadedOnce = false
     /// True once the link has stayed down for `troubleDelay` seconds straight.
     private(set) var connectionTrouble = false
+    private(set) var connectionStalled = false
+    var connectionFailure: ConnectionFailure?
+    var connectionNotice: String {
+        guard connectionTrouble && loadedOnce else { return "" }
+        switch connectionFailure {
+        case .authentication: return "Sign In Required"
+        case .offline: return "Offline"
+        case nil: return connectionStalled ? "Can’t reach Hub" : "Reconnecting"
+        }
+    }
     @ObservationIgnored private var troubleTask: Task<Void, Never>?
     private static let troubleDelay: Duration = .seconds(3)
     private var linkDown: Bool { reconnecting || !connected }
@@ -575,6 +585,8 @@ final class AppModel {
         guard linkDown else {
             troubleTask?.cancel()
             troubleTask = nil
+            connectionFailure = nil
+            connectionStalled = false
             if connectionTrouble { connectionTrouble = false }
             return
         }
@@ -582,8 +594,12 @@ final class AppModel {
         troubleTask = Task { [weak self] in
             try? await Task.sleep(for: Self.troubleDelay)
             guard let self, !Task.isCancelled else { return }
+            guard self.linkDown else { self.troubleTask = nil; return }
+            self.connectionTrouble = true
+            try? await Task.sleep(for: .seconds(7))
+            guard !Task.isCancelled else { return }
             self.troubleTask = nil
-            if self.linkDown { self.connectionTrouble = true }
+            if self.linkDown { self.connectionStalled = true }
         }
     }
 
@@ -676,6 +692,7 @@ final class AppModel {
         manualSeq.removeAll()
         readWrites.removeAll()
         requestedSettingsPane = nil
+        connectionFailure = nil
         for task in loading.values { task.cancel() }
         for id in loading.keys { loadGeneration[id, default: 0] &+= 1 }
         loading.removeAll()

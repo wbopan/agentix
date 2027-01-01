@@ -26,6 +26,14 @@ struct DeepLinkTests {
         }
     }
 
+    @Test func numericSourceAndLegacyHit() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let data = Data(#"[{"id":"s","title":"A","snippet":"Hi","ts":1,"source_id":23},{"id":"t","title":"B","snippet":"Bye","ts":2}]"#.utf8)
+        let hits = try decoder.decode([SearchHit].self, from: data)
+        #expect(hits.map(\.sourceId) == ["23", nil])
+    }
+
     @Test func messageHit() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

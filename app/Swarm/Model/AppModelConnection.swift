@@ -217,7 +217,8 @@ extension AppModel {
                 needBootstrap = true
                 connected = false
                 reconnecting = firstDrop
-                lastError = error.localizedDescription
+                connectionFailure = ConnectionFailure(error)
+                lastError = UserFacingError.describe(error)
                 Telemetry.log("disconnect", ["code": (error as NSError).code, "retry_in": delay])
             }
             try? await Task.sleep(for: .seconds(delay))

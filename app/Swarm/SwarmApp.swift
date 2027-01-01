@@ -2076,6 +2076,22 @@ final class Nav {
         applyPaneFromHistory(target, in: scope)
     }
 
+    func paneHistoryChoices(in scope: String) -> [(index: Int, title: String, pane: Pane)] {
+        guard let history = paneHistories[scope] else { return [] }
+        return history.entries.indices.reversed().compactMap { index in
+            let entry = history.entries[index]
+            guard index != history.index, isValidPaneHistoryEntry(entry, in: scope) else { return nil }
+            return (index, title(for: entry, scope: scope, model: appModel), entry)
+        }
+    }
+
+    func selectPaneHistory(in scope: String, index: Int, entry: Pane) {
+        guard split, scope == (activeLayoutScope ?? current), isValidPaneHistoryEntry(entry, in: scope),
+              paneHistories[scope]?.select(at: index, matching: entry) == true else { return }
+        keys.paneFocused = true
+        applyPaneFromHistory(entry, in: scope)
+    }
+
     private func applyPaneFromHistory(_ target: Pane, in scope: String) {
         isNavigatingPaneHistory = true
         defer { isNavigatingPaneHistory = false }
@@ -2348,9 +2364,7 @@ struct RootView: View {
         }
     }
 
-    var body: some View {
-        let _ = Perf.count("body.RootView")
-        @Bindable var model = model
+    private var columns: some View {
         Group {
             if compact ?? (sizeClass == .compact) {
                 // iPhone: left Chats stays a push-aside drawer; right Overview replaces 100% of the screen
@@ -2597,6 +2611,10 @@ struct RootView: View {
 #endif
             }
         }
+    }
+
+    private var mountedWindow: some View {
+        columns
         .modifier(KeyboardHost())
         .modifier(WindowRoutes(launch: launch, nav: nav))
         .environment(nav)
@@ -2763,6 +2781,12 @@ struct RootView: View {
                 }
             }
         }
+    }
+
+    var body: some View {
+        let _ = Perf.count("body.RootView")
+        @Bindable var model = model
+        mountedWindow
 #if os(iOS)
         .sheet(isPresented: $model.showSettings) { SettingsView().environment(model) }
 #endif

@@ -202,6 +202,8 @@ struct ChatView: View {
         h.combine(model.connected)
         h.combine(model.reconnecting)
         h.combine(model.connectionTrouble)
+        h.combine(model.connectionNotice)
+        h.combine(model.otherRouteTitle)
         h.combine(model.loadedOnce)
         h.combine(model.failed[sessionID])
         h.combine(model.lastError)
@@ -496,6 +498,11 @@ struct ChatView: View {
 #if os(macOS)
             .background(Watch(value: { isUnfocusedDualPane }) { syncComposerDimming() })
 #endif
+            .onChange(of: VoiceInputDeviceManager.shared.effectiveSelectedUID) { previous, current in
+                if host.isVoiceRecording, !previous.isEmpty, current.isEmpty {
+                    nav.keys.feedback.show("Microphone selection changed to automatic")
+                }
+            }
             .onChange(of: model.draftRevision) { _, _ in
                 if let draft = model.drafts[sessionID], !draft.isEmpty {
                     host.applyExternalDraft(draft, for: sessionID)
@@ -557,6 +564,10 @@ struct ChatView: View {
     private func bindHost() {
         let generation = model.serverGeneration
         host.composer?.feedback = nav.keys.feedback
+        host.onConnectionAction = { [weak model, settingsOpener] action in
+            guard let model, generation == model.serverGeneration else { return }
+            model.handleConnectionAction(action, settings: settingsOpener)
+        }
         host.apiProvider = { [model] in model.api }
         host.mentionProvider = Mentions.provider(model)
         host.composer?.agentRows = { [model] session, query in await Mentions.rows(session: session, query: query, model: model) }
@@ -702,7 +713,10 @@ struct ChatView: View {
         let working = detail?.state.working ?? false
         let question = detail?.state.question
         let readOnly = detail?.state.canSend == false
-        let readOnlyText = detail?.state.offline == true ? "Machine offline"
+        let machine = API.machine(of: sessionID)
+        let name = nav.machines.first(where: { $0.id == machine })?.name ?? machine
+        let offline = name.map { "\($0) is offline" } ?? "Machine offline"
+        let readOnlyText = detail?.state.offline == true ? offline
             : detail?.state.subagent == true ? "Subagent of \(detail?.state.swarm.flatMap { model.summary($0)?.title } ?? "another agent")"
             : "Read only: from the Antigravity app"
         let source = detail?.state.source ?? model.summary(sessionID)?.source
@@ -719,6 +733,8 @@ struct ChatView: View {
         let peerLooks = model.looks(of: currentPeers, parentID: sessionID)
         let artifacts = model.artifacts(for: sessionID)
 
+        let routeChanged = host.otherRouteTitle != model.otherRouteTitle
+        host.otherRouteTitle = model.otherRouteTitle
         let snapshot = SessionSnapshot(
             title: title,
             state: statusText,
@@ -743,7 +759,7 @@ struct ChatView: View {
             liveSummary: model.liveSummary(for: sessionID),
             hasOlder: hasOlder,
             refreshing: model.isRefreshing(sessionID),
-            connection: connection ?? "",
+            connection: model.connectionNotice,
             look: look,
             lookState: headerState,
             nextWake: detail?.state.nextWake,
@@ -850,7 +866,7 @@ struct ChatView: View {
             if prev.liveSummary != snapshot.liveSummary { fields["liveSummary"] = snapshot.liveSummary?.json ?? NSNull() }
             if prev.hasOlder != snapshot.hasOlder { fields["hasOlder"] = snapshot.hasOlder }
             if prev.refreshing != snapshot.refreshing { fields["refreshing"] = snapshot.refreshing }
-            if prev.connection != snapshot.connection { fields["connection"] = snapshot.connection }
+            if prev.connection != snapshot.connection || routeChanged { fields["connection"] = snapshot.connection }
             if prev.look != snapshot.look || prev.lookState != snapshot.lookState {
                 fields["look"] = snapshot.look.map { ChatWebHost.serializeLook($0, state: snapshot.lookState) } ?? ChatWebHost.pendingLook
             }
@@ -903,11 +919,16 @@ struct ChatView: View {
         for _ in 0..<12 {
             guard !Task.isCancelled, nav.keys.messageTarget == target,
                   host.presentedSession == sessionID else { return }
-            let result = try? await host.webView.callAsyncJavaScript(
-                "return window.SwarmChat?.scrollToItem?.(item, true) ?? null",
-                arguments: ["item": target.item], in: nil, in: .page)
-            if result as? Bool == true { return }
-            if !(result is Bool) { break }
+            let found: Bool? = await withCheckedContinuation { continuation in
+                host.webView.callAsyncJavaScript(
+                    "return window.SwarmChat?.scrollToItem?.(item, true) ?? null",
+                    arguments: ["item": target.item], in: nil, in: .page
+                ) { response in
+                    continuation.resume(returning: (try? response.get()) as? Bool)
+                }
+            }
+            if found == true { return }
+            if found == nil { break }
             try? await Task.sleep(for: .milliseconds(100))
         }
         if !Task.isCancelled, nav.keys.messageTarget == target { nav.keys.feedback.show("Message unavailable") }
@@ -1175,12 +1196,6 @@ struct ChatView: View {
             .sharedBackgroundVisibility(.hidden)
         }
 #endif
-    }
-
-    /// A link that has been down for 3 s, shown as a small pill floating above the composer. The app
-    /// keeps retrying until it reconnects, so the pill always says Reconnecting.
-    private var connection: String? {
-        model.connectionTrouble && model.loadedOnce ? "Reconnecting" : nil
     }
 
     private func handle(_ command: ChatCommand) {

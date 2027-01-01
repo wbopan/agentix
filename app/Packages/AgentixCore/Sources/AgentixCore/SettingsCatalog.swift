@@ -1289,7 +1289,15 @@ public enum SettingsCatalog {
         var seenPanes = Set<SettingsPane>()
 
         for pane in SettingsPane.allCases {
-            let haystack = "\(pane.title) \(pane.group.title) \(pane.scopeBadge) \(pane.rawValue)".lowercased()
+            let aliases: String = switch pane {
+            case .display: "font zoom theme appearance dark light text size"
+            case .voice: "microphone dictation hotkeys keyboard haptics"
+            case .notifications: "dnd do not disturb alerts badge"
+            case .network: "offline endpoint connection alternate primary hub token"
+            case .mechanismsMap: "version build about"
+            default: ""
+            }
+            let haystack = "\(pane.title) \(pane.group.title) \(pane.scopeBadge) \(pane.rawValue) \(aliases)".lowercased()
             if tokens.allSatisfy({ haystack.contains($0) }) {
                 seenPanes.insert(pane)
                 results.append(SettingsSearchHit(

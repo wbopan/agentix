@@ -591,6 +591,7 @@ private struct FootChrome: ViewModifier {
                 }
                 ToolbarItem(placement: .bottomBar) {
                     AttentionJump()
+                    ConnectionMenu()
                 }
                 ToolbarSpacer(.flexible, placement: .bottomBar)
                 DefaultToolbarItem(kind: .search, placement: .bottomBar)
@@ -664,6 +665,7 @@ private struct SidebarFoot: View {
         HStack {
             button("gearshape", label: "Settings") { model.openSettings(openWindow) }
             AttentionJump()
+            ConnectionMenu()
             Spacer(minLength: 0)
         }
         .padding(.horizontal, PaneSafariBar.horizontalPad)

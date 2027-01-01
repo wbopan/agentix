@@ -296,9 +296,21 @@ enum MacWindows {
         installLifecycleObservers()
     }
 
+    static func suspendRecordingWindows() {
+        for window in chatWindows {
+            guard let nav = nav(for: window), nav.isVoiceRecording else { continue }
+            nav.suspendAllComposerVoice()
+            nav.keys.feedback.show("Dictation interrupted")
+        }
+    }
+
     private static func installLifecycleObservers() {
         guard !observersInstalled else { return }
         observersInstalled = true
+        _ = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
+                                                             object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { suspendRecordingWindows() }
+        }
         _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                    object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {

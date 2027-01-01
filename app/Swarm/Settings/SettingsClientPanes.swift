@@ -87,6 +87,7 @@ struct VoiceInputPane: View {
     @AppStorage(Prefs.voiceSpeechGain) private var voiceSpeechGain = SettingsDefaults.voiceSpeechGain
     @AppStorage(Prefs.holdSpaceToDictate) private var holdSpaceToDictate = SettingsDefaults.holdSpaceToDictate
     @AppStorage(Prefs.holdSpaceDelayMs) private var holdSpaceDelayMs = SettingsDefaults.holdSpaceDelayMs
+    @AppStorage(Haptics.arrivalPreference) private var arrivals = false
     @AppStorage(Prefs.hapticsEnabled) private var hapticsEnabled = SettingsDefaults.hapticsEnabled
 
     var body: some View {
@@ -116,6 +117,9 @@ struct VoiceInputPane: View {
 #if os(iOS)
         Section {
             SettingsToggleRow("Haptic feedback", isOn: $hapticsEnabled, defaultValue: SettingsDefaults.hapticsEnabled)
+            if hapticsEnabled {
+                SettingsToggleRow("Questions and completed turns", isOn: $arrivals, defaultValue: false)
+            }
         }
 #endif
 

@@ -39,6 +39,24 @@ enum Haptics {
     }
 #endif
 
+    static let arrivalPreference = "chatArrivalHaptics"
+#if os(iOS)
+    private static var lastArrival: TimeInterval?
+#endif
+
+    /// Only live transitions in a foreground conversation can trigger this optional cue.
+    static func arrival(in session: String) {
+#if os(iOS)
+        guard isEnabled, UserDefaults.standard.bool(forKey: arrivalPreference),
+              !UIAccessibility.isReduceMotionEnabled,
+              NotificationManager.shared.isSessionActivelyVisible(session) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let lastArrival, now - lastArrival < 2.5 { return }
+        lastArrival = now
+        softImpact.impactOccurred(intensity: 0.35)
+#endif
+    }
+
     /// Pre-warms Taptic Engine generators at the beginning of a continuous touch gesture
     /// (voice hold, drawer drag, sidebar pin drag) so threshold detents fire without latency.
     static func prepareGesture() {

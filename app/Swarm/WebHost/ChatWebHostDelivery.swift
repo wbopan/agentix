@@ -192,6 +192,12 @@ extension ChatWebHost {
     }
 
     func deliver(_ payload: [String: Any]) {
+        let connectionState: String = switch payload["connection"] as? String {
+        case "Offline": "offline"
+        case "Sign In Required": "authFailed"
+        case "Can’t reach Hub": "stalled"
+        default: "reconnecting"
+        }
         let type = payload["type"] as? String ?? ""
         Perf.count("deliver." + type)
         do {
@@ -200,8 +206,13 @@ extension ChatWebHost {
                                  "upsert": (payload["upsert"] as? [Any])?.count ?? (payload["items"] as? [Any])?.count ?? 0])
         }
         webView.callAsyncJavaScript(
-            "window.SwarmChat?.receive(msg)",
-            arguments: ["msg": payload],
+            """
+            if (msg.connection && window.SwarmChat?.supportsConnectionActions === true) {
+                msg.connection = { state, canSwitchRoute: !!alternate, alternateLabel: alternate };
+            }
+            window.SwarmChat?.receive(msg);
+            """,
+            arguments: ["msg": payload, "state": connectionState, "alternate": otherRouteTitle ?? ""],
             in: nil,
             in: .page,
             completionHandler: nil
@@ -629,6 +640,9 @@ extension ChatWebHost {
             Trace.log("from_web", ["action": action, "page": hostMode ?? "chat"])
         }
         switch action {
+        case "retryConnection", "switchRoute", "openSettings":
+            guard hostMode == nil, !isHidden, presentedSession != nil else { return }
+            onConnectionAction?(action)
         case "findResult":
             guard body["sessionId"] as? String == presentedSession else { return }
             finder.update(body)

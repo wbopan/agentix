@@ -18,6 +18,13 @@ public struct NavigationHistory<Entry: Equatable & Sendable>: Equatable, Sendabl
         return entries[index]
     }
 
+    /// An open menu may outlive a history rewrite. Select only the exact displayed entry.
+    public mutating func select(at position: Int, matching expected: Entry) -> Bool {
+        guard entries.indices.contains(position), position != index, entries[position] == expected else { return false }
+        index = position
+        return true
+    }
+
     public var canGoBack: Bool { index > 0 }
     public var canGoForward: Bool { index >= 0 && index + 1 < entries.count }
 

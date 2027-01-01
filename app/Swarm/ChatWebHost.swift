@@ -360,6 +360,8 @@ final class ChatWebHost {
     /// composer so the inline Reply box never dismisses on a failed delivery.
     var onAnnotateText: ((DraftAnnotation) -> Bool)?
     /// Set only after the transcript is laid out, never for the delayed spinner.
+    var onConnectionAction: ((String) -> Void)?
+    var otherRouteTitle: String?
     lazy var finder = DocumentFind(host: self)
     var presentedSession: String?
     var onTranscriptReady: (() -> Void)?

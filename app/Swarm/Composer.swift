@@ -1390,6 +1390,16 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             UIAction(title: "Photos", image: UIImage(systemName: "photo")) { [weak self] _ in self?.onEvent?(.pickPhotos) },
             UIAction(title: "Files", image: UIImage(systemName: "paperclip")) { [weak self] _ in self?.onEvent?(.pickFiles) },
         ]
+        let inputs = VoiceInputDeviceManager.shared
+        inputs.refresh()
+        if inputs.devices.count > 1 {
+            let selected = inputs.effectiveSelectedUID
+            let sources = [("", VoiceInputDeviceManager.defaultOptionTitle)] + inputs.devices.map { ($0.uid, $0.name) }
+            let choices = sources.map { uid, title in
+                UIAction(title: title, state: selected == uid ? .on : .off) { _ in inputs.select(uid: uid) }
+            }
+            items.append(UIMenu(title: "Microphone", image: UIImage(systemName: "mic"), children: choices))
+        }
         if expandedDraft || fieldHeightCache - quoteSectionHeight >= ComposerMetrics.field + 7 * ComposerMetrics.lineHeight - 1 {
             items.append(UIAction(title: expandedDraft ? "Collapse Composer" : "Expand Composer",
                                   image: UIImage(systemName: expandedDraft ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")) { [weak self] _ in

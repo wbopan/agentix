@@ -1045,6 +1045,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     private func setScreenLocked(_ locked: Bool) {
         guard activity.screenLocked != locked else { return }
         activity.screenLocked = locked
+#if os(macOS)
+        if locked { MacWindows.suspendRecordingWindows() }
+#endif
         if !locked {
             lastInteractionAt = Date()
             activity.isIdle = false
