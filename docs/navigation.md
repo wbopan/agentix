@@ -48,8 +48,8 @@ primary and alternate Hub addresses. Links stay within the current account.
 
 On Hubs with manual read markers, swipe a pinned chat or use its menu to
 mark it read or unread. ⇧⌘U toggles the current chat. ⌥⌘U jumps to the next
-unread chat in the visible pin order. ⌥⌘J looks for a conversation waiting for
-you, including peers of the current chat. Use **Move Pin** on a sidebar row
+unread chat in the visible pin order. ⌥⌘J jumps to a pending question, checking
+visible pins and then peers of the current chat. Use **Move Pin** on a sidebar row
 to reorder it without dragging. Undo is available for sibling moves and for
 moving a single chat between groups. With the Mac pin list focused, ↑ and ↓
 visit visible chats. Use ← and → to collapse or expand a group, go to its

@@ -252,7 +252,7 @@ enum Cmd {
     }
     static let nextWaiting = make("nextWaiting", "Next Waiting for You", [], "questionmark.bubble", .chats, "j", [.command, .option],
                                   needs: { $0.nav.nextAttention($0.model, waiting: true) != nil }) {
-        if let id = $0.nav.nextAttention($0.model, waiting: true) { $0.nav.open(id) }
+        if let id = $0.nav.nextAttention($0.model, waiting: true) { $0.nav.openWaiting(id) }
         return nil
     }
     static let searchChats = make("searchChats", "Search Chats", ["搜索对话"], "magnifyingglass", .general, "f") { ctx in
@@ -639,8 +639,12 @@ final class Keys {
     @ObservationIgnored var pendingLink: UUID?
     @ObservationIgnored weak var wikiHost: PageWebHost?
     var pageLink: DeepLink?
+    var waitingSession: String?
     var messageTarget: MessageTarget? {
-        didSet { feedback.dismissNavigation() }
+        didSet {
+            waitingSession = nil
+            feedback.dismissNavigation()
+        }
     }
     let feedback = ToastCenter()
     var openWindow: ((WindowLaunch) -> Void)?
@@ -1340,6 +1344,11 @@ extension Nav {
 
     private func openEntry(_ id: String, _ model: AppModel) {
         open(id)
+    }
+
+    func openWaiting(_ id: String) {
+        open(id)
+        keys.waitingSession = resolvedSessionID(id)
     }
 
     func nextAttention(_ model: AppModel, waiting: Bool) -> String? {

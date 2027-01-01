@@ -716,7 +716,9 @@ private struct AttentionJump: View {
         if let id = waiting ?? unread {
             let title = waiting == nil ? "Next Unread" : "Next Waiting for You"
             Button {
-                if !nav.isIgnoringDrawerTap { nav.open(id) }
+                guard !nav.isIgnoringDrawerTap else { return }
+                if let waiting { nav.openWaiting(waiting) }
+                else { nav.open(id) }
             } label: {
                 Image(systemName: waiting == nil ? "envelope.badge" : "questionmark.bubble")
                     .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)

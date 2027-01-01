@@ -563,6 +563,12 @@ struct NavigationCheck {
         precondition(one.current == "first" && two.current == "second" && one.canGoForwardMain)
         one.goForwardMain()
         precondition(one.current == "second" && !one.canGoForwardMain)
+        model.agentStates.report("first", working: true, pose: nil, asking: true)
+        _ = Cmd.nextWaiting.run(context)
+        precondition(one.current == "first" && one.keys.waitingSession == "first")
+        precondition(two.current == "second" && two.keys.waitingSession == nil)
+        one.open("second")
+        precondition(one.keys.waitingSession == nil)
         print("Two AppKit windows, pane routing, history and swipe ownership passed")
 
         let host = one.rootHost

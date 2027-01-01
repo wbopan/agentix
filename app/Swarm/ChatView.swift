@@ -403,6 +403,14 @@ struct ChatView: View {
             .task(id: presentedTarget) {
                 if let presentedTarget { await revealMessage(presentedTarget) }
             }
+            .onChange(of: nav.keys.waitingSession == sessionID && host.presentedSession == sessionID,
+                      initial: true) { _, ready in
+                guard ready, nav.keys.waitingSession == sessionID else { return }
+                nav.keys.waitingSession = nil
+                // The live question follows the transcript. An explicit jump to it
+                // takes precedence over landing on the first unread reply.
+                if state?.question != nil { host.sendCommand("scrollToBottom") }
+            }
             .background(Color.paper.ignoresSafeArea())
             .sheet(item: $selectedStep) { item in
                 StepDetail(item: item, sessionID: sessionID)
