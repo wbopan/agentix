@@ -677,6 +677,13 @@ export function createTools(b: Board) {
       );
 
       const sections: string[] = [];
+      // Channel clients need the same state as the listing without parsing names or titles.
+      const members: Record<string, { status: string; self_wake: boolean }> = Object.create(null);
+      const record = (a: Row) => {
+        const wake = format.selfWakeAt(b, a);
+        if (channel) members[a.name] = { status: a.status, self_wake: Boolean(wake) };
+        return format.record(b, a, me, wake);
+      };
       if (channel) {
         const rows = sortEnriched(
           b.all(
@@ -685,7 +692,7 @@ export function createTools(b: Board) {
             channel, channel,
           ).filter(visible).map(enrich),
         );
-        const body = rows.map((r) => b.record(r.a, me)).join("\n") || "None.";
+        const body = rows.map((r) => record(r.a)).join("\n") || "None.";
         sections.push(`## Agents in ${channel}`, body);
       } else {
         const allRows = sortEnriched(b.all(`SELECT *, ${LAST_STEP} FROM agents`).filter(visible).map(enrich));
@@ -709,7 +716,7 @@ export function createTools(b: Board) {
       }
       if (archived.length) {
         sections.push(`## Archived (${archived.length})`, showAll
-          ? archived.sort((x, y) => y.archived_at - x.archived_at).map(a => b.record(a, me)).join("\n")
+          ? archived.sort((x, y) => y.archived_at - x.archived_at).map(record).join("\n")
           : "Collapsed; pass all=true to expand.");
       }
       const machines = b.machines();
@@ -729,12 +736,13 @@ export function createTools(b: Board) {
       }
       const repos = b.availableRepos();
       const repoLines = [...repos.map((r) => `- ${r}`), "- none (no repo, ~/workspace)"];
-      return [
+      const text = [
         ...sections,
         ...(defaults.length ? ["## Engine defaults (omit model to inherit, or pass bare engine name)", defaults.join("\n")] : []),
         "## Models (model)", models.join("\n") || "None.",
         "## Repos (repo)", repoLines.join("\n"),
       ].join("\n\n");
+      return channel ? { text, _meta: { "agentix/agents": members } } : text;
     },
 
     update: (me: Row, args: Row) => {

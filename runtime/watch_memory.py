@@ -300,18 +300,19 @@ def board(tool, **args):
     result = subprocess.run([sys.executable, str(Path(__file__).with_name("board.py")), "-o", "json", "--session", "watch-memory", tool,
                              "--json", json.dumps(args)], capture_output=True, text=True,
                             timeout=35, check=True)
-    return json.loads(result.stdout)["text"]
+    return json.loads(result.stdout)
 
 
 def deliver(data):
-    # Kill clears the maintainer's own Dream timer. Don't resurrect it.
-    listing = board("agents", channel=TARGET)
-    line = next((s for s in listing.splitlines() if s.startswith((f"- @{TARGET} ", f"- @{TARGET}:"))), None)
-    if line is None:
+    # Names and titles can contain status and timer text. Use only the Hub's channel metadata.
+    listing = board("agents", channel=TARGET, all=True)
+    record = listing.get("_meta", {}).get("agentix/agents", {}).get(TARGET)
+    if record is None:
         raise RuntimeError("cannot confirm maintainer status")
-    if "wakes itself at " not in line or ": idle," not in line:
+    # "ready" is an unread reply. Kill clears the Dream timer, so require a self-wake.
+    if record.get("status") not in ("idle", "ready") or record.get("self_wake") is not True:
         return False
-    receipt = board("post", **data)
+    receipt = board("post", **data)["text"]
     if not receipt.startswith(f"Posted {TARGET}#") or not any(
             f"@{TARGET} {status}" in receipt for status in ("was idle", "is working", "is offline")):
         raise RuntimeError("no delivery receipt for memory batch")

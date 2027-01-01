@@ -60,6 +60,27 @@ def _commit_as(
 
 
 class MemoryBatchTest(unittest.TestCase):
+    def test_delivery_status(self):
+        receipt = {"text": "Posted memory-maintainer#2. @memory-maintainer was idle and is woken now."}
+        for status in ("idle", "ready", "working", "needs_input", "failed", "archived", "unknown"):
+            for scheduled in (True, False):
+                with self.subTest(status=status, scheduled=scheduled):
+                    listing = {"_meta": {"agentix/agents": {
+                        "memory-maintainer": {"status": status, "self_wake": scheduled},
+                        "memory-maintainer-old": {"status": "idle", "self_wake": True},
+                    }}}
+                    with mock.patch.object(watch_memory, "board", side_effect=[listing, receipt]) as board:
+                        allowed = scheduled and status in ("idle", "ready")
+                        self.assertEqual(watch_memory.deliver({}), allowed)
+                        self.assertEqual(board.call_count, 2 if allowed else 1)
+
+    def test_missing_channel_metadata(self):
+        text = "- @memory-maintainer: ready, wakes itself at 2099-01-01 08:00."
+        with mock.patch.object(watch_memory, "board", return_value={"text": text}) as board:
+            with self.assertRaisesRegex(RuntimeError, "cannot confirm maintainer status"):
+                watch_memory.deliver({})
+            board.assert_called_once_with("agents", channel="memory-maintainer", all=True)
+
     def test_policy_limits(self):
         pending = {"one": {"count": 2, "last": 100}}
         self.assertTrue(ready(pending, 100, size=2))
