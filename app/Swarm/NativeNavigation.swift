@@ -54,18 +54,31 @@ extension Nav {
     /// The pinned list can arrive before the directory of retired sessions.
     /// Share the in-flight directory request for unknown IDs. A newer navigation
     /// or a change of Hub always supersedes the pending destination.
-    func withSessionDirectory(for id: String, _ visit: @escaping @MainActor (Nav) -> Void) {
+    func prepareDestination(_ id: String? = nil, _ visit: @escaping @MainActor (Nav) -> Void) {
         keys.pendingLink = nil
-        guard let model = appModel, model.listed.peek(id) == nil, model.boardIDs[id] == nil,
-              resolvedSessionID(id) == id else { return visit(self) }
+        guard let model = appModel else { return visit(self) }
+        let unknown = id.map { model.listed.peek($0) == nil && model.boardIDs[$0] == nil && resolvedSessionID($0) == $0 } ?? false
+        let wiki = page == .memory ? keys.wikiHost : nil
+        guard unknown || wiki != nil else { return visit(self) }
         let request = UUID()
         keys.pendingLink = request
         let generation = model.serverGeneration
         Task { [weak self] in
-            await Mentions.refresh(model)
+            if unknown { await Mentions.refresh(model) }
             guard let self, keys.pendingLink == request else { return }
-            keys.pendingLink = nil
+            defer { if keys.pendingLink == request { keys.pendingLink = nil } }
             guard appModel === model, generation == model.serverGeneration else { return }
+            // The editor owns its drafts. Check them immediately before replacing
+            // the page, including when a link arrives during an unsaved edit.
+            if let wiki {
+                let saved = await wiki.flushPendingSaves()
+                guard keys.pendingLink == request, page == .memory, keys.wikiHost === wiki,
+                      generation == model.serverGeneration else { return }
+                guard saved else {
+                    keys.feedback.show("Resolve the unsaved Wiki edit before leaving.")
+                    return
+                }
+            }
             visit(self)
         }
     }
@@ -81,12 +94,12 @@ extension Nav {
         keys.pendingLink = nil
         switch link {
         case .chat(let session, let message):
-            withSessionDirectory(for: session) { nav in
+            prepareDestination(session) { nav in
                 nav.open(session)
                 nav.keys.messageTarget = nav.target(from: session, message: message)
             }
         case .agent(let name):
-            withSessionDirectory(for: name) { nav in
+            prepareDestination(name) { nav in
                 guard let session = model.sessionID(forAgentName: name) else {
                     nav.keys.feedback.show("Agent unavailable")
                     return
@@ -97,8 +110,10 @@ extension Nav {
             openPage(.memory)
             if case .wikiFile = link { keys.pageLink = link }
         case .channels, .channel:
-            openPage(.channels)
-            if case .channel = link { keys.pageLink = link }
+            prepareDestination { nav in
+                nav.openPage(.channels)
+                if case .channel = link { nav.keys.pageLink = link }
+            }
         case .settings(let pane):
             model.requestedSettingsPane = pane.flatMap(SettingsPane.resolve(rawValue:))
             model.openSettings(settings)
@@ -166,7 +181,7 @@ struct WindowRoutes: ViewModifier {
         if let page = launch.page.flatMap(Page.init(rawValue:)) {
             nav.openPage(page)
         } else if let session = launch.session {
-            nav.withSessionDirectory(for: session) { [model] nav in
+            nav.prepareDestination(session) { [model] nav in
                 let target = nav.resolvedSessionID(session)
                 if model.manualUnread.peek(target) == true { model.markRead(target, force: true) }
                 nav.openInMain(target)

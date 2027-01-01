@@ -614,7 +614,7 @@ struct CommandCenter: View {
         switch row.kind {
         case .agent:
             close()
-            nav.withSessionDirectory(for: row.id) { [bodyQuery] nav in
+            nav.prepareDestination(row.id) { [bodyQuery] nav in
                 nav.open(row.id)
                 nav.keys.messageTarget = nav.target(from: row.id, message: row.message, query: bodyQuery)
             }

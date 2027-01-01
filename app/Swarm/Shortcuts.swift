@@ -636,6 +636,7 @@ final class Keys {
     var pdfFind: (file: FileRef, finder: DocumentFind)?
     var draftReview: DraftReview?
     @ObservationIgnored var pendingLink: UUID?
+    @ObservationIgnored weak var wikiHost: PageWebHost?
     var pageLink: DeepLink?
     var messageTarget: MessageTarget? {
         didSet { feedback.dismissNavigation() }

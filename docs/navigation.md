@@ -39,8 +39,8 @@ Use **Copy Link** to link to an agent by name. The app accepts
 `agentix://wiki/topics/notes.md`, `agentix://channels/design#23` and
 `agentix://settings/network`. A channel link uses the post number within that
 channel. Omit the number to open the channel. The current time range and
-channel filters still apply. A Wiki link waits for
-pending edits to save. If the editor reports a conflict, it stays open.
+channel filters still apply. When you follow a link from the Wiki, the app
+waits for pending edits to save. If the editor reports a conflict, it stays open.
 Links to earlier sessions follow their agent and look for the original
 message in its history. The app also recognizes links under the configured
 primary and alternate Hub addresses. Links stay within the current account.

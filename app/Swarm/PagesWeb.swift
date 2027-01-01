@@ -482,6 +482,7 @@ struct MemoryView: View {
 #endif
             .onAppear {
                 let h = host ?? PageWebHost(page: "memory", tab: "")
+                nav.keys.wikiHost = h
                 if case .wikiFile(let file) = nav.keys.pageLink {
                     h.launchExtra["file"] = file
                     nav.keys.pageLink = nil
@@ -506,6 +507,7 @@ struct MemoryView: View {
                 if !opened { nav.keys.feedback.show("Resolve the unsaved Wiki edit before opening another file.") }
             }
             .onDisappear {
+                if nav.keys.wikiHost === host { nav.keys.wikiHost = nil }
 #if os(macOS)
                 if let window = hostedWindow {
                     MacWindows.clearCloseGuard(for: window)

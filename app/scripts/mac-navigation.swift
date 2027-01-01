@@ -45,7 +45,8 @@ struct NavigationCheck {
 
     static func wikiWindow() async throws {
         let model = AppModel()
-        let window = window(Nav(), model: model)
+        let nav = Nav()
+        let window = window(nav, model: model)
         let host = PageWebHost(page: "memory")
         defer {
             MacWindows.clearCloseGuard(for: window)
@@ -66,6 +67,18 @@ struct NavigationCheck {
         precondition(clean, "Unexpected pending edits in a new Wiki window")
         let accepted = await host.flushPendingSaves()
         precondition(accepted, "Native close denied despite a clean Wiki editor")
+        nav.openPage(.memory)
+        nav.keys.wikiHost = host
+        nav.follow(.channel("design", post: 23), model: model, settings: EnvironmentValues().settingsOpener)
+        precondition(nav.keys.pendingLink != nil)
+        nav.openPage(.environment)
+        try await Task.sleep(for: .milliseconds(200))
+        precondition(nav.page == .environment && nav.keys.pageLink == nil)
+        nav.openPage(.memory)
+        nav.follow(.channel("design", post: 23), model: model, settings: EnvironmentValues().settingsOpener)
+        try await waitUntil("Clean Wiki editor blocked a channel link") { nav.page == .channels }
+        precondition(nav.keys.pageLink == .channel("design", post: 23))
+        nav.openPage(.memory)
         MacWindows.setCloseGuard(for: window) { [weak host] in
             guard let host else { return false }
             return await host.flushPendingSaves()

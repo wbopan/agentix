@@ -486,7 +486,7 @@ struct ThreadsView: View {
                     ForEach(remoteHits) { hit in
                         SearchHitRow(hit: hit, query: query, selected: hit.id == selection) {
                             guard !nav.isIgnoringDrawerTap else { return }
-                            nav.withSessionDirectory(for: hit.id) { [open, query] nav in
+                            nav.prepareDestination(hit.id) { [open, query] nav in
                                 open(hit.id)
                                 if hit.source != "title" {
                                     nav.keys.messageTarget = nav.target(from: hit.id, message: hit.sourceId, query: query)
