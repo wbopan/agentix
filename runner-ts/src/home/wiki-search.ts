@@ -22,7 +22,10 @@ function cosine(a: number[], b: number[]) {
   return score;
 }
 
-const warm = new Map<string, Record<string, unknown>>();
+const warm = new Map<string, {
+  provider: string | NonNullable<typeof overlay.wikiEmbeddings>;
+  entries: Record<string, unknown>;
+}>();
 
 function vector(value: unknown): value is number[] {
   return Array.isArray(value) && value.every(Number.isFinite) && value.some(n => n !== 0);
@@ -41,9 +44,13 @@ async function semantic(query: string, pages: Page[], claude: boolean) {
   const timeout = setTimeout(() => controller.abort(), 3000);
   try {
     const file = join(STATE, claude ? "wiki-embeddings-claude.json" : "wiki-embeddings.json");
-    const cache = warm.get(file) ?? readObject(file);
-    const provider = digest(String(embed));
-    const keys = pages.map(p => digest(provider + "\0" + p.path + "\0" + p.content));
+    // The same function can select different, equally sized models at startup.
+    // Without an explicit revision only reuse vectors for this function instance.
+    const revision = overlay.wikiEmbeddingCacheKey?.trim();
+    const provider = revision || embed;
+    const current = warm.get(file);
+    const cache = current?.provider === provider ? current.entries : revision ? readObject(file) : {};
+    const keys = pages.map(p => digest(JSON.stringify([revision, claude, p.path, p.content])));
     const vectors = new Map<string, number[]>();
     const missing: Page[] = [];
     for (const [i, key] of keys.entries()) {
@@ -71,10 +78,10 @@ async function semantic(query: string, pages: Page[], claude: boolean) {
       vectors.set(keys[i], vector);
       return { page, score };
     });
-    warm.set(file, cache);
-    if (offset || Object.keys(cache).length !== pages.length) {
-      const entries = Object.fromEntries(vectors);
-      warm.set(file, entries);
+    const changed = offset > 0 || Object.keys(cache).length !== pages.length;
+    const entries = changed ? Object.fromEntries(vectors) : cache;
+    warm.set(file, { provider, entries });
+    if (revision && changed) {
       try { writeAtomic(file, JSON.stringify(entries), 0o600); }
       catch { /* A read-only cache must not discard a valid ranking. */ }
     }

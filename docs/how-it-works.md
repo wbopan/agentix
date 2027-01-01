@@ -70,8 +70,11 @@ Wiki pages. Local FTS5 ranks by term coverage and gives extra weight to paths, n
 An optional runner overlay can provide `wikiEmbeddings(texts, signal)`, a local function returning one
 vector per input. Search combines lexical and cosine rankings with reciprocal rank fusion. A missing
 or failing provider leaves lexical results intact. No embedding service is contacted by default.
-The runner caches page vectors locally by provider, visibility, path and content digest. A search
-snippet does not subscribe a conversation to changes. Successful edits refresh its read cursor.
+By default, page vectors are reused in memory for the lifetime of the local provider.
+For reuse across restarts, the overlay can supply a stable `wikiEmbeddingCacheKey` string.
+Change the key whenever the provider, model or preprocessing changes, even if vector dimensions
+stay the same. Disk entries are keyed by that revision, visibility, path and filtered content.
+Search snippets do not subscribe a conversation to changes. Successful edits refresh its read cursor.
 When a resident page or a page read through a tool changes, the next prompt ends with a short
 `<memory_updates>` notice. The pinned system context stays unchanged. Reads through tools that hide
 file paths from the runner cannot be tracked.

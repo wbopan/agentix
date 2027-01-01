@@ -26,6 +26,8 @@ export interface Overlay {
   wikiOrigin?: string;
   /** Optional local embedding provider for Wiki search, one vector per input. */
   wikiEmbeddings?: (texts: string[], signal: AbortSignal) => Promise<number[][]>;
+  /** Stable provider, model and preprocessing revision. Omit to keep vectors in memory only. */
+  wikiEmbeddingCacheKey?: string;
   /** More MCP config files (JSON with mcpServers.agentix.url) to find the board's address in. */
   boardMcpConfigs?: string[];
   codexGatewayUrl?: string;

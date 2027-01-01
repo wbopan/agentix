@@ -1,4 +1,6 @@
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { HOME, STATE } from "../src/env/paths";
@@ -7,6 +9,7 @@ import { pinSessionResident, residentFiles } from "../src/home/wiki";
 import { searchWiki } from "../src/home/wiki-search";
 import { memoryUpdates, trackWikiRead } from "../src/home/wiki-updates";
 import { overlay } from "../src/overlay";
+import { setup } from "./cli-fixture";
 
 seedWiki(join(HOME, "personal-wiki"), {});
 
@@ -148,13 +151,61 @@ it("rejects unusable provider results and refreshes cached vectors after a dimen
   } finally { overlay.wikiEmbeddings = previous; }
 });
 
+it.each([true, false])("isolates equal-dimensional models across local Hub restarts (versioned: %s)", async versioned => {
+  const f = setup();
+  const root = join(f.home, "personal-wiki");
+  execFileSync("git", ["init", "-q", root]);
+  writeFileSync(join(root, "a.md"), "kitten");
+  writeFileSync(join(root, "b.md"), "puppy");
+  const provider = join(f.home, "provider.mjs");
+  // The same provider code selects two coordinate systems from configuration.
+  writeFileSync(provider, `
+    import { appendFileSync } from "node:fs";
+    export default {
+      wikiEmbeddingCacheKey: process.env.TEST_REVISION,
+      async wikiEmbeddings(texts) {
+        appendFileSync(process.env.HOME + "/sizes", texts.length + " ");
+        return texts.map(text => {
+          const vector = text === "cat" || text === "kitten" ? [1, 0] : [0, 1];
+          return process.env.MODEL === "A" ? vector : vector.reverse();
+        });
+      }
+    };`);
+  for (const model of ["A", "A", "B"]) {
+    const { child, url } = await f.local({ AGENTIX_RUNNER_OVERLAY: provider, MODEL: model, TEST_REVISION: versioned ? model : "" });
+    try {
+      for (let id = 1; id <= 2; id++) {
+        const response = await fetch(url + "/mcp/tok", {
+          method: "POST", headers: { "Content-Type": "application/json", "X-Agentix-Session": "home-everything" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call",
+            params: { name: "search_wiki", arguments: { query: "cat", limit: 1 } } }),
+          signal: AbortSignal.timeout(5000),
+        });
+        expect(response.status).toBe(200);
+        const { result } = await response.json() as { result: { isError: boolean; content: { text: string }[] } };
+        expect(result.isError, result.content[0].text).toBe(false);
+        expect(JSON.parse(result.content[0].text)).toEqual([{ path: "a.md", snippet: "kitten" }]);
+      }
+    } finally {
+      const exit = once(child, "exit", { signal: AbortSignal.timeout(5000) });
+      child.kill();
+      expect((await exit)[0]).toBe(0);
+    }
+  }
+  expect(readFileSync(join(f.home, "sizes"), "utf8").trim().split(" ").map(Number))
+    .toEqual([3, 1, versioned ? 1 : 3, 1, 3, 1]);
+  expect(readdirSync(f.state).filter(name => name.startsWith("wiki-embeddings"))).toHaveLength(versioned ? 1 : 0);
+});
+
 it("caches unchanged vectors but recomputes the query and edited pages", async () => {
   const root = join(HOME, "personal-wiki");
   const file = join(root, "topics/cached.md");
   writeFileSync(file, "stable entry");
   const previous = overlay.wikiEmbeddings;
   const calls: string[][] = [];
+  const previousKey = overlay.wikiEmbeddingCacheKey;
   try {
+    overlay.wikiEmbeddingCacheKey = "local-example-v1";
     overlay.wikiEmbeddings = async texts => {
       calls.push(texts);
       return texts.map(t => [1, t.length]);
@@ -170,5 +221,12 @@ it("caches unchanged vectors but recomputes the query and edited pages", async (
     expect(readFileSync(cache, "utf8")).not.toContain("new entry");
     await searchWiki("filtered", 1, "cache", true);
     expect(calls[3]).toContain("new entry");
-  } finally { overlay.wikiEmbeddings = previous; }
+    expect(readFileSync(cache, "utf8")).not.toContain(overlay.wikiEmbeddingCacheKey);
+    overlay.wikiEmbeddingCacheKey = "local-example-v2";
+    await searchWiki("after upgrade", 1, "cache", false);
+    expect(calls[4]).toContain("new entry");
+  } finally {
+    overlay.wikiEmbeddings = previous;
+    overlay.wikiEmbeddingCacheKey = previousKey;
+  }
 });
