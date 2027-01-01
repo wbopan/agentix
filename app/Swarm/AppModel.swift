@@ -20,6 +20,7 @@ final class AppModel {
 
     /// The settings sheet on iPhone and iPad (the Mac opens its Settings window instead).
     var showSettings = false
+    var requestedSettingsPane: SettingsPane?
     /// Apple-native first-run onboarding sheet (`OnboardingView`).
     var showOnboarding = false
     /// True when the user explicitly opened Setup Assistant from Settings or the disconnected prompt.
@@ -370,6 +371,58 @@ final class AppModel {
         var readAt: Double = 0
     }
     private(set) var readStates = Keyed<ReadState>()
+    private(set) var manualUnread = Keyed<Bool>()
+    @ObservationIgnored private var manualSeq: [String: Int] = [:]
+    @ObservationIgnored private var readWrites: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+
+    /// Manual marks are independent of both clock-based reply watermarks. A list requested
+    /// before the write must not reverse it while the corresponding stream event is in flight.
+    func observeManualUnread(_ id: String, _ value: Bool?, seq: Int?) {
+        guard let value, readWrites[id] == nil else { return }
+        if let last = manualSeq[id], (seq ?? -1) <= last { return }
+        manualSeq[id] = seq
+        manualUnread[id] = value
+    }
+
+    func toggleUnread(_ id: String) {
+        guard !id.isEmpty, !archivedSessions.contains(id) else { return }
+        if hasUnread(id) {
+            markRead(id, force: true)
+        } else {
+            manualUnread[id] = true
+            syncBadge(force: true)
+            postReadChange(id, unread: true, previous: false)
+        }
+    }
+
+    private func postReadChange(_ id: String, unread: Bool, previous: Bool) {
+        let generation = serverGeneration
+        let client = api
+        let device = NotificationManager.deviceID
+        let token = UUID()
+        let predecessor = readWrites[id]?.task
+        let task = Task { [weak self] in
+            await predecessor?.value
+            guard let self, generation == self.serverGeneration else { return }
+            defer {
+                if self.readWrites[id]?.id == token { self.readWrites[id] = nil }
+            }
+            do {
+                if unread { try await client.markUnread(id) }
+                else { try await client.markRead(id, deviceID: device) }
+                guard generation == self.serverGeneration, self.readWrites[id]?.id == token else { return }
+                self.manualSeq[id] = max(self.manualSeq[id] ?? 0, self.seq)
+            } catch {
+                guard generation == self.serverGeneration, self.readWrites[id]?.id == token,
+                      unread || previous else { return }
+                self.manualUnread[id] = previous
+                self.syncBadge(force: true)
+                self.actionError = ActionError(title: "Couldn’t update read status",
+                                              message: "Check your connection and Hub version.")
+            }
+        }
+        readWrites[id] = (token, task)
+    }
 
     /// Returns whether a listed conversation changed unread status, for batched badge sync.
     @discardableResult
@@ -389,7 +442,9 @@ final class AppModel {
     /// Unlike `isUnread(_:)`, this is not gated on `isNotifiable` (RFC 1.2 push/app-badge eligibility)
     /// so inline `@mention` and source-arc avatars still show unread blue dots for unpinned peers.
     func hasUnread(_ id: String) -> Bool {
-        guard !archivedSessions.contains(id), !id.isEmpty, let st = readStates[id] else { return false }
+        guard !archivedSessions.contains(id), !id.isEmpty else { return false }
+        if manualUnread[id] == true { return true }
+        guard let st = readStates[id] else { return false }
         return st.unreadAt > st.readAt
     }
 
@@ -401,6 +456,7 @@ final class AppModel {
 
     func isUnread(_ s: SessionSummary) -> Bool {
         guard !archivedSessions.contains(s.id), isNotifiable(s) else { return false }
+        if manualUnread[s.id] ?? s.manualUnread ?? false { return true }
         let tracked = readStates[s.id]
         return max(s.unreadAt ?? 0, tracked?.unreadAt ?? 0) > max(s.readAt ?? 0, tracked?.readAt ?? 0)
     }
@@ -421,6 +477,10 @@ final class AppModel {
         let tracked = readStates.peek(id)
         let existingUnreadAt = max(existing?.unreadAt ?? 0, tracked?.unreadAt ?? 0)
         let existingReadAt = max(existing?.readAt ?? 0, tracked?.readAt ?? 0)
+        let wasManual = manualUnread.peek(id) == true
+        // Background list refreshes and view updates are not user intent to clear a manual mark.
+        guard force || !wasManual else { return }
+        if wasManual { manualUnread[id] = false }
         let wasUnread = existingUnreadAt > existingReadAt
         guard force || wasUnread else { return }
 
@@ -441,11 +501,7 @@ final class AppModel {
         let lastPosted = lastReadPostedAt[id] ?? .distantPast
         if force || wasUnread || Date().timeIntervalSince(lastPosted) >= 1.0 {
             lastReadPostedAt[id] = Date()
-            let deviceID = NotificationManager.deviceID
-            let api = self.api
-            Task {
-                try? await api.markRead(id, deviceID: deviceID)
-            }
+            postReadChange(id, unread: false, previous: wasManual)
         }
     }
 
@@ -609,6 +665,10 @@ final class AppModel {
         Mentions.reset()
         // A restored Hub may reuse session IDs with different read and reply timestamps.
         readStates = Keyed<ReadState>()
+        manualUnread = Keyed<Bool>()
+        manualSeq.removeAll()
+        readWrites.removeAll()
+        requestedSettingsPane = nil
         for task in loading.values { task.cancel() }
         for id in loading.keys { loadGeneration[id, default: 0] &+= 1 }
         loading.removeAll()

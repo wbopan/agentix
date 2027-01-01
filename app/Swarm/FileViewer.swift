@@ -236,6 +236,7 @@ struct FileViewerView: View {
     private var documentBody: some View {
         ZStack(alignment: .bottom) {
             ArtifactWebView(host: host)
+                .modifier(FindOverlay(host: host.inner, identity: fileIdentityKey))
                 .background(Color.paper)
                 .overlay {
                     if isLoading && loadedFile == nil && loadedArchive == nil {

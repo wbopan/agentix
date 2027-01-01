@@ -1,0 +1,36 @@
+import Foundation
+import Testing
+@testable import AgentixCore
+
+struct DeepLinkTests {
+    @Test func roundTrip() throws {
+        let links: [DeepLink] = [.agent("review"), .chat("s-1", message: "文&章#1?"),
+                                 .wiki, .channels, .settings(nil), .settings("network")]
+        for link in links {
+            let url = try #require(link.url)
+            #expect(DeepLink(url) == link)
+        }
+    }
+
+    @Test func originsAndPaths() throws {
+        let endpoints = HubEndpoints(primary: "https://hub.test", alternate: "https://second.test/base")
+        let valid = try #require(URL(string: "https://second.test/base/#/chat/abc"))
+        #expect(DeepLink(valid, endpoints: endpoints) == .chat("abc", message: nil))
+        for raw in ["https://hub.test.evil.test/#/chat/x", "https://hub.test:1234/#/chat/x",
+                    "https://second.test/#/chat/x", "https://hub.test/#//chat/x",
+                    "agentix://chat/", "agentix://chat/%2e%2e", "agentix://chat/a%2Fb",
+                    "agentix://agent/a?msg=z", "agentix://chat/a?msg=x&msg=y",
+                    "agentix://user@chat/x", "agentix://chat/x#unexpected"] {
+            let url = try #require(URL(string: raw))
+            #expect(DeepLink(url, endpoints: endpoints) == nil)
+        }
+    }
+
+    @Test func messageHit() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let data = Data(#"{"id":"s","title":"Title","snippet":"Hi","ts":1,"source":"item","source_id":"i"}"#.utf8)
+        let hit = try decoder.decode(SearchHit.self, from: data)
+        #expect(hit.sourceId == "i")
+    }
+}

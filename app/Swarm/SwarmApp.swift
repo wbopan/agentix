@@ -20,8 +20,8 @@ struct SwarmApp: App {
         IconFont.register()
     }
 
-    private var rootView: some View {
-        RootView()
+    private func rootView(_ launch: WindowLaunch?) -> some View {
+        RootView(launch: launch)
             .id(model.serverGeneration)
             .writingToolsBehavior(.disabled)
             .writingToolsAffordanceVisibility(.hidden)
@@ -48,8 +48,8 @@ struct SwarmApp: App {
     }
 
     var body: some Scene {
-        WindowGroup(id: "main") {
-            rootView
+        WindowGroup(id: "main", for: WindowLaunch.self) { $launch in
+            rootView(launch)
         }
         .commands {
             SwarmCommands(model: model)
@@ -1657,6 +1657,7 @@ final class Nav {
             current: activeMain, previous: previous, home: model?.homeSessionID, split: split
         )
         applyAgentDestination(destination, target: target)
+        if model?.manualUnread.peek(target) == true { model?.markRead(target, force: true) }
     }
 
     private func applyAgentDestination(_ destination: SwarmRouting.AgentDestination, target: String) {
@@ -2257,6 +2258,7 @@ enum Page: String, Hashable, CaseIterable, Sendable {
 }
 
 struct RootView: View {
+    var launch: WindowLaunch? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
@@ -2596,6 +2598,7 @@ struct RootView: View {
             }
         }
         .modifier(KeyboardHost())
+        .modifier(WindowRoutes(launch: launch, nav: nav))
         .environment(nav)
         .onAppear {
             nav.appModel = model
@@ -2605,7 +2608,7 @@ struct RootView: View {
                 nav.openPage(page)
             } else {
 #if os(macOS)
-                if UserDefaults.standard.string(forKey: "open") == nil,
+                if launch == nil, UserDefaults.standard.string(forKey: "open") == nil,
                    let restored = MacWindows.consumeLastClosedDestination() {
                     if let page = restored.page {
                         nav.openPage(page)
@@ -2789,7 +2792,10 @@ struct RootView: View {
             PhoneCoverHost(scopeID: nav.active).environment(nav).environment(model)
         }
         .onChange(of: model.loadedOnce ? NotificationManager.shared.pendingRoute : nil, initial: true) { _, route in
-            if let route {
+            if let route, NotificationManager.shared.pendingRoute?.id == route.id {
+#if os(macOS)
+                if let front = MacWindows.chatWindows.first, let owner = MacWindows.nav(for: front), owner !== nav { return }
+#endif
                 handleNotificationRoute(route)
             }
         }
@@ -2942,7 +2948,10 @@ private struct Detail: View {
                         }
                         .buttonStyle(.borderedProminent)
                     }
-                    Button("Show Sidebar") { nav.toggle() }
+                    Button("Show Sidebar") {
+                        if nav.split { nav.keys.columns = .all }
+                        else if !nav.showThreads { nav.toggle() }
+                    }
                 }
             }
         }

@@ -537,6 +537,7 @@ extension AppModel {
         }
         for s in list.sessions {
             report(s, seq: list.seq)
+            observeManualUnread(s.id, s.manualUnread, seq: list.seq)
             recordReadState(s.id, unreadAt: s.unreadAt, readAt: s.readAt)
         }
 
@@ -800,6 +801,7 @@ extension AppModel {
                         watermarks.recordDetail(id, seq: appliedSeq)
                     }
                     report(incoming.state.summary, seq: appliedSeq)
+                    observeManualUnread(id, incoming.state.manualUnread, seq: r.seq)
                     let badgeChanged = recordReadState(id, unreadAt: incoming.state.unreadAt, readAt: incoming.state.readAt)
                     if visibleSessionIDs.contains(id), NotificationManager.shared.isSessionActivelyVisible(id), hasUnread(id) {
                         markRead(id)
@@ -1077,6 +1079,7 @@ extension AppModel {
         var badgeChanged = false
         for p in projected {
             if let sid = p.session, (p.unreadAt != nil || p.readAt != nil) {
+                observeManualUnread(sid, p.manualUnread, seq: nil)
                 if recordReadState(sid, unreadAt: p.unreadAt, readAt: p.readAt) { badgeChanged = true }
             }
         }

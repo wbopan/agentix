@@ -70,6 +70,7 @@ struct ArtifactPaneView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             ArtifactWebView(host: host)
+                .modifier(FindOverlay(host: host.inner, identity: targetKey))
                 .background(Color.paper)
                 .overlay {
                     if isLoading && loaded == nil {

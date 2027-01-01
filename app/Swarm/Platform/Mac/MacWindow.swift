@@ -326,7 +326,9 @@ enum MacWindows {
         hasAdoptedAnyChatWindow = true
         tracked.add(window)
         window.tabbingMode = .disallowed
-        if UserDefaults.standard.string(forKey: "macWindow") == nil, window.setFrameAutosaveName(frameName) {
+        if let previous = chatWindows.first(where: { $0 !== window && $0.isVisible }) {
+            _ = window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX + 22, y: previous.frame.maxY - 22))
+        } else if UserDefaults.standard.string(forKey: "macWindow") == nil, window.setFrameAutosaveName(frameName) {
             window.setFrameUsingName(frameName)
         }
         applyWindowSizeArgument(window)

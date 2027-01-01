@@ -1,0 +1,172 @@
+import SwiftUI
+import WebKit
+
+@MainActor @Observable
+final class DocumentFind {
+    @ObservationIgnored private weak var host: ChatWebHost?
+    private(set) var visible = false
+    private(set) var focus = 0
+    private(set) var count = ""
+    private(set) var earlier = false
+    private var revision = 0
+    private var usedWebKit = false
+    var query = "" {
+        didSet { if query != oldValue { run("find") } }
+    }
+
+    init(host: ChatWebHost) { self.host = host }
+
+    func show(selection: Bool = false) {
+        visible = true
+        focus += 1
+        if selection { run("getSelectionForFind") }
+    }
+
+    func close() {
+        guard visible else { return }
+        visible = false
+        query = ""
+        count = ""
+        earlier = false
+        revision += 1
+        host?.webView.evaluateJavaScript("window.ChatFind?.findClear?.(); void 0", completionHandler: nil)
+        if usedWebKit {
+            host?.webView.find("", configuration: WKFindConfiguration(), completionHandler: { _ in })
+            usedWebKit = false
+        }
+    }
+
+    func update(_ result: [String: Any]) {
+        guard visible, !query.isEmpty, let total = result["total"] as? Int else { return }
+        earlier = result["hasOlder"] as? Bool == true
+        let index = result["index"] as? Int ?? 0
+        count = total == 0 ? "0" : "\(index)/\(total)" + (earlier ? "+" : "")
+    }
+
+    func step(_ delta: Int) { run("findStep", delta: delta) }
+
+    func run(_ method: String, delta: Int = 0) {
+        guard let web = host?.webView else { return }
+        revision += 1
+        let current = revision
+        let term = query
+        if term.isEmpty { count = ""; earlier = false }
+        web.callAsyncJavaScript("""
+            const api = window.ChatFind;
+            if (method === 'getSelectionForFind')
+                return api?.getSelectionForFind?.() ?? String(window.getSelection() || '');
+            if (typeof api?.[method] !== 'function') return null;
+            return (await api[method](method === 'find' ? query : delta)) ?? {};
+            """, arguments: ["method": method, "query": term, "delta": delta],
+            in: nil, contentWorld: .page) { [weak self, weak web] response in
+            guard let self, let web, visible, current == revision else { return }
+            let result = try? response.get()
+            if let selection = result as? String {
+                if !selection.isEmpty { query = selection; focus += 1 }
+            } else if let fields = result as? [String: Any] {
+                update(fields)
+            } else if method == "find" || method == "findStep" {
+                // Legacy chat bundles and standalone file viewers still support native WebKit find.
+                let config = WKFindConfiguration()
+                config.backwards = delta < 0
+                config.wraps = true
+                config.caseSensitive = false
+                usedWebKit = true
+                web.find(term, configuration: config) { [weak self] match in
+                    guard let self, current == revision else { return }
+                    count = term.isEmpty || match.matchFound ? "" : "0"
+                }
+            }
+        }
+    }
+}
+
+extension Nav {
+    var activeFinder: DocumentFind? {
+        if isRightPaneVisible, (!split || keys.paneFocused || paneCoversMain),
+           !rootHost.webView.containsFirstResponder {
+            switch pane {
+            case .file, .artifact:
+                guard let host = loadedArtifactHost?.inner, !host.isHidden else { return nil }
+                return host.finder
+            default: break
+            }
+        }
+        if isPaneActive { return loadedPaneHost?.finder }
+        return active == nil ? nil : rootHost.finder
+    }
+}
+
+struct FindOverlay: ViewModifier {
+    let host: ChatWebHost
+    let identity: String
+    @Environment(Nav.self) private var nav
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .topTrailing) {
+                if host.finder.visible {
+                    FindBar(find: host.finder)
+                        .padding(.horizontal, 12)
+                        .padding(.top, max(0, CGFloat(host.topInset)) + 8)
+                        .transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? nil : Motion.surface, value: host.finder.visible)
+            .onChange(of: identity) { _, _ in host.finder.close() }
+            .onDisappear { host.finder.close() }
+    }
+}
+
+private struct FindBar: View {
+    @Bindable var find: DocumentFind
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Color.ink2)
+#if os(macOS)
+                MacPaletteField(placeholder: "Find", query: $find.query, focusToken: find.focus,
+                                selectAllToken: find.focus, caretToEndToken: 0, isActive: { find.visible },
+                                submit: { find.step(1) }, move: find.step, tab: { false },
+                                back: { if $0 { find.close() } }, findMode: true)
+#else
+                TextField("Find", text: $find.query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .focused($focused)
+                    .onChange(of: find.focus, initial: true) { _, _ in focused = true }
+                    .onSubmit { find.step(1); focused = true }
+                    .onKeyPress(.escape) { find.close(); return .handled }
+#endif
+                Text(find.count).font(.caption.monospacedDigit()).foregroundStyle(Color.ink2).fixedSize()
+                control("Previous", "chevron.up") { find.step(-1) }
+                control("Next", "chevron.down") { find.step(1) }
+                control("Close Find", "xmark") { find.close() }
+            }
+            if find.earlier {
+                Button("Search Earlier") { find.run("searchEarlier") }
+                    .font(.callout)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .frame(maxWidth: 360)
+        .glassPanel(.rect(cornerRadius: Corner.block))
+    }
+
+    private func control(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.callout)
+                .frame(width: 30, height: 30).hitArea(.circle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .help(title)
+    }
+}

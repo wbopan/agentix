@@ -78,6 +78,7 @@ struct ChatView: View {
 #endif
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
+    @Environment(\.settingsOpener) private var settingsOpener
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -378,6 +379,12 @@ struct ChatView: View {
 
     private var chat: some View {
         ChatWebView(host: host)
+            .modifier(FindOverlay(host: host, identity: sessionID))
+            .task(id: nav.keys.messageTarget?.session == sessionID ? nav.keys.messageTarget : nil) {
+                if let target = nav.keys.messageTarget, target.session == sessionID {
+                    await revealMessage(target)
+                }
+            }
             .background(Color.paper.ignoresSafeArea())
             .sheet(item: $selectedStep) { item in
                 StepDetail(item: item, sessionID: sessionID)
@@ -498,7 +505,7 @@ struct ChatView: View {
                 // Opening a chat puts the cursor in the composer wherever typing needs no on-screen
                 // keyboard (Mac, iPad or iPhone with a keyboard attached); on touch alone the keyboard
                 // would cover the transcript, so it waits for a tap.
-                if handlesCommands, HardwareKeyboard.isConnected, nav.keys.palette == nil, UserDefaults.standard.string(forKey: "cycle") == nil {
+                if handlesCommands, HardwareKeyboard.isConnected, nav.keys.palette == nil, !host.finder.visible, UserDefaults.standard.string(forKey: "cycle") == nil {
                     host.sendCommand("focus")
                 }
                 await model.load(sessionID)
@@ -868,6 +875,41 @@ struct ChatView: View {
         }
     }
 
+    private func revealMessage(_ target: MessageTarget) async {
+        defer {
+            if !Task.isCancelled, nav.keys.messageTarget == target { nav.keys.messageTarget = nil }
+        }
+        // Wait for the actual transcript, including a cold WebKit mount. Never inject a link
+        // into the script or send the jump to a host now showing a different conversation.
+        for _ in 0..<100 {
+            guard !Task.isCancelled, nav.keys.messageTarget == target else { return }
+            if host.isReady, host.presentedSession == sessionID, let detail {
+                if let i = detail.items.firstIndex(where: { $0.id == target.item }) {
+                    shown = max(shown, detail.items.count - i)
+                    syncHost(forceFull: false)
+                    break
+                }
+                guard detail.hasOlder else { break }
+                let before = detail.oldestId
+                await model.loadOlder(sessionID)
+                if model.details[sessionID]?.oldestId == before { break }
+                continue
+            }
+            try? await Task.sleep(for: .milliseconds(80))
+        }
+        for _ in 0..<12 {
+            guard !Task.isCancelled, nav.keys.messageTarget == target,
+                  host.presentedSession == sessionID else { return }
+            let result = try? await host.webView.callAsyncJavaScript(
+                "return window.SwarmChat?.scrollToItem?.(item, true) ?? null",
+                arguments: ["item": target.item], in: nil, contentWorld: .page)
+            if result as? Bool == true { return }
+            if !(result is Bool) { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        if !Task.isCancelled, nav.keys.messageTarget == target { nav.keys.feedback.show("Message unavailable") }
+    }
+
     // MARK: JS -> Swift action handling
 
     private func handleWebAction(_ action: WebAction) {
@@ -991,7 +1033,11 @@ struct ChatView: View {
             }
 
         case .openLink(let url):
-            nav.openWeb(url, in: nav.active ?? sessionID)
+            if let link = DeepLink(url, endpoints: model.endpoints) {
+                nav.follow(link, model: model, settings: settingsOpener)
+            } else {
+                nav.openWeb(url, in: nav.active ?? sessionID)
+            }
 
         case .openArtifact(let sid, let relPath, _):
             let targetSession = (sid?.isEmpty == false ? sid! : sessionID)

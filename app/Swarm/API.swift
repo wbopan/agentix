@@ -572,6 +572,10 @@ struct API {
         try await postRaw("/v1/requests/\(requestID)", body: payload)
     }
 
+    func markUnread(_ sessionID: String) async throws {
+        try await post("/v1/sessions/\(sessionID)/unread", [:], timeout: 20)
+    }
+
     func markRead(_ sessionID: String, deviceID: String? = nil) async throws {
         var body: [String: Any] = [:]
         if let deviceID, !deviceID.isEmpty { body["device_id"] = deviceID }

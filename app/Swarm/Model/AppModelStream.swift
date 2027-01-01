@@ -166,6 +166,7 @@ extension AppModel {
                     if prev != updatedSummary { sessions[i] = updatedSummary }
                 }
             }
+            observeManualUnread(st.id, st.manualUnread, seq: e.seq)
             recordReadState(st.id, unreadAt: updatedSummary.unreadAt, readAt: updatedSummary.readAt)
             let isUnreadAfter = isUnread(updatedSummary)
             let hasAnyUnread = hasUnread(st.id)

@@ -370,6 +370,11 @@ struct PaneSafariBar: View {
             .padHoverHighlight()
             .help("Open in Main")
             .accessibilityLabel("Open in Main")
+#if os(macOS)
+            .contextMenu {
+                Button("Open in New Window") { nav.keys.openWindow?(WindowLaunch(session: id)) }
+            }
+#endif
 
             Rectangle()
                 .fill(Color.cardHairline)

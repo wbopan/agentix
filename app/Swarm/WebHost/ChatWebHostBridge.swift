@@ -219,6 +219,11 @@ final class Bridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, WKNavi
             decisionHandler(.cancel)
             return
         }
+        if url.scheme == "agentix", action.navigationType == .linkActivated {
+            host?.onAction?(.openLink(url: url))
+            decisionHandler(.cancel)
+            return
+        }
         if url.scheme == "swarm" {
             let allowed = action.targetFrame?.isMainFrame == true
                 && action.navigationType != .linkActivated

@@ -400,6 +400,16 @@ struct ThreadsView: View {
                             }
                         ), searching: searchingNow, editing: editing))
                         .modifier(RowChrome(sidebar: sidebar))
+                        .swipeActions(edge: .trailing) {
+                            if !editing && !entry.session.isSubagent {
+                                let unread = model.hasUnread(entry.id)
+                                Button { model.toggleUnread(entry.id) } label: {
+                                    Label(unread ? "Mark as Read" : "Mark as Unread",
+                                          systemImage: unread ? "envelope.open" : "envelope.badge")
+                                }
+                                .tint(Color.accentColor)
+                            }
+                        }
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
                             if !editing && !entry.session.isSubagent {
                                 Button {
@@ -421,6 +431,9 @@ struct ThreadsView: View {
                         SearchHitRow(hit: hit, query: query, selected: hit.id == selection) {
                             guard !nav.isIgnoringDrawerTap else { return }
                             open(hit.id)
+                            if let item = hit.sourceId, hit.source != "title" {
+                                nav.keys.messageTarget = MessageTarget(session: nav.resolvedSessionID(hit.id), item: item)
+                            }
                         }
                         .modifier(RowChrome(sidebar: sidebar))
                         .contextMenu { AgentMenu(id: hit.id) }
@@ -437,6 +450,9 @@ struct ThreadsView: View {
                         SearchHitRow(hit: hit, query: query, selected: hit.id == selection) {
                             guard !nav.isIgnoringDrawerTap else { return }
                             open(hit.id)
+                            if let item = hit.sourceId, hit.source != "title" {
+                                nav.keys.messageTarget = MessageTarget(session: nav.resolvedSessionID(hit.id), item: item)
+                            }
                         }
                         .modifier(RowChrome(sidebar: sidebar))
                         .contextMenu { AgentMenu(id: hit.id) }
@@ -573,6 +589,9 @@ private struct FootChrome: ViewModifier {
                         .buttonBorderShape(.circle)
                         .accessibilityLabel("Settings")
                 }
+                ToolbarItem(placement: .bottomBar) {
+                    AttentionJump()
+                }
                 ToolbarSpacer(.flexible, placement: .bottomBar)
                 DefaultToolbarItem(kind: .search, placement: .bottomBar)
             }
@@ -613,6 +632,29 @@ private struct FootChrome: ViewModifier {
     }
 }
 
+private struct AttentionJump: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
+
+    var body: some View {
+        let waiting = nav.nextAttention(model, waiting: true)
+        let unread = nav.nextAttention(model, waiting: false)
+        if let id = waiting ?? unread {
+            let title = waiting == nil ? "Next Unread" : "Next Waiting for You"
+            Button {
+                if !nav.isIgnoringDrawerTap { nav.open(id) }
+            } label: {
+                Image(systemName: waiting == nil ? "envelope.badge" : "questionmark.bubble")
+                    .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                    .glassControl(.circle)
+            }
+            .buttonStyle(.plain)
+            .help(title)
+            .accessibilityLabel(title)
+        }
+    }
+}
+
 private struct SidebarFoot: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
@@ -621,6 +663,7 @@ private struct SidebarFoot: View {
     var body: some View {
         HStack {
             button("gearshape", label: "Settings") { model.openSettings(openWindow) }
+            AttentionJump()
             Spacer(minLength: 0)
         }
         .padding(.horizontal, PaneSafariBar.horizontalPad)
@@ -663,7 +706,7 @@ private struct PinnedChildRow: View {
         let _ = Perf.count("body.PinnedChildRow")
         let look = model.look(of: session.id)
         let name = plain(session.title).isEmpty ? "Agent" : plain(session.title)
-        let unread = !selected && model.isUnread(session)
+        let unread = (!selected || model.manualUnread[session.id] == true) && model.isUnread(session)
         let state = model.agentState(session.id)
         let rowLabel = HStack(spacing: 0) {
             AgentIcon(look: look, size: RowMetrics.workerIcon,
@@ -1006,7 +1049,7 @@ struct SidebarRow<Items: View>: View {
     @ViewBuilder let items: () -> Items
     @State private var hovering = false
 
-    private var unread: Bool { !selected && model.isUnread(session) }
+    private var unread: Bool { (!selected || model.manualUnread[session.id] == true) && model.isUnread(session) }
     private var showingMore: Bool { !reordering && hovering }
 
     private var trailingClearance: CGFloat {

@@ -185,6 +185,72 @@ enum Cmd {
         }
         return nil
     }
+    static let shortcuts = make("shortcuts", "Keyboard Shortcuts", [], "keyboard", .general, "/") {
+        $0.nav.keys.showShortcuts = true
+        return nil
+    }
+    static let refresh = make("refresh", "Refresh", [], "arrow.clockwise", .general, "r") { ctx in
+        let generation = ctx.model.serverGeneration
+        let session = ctx.nav.focusedSessionID
+        Task {
+            do { try await ctx.model.refreshList() }
+            catch {
+                if generation == ctx.model.serverGeneration { ctx.nav.keys.feedback.show("Couldn’t refresh chats") }
+            }
+            if let session, generation == ctx.model.serverGeneration { await ctx.model.load(session, force: true) }
+        }
+        return nil
+    }
+    static let newWindow = make("newWindow", "New Window", [], "macwindow.badge.plus", .general, "n", [.command, .shift],
+                                needs: { $0.nav.keys.openWindow != nil }) {
+        $0.nav.keys.openWindow?(WindowLaunch())
+        return nil
+    }
+    static let detach = make("detach", "Open Side Pane in New Window", [], "rectangle.on.rectangle", .swarm,
+                             "o", [.command, .option, .shift], needs: { $0.nav.keys.openWindow != nil && $0.nav.detachablePane != nil }) {
+        if let target = $0.nav.detachablePane { $0.nav.keys.openWindow?(target) }
+        return nil
+    }
+    static let find = make("find", "Find…", [], "magnifyingglass", .general, "f", [.command, .shift], needs: { $0.nav.activeFinder != nil }) {
+        $0.nav.activeFinder?.show()
+        return nil
+    }
+    static let findNext = make("findNext", "Find Next", [], "chevron.down", .general, "g",
+                               needs: { $0.nav.activeFinder?.visible == true }) {
+        $0.nav.activeFinder?.step(1)
+        return nil
+    }
+    static let findPrevious = make("findPrevious", "Find Previous", [], "chevron.up", .general, "g", [.command, .shift],
+                                   needs: { $0.nav.activeFinder?.visible == true }) {
+        $0.nav.activeFinder?.step(-1)
+        return nil
+    }
+    static let findSelection = make("findSelection", "Use Selection for Find", [], "text.magnifyingglass", .general, "e",
+                                    needs: { $0.nav.activeFinder != nil }) {
+        $0.nav.activeFinder?.show(selection: true)
+        return nil
+    }
+    static let findJump = make("findJump", "Jump to Match", [], "scope", .general, "j",
+                               needs: { $0.nav.activeFinder?.visible == true }) {
+        $0.nav.activeFinder?.run("findJump")
+        return nil
+    }
+    static let toggleUnread = make("toggleUnread", "Mark as Unread", [], "envelope.badge", .chats, "u", [.command, .shift],
+                                   name: { $0.model.hasUnread($0.target ?? "") ? "Mark as Read" : "Mark as Unread" },
+                                   needs: { liveAgent($0) && !$0.model.archivedSessions.contains($0.target ?? "") }) {
+        if let id = $0.target { $0.model.toggleUnread(id) }
+        return nil
+    }
+    static let nextUnread = make("nextUnread", "Next Unread", [], "envelope", .chats, "u", [.command, .option],
+                                 needs: { $0.nav.nextAttention($0.model, waiting: false) != nil }) {
+        if let id = $0.nav.nextAttention($0.model, waiting: false) { $0.nav.open(id) }
+        return nil
+    }
+    static let nextWaiting = make("nextWaiting", "Next Waiting for You", [], "questionmark.bubble", .chats, "j", [.command, .option],
+                                  needs: { $0.nav.nextAttention($0.model, waiting: true) != nil }) {
+        if let id = $0.nav.nextAttention($0.model, waiting: true) { $0.nav.open(id) }
+        return nil
+    }
     static let searchChats = make("searchChats", "Search Chats", ["搜索对话"], "magnifyingglass", .general, "f") { ctx in
         let nav = ctx.nav
         if nav.hasDrawer, !nav.showThreads { nav.toggle() }
@@ -515,7 +581,8 @@ enum Cmd {
     /// In the command center's order.
     static let all: [AppCommand] = [
         goToEverything, commandCenter, searchMessages, showCommands, goToAgent, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, zoomIn, zoomOut, zoomReset, reportBug,
-        nextChat, previousChat, chatN, back, forward, pin, pinUnder, rename, avatar, changeModel, recycle, stop, archive, archivedAgents, copyID,
+        newWindow, detach, shortcuts, refresh, find, findNext, findPrevious, findSelection, findJump,
+        toggleUnread, nextUnread, nextWaiting, nextChat, previousChat, chatN, back, forward, pin, pinUnder, rename, avatar, changeModel, recycle, stop, archive, archivedAgents, copyID,
         memberN, goToMember, nextMember, previousMember, overview, artifact, newTab, editWebAddress, desktop, closeTab,
         queue, attach,
     ]
@@ -561,6 +628,10 @@ struct PaletteRequest: Identifiable {
 /// The keyboard's share of a window's state.
 @Observable @MainActor
 final class Keys {
+    var showShortcuts = false
+    var messageTarget: MessageTarget?
+    let feedback = ToastCenter()
+    @ObservationIgnored var openWindow: ((WindowLaunch) -> Void)?
     var signal: Signal<ChatCommand>?
     @ObservationIgnored var dismissPreview: DismissAction?
     @ObservationIgnored var homeAfterPreview = false
@@ -1257,6 +1328,20 @@ extension Nav {
         open(id)
     }
 
+    func nextAttention(_ model: AppModel, waiting: Bool) -> String? {
+        let ids = order(model)
+        let start = focusedSessionID.flatMap { ids.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+        for id in ids.dropFirst(start) + ids.prefix(start) where id != focusedSessionID {
+            guard !model.archivedSessions.contains(id) else { continue }
+            if waiting ? model.agentState(id) == .asking : model.listed[id].map(model.isUnread) == true { return id }
+        }
+        guard waiting, let active else { return nil }
+        return model.peers(for: active).first {
+            !$0.isSubagent && $0.session != nil && $0.session != focusedSessionID
+                && !model.archivedSessions.contains($0.session ?? "") && model.agentState($0) == .asking
+        }?.session
+    }
+
     func stepChat(_ by: Int, _ model: AppModel) {
         let ids = order(model)
         guard !ids.isEmpty else { return }
@@ -1380,7 +1465,7 @@ struct SwarmCommands: Commands {
         // - Format would take ⌘B, ⌘I and ⌘U
         // - Save/Close would take ⌘W (bypassing sheets/subpages) and ⌘S (Wiki editor save)
         // - Print would take ⌘P (Command Center)
-        // - Text Editing's Find submenu would take ⌘F (Search Chats)
+        // - Keep Search Chats on ⌘F and expose document search on ⇧⌘F.
         CommandGroup(replacing: .textFormatting) {}
 #if os(macOS)
         CommandGroup(replacing: .saveItem) {
@@ -1406,7 +1491,15 @@ struct SwarmCommands: Commands {
         }
 #endif
         CommandGroup(replacing: .printItem) {}
-        CommandGroup(replacing: .textEditing) {}
+        CommandGroup(replacing: .textEditing) {
+            Menu("Find") {
+                item(Cmd.find)
+                item(Cmd.findNext)
+                item(Cmd.findPrevious)
+                item(Cmd.findSelection)
+                item(Cmd.findJump)
+            }
+        }
 #if os(iOS)
         // The Mac's Settings scene brings its own Settings… (⌘,).
         CommandGroup(replacing: .appSettings) {
@@ -1416,6 +1509,9 @@ struct SwarmCommands: Commands {
         }
 #endif
         CommandGroup(replacing: .newItem) {
+#if os(macOS)
+            item(Cmd.newWindow)
+#endif
             item(Cmd.goToEverything)
             item(Cmd.commandCenter)
             item(Cmd.searchMessages)
@@ -1426,6 +1522,11 @@ struct SwarmCommands: Commands {
             item(Cmd.voice)
         }
         CommandGroup(replacing: .help) {
+            item(Cmd.shortcuts)
+            Button("Setup Assistant…") {
+                model.onboardingOpenedManually = true
+                model.showOnboarding = true
+            }
             // Not through `item`: Report a Bug works even from Settings or with no chat window focused.
             Button(Cmd.reportBug.title) {
                 BugReport.begin(model: model, nav: nav)
@@ -1433,6 +1534,7 @@ struct SwarmCommands: Commands {
             .keyboardShortcut("b", modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .sidebar) {
+            item(Cmd.refresh)
             item(Cmd.chatList)
             item(Cmd.searchChats)
             item(Cmd.members)
@@ -1458,11 +1560,15 @@ struct SwarmCommands: Commands {
             }
             .disabled(nav == nil)
             Divider()
+            item(Cmd.nextUnread)
+            item(Cmd.nextWaiting)
+            item(Cmd.toggleUnread)
             item(Cmd.pin)
             item(Cmd.pinUnder)
             item(Cmd.rename)
             item(Cmd.changeModel)
             item(Cmd.copyID)
+            item(Cmd.recycle)
             Divider()
             item(Cmd.archive).help(archiveMenuHelp)
             item(Cmd.archivedAgents)
@@ -1489,6 +1595,7 @@ struct SwarmCommands: Commands {
         }
 #if os(macOS)
         CommandGroup(after: .windowList) {
+            item(Cmd.detach)
             Button("Show Main Window") {
                 MacWindows.bringChatWindowToFront()
             }
@@ -1697,6 +1804,10 @@ struct KeyboardHost: ViewModifier {
                     .transition(reduceMotion
                         ? .opacity
                         : .move(edge: .top).combined(with: .opacity))
+                } else if let notice = keys.feedback.first, keys.palette == nil {
+                    ChatToast(center: keys.feedback, notice: notice)
+                        .padding(.top, archiveUndoTopPadding)
+                        .transition(.opacity)
                 }
             }
             .animation(reduceMotion ? nil : Motion.surface, value: keys.archiveUndo?.id)
@@ -1806,6 +1917,7 @@ struct KeyboardHost: ViewModifier {
     private func promptsAndFocus<V: View>(_ content: V) -> some View {
         @Bindable var keys = nav.keys
         return content
+            .sheet(isPresented: $keys.showShortcuts) { KeyboardShortcutsSheet() }
             .iconPicker($keys.picking)
             .textPrompt("Rename", isPresented: Binding(get: { keys.renaming != nil }, set: { if !$0 { keys.renaming = nil } }),
                         text: $name, placeholder: "Name") {
@@ -1915,7 +2027,7 @@ struct KeyboardHost: ViewModifier {
     private func returnFocus(unless search: Int?) {
         guard HardwareKeyboard.isConnected else { return }
         DispatchQueue.main.async {
-            guard nav.keys.palette == nil, !overlayOpen, search == nil || search == nav.keys.searchFocus else { return }
+            guard nav.keys.palette == nil, !overlayOpen, nav.activeFinder?.visible != true, search == nil || search == nav.keys.searchFocus else { return }
             nav.keys.send(.focus)
         }
     }

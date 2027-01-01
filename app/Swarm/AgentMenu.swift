@@ -59,7 +59,34 @@ struct AgentMenu: View {
             Action(title: "Rename", icon: "pencil") { nav.keys.renaming = id },
         ]
 
+        if nav.active == id || nav.paneMember == id {
+            out.append(Action(title: "Find in Chat", icon: "magnifyingglass") {
+                let inPane = nav.paneMember == id
+                nav.keys.paneFocused = inPane
+                (inPane ? nav.loadedPaneHost : nav.rootHost)?.finder.show()
+            })
+        }
+        if let open = nav.keys.openWindow {
+            out.append(Action(title: "Open in New Window", icon: "macwindow.badge.plus") {
+                open(WindowLaunch(session: id))
+            })
+        }
+        let link = agent.boardID(model).map(DeepLink.agent) ?? .chat(id, message: nil)
+        if let url = link.url {
+            out.append(Action(title: "Copy Link", icon: "link") {
+                Pasteboard.string = url.absoluteString
+                Haptics.copied()
+                nav.keys.feedback.show("Link copied")
+            })
+        }
         let isArchived = model.archivedSessions.contains(id)
+        if !isArchived {
+            let unread = model.hasUnread(id)
+            out.append(Action(title: unread ? "Mark as Read" : "Mark as Unread",
+                              icon: unread ? "envelope.open" : "envelope.badge") {
+                model.toggleUnread(id)
+            })
+        }
         if id != model.homeSessionID {
             let pinState = agent.pinState
             if !isArchived, pinState != "none" && pinState != "toplevel" {

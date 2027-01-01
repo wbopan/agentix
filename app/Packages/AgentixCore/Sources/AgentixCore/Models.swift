@@ -27,6 +27,7 @@ public struct SessionSummary: Codable, Identifiable, Hashable, Sendable {
     public var sortAt: Double? = nil
     public var unreadAt: Double? = nil
     public var readAt: Double? = nil
+    public var manualUnread: Bool? = nil
     public var preview: String
     public var model: String? = nil
     /// Subagents it started that are at work now.
@@ -54,7 +55,7 @@ public struct SessionSummary: Codable, Identifiable, Hashable, Sendable {
         return updated
     }
 
-    public var serverUnread: Bool { (unreadAt ?? 0) > (readAt ?? 0) }
+    public var serverUnread: Bool { manualUnread == true || (unreadAt ?? 0) > (readAt ?? 0) }
 
     public var folderName: String? {
         guard let cwd, !cwd.isEmpty else { return nil }
@@ -78,6 +79,7 @@ public struct SessionSummary: Codable, Identifiable, Hashable, Sendable {
         sortAt: Double? = nil,
         unreadAt: Double? = nil,
         readAt: Double? = nil,
+        manualUnread: Bool? = nil,
         preview: String,
         model: String? = nil,
         subagents: Int? = nil,
@@ -103,6 +105,7 @@ public struct SessionSummary: Codable, Identifiable, Hashable, Sendable {
         self.sortAt = sortAt
         self.unreadAt = unreadAt
         self.readAt = readAt
+        self.manualUnread = manualUnread
         self.preview = preview
         self.model = model
         self.subagents = subagents
@@ -118,6 +121,24 @@ public struct SearchHit: Codable, Identifiable, Hashable, Sendable {
     public var title: String
     public var snippet: String
     public var ts: Double
+    public var source: String?
+    public var sourceId: String?
+
+    private enum CodingKeys: String, CodingKey { case id, title, snippet, ts, source, sourceId }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        title = try fields.decode(String.self, forKey: .title)
+        snippet = try fields.decode(String.self, forKey: .snippet)
+        ts = try fields.decode(Double.self, forKey: .ts)
+        source = try fields.decodeIfPresent(String.self, forKey: .source)
+        if let number = try? fields.decode(Int.self, forKey: .sourceId) {
+            sourceId = String(number)
+        } else {
+            sourceId = try fields.decodeIfPresent(String.self, forKey: .sourceId)
+        }
+    }
 
     public init(id: String, title: String, snippet: String, ts: Double) {
         self.id = id
@@ -560,6 +581,7 @@ public struct PeerAgent: Codable, Identifiable, Hashable, Sendable {
     public var activity: String? = nil
     public var unreadAt: Double? = nil
     public var readAt: Double? = nil
+    public var manualUnread: Bool? = nil
 
     public var id: String { session ?? name }
     public var isSubagent: Bool { subagent == true }
@@ -594,7 +616,8 @@ public struct PeerAgent: Codable, Identifiable, Hashable, Sendable {
         since: Double? = nil,
         activity: String? = nil,
         unreadAt: Double? = nil,
-        readAt: Double? = nil
+        readAt: Double? = nil,
+        manualUnread: Bool? = nil
     ) {
         self.name = name
         self.displayName = displayName
@@ -616,6 +639,7 @@ public struct PeerAgent: Codable, Identifiable, Hashable, Sendable {
         self.activity = activity
         self.unreadAt = unreadAt
         self.readAt = readAt
+        self.manualUnread = manualUnread
     }
 }
 
@@ -879,6 +903,7 @@ public struct SessionState: Codable, Hashable, Sendable {
     public var sortAt: Double? = nil
     public var unreadAt: Double? = nil
     public var readAt: Double? = nil
+    public var manualUnread: Bool? = nil
     public var preview: String
     public var model: String? = nil
     public var subagents: Int? = nil
@@ -905,7 +930,7 @@ public struct SessionState: Codable, Hashable, Sendable {
         SessionSummary(id: id, title: title, cwd: cwd, source: source, working: working,
                        pose: pose, waitingOnYou: waitingOnYou, pin: pin, pinOrder: pinOrder, pinFolded: pinFolded,
                        hasSubs: hasSubs, nextWake: nextWake, updated: updated,
-                       sortAt: sortAt, unreadAt: unreadAt, readAt: readAt,
+                       sortAt: sortAt, unreadAt: unreadAt, readAt: readAt, manualUnread: manualUnread,
                        preview: preview, model: model, subagents: subagents, shape: shape, color: color,
                        subagent: subagent, account: account)
     }
@@ -927,6 +952,7 @@ public struct SessionState: Codable, Hashable, Sendable {
         sortAt: Double? = nil,
         unreadAt: Double? = nil,
         readAt: Double? = nil,
+        manualUnread: Bool? = nil,
         preview: String,
         model: String? = nil,
         subagents: Int? = nil,
@@ -958,6 +984,7 @@ public struct SessionState: Codable, Hashable, Sendable {
         self.sortAt = sortAt
         self.unreadAt = unreadAt
         self.readAt = readAt
+        self.manualUnread = manualUnread
         self.preview = preview
         self.model = model
         self.subagents = subagents
@@ -1172,6 +1199,7 @@ public struct SessionDetail: Sendable, Equatable {
         if let color = summary?.color { nextState.color = color }
         if let updated = summary?.updated { nextState.updated = updated }
         if let sortAt = summary?.sortAt { nextState.sortAt = sortAt }
+        if let manual = summary?.manualUnread { nextState.manualUnread = manual }
         if let readAt = summary?.readAt { nextState.readAt = readAt }
 
         var detail = SessionDetail(

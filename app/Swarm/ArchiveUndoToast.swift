@@ -8,25 +8,40 @@ struct ArchiveUndoToast: View {
     let onDismiss: () -> Void
 
     var body: some View {
+        FeedbackPill(title: "Archived \(title)", icon: "archivebox", actionTitle: "Undo",
+                     action: onUndo, onDismiss: onDismiss)
+    }
+}
+
+struct FeedbackPill: View {
+    let title: String
+    let icon: String
+    let actionTitle: String?
+    let action: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "archivebox")
+            Image(systemName: icon)
                 .font(.system(size: ui(13), weight: .medium))
                 .foregroundStyle(Color.ink2)
                 .fixedSize()
-            Text("Archived \(title)")
+            Text(title)
                 .font(.ui(size: 13.5, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            Button("Undo", action: onUndo)
-                .buttonStyle(.plain)
-                .font(.ui(size: 13.5, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
-                .fixedSize()
-                .layoutPriority(1)
-                .hitArea(.capsule)
+            if let actionTitle {
+                Button(actionTitle, action: action)
+                    .buttonStyle(.plain)
+                    .font(.ui(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .fixedSize()
+                    .layoutPriority(1)
+                    .hitArea(.capsule)
+            }
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: ui(10.5), weight: .semibold))

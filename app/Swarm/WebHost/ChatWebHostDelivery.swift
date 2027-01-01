@@ -335,6 +335,7 @@ extension ChatWebHost {
             "screenRadius": Double(Corner.screen),
         ]
 #endif
+        initMsg["draftScope"] = API.localKey("chat")
         initMsg["lang"] = AppModel.configuredLang
         initMsg["nativeAnnotator"] = true
         if let hostMode { initMsg["mode"] = hostMode }
@@ -628,6 +629,9 @@ extension ChatWebHost {
             Trace.log("from_web", ["action": action, "page": hostMode ?? "chat"])
         }
         switch action {
+        case "findResult":
+            guard body["sessionId"] as? String == presentedSession else { return }
+            finder.update(body)
         case "ready":
             handleReady()
         case "arrived":

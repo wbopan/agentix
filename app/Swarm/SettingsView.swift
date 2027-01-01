@@ -702,6 +702,12 @@ struct SettingsView: View {
             }
         }
         .settingsSheets(data, editingRule: $editingRule, model: model)
+        .onChange(of: model.requestedSettingsPane, initial: true) { _, target in
+            guard let target else { return }
+            searchQuery = ""
+            path = [target]
+            model.requestedSettingsPane = nil
+        }
         .settingsToast(data.activeToast)
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
@@ -862,6 +868,13 @@ struct MacSettingsWindow: View {
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 720, idealWidth: 780, minHeight: 520, idealHeight: 680)
         .settingsSheets(data, editingRule: $editingRule, model: model)
+        .onChange(of: model.requestedSettingsPane, initial: true) { _, target in
+            guard let target else { return }
+            searchQuery = ""
+            selectedHit = nil
+            pane = target
+            model.requestedSettingsPane = nil
+        }
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
         .background {
