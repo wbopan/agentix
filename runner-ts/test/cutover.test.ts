@@ -241,8 +241,9 @@ it("binds direct sessions once on first MCP use and delivers a spawned peer's re
   // Check the same status through the reviewer's live MCP session instead.
   const expectIdleParent = async () => expect(await call("agents", {}, workerId)).toContain(`@${direct[0].name}: idle`);
   await vi.waitFor(expectIdleParent, { timeout: 15_000 });
-  const prompts = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line))
-    .filter(c => c.method === "session/prompt" && c.params.sessionId === sid)
+  const parentCalls = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line))
+    .filter(c => c.params.sessionId === sid);
+  const prompts = () => parentCalls().filter(c => c.method === "session/prompt")
     .map(c => JSON.stringify(c.params.prompt)).filter(text => text.includes("review-progress"));
   await call("send_message", { text: "review-progress" }, workerId);
   expect(prompts()).toEqual([]);
@@ -257,6 +258,13 @@ it("binds direct sessions once on first MCP use and delivers a spawned peer's re
   expect(prompts()[0]).not.toContain("Updated resident");
   await call("spawn", { ...task, id: "blind", channel: "blind", subscribe: false });
   expect(await call("subscribe")).not.toContain("blind");
+  await call("no_reply_needed");
+  // The engine can still be writing the final receipt when the prompt first appears.
+  await vi.waitFor(() => {
+    const calls = parentCalls();
+    expect(calls.filter(c => c.method === "finished")).toHaveLength(calls.filter(c => c.method === "session/prompt").length);
+  }, wait);
+  expect(prompts()).toHaveLength(1);
 });
 
 it.each(["resume", "prompt"])("delivers once across SIGUSR1 during %s", async phase => {
