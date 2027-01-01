@@ -120,6 +120,8 @@ struct HubEndpointTest {
         model.details[state.id] = detail
         let message = model.drafts.beginSend(state.id, text: "unsent", hasAttachments: true)
         await model.send(state.id, text: "unsent", attachments: [file], clientMsgID: message)
+        precondition(model.lastError == "Check your Hub credentials in Settings.",
+                     "An authentication failure should name the recovery action")
         guard let key = model.unsentPayloads.first(where: { $0.value.clientMsgID == message })?.key else {
             fatalError("The rejected message did not reach the pending tray")
         }

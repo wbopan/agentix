@@ -203,7 +203,7 @@ final class SettingsData {
             loadedExtras = true
         } catch {
             if api.scope == API.serverScope, !isCancellation(error) {
-                instructionsError = error.localizedDescription
+                instructionsError = UserFacingError.describe(error)
             }
         }
     }
@@ -446,7 +446,7 @@ final class SettingsData {
                 config.error = nil
             } catch {
                 guard api.scope == API.serverScope else { return }
-                if !isCancellation(error) { config.error = error.localizedDescription }
+                if !isCancellation(error) { config.error = UserFacingError.describe(error) }
                 if let fresh = try? await api.config(), api.scope == API.serverScope { config.value = fresh }
             }
         }

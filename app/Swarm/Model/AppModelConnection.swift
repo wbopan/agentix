@@ -863,10 +863,10 @@ extension AppModel {
                                   ["error": error.localizedDescription, "attempt": attempt + 1, "warm": warm])
                     let visible = visibleSessionIDs.contains(id)
                     if details[id] == nil, !warm || visible {
-                        failed[id] = error.localizedDescription
+                        failed[id] = UserFacingError.describe(error)
                     }
                     if !warm || visible {
-                        lastError = error.localizedDescription
+                        lastError = UserFacingError.describe(error)
                     }
                     return
                 }

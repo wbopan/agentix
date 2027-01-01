@@ -18,7 +18,7 @@ extension AppModel {
             try await work()
         } catch {
             guard generation == serverGeneration else { return }
-            lastError = error.localizedDescription
+            lastError = UserFacingError.describe(error)
         }
     }
 
@@ -227,7 +227,7 @@ extension AppModel {
                         text: text, attachments: attachments, invert: invert,
                         draftKeys: draftKeys, clientMsgID: clientMsgID, started: started
                     )
-                    lastError = URLError(.timedOut).localizedDescription
+                    lastError = UserFacingError.describe(URLError(.timedOut))
                 } else {
                     drafts.resolve(clientMsgID)
                     ChatMediaCache.shared.removeDrafts(draftKeys)
@@ -307,7 +307,7 @@ extension AppModel {
                         text: text, attachments: attachments, invert: invert,
                         draftKeys: draftKeys, clientMsgID: clientMsgID, started: started
                     )
-                    lastError = error.localizedDescription
+                    lastError = UserFacingError.describe(error)
                 } else {
                     drafts.resolve(clientMsgID)
                     ChatMediaCache.shared.removeDrafts(draftKeys)
@@ -585,7 +585,7 @@ extension AppModel {
             return nil
         } catch {
             guard generation == serverGeneration else { return nil }
-            let message = error.localizedDescription
+            let message = UserFacingError.describe(error)
             optimistic.fail(token)
             let now = Date().timeIntervalSince1970
             rollbackList(fallback: prevSessions, now: now)
@@ -1024,7 +1024,7 @@ extension AppModel {
     }
 
     func reportActionError(title: String, error: Error) {
-        let msg = error.localizedDescription
+        let msg = UserFacingError.describe(error)
         lastError = msg
         actionError = ActionError(title: title, message: msg)
     }

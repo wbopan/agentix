@@ -372,7 +372,7 @@ final class ChatWebHost {
     lazy var finder = DocumentFind(host: self)
     // Only the arrival of a transcript needs to wake pending navigation.
     // Keep all other WebKit state out of SwiftUI's dependency graph.
-    @MainActor @Observable private final class Presentation {
+    @MainActor @Observable fileprivate final class Presentation {
         var session: String?
     }
     private let presentation = Presentation()
