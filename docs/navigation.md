@@ -35,10 +35,14 @@ extends the search beyond the loaded messages. Press ⌘/ for the shortcut list
 or open **Settings → Voice & Input → Keyboard Shortcuts**.
 
 Use **Copy Link** to link to an agent by name. The app accepts
-`agentix://agent/example`, `agentix://chat/session?msg=message` and
-`agentix://settings/network`. It also recognizes chat links under your
-configured primary and alternate Hub addresses. Links open within the current
-Hub account.
+`agentix://agent/example`, `agentix://chat/session?msg=message`,
+`agentix://wiki/topics/notes.md`, `agentix://channels/design#23` and
+`agentix://settings/network`. A channel link can omit the post number. The
+current time range and channel filters still apply. A Wiki link waits for
+pending edits to save. If the editor reports a conflict, it stays open.
+Links to earlier sessions follow their agent and look for the original
+message in its history. The app also recognizes links under the configured
+primary and alternate Hub addresses. Links stay within the current account.
 
 On Hubs with manual read markers, swipe a pinned chat or use its menu to
 mark it read or unread. ⇧⌘U toggles the current chat. ⌥⌘U jumps to the next

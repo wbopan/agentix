@@ -208,18 +208,67 @@ final class PageWebHost {
         return String(decoding: data, as: UTF8.self).dropFirst().dropLast().description
     }
 
+    private func startPage() {
+        let d = UserDefaults.standard
+        var launch: [String: String] = [:]
+        if let v = d.string(forKey: "memoryFile") { launch["file"] = v }
+        if let v = d.string(forKey: "memoryDays") { launch["days"] = v }
+        launch.merge(launchExtra) { _, new in new }
+        let opts: [String: Any] = ["page": page, "tab": tab, "theme": theme, "platform": isMac ? "mac" : "ios", "windowActive": windowActive, "launch": launch, "top": Double(top)]
+        let json = (try? JSONSerialization.data(withJSONObject: opts)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        webView.evaluateJavaScript("Page.init(\(json))")
+    }
+
+    func openWikiFile(_ path: String) async -> Bool {
+        // Reuse the page's launch contract on a warm link. A conflicting editor
+        // must be left intact until its owner has resolved the pending changes.
+        if ready, !(await flushPendingSaves()) { return false }
+        guard !Task.isCancelled else { return false }
+        launchExtra["file"] = path
+        if ready { startPage() }
+        return true
+    }
+
+    /// Use the timeline's own scrolling and selection so the diagram stays in
+    /// sync. Each new first row can request another page. A different selection
+    /// cancels this task and navigating away tears down the page.
+    func revealPost(_ seq: Int) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(8)
+        var oldest = ""
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, ready else { continue }
+            let result: String = await withCheckedContinuation { done in
+                webView.callAsyncJavaScript("""
+                    const timeline = document.getElementById('timeline');
+                    if (!timeline || document.getElementById('posts')?.style.opacity) return '';
+                    const row = timeline.querySelector('article.post[data-seq="' + seq + '"]');
+                    if (row) {
+                        row.scrollIntoView({ block: 'center' });
+                        row.click();
+                        return 'found';
+                    }
+                    const first = timeline.querySelector('article.post')?.dataset.seq;
+                    if (!first) return '';
+                    if (Number(first) < Number(seq)) return 'missing';
+                    if (first !== oldest) timeline.scrollTop = 0;
+                    return first;
+                    """, arguments: ["seq": String(seq), "oldest": oldest], in: nil, in: .page) { response in
+                    done.resume(returning: (try? response.get()) as? String ?? "")
+                }
+            }
+            if result == "found" { return true }
+            if result == "missing" { return false }
+            oldest = result
+        }
+        return false
+    }
+
     fileprivate func receive(_ body: [String: Any]) {
         switch body["op"] as? String {
         case "ready":
-            let d = UserDefaults.standard
-            var launch: [String: String] = [:]
-            if let v = d.string(forKey: "memoryFile") { launch["file"] = v }
-            if let v = d.string(forKey: "memoryDays") { launch["days"] = v }
-            launch.merge(launchExtra) { _, new in new }
-            let opts: [String: Any] = ["page": page, "tab": tab, "theme": theme, "platform": isMac ? "mac" : "ios", "windowActive": windowActive, "launch": launch, "top": Double(top)]
-            let json = (try? JSONSerialization.data(withJSONObject: opts)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
             ready = true
-            webView.evaluateJavaScript("Page.init(\(json))")
+            startPage()
             queue.forEach { webView.evaluateJavaScript($0) }
             queue.removeAll()
 #if os(iOS)
@@ -384,6 +433,7 @@ struct PageChrome: ViewModifier {
 /// ~/.claude/CLAUDE.md) are items in the tree under Changes.
 struct MemoryView: View {
     @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var host: PageWebHost?
@@ -424,6 +474,10 @@ struct MemoryView: View {
 #endif
             .onAppear {
                 let h = host ?? PageWebHost(page: "memory", tab: "")
+                if case .wikiFile(let file) = nav.keys.pageLink {
+                    h.launchExtra["file"] = file
+                    nav.keys.pageLink = nil
+                }
                 host = h
                 h.api = { [model] in model.api }
                 h.setTheme(colorScheme == .dark ? "dark" : "light")
@@ -435,6 +489,13 @@ struct MemoryView: View {
                     }
                 }
 #endif
+            }
+            .task(id: nav.keys.pageLink) {
+                guard let host, case .wikiFile(let path) = nav.keys.pageLink else { return }
+                let opened = await host.openWikiFile(path)
+                guard !Task.isCancelled, nav.keys.pageLink == .wikiFile(path) else { return }
+                nav.keys.pageLink = nil
+                if !opened { nav.keys.feedback.show("Resolve the unsaved Wiki edit before opening another file.") }
             }
             .onDisappear {
 #if os(macOS)
@@ -464,10 +525,11 @@ struct ChannelsView: View {
     @Environment(Nav.self) private var nav
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @AppStorage("channel") private var channel = ""
+    @AppStorage("channel") private var lastChannel = ""
+    @State private var channel = ""
     @State private var host: PageWebHost?
     @State private var channels: [ChannelRow] = []
-
+    @State private var requestedPost: Int?
 
     private var title: String { channel.isEmpty ? "All Channels" : "# " + channel }
 
@@ -497,7 +559,9 @@ struct ChannelsView: View {
 
     private var pick: Binding<String> {
         Binding(get: { channel }, set: { name in
+            requestedPost = nil
             channel = name
+            lastChannel = name
             host?.select(name)
         })
     }
@@ -537,6 +601,13 @@ struct ChannelsView: View {
 #endif
             host = h
             h.api = { [model] in model.api }
+            if case .channel(let name, let post) = nav.keys.pageLink {
+                channel = name
+                requestedPost = post
+                nav.keys.pageLink = nil
+            } else {
+                channel = lastChannel
+            }
             if !channel.isEmpty { h.launchExtra = ["channel": channel] }
             h.onLooks = { [model] ids in
                 await Mentions.refresh(model)
@@ -560,7 +631,15 @@ struct ChannelsView: View {
                         return ChannelRow(name: name, posts: c["posts"] as? Int ?? 0, last: last)
                     }
                     if list != channels { channels = list }
-                    if let s = body["selected"] as? String, s != channel { channel = s }
+                    if let selection = body["selected"] as? String, selection != channel {
+                        if !channel.isEmpty && selection.isEmpty && !list.contains(where: { $0.name == channel }) {
+                            nav.keys.feedback.show("Channel unavailable in this time range")
+                        } else {
+                            lastChannel = selection
+                        }
+                        requestedPost = nil
+                        channel = selection
+                    }
                 case "open":
                     if let c = body["conversation"] as? String { nav.open(c) }
                 default:
@@ -568,6 +647,20 @@ struct ChannelsView: View {
                 }
             }
             h.setTheme(colorScheme == .dark ? "dark" : "light")
+        }
+        .onChange(of: nav.keys.pageLink) { _, link in
+            guard let host, case .channel(let name, let post) = link else { return }
+            channel = name
+            host.select(name)
+            requestedPost = post
+            nav.keys.pageLink = nil
+        }
+        .task(id: requestedPost) {
+            guard let host, let requestedPost else { return }
+            let reached = await host.revealPost(requestedPost)
+            guard !Task.isCancelled, self.requestedPost == requestedPost else { return }
+            self.requestedPost = nil
+            if !reached { nav.keys.feedback.show("Post unavailable in this channel") }
         }
         .onDisappear {
             host?.tearDown()

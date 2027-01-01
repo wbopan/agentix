@@ -93,8 +93,12 @@ extension Nav {
                 }
                 nav.open(session)
             }
-        case .wiki: openPage(.memory)
-        case .channels: openPage(.channels)
+        case .wiki, .wikiFile:
+            openPage(.memory)
+            if case .wikiFile = link { keys.pageLink = link }
+        case .channels, .channel:
+            openPage(.channels)
+            if case .channel = link { keys.pageLink = link }
         case .settings(let pane):
             model.requestedSettingsPane = pane.flatMap(SettingsPane.resolve(rawValue:))
             model.openSettings(settings)

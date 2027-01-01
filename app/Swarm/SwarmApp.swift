@@ -1663,6 +1663,7 @@ final class Nav {
     /// specific column and bypass selection. Only switching main chats swaps saved layouts.
     func open(_ id: String) {
         keys.pendingLink = nil
+        keys.pageLink = nil
         keys.messageTarget = nil
         let target = resolvedSessionID(id)
         guard !target.isEmpty else { return }
@@ -1886,6 +1887,7 @@ final class Nav {
 
     func openPage(_ p: Page) {
         keys.pendingLink = nil
+        keys.pageLink = nil
         keys.messageTarget = nil
         keys.memberCycle = nil
         paneTransitionAnimated = false

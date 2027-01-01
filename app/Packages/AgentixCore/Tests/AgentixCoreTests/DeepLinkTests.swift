@@ -12,6 +12,26 @@ struct DeepLinkTests {
         }
     }
 
+    @Test func wikiFilesAndChannelPosts() throws {
+        let links: [DeepLink] = [.wikiFile("notes/Meeting notes.md"), .wikiFile("topics/\u{8bb0}\u{5f55}.md"),
+                                 .channel("design", post: nil), .channel("design", post: 23)]
+        for link in links {
+            let url = try #require(link.url)
+            #expect(DeepLink(url) == link)
+        }
+        let endpoints = HubEndpoints(primary: "https://hub.test", alternate: "")
+        let wiki = try #require(URL(string: "https://hub.test/#/wiki/topics/notes.md"))
+        #expect(DeepLink(wiki, endpoints: endpoints) == .wikiFile("topics/notes.md"))
+        let channel = try #require(URL(string: "agentix://channels/demo#24"))
+        #expect(DeepLink(channel) == .channel("demo", post: 24))
+        for raw in ["wiki//file.md", "wiki/topics/%2e%2e/file.md", "wiki/a%2Fb.md", "wiki/topics/file.md?create",
+                    "wiki/file.md#1", "wiki/a%00.md", "wiki/.env", "channels/a/b", "channels/#1", "channels/a#0",
+                    "channels/a#-1", "channels/a#1.2", "channels/a#abc", "channels/a?msg=1"] {
+            let url = try #require(URL(string: "agentix://" + raw))
+            #expect(DeepLink(url) == nil)
+        }
+    }
+
     @Test func originsAndPaths() throws {
         let endpoints = HubEndpoints(primary: "https://hub.test", alternate: "https://second.test/base")
         let valid = try #require(URL(string: "https://second.test/base/#/chat/abc"))
