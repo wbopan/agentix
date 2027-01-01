@@ -78,17 +78,21 @@ export function tools(autoAttach = true) {
     ["text"],
     EAGER_META,
   ),
+  tool("report_draft_result", "Record the outcome of your own submitted draft after the provider confirms success or failure. Leave uncertain outcomes pending. This records your report only and never sends or retries.", {
+    message_id: str("Original draft message ID, such as msg_12."),
+    status: { type: "string", enum: ["sent", "failed"] },
+  }, ["message_id", "status"]),
   tool(
     "close_decision", `Close or withdraw one of your own open decision cards when ${P} answered in chat prose instead of tapping the card, or when the question is no longer needed. Records your own status note only—never counts as user approval and wakes no peers. Rejected if ${P} already tapped the card. Pass \`answer_message_id\` (with optional \`chose\`) to fold the card with a jump link to ${P}'s reply, or omit both (or pass \`withdraw: true\`) to withdraw while still letting ${P} pick later.`, closeFields, ["message_id"],
   ),
   tool(
     "request_decision",
     `Ask ${P} to pick one of 2–4 concrete options or approve a trade-off (prefer this over \`suggested_replies\` for formal decisions; use \`post_widget\` with \`<ui-group>\` or \`<ui-checklist>\` for multi-slot or multi-select forms). Supports brief \`context\`, collapsible Markdown \`see_more\`, per-option \`consequence\`/\`pro\`/\`con\`/\`warn\`, an in-card custom text reply (\`allow_custom_reply\`, default true), and \`revises_message_id\` to supersede an earlier open card in place. Returns \`msg_N\` immediately. Pass \`last_message: true\` to close the turn right after posting the card; wait for an actual reply before acting.`,
-    decisionFields, ["question", "options", "recommended", "reason"], EAGER_META,
+    decisionFields, ["question", "options"], EAGER_META,
   ),
   tool(
     "post_widget",
-    `Publish a structured visual card or sandboxed widget with a standalone one-line text preview, or call with \`{}\` (no \`text\`/\`widget\`) to privately fetch a compact \`<ui-card>\` syntax cheat sheet without posting to ${P}. Use \`type: "ui-card"\` for native light/dark cards: scannable metrics, bar/line charts, progress/goals, timelines, schedules, routes, head-to-head comparisons, copyable codes, multi-slot pickers (\`<ui-group>\`), and multi-select checklists (\`<ui-checklist>\`). Use \`{type:"draft", channel, recipient, subject?, body}\` for an editable outbound message. Wait for ${P} to submit the final text before sending it once. Use \`type: "visualize"\` for custom inline SVG diagrams or interactive HTML/Chart.js/D3/Mermaid views with \`sendPrompt(text)\`. Pass \`last_message: true\` when this widget finishes your reply.`,
+    `Publish a structured visual card or sandboxed widget with a standalone one-line text preview, or call with \`{}\` (no \`text\`/\`widget\`) to privately fetch a compact \`<ui-card>\` syntax cheat sheet without posting to ${P}. Use \`type: "ui-card"\` for native light/dark cards: scannable metrics, bar/line charts, progress/goals, timelines, schedules, routes, head-to-head comparisons, copyable codes, multi-slot pickers (\`<ui-group>\`), and multi-select checklists (\`<ui-checklist>\`). Use \`{type:"draft", channel, recipient, subject?, body}\` for an editable outbound message. Optional \`reply_to\` shows quoted context. Set \`paste_only: true\` for copy only. Wait for ${P} to submit the final text before sending it once. Use \`type: "visualize"\` for custom inline SVG diagrams or interactive HTML/Chart.js/D3/Mermaid views with \`sendPrompt(text)\`. Pass \`last_message: true\` when this widget finishes your reply.`,
     widgetFields, [], EAGER_META,
   ),
   tool(

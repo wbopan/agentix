@@ -55,11 +55,13 @@ function validAction(raw: string): boolean {
   if (/^press:\s*[A-Za-z0-9_-]{1,40}$/.test(value)) return true;
   const match = /^(?:copy|prompt):\s*(\S.*)$/u.exec(value);
   if (!match || match[1].length > 1000) return false;
-  return !/[/\\]{2}|[a-z][a-z0-9+.-]*:/i.test(match[1]);
+  // Match the renderer's blocked schemes and explicit requests to open a URI.
+  // Plain labels and key:value pairs are local text.
+  return !/[/\\]{2}|(?:javascript|data|vbscript|https?|file|mailto|tel|ftp|blob|wss?|about|swarm|sidecar|sms):|\b(?:open|launch|visit)\s+[a-z][a-z0-9+.-]*:/i.test(match[1]);
 }
 
-function validCardMarkup(code: string): boolean {
-  if (code.length > 32768 || code.includes("\0")) return false;
+function cardError(code: string): string | null {
+  if (code.length > 32768 || code.includes("\0")) return "Use at most 32768 characters and no NUL characters";
   const tag = /<(\/?)(ui-[a-z-]+)/y;
   const attr = /\s+([a-zA-Z-]+)\s*=\s*(?:"([^"<>]*)"|'([^'<>]*)')/y;
   const end = /\s*(\/?)>/y;
@@ -69,12 +71,15 @@ function validCardMarkup(code: string): boolean {
   while (pos < code.length) {
     tag.lastIndex = pos;
     const match = tag.exec(code);
-    if (!match) return false;
+    if (!match) return `Expected a ui-* tag at offset ${pos}`;
     const [, closing, name] = match;
     if (closing) {
-      if (stack.pop() !== name) return false;
+      if (stack.at(-1) !== name) return `Unexpected </${name}>. Expected ${stack.length ? `</${stack.at(-1)}>` : "<ui-card>"}`;
+      stack.pop();
     } else {
-      if (!UI_CARD_TAG_ATTRS[name] || (name === "ui-card") !== (stack.length === 0) || stack.length >= 16 || ++count > 250) return false;
+      if (!UI_CARD_TAG_ATTRS[name]) return `Unknown tag <${name}>`;
+      if ((name === "ui-card") !== (stack.length === 0)) return "Use a single <ui-card> root";
+      if (stack.length >= 16 || ++count > 250) return "Limit cards to 16 levels and 250 elements";
       stack.push(name);
     }
     pos = tag.lastIndex;
@@ -84,20 +89,26 @@ function validCardMarkup(code: string): boolean {
       const field = attr.exec(code);
       if (!field) break;
       const key = field[1].toLowerCase();
-      if (!UI_CARD_TAG_ATTRS[name].has(key) || seen.has(key)) return false;
-      if (key === "action" && !validAction(field[2] ?? field[3])) return false;
+      if (!UI_CARD_TAG_ATTRS[name].has(key)) return `Unsupported attribute ${key} on <${name}>`;
+      if (seen.has(key)) return `Duplicate attribute ${key} on <${name}>`;
+      if (key === "action" && !validAction(field[2] ?? field[3])) {
+        return `Invalid action on <${name}>. Use press:ID, prompt:text or copy:text without URLs or escapes`;
+      }
       seen.add(key);
       pos = attr.lastIndex;
     }
     end.lastIndex = pos;
     const suffix = end.exec(code);
-    if (!suffix || (closing && suffix[1])) return false;
+    if (!suffix || (closing && suffix[1])) {
+      const key = /^\s+([\w-]+)/.exec(code.slice(pos))?.[1];
+      return key ? `Quote ${key} on <${name}>, e.g. ${key}="true"` : `Malformed <${name}> at offset ${pos}`;
+    }
     if (suffix[1]) stack.pop();
-    if (!stack.length) return end.lastIndex === code.length;
+    if (!stack.length) return end.lastIndex === code.length ? null : "Unexpected content after </ui-card>";
     pos = code.indexOf("<", end.lastIndex);
-    if (pos < 0) return false;
+    if (pos < 0) return `Missing </${stack.at(-1)}>`;
   }
-  return false;
+  return "Expected one <ui-card>";
 }
 
 export const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -113,29 +124,44 @@ const heading = z.string().trim().min(1).max(256).refine(s => !/[\x00-\x1f\x7f\u
   "Draft headings cannot contain control or bidirectional formatting characters.");
 export const Draft = z.strictObject({
   type: z.literal("draft"), channel: heading, recipient: heading, subject: heading.optional(), body: draftBody,
+  reply_to: z.strictObject({ from: heading, snippet: byteText(1024), at: heading.optional() }).optional(),
+  paste_only: z.boolean().optional().describe("Offer a copyable message without a Send action."),
 });
 export type Draft = z.infer<typeof Draft>;
 const id = z.string().regex(/^msg_[1-9]\d*$/);
 export const DraftRequest = z.discriminatedUnion("action", [
   z.strictObject({ id, action: z.literal("read") }),
-  z.strictObject({ id, action: z.literal("send"), body: draftBody }),
+  z.strictObject({ id, action: z.literal("send"), body: draftBody, subject: heading.or(z.literal("")).optional() }),
   z.strictObject({ id, action: z.literal("cancel") }),
 ]);
 export type DraftRequest = z.infer<typeof DraftRequest>;
-export type DraftView = Draft & { owner: string; status: "open" | "submitted" | "cancelled" };
+export const DraftResult = z.strictObject({ message_id: id, status: z.enum(["sent", "failed"]) });
+export type DraftView = Draft & {
+  owner: string;
+  status: "open" | "submitted" | "cancelled";
+  canEditSubject?: boolean;
+  /** The owner's report for this submission. The Hub never infers external delivery. */
+  delivery_status?: "sending" | z.infer<typeof DraftResult>["status"];
+};
 
 const RenderedWidget = z.strictObject({
   type: z.enum(["ui-card", "visualize"]),
   widget_code: byteText(64 * 1024),
-}).refine(w => w.type !== "ui-card" || validCardMarkup(w.widget_code),
-  "Expected one balanced <ui-card> with supported ui-* elements and quoted data attributes.");
+}).superRefine((w, ctx) => {
+  const error = w.type === "ui-card" && cardError(w.widget_code);
+  if (error) ctx.addIssue({ code: "custom", path: ["widget_code"], message: error });
+});
 
 // Keep the published tool schema flat for engines without union support.
 export const Widget = z.strictObject({
   ...Draft.partial().shape, type: z.enum(["ui-card", "visualize", "draft"]),
   widget_code: byteText(64 * 1024).optional(),
-}).refine(w => (w.type === "draft" ? Draft : RenderedWidget).safeParse(w).success,
-  "Drafts require channel, recipient and body with optional subject. Other widgets require valid widget_code.");
+}).superRefine((w, ctx) => {
+  const result = (w.type === "draft" ? Draft : RenderedWidget).safeParse(w);
+  if (!result.success) {
+    for (const issue of result.error.issues) ctx.addIssue({ code: "custom", path: issue.path, message: issue.message });
+  }
+});
 export type Widget = z.infer<typeof Widget>;
 
 export const LastMessage = z.boolean().optional().describe("Set true on the final reply to close the turn after parallel calls finish.");

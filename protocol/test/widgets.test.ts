@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { CardDesign, CloseDecision, LiveRequestDecision, PostWidget, RequestDecision, SendMessage, UI_CARD_TAG_ATTRS } from "../src";
+import { Card, CardDesign, CloseDecision, LiveRequestDecision, PostWidget, RequestDecision, SendMessage, UI_CARD_TAG_ATTRS } from "../src";
 
 const options = [{ label: "Draft" }, { label: "Publish", id: "publish", consequence: "Visible immediately" }];
 const decision = { question: "Next step?", options, recommended: 0, reason: "Review first." };
@@ -82,5 +82,39 @@ it("keeps draft text intact and rejects missing, oversized and mixed widget fiel
   for (const patch of [{ channel: "" }, { recipient: "x\ny" }, { body: " " }, { body: "€".repeat(2731) },
     { widget_code: "<svg/>" }, { type: "visualize", widget_code: "<svg/>" }]) {
     expect(parse(patch).success).toBe(false);
+  }
+});
+
+it("supports neutral decisions and CJK labels without inventing a recommendation", () => {
+  const choice = { label: "日".repeat(40), consequence: "月".repeat(100), warn: "月".repeat(100) };
+  const input = { question: "Which?", options: [choice, options[1]] };
+  const neutral = RequestDecision.parse(input);
+  expect(neutral.card_design).not.toHaveProperty("pick_button_id");
+  expect(neutral.card.blocks).toEqual([{ type: "section", text: "Which?" }]);
+  expect(CardDesign.parse(neutral.card_design).options?.[0].line).toBe(choice.consequence);
+  expect(RequestDecision.safeParse({ ...input, recommended: 0 }).success).toBe(false);
+  expect(RequestDecision.safeParse({ ...input, recommended: 0, reason: "日".repeat(100) }).success).toBe(true);
+  expect(RequestDecision.safeParse({ ...input, options: [{ label: "日".repeat(41) }, options[1]] }).success).toBe(false);
+});
+
+it("round-trips the full decision reason budget through the stored card schema", () => {
+  for (const length of [200, 201, 300]) {
+    const reason = "A".repeat(length);
+    const result = RequestDecision.parse({ ...decision, reason });
+    const stored = Card.parse(result.card);
+    expect(stored.blocks).toContainEqual(expect.objectContaining({ text: reason }));
+    expect(stored.blocks.filter(b => b.type === "section").at(-1)?.text).toEqual(decision.question);
+  }
+  expect(RequestDecision.safeParse({ ...decision, reason: "A".repeat(301) }).success).toBe(false);
+});
+
+it("distinguishes ordinary punctuation from URI actions and explains markup failures", () => {
+  for (const value of ["prompt: Re: review", "prompt: Topic: follow up", "copy: key:value", "copy: localhost:8080"]) {
+    expect(valid('<ui-card><ui-button action="' + value + '"/></ui-card>')).toBe(true);
+  }
+  for (const [body, hint] of [["<ui-track now/>", "now"], ["<ui-item style='x'/>", "style"],
+    ["<ui-text></ui-event>", "ui-event"], ["<ui-invalid/>", "ui-invalid"], ["<ui-item action='bad'/>", "action"]]) {
+    const result = PostWidget.safeParse({ text: "Check", widget: { type: "ui-card", widget_code: "<ui-card>" + body + "</ui-card>" } });
+    expect(result.error?.issues[0].message).toContain(hint);
   }
 });

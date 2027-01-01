@@ -186,8 +186,11 @@ response. A user answer cannot be overwritten. To replace an open card, pass its
 as `revises_message_id` to a new `request_decision`. Existing projections keep the
 same position and show the new options. An answer sent to the old ID is rejected.
 
-For example, call `request_decision` with a question, two to four options, a zero-based
-`recommended` index and a reason. Optional `context` appears above the question.
+Call `request_decision` with a question and two to four options. For a neutral choice, omit
+`recommended`. To highlight an option, supply its zero-based index and a `reason`.
+Labels allow up to 40 characters and 120 UTF-8 bytes. Each note and reason can use 300 bytes.
+The card accepts `attached_outputs`, `referenced_agent_ids` and `notify` like a message.
+Optional `context` appears above the question.
 Use `see_more` for collapsible Markdown details and `pro`, `con` and `warn` for short
 per-option notes. Set `allow_custom_reply: false` to hide the text box.
 

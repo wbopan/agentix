@@ -213,16 +213,16 @@ export type Card = z.infer<typeof Card>;
 const choiceId = z.string().trim().regex(/^[A-Za-z0-9_-]{1,40}$/).refine(id => id !== "dismiss", "dismiss is reserved");
 const choiceLabel = z.string().trim().min(1).max(40).regex(/^[^"\r\n]+$/);
 const optionNotes = {
-  pro: byteText(200).optional(),
-  con: byteText(200).optional(),
-  warn: byteText(200).optional(),
+  pro: byteText(300).optional(),
+  con: byteText(300).optional(),
+  warn: byteText(300).optional(),
 };
 const designOption = z.strictObject({
   id: choiceId.optional(),
   button_id: choiceId.optional(),
   ...optionNotes,
   label: choiceLabel,
-  line: z.string().trim().min(1).max(240).optional(),
+  line: z.string().trim().min(1).max(300).optional(),
   tradeoff: z.string().trim().min(1).max(240).optional(),
 }).refine(o => !(o.id && o.button_id), "Use either id or button_id");
 
@@ -260,20 +260,24 @@ export type CardDesign = z.infer<typeof CardDesign>;
 const decisionId = z.string().regex(/^msg_[1-9]\d*$/);
 const decisionOption = z.strictObject({
   id: choiceId.optional(),
-  label: choiceLabel.refine(v => utf8Bytes(v) <= 40, "Option label exceeds 40 bytes"),
-  consequence: byteText(200).optional(),
+  label: choiceLabel.refine(v => utf8Bytes(v) <= 120, "Option label exceeds 120 bytes"),
+  consequence: byteText(300).optional(),
 });
 export const RequestDecision = z.strictObject({
   last_message: LastMessage,
   question: byteText(300),
   context: byteText(1200).optional(),
-  recommended: z.int().min(0).max(3).describe("Zero-based index into options."),
-  reason: byteText(200),
+  recommended: z.int().min(0).max(3).optional().describe("Zero-based index. Omit for a neutral choice."),
+  reason: byteText(300).optional().describe("Required with recommended."),
+  referenced_agent_ids: z.array(z.string()).optional(),
+  attached_outputs: z.array(AttachedOutput).max(MAX_ATTACHED_OUTPUTS).optional(),
+  notify: z.boolean().optional(),
   see_more: byteText(8192).optional(),
   allow_custom_reply: z.boolean().optional(),
   revises_message_id: decisionId.optional(),
   options: z.array(decisionOption.extend(optionNotes)).min(2).max(4),
-}).refine(d => d.recommended < d.options.length, "recommended must index an option")
+}).refine(d => d.recommended == null || !!d.reason, "Include reason with recommended")
+  .refine(d => d.recommended == null || d.recommended < d.options.length, "recommended must index an option")
   .refine(d => new Set(d.options.map((o, i) => o.id ?? "opt_" + (i + 1))).size === d.options.length, "Duplicate option id")
   .transform(d => {
     const options = d.options.map(({ id, consequence, ...option }, i) => ({
@@ -281,11 +285,16 @@ export const RequestDecision = z.strictObject({
     }));
     const blocks: CardBlock[] = [];
     if (d.context) blocks.push({ type: "section", text: d.context });
-    blocks.push({ type: "section", text: d.question }, { type: "context", text: d.reason });
+    // The renderer treats the last section as the question. Longer reasons
+    // go above it so historical cards keep their 200-character context limit.
+    if (d.reason && d.reason.length > 200) blocks.push({ type: "section", text: d.reason });
+    blocks.push({ type: "section", text: d.question });
+    if (d.reason && d.reason.length <= 200) blocks.push({ type: "context", text: d.reason });
     return {
       text: d.question, card: { blocks }, last_message: d.last_message,
       see_more: d.see_more, allow_custom_reply: d.allow_custom_reply, revises_message_id: d.revises_message_id,
-      card_design: { layout: "decision", options, pick_button_id: options[d.recommended].id },
+      referenced_agent_ids: d.referenced_agent_ids, attached_outputs: d.attached_outputs, notify: d.notify,
+      card_design: { layout: "decision", options, ...(d.recommended != null && { pick_button_id: options[d.recommended].id }) },
     };
   });
 export type RequestDecision = z.input<typeof RequestDecision>;

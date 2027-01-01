@@ -1,5 +1,6 @@
 // The board's MCP tools, as agents call them.
 
+import { reportDraftResult } from "../local-cards";
 import { search } from "./search";
 import { conversationMessages, expandedStep } from "./conversation";
 import { progress } from "./runner";
@@ -278,6 +279,7 @@ export function createTools(b: Board) {
   }
 
   return {
+    report_draft_result: (me: Row, args: Row) => reportDraftResult(b, me.name, args),
     close_decision: (me: Row, args: Row) => closeDecision(b, me, args),
     request_decision: (me: Row, args: Row) => {
       const decision = parseOr(LiveRequestDecision, args, refuse);

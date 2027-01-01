@@ -46,11 +46,10 @@ export function buildReplyGateBounce(
   personName: string,
   lastError = "",
 ): string {
-  if (kind === "reply_errored") {
-    return `[agentix] [System check] Your send_message call this turn returned an error (${lastError || "failed"}), so it did not reach ${personName}. Call send_message(last_message=true) again with what ${personName} should see, or call no_reply_needed if no message is warranted.`;
-  }
-  if (kind === "interim_sent") {
-    return `[agentix] [System check] You sent an interim send_message earlier in this turn without last_message=true, and then stopped. Plain text outside send_message is not delivered to ${personName}.\n1. If your earlier send_message already gave the complete answer, call no_reply_needed now and do not duplicate it.\n2. Otherwise, call send_message(last_message=true) now with your final reply, or call no_reply_needed with a brief reason if nothing further is needed.`;
-  }
-  return `[agentix] [System check] Your last turn ended without calling send_message(last_message=true) or no_reply_needed, so nothing you wrote in plain text was delivered to ${personName}.\n1. Check whether you already sent a message to ${personName} for the latest request in this turn. If yes, call no_reply_needed now and do not send a duplicate.\n2. Otherwise, call send_message(last_message=true) now to deliver your reply, or call no_reply_needed with a brief reason if ${personName} does not need a message.`;
+  const why = kind === "reply_errored"
+    ? `Your last reply tool returned an error (${lastError || "failed"}). That reply did not reach ${personName}.`
+    : kind === "interim_sent"
+      ? "You sent an interim send_message, request_decision or post_widget without last_message=true."
+      : `Your turn ended without a closing reply. Plain text is not delivered to ${personName}.`;
+  return `[agentix] [System check] ${why} If a reply is still needed, use send_message(last_message=true), request_decision(last_message=true) or post_widget(last_message=true). Otherwise call no_reply_needed to avoid a duplicate.`;
 }
