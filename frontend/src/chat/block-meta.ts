@@ -111,6 +111,8 @@ export function blockSignature(
   deps: {
     lang: AppState["lang"];
     readOnly?: boolean;
+    quickRepliesDisabled?: boolean;
+    fillReply?: boolean;
     openFolds: Set<string>;
     localCardChoices: Map<string, string>;
     membersKey: () => string;
@@ -163,7 +165,7 @@ export function blockSignature(
     return `out:${day}|${JSON.stringify(block.outputs || [])}`;
   }
   if (block.type === "quick-replies") {
-    return `qr:${block.key || ""}|${(block.replies || []).join("\x01")}`;
+    return `qr:${block.key || ""}|${readOnly || deps.quickRepliesDisabled ? 1 : 0}|${deps.fillReply ? 1 : 0}|${(block.replies || []).join("\x01")}`;
   }
   if (block.type === "board") {
     return `b:${membersKey()}|` +

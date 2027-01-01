@@ -30,7 +30,7 @@ export const toChat = (msg: Record<string, unknown>) => {
 
 export const platform = () => (narrow() ? "ios" : "mac");
 const chatLang = () => (S.person && S.person.lang === "zh" ? "zh" : "en");
-export const chatInit = () => ({ type: "init", readTracking: true, draftScope: S.person?.id, platform: platform(), lang: chatLang(), phone: narrow(), hardwareKeyboard: !touch() });
+export const chatInit = () => ({ type: "init", readTracking: true, fillReply: true, draftScope: S.person?.id, platform: platform(), lang: chatLang(), phone: narrow(), hardwareKeyboard: !touch() });
 
 // The app's `Item` for the page (`ChatWebHost.serializeItem`).
 const media = (u: unknown) => (typeof u === "string" && u.startsWith("/") ? location.origin + u : u);

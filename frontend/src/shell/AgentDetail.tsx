@@ -1,6 +1,7 @@
 // Agent Detail: the Unified Trace Studio on a wide window (timeline, triggers drawer, the turns and a
 // reader for the selected step), Status and Steps tabs on a narrow one.
 import { Overview } from "./Overview";
+import { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { plain } from "../shared/hub-data";
 import { loadOlder } from "./chat";
@@ -58,6 +59,18 @@ const isUnstartedPending = (it: ShellItem) =>
 
 function Trace({ chat, st, wide }: { chat: Chat | null; st: Partial<ShellSession>; wide: boolean }) {
   const d = detail();
+  const turns = useRef<HTMLDivElement>(null);
+  const reveal = d.revealId;
+  useLayoutEffect(() => {
+    if (!reveal) return;
+    const target = turns.current?.querySelector<HTMLElement>(`[data-ad-item="${CSS.escape(reveal)}"]`);
+    d.revealId = undefined;
+    if (!target) return;
+    const turn = target.closest<HTMLElement>("[data-ad-turn]")?.dataset.adTurn;
+    if (turn) d.collapsedTurns.delete(turn);
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center", behavior: "instant" });
+  }, [reveal, d]);
   const rawItems = chat ? [...chat.items.values()].sort((a, b) => (a.ord || 0) - (b.ord || 0)) : [];
   const items: ShellItem[] = [];
   const pendingItems: ShellItem[] = [];
@@ -102,6 +115,8 @@ function Trace({ chat, st, wide }: { chat: Chat | null; st: Partial<ShellSession
   flush(true);
   const visiblePending = pendingItems.filter(matches);
   const selectableFlat = visibleFlat.concat(visiblePending);
+  const boundary = entries.find(e => e.kind === "event" && e.item.id === d.expandedId);
+  if (boundary?.kind === "event") selectableFlat.push(boundary.item);
 
   // A wide window always reads one step: the latest active one when none is picked.
   if (wide && (!d.expandedId || !selectableFlat.some((x) => x.id === d.expandedId))) {
@@ -147,13 +162,13 @@ function Trace({ chat, st, wide }: { chat: Chat | null; st: Partial<ShellSession
   const list = (
     <>
       {chat && chat.hasOlder ? <div className="ad-older-wrap"><button type="button" className="ad-older" onClick={() => loadOlder()}>Load earlier turns</button></div> : null}
-      <div className="ad-turns">
+      <div className="ad-turns" ref={turns}>
         {entries.map((e) => {
           if (e.kind === "event") {
             const it = e.item;
-            return <div key={`ev-${it.id}`} className="ad-event">{`${it.event === "compacted" ? "Context compacted" : it.event === "recycled" ? "Context recycled" : it.text || "Session moved"} ${clockOf(it.ts)}`}</div>;
+            return <div key={`ev-${it.id}`} className="ad-event" tabIndex={-1} data-ad-item={it.id}>{`${it.event === "compacted" ? "Context compacted" : it.event === "recycled" ? "Context recycled" : it.text || "Session moved"} ${clockOf(it.ts)}`}</div>;
           }
-          const folded = !q && d.collapsedTurns.has(e.id);
+          const folded = !q && d.collapsedTurns.has(e.id) && !(reveal && e.steps.some(it => it.id === reveal));
           const isUser = e.opener && (e.opener.kind === "user" || !!(e.opener.cite && e.opener.cite.trim()));
           const badge = isUser ? "You" : e.opener && e.opener.sender ? `@${e.opener.sender}` : e.opener && e.opener.source === "timer" ? "Timer" : "System";
           const prev = plain(bodyText(e.opener || e.steps[0])).slice(0, 120) || `Turn #${e.num}`;
@@ -176,7 +191,7 @@ function Trace({ chat, st, wide }: { chat: Chat | null; st: Partial<ShellSession
                     const fullStep = d.fullItems.get(it.id) || it;
                     const prose = isProseStep(fullStep);
                     return (
-                      <div key={it.id} className={`ad-step${cat === "error" ? " err" : ""}${selected ? " selected" : ""}${isRunning ? " running" : ""}`} onClick={() => expandStep(it.id, wide)}>
+                      <div key={it.id} tabIndex={-1} data-ad-item={it.id} className={`ad-step${cat === "error" ? " err" : ""}${selected ? " selected" : ""}${isRunning ? " running" : ""}`} onClick={() => expandStep(it.id, wide)}>
                         <div className="ad-step-line">
                           <span className="ad-step-l"><i className="ad-dot" style={{ background: CAT_COLOR[cat] || "#8E8E93" }} /><span className="ad-step-title">{line}</span></span>
                           <span className="ad-step-meta">{meta}</span>

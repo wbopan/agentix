@@ -108,6 +108,45 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     expect(await page.evaluate(() => ["original", "msg_1", "msg_2", "peer#9", "1", "other#9"].map(id =>
       window.SwarmChat!.scrollToItem!(id, false)))).toEqual([true, true, true, true, false, false]);
   });
+  test("Find reveals clamped text and never stitches together separate lines, controls or cells", async ({ page }) => {
+    const prompt = Array.from({ length: 80 }, (_, i) => "Instruction " + i).join("\n") + "\nHidden target";
+    await open(page, { items: [
+      { id: "ask", kind: "user", ord: 0, ts: 101, text: prompt },
+      { id: "reply", kind: "agent", ord: 1, ts: 102, text: "A **green** forest\nBranch\n\n|North|Side|\n|---|---|\n|A|B|" },
+    ] });
+    const find = (q: string) => page.evaluate(q => window.ChatFind!.find(q).total, q);
+    await expect(page.locator(".user-bubble")).toHaveClass(/clamp/);
+    expect(await find("green forest")).toBe(1);
+    expect(await find("forestBranch")).toBe(0);
+    expect(await find("NorthSide")).toBe(0);
+    expect(await find("Show More")).toBe(0);
+    expect(await find("hidden target")).toBe(1);
+    await expect(page.locator(".user-bubble")).toHaveClass(/open/);
+    await expect.poll(() => page.evaluate(() => {
+      const range = [...CSS.highlights.get("chat-find-active")!][0] as Range;
+      const box = range.getBoundingClientRect();
+      return box.top > 0 && box.bottom <= innerHeight - 100 && range.toString() === "Hidden target";
+    })).toBe(true);
+  });
+  test("transcript edge keys preserve a reader's position across incoming replies and restore tail following", async ({ page }) => {
+    await open(page);
+    const atBottom = () => page.evaluate(() => document.documentElement.scrollHeight - scrollY - innerHeight < 2);
+    await expect.poll(atBottom).toBe(true);
+    await page.keyboard.press("Meta+ArrowUp");
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+    await receive(page, { type: "patch", upsert: [{ ...items[1], id: "later", ord: 27, text: "Later" }] });
+    await expect(page.getByText("Later", { exact: true })).toHaveCount(1);
+    await expect(page.locator('[data-block-id="r0"]')).toBeInViewport();
+    await page.keyboard.press("End");
+    await expect.poll(atBottom).toBe(true);
+    await page.keyboard.press("Home");
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+    await page.keyboard.press("Meta+ArrowDown");
+    await expect.poll(atBottom).toBe(true);
+    await receive(page, { type: "patch", upsert: [{ ...items[1], id: "new", ord: 28, text: "At the end" }] });
+    await expect(page.getByText("At the end")).toBeInViewport();
+    await expect.poll(atBottom).toBe(true);
+  });
   test("tablet pointer hover waits for travel after scrolling and clears on touch", async ({ page }) => {
     await open(page);
     await receive(page, { type: "init", platform: "ios", phone: false });
@@ -167,11 +206,36 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       { id: "failure", ord: 4, kind: "error", text: "Rate limited (HTTP 429)", ts: now + 5 },
     ] });
     await expect(capsule.locator(".live-error").first()).toBeVisible();
+    await expect(capsule.locator(".live-capsule-body")).toContainText("Rate limited");
     await expect(time).toBeHidden();
     expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerState").at(-1).canContinue)).toBe(true);
     await capsule.locator(".live-shell").click();
     expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "agentMenu").at(-1)))
-      .toMatchObject({ sessionId: "chat", tab: "steps" });
+      .toMatchObject({ sessionId: "chat", tab: "steps", itemId: "failure" });
+  });
+
+  test("the full error and the exact context boundary remain reachable after a later turn", async ({ page }) => {
+    const error = "Context length exceeded\n" + "line 1\n".repeat(40) + "last line";
+    await open(page, { items: [
+      { id: "ask", ord: 1, kind: "user", text: "Check", ts: 101 },
+      { id: "previous-error", ord: 2, kind: "error", text: error, ts: 102 },
+      { id: "later", ord: 3, kind: "user", text: "New request", ts: 103 },
+      { id: "event", ord: 4, kind: "event", event: "recycled", text: "Context recycled", meta: { trigger: "manual" }, ts: 104 },
+      { id: "reply", ord: 5, kind: "agent", text: "Done", ts: 105 },
+    ] });
+    const failure = page.locator(".block-failure");
+    await expect(failure.locator("summary")).toHaveText("Context limit reached");
+    await expect(failure.locator(".failure-body")).toBeHidden();
+    await failure.locator("summary").click();
+    expect(await failure.locator(".failure-body").textContent()).toBe(error);
+    await expect(failure.locator("summary")).toBeInViewport();
+    await failure.getByRole("button", { name: "Details" }).click();
+    const boundary = page.locator(".boundary-details");
+    await expect(boundary).toContainText("Manual");
+    await boundary.press("Enter");
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "agentMenu").map(m => m.itemId)))
+      .toEqual(["previous-error", "event"]);
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "send"))).toEqual([]);
   });
 
   test("a referenced peer's status follows patches and disappears when the peer is idle", async ({ page }) => {
@@ -245,6 +309,16 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("table")).toBeVisible();
     expect(await dialog.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight - 100)).toBe(true);
+    const geometry = await dialog.evaluate(el => {
+      const wrap = el.querySelector(".md-table-wrap")!;
+      const grid = wrap.querySelector("table")!;
+      return {
+        allColumns: grid.scrollWidth <= wrap.clientWidth + 1,
+        scrollable: wrap.parentElement!.scrollWidth > wrap.parentElement!.clientWidth,
+        fitted: el.clientHeight < innerHeight / 2,
+      };
+    });
+    expect(geometry).toEqual({ allColumns: true, scrollable: true, fitted: true });
     await receive(page, { type: "setSession", sessionId: "next", state: "idle", items });
     await expect(dialog).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -265,11 +339,43 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     expect((await copied(page)).trimEnd()).toBe(src);
     await diagram.getByRole("button", { name: "Show diagram" }).click();
     await expect(diagram.locator("svg")).toBeVisible();
+    await diagram.getByRole("button", { name: "Expand" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.locator("svg")).toBeVisible();
+    expect(await dialog.locator("svg").getAttribute("id")).not.toBe(await diagram.locator("svg").getAttribute("id"));
+    await receive(page, { type: "setTheme", theme: "light" });
+    await expect(dialog.locator(".md-mermaid")).toHaveAttribute("data-mermaid-theme", "light");
+    await dialog.getByRole("button", { name: "Done" }).click();
+    await expect(diagram.locator("svg")).toBeVisible();
     const fallback = page.locator(".agent-body .md-mermaid").last();
     await expect(fallback.locator("pre")).toBeVisible();
     await expect(fallback.getByRole("button", { name: "Show code" })).toHaveCount(0);
     await fallback.getByRole("button", { name: "Copy" }).click();
     expect((await copied(page)).trimEnd()).toBe(bad);
+  });
+
+  test("a failed inline image retries once on request without shifting the transcript or opening a preview", async ({ page }) => {
+    let loads = 0;
+    await page.route("**/example.png", route => {
+      loads++;
+      if (loads === 1) return route.fulfill({ status: 404, body: "Unavailable" });
+      const body = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+      return route.fulfill({ status: 200, contentType: "image/png", body });
+    });
+    await open(page, { items: [{ ...items[0], text: "![The chart](/example.png)\n\nNext paragraph" }] });
+    const image = page.locator("[data-md-img]");
+    const retry = page.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    const before = await image.boundingBox();
+    expect(loads).toBe(1);
+    await retry.click();
+    await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+    await expect(retry).toHaveCount(0);
+    expect(loads).toBe(2);
+    expect(await image.boundingBox()).toEqual(before);
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "previewImage"))).toEqual([]);
+    await image.click();
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "previewImage"))).toHaveLength(1);
   });
 
   test("only advertised connection recovery actions are available, and old hosts can use plain text", async ({ page }) => {

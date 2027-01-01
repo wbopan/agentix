@@ -922,6 +922,7 @@ export function createGestureController(deps: GestureDeps) {
     postToSwift({
       action: "agentMenu",
       sessionId: sid,
+      ...(target.hasAttribute("data-inspect-steps") && { itemId: target.getAttribute("data-inspect-steps") }),
       tab: tab === "steps" ? "steps" : "status",
       rect: {
         x: Math.round(r.left),

@@ -459,9 +459,12 @@ export function createLiveArea(deps: LiveAreaDeps) {
     if (area) area.classList.toggle("working-capsule", working);
     const canInspectSteps = showCapsule && !isPendingLook(appState.look);
     if (shell) {
+      const errorId = canInspectSteps && terminal?.id === "ph:error" && st.block?.errors?.at(-1)?.id;
+      if (errorId) shell.dataset.inspectSteps = errorId;
+      else delete shell.dataset.inspectSteps;
       if (canInspectSteps) {
         shell.setAttribute("role", "button");
-        shell.setAttribute("aria-label", "Inspect live steps");
+        shell.setAttribute("aria-label", errorId ? L("Inspect failure", "查看错误详情") : L("Inspect live steps", "查看实时步骤"));
         shell.tabIndex = 0;
       } else {
         shell.removeAttribute("role");

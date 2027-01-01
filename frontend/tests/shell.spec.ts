@@ -999,3 +999,66 @@ test("in-chat Find and Jump to latest work with replies arriving over the Hub st
   await page.evaluate(() => { location.hash = "#/channels"; });
   await expect(find).toHaveCount(0);
 });
+
+test("failure and context links reveal their exact steps without sending or replaying a turn", async ({ page }) => {
+  const id = await newConversation("Run a task");
+  const text = "Request timed out\nThe full trace";
+  hub.sessions.get(id)!.items.push(
+    { id: "err", kind: "error", text, ord: 5, ts: 105 },
+    { id: "event", kind: "event", event: "recycled", text: "Context recycled", ord: 6, ts: 106 },
+    ...Array.from({ length: 30 }, (_, i) => ({
+      id: "next" + i, kind: "user", text: "Another message " + i, ord: i + 7, ts: 107 + i,
+    })),
+    { id: "last", kind: "error", text: "No results", ord: 37, ts: 137 },
+  );
+  await signIn(page, "#/chat/" + id);
+  const frame = chatFrame(page);
+  const posts = () => hub.seen.filter(r => r.method === "POST" && r.path === "/v1/sessions/" + id + "/messages");
+  const before = posts().length;
+  await frame.locator(".failure-details").click();
+  await expect(page.locator(".ad-step.selected")).toBeInViewport();
+  await expect(page.locator(".ad-pane-pre")).toHaveText(text);
+  await page.locator(".ad-search").fill("Another message");
+  await page.locator(".ad-close").click();
+  await frame.locator(".boundary-details").click();
+  await expect(page.locator(".ad-event")).toBeInViewport();
+  await expect(page.locator(".ad-event")).toContainText("Context recycled");
+  await page.locator(".ad-close").click();
+  await page.setViewportSize({ width: 610, height: 700 });
+  await frame.locator(".working-capsule .live-shell").click();
+  await expect(page.locator(".ad-step.selected")).toBeInViewport();
+  await expect(page.locator(".ad-step.selected .ad-step-pre")).toHaveText("No results");
+  await page.locator(".ad-close").click();
+  expect(posts()).toHaveLength(before);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect.poll(posts).toHaveLength(before + 1);
+  expect(posts().at(-1)?.body).toMatchObject({ text: "Continue" });
+});
+
+test("inserting a suggestion retains the current text and quote, while direct send leaves both intact", async ({ page }) => {
+  const id = await newConversation("Choose a day");
+  hub.sessions.get(id)!.items.push({ id: "ask", kind: "tool", ord: 5, ts: 105,
+    tool: { name: "user_message", status: "done", msg: {
+      ids: ["msg_1"], head_id: "msg_1", bubbles: ["What day?"], suggested_replies: ["Friday", "Saturday"],
+    } },
+  });
+  await signIn(page, "#/chat/" + id);
+  const frame = chatFrame(page);
+  const field = page.locator("#draft");
+  await expect(frame.locator(".qr-chip")).toHaveCount(2);
+  await frame.locator("body").evaluate(() => {
+    window.webkit!.messageHandlers!.swarm.postMessage({ action: "composerQuote", text: "What day?" });
+  });
+  await field.fill("Already typed");
+  const posts = () => hub.seen.filter(r => r.method === "POST" && r.path === "/v1/sessions/" + id + "/messages");
+  const before = posts().length;
+  await frame.locator(".qr-chip").first().click({ modifiers: ["Alt"] });
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("Already typed\nFriday");
+  expect(posts()).toHaveLength(before);
+  await frame.locator(".qr-chip").last().click();
+  await expect.poll(posts).toHaveLength(before + 1);
+  expect(posts().at(-1)?.body).toMatchObject({ text: "Saturday" });
+  await expect(field).toHaveValue("Already typed\nFriday");
+  await expect(page.locator(".composer-quote-text")).toHaveText("What day?");
+});

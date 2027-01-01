@@ -11,7 +11,7 @@ test("streaming ipad", async ({ browser, baseURL }) => {
 test("bulk stream", async ({ browser, baseURL }) => {
   await runBulkStreamTest(browser, baseURL);
 });
-test("table stream", async ({ browser, baseURL }) => {
+test("table stream", async ({ baseURL }) => {
   await runTableStreamTest(baseURL);
 });
 test("thinking", async ({ browser, baseURL }) => {
@@ -112,21 +112,14 @@ async function runBulkStreamTest(browser, baseUrl) {
 }
 
 // A table streaming in while the page follows the bottom must not shake. WebKit only: a new size
-// container (the table's wrap) each frame put the scroll position back (build 122). Skipped when
-// Playwright's WebKit is not installed.
+// container (the table's wrap) each frame put the scroll position back (build 122).
 async function runTableStreamTest(baseUrl) {
-  let webkit;
-  try {
-    webkit = await webkit.launch();
-  } catch (_) {
-    console.log("table stream test: SKIPPED (no WebKit)");
-    return;
-  }
+  const browser = await webkit.launch();
   try {
     const rows = Array.from({ length: 10 }, (_, i) => `| exp-${i} | 训练 ${i * 3} 步后 loss 降到 0.${40 - i} | 在 mac-mini 上跑完，日志在 ~/runs/exp-${i}/train.log，峰值显存 ${20 + i} GB | ${i % 2 ? "通过" : "待复查，需要再看一下 checkpoint 和评测集的差异"} |`).join("\n");
     const TEXT = "结果汇总如下：\n\n| 实验 | 结果 | 说明 | 状态 |\n|---|---|---|---|\n" + rows + "\n\n以上就是全部。";
     for (const c of [{ name: "mac", platform: "mac", width: 1100, height: 900 }, { name: "iphone", platform: "ios", width: 393, height: 852 }]) {
-      const page = await webkit.newPage({ viewport: { width: c.width, height: c.height } });
+      const page = await browser.newPage({ viewport: { width: c.width, height: c.height } });
       await page.goto(`${baseUrl}/index.html?demo=chat&platform=${c.platform}`, { waitUntil: "networkidle" });
       await page.waitForTimeout(300);
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
@@ -150,16 +143,22 @@ async function runTableStreamTest(baseUrl) {
           send({ upsert: [{ id: "live900", ord: 900, kind: "agent", live: true, text: TEXT.slice(0, n) }] });
           await wait(125);
         }
+        // The transcript now mounts the table only when the reply is committed.
+        send({ state: "idle", working: false, remove: ["live900"], upsert: [{ id: "s900", ord: 900, kind: "agent", text: TEXT }] });
         await wait(1000);
         on = false;
         return worst;
       }, TEXT);
       assert(back < 2, `table stream ${c.name}: the page jumped back ${back}px while following the bottom`);
+      const count = await page.locator('[data-block-id="s900"] .md-table-wrap tbody tr').count();
+      assert(count === 10, `table stream ${c.name}: expected all 10 rows, got ${count}`);
+      const gap = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight - window.scrollY);
+      assert(Math.abs(gap) <= 2, `table stream ${c.name}: lost the bottom by ${gap}px`);
       await page.close();
     }
     console.log("table stream test: PASSED");
   } finally {
-    await webkit.close();
+    await browser.close();
   }
 }
 

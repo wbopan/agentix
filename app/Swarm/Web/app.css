@@ -4721,6 +4721,7 @@ html[data-platform="ios"] .pending-discard.armed { width: auto; padding: 0 11px;
 /* Pre-reserve a steady 4:3 frame for inline Markdown images in chat on a non-replaced wrapper
    so WebKit never overrides aspect-ratio to 1:1 on slow or broken (404) images. */
 .transcript-blocks .md .md-img-frame {
+  position: relative;
   display: block;
   width: 420px;
   max-width: 100%;
@@ -4730,6 +4731,31 @@ html[data-platform="ios"] .pending-discard.armed { width: auto; padding: 0 11px;
   background: var(--bubble);
   overflow: hidden;
 }
+.md-img-retry {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: fit-content;
+  max-width: 90%;
+  height: fit-content;
+  padding: 8px 14px;
+  font-size: var(--font-ui);
+  color: var(--accent);
+  border-radius: var(--r-small);
+  cursor: pointer;
+}
+.md-img-frame img:has(+ .md-img-retry) { opacity: 0; }
+.md-img-retry::before {
+  display: block;
+  content: attr(data-description);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink2);
+  margin-bottom: 6px;
+}
+.md-img-retry::after { content: attr(aria-label); }
+.md-img-retry:disabled { color: var(--ink2); cursor: default; }
 .transcript-blocks .md img[data-md-img] {
   width: 420px;
   max-width: 100%;
@@ -6307,10 +6333,11 @@ mark.fv-find-hit.cur {
 }
 .md-viewer {
   width: calc(100vw - 24px);
-  height: calc(100dvh - var(--inset-top, 0px) - var(--dock-height, 0px) - 32px);
+  height: fit-content;
   max-width: none;
-  max-height: none;
-  margin: calc(var(--inset-top, 0px) + 12px) auto auto;
+  max-height: calc(100dvh - var(--inset-top) - var(--safe-top) - var(--dock-height) - 32px);
+  inset: calc(var(--inset-top) + var(--safe-top)) 0 var(--dock-height);
+  margin: auto;
   padding: 0;
   border: var(--hairline) solid var(--line);
   border-radius: var(--r-card);
@@ -6322,13 +6349,24 @@ mark.fv-find-hit.cur {
 .md-viewer::backdrop { background: rgb(0 0 0 / .28); }
 .md-viewer .md-tools { padding: 8px; }
 .md-viewer-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 12px 12px; }
-.md-viewer-body .md-table-wrap { container-type: normal; overflow: visible; }
+.md-viewer-body .md-table-wrap { container-type: normal; width: max-content; min-width: 100%; margin: 0; }
+.md-viewer-body .md-table-wrap td { white-space: normal; overflow-wrap: anywhere; }
 .md-viewer-body .md-mermaid-svg svg { max-width: none !important; }
 .md-viewer-body .md-code pre code { white-space: pre; }
 .md-viewer-body .md-code { overflow: visible; }
 
 .boundary-details { color: inherit; font: inherit; cursor: pointer; min-width: 0; }
-.failure-body { white-space: pre-wrap; margin-top: 5px; }
+.ev-trigger { color: var(--ink3); font-size: .94em; flex: none; }
+.failure-body {
+  white-space: pre-wrap;
+  margin-top: 6px;
+  color: var(--ink2);
+  max-height: min(46dvh, 420px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-user-select: text;
+  user-select: text;
+}
 .block-failure summary { cursor: pointer; }
 .failure-details { flex-shrink: 0; }
 @media (min-width: 520px) {

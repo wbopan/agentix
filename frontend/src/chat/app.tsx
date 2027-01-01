@@ -9,7 +9,7 @@ import { findSessionArtifact } from "./blocks";
 import type { CardRenderCtx } from "./Cards";
 import type { WidgetRenderCtx } from "./WidgetCard";
 import { attachTranscriptEvents } from "./events";
-import { lookSig, normalizeItem } from "./format";
+import { L as LBase, lookSig, normalizeItem } from "./format";
 import { createGestureController } from "./gestures";
 import { createMarkdownTools } from "./markdown-tools";
 import { createChatFind } from "./find";
@@ -315,9 +315,28 @@ import "../fileview/main";
     },
   });
 
-  const tools = createMarkdownTools(scroll, widgetCtx().onCopy);
+  const tools = createMarkdownTools(scroll, widgetCtx().onCopy, effectiveTheme);
   const find = createChatFind(appState, reconciler, scroll, postToSwift);
   const unread = createUnread(appState, reconciler, scroll, postToSwift);
+  // Opening a disclosure at the tail should leave its heading under the pointer.
+  root.addEventListener("click", e => {
+    const summary = (e.target as Element).closest("summary");
+    if (!summary) return;
+    const y = scrollY;
+    requestAnimationFrame(() => { if (summary.isConnected) scroll.jumpTo(y); });
+  });
+  root.addEventListener("toggle", find.refresh, true);
+  window.addEventListener("keydown", e => {
+    if (e.isComposing || e.defaultPrevented || e.altKey || e.ctrlKey || e.shiftKey || appState.screen !== "chat") return;
+    if (e.target !== document.body && e.target !== root && e.target !== document.documentElement) return;
+    if (window.getSelection()?.isCollapsed === false) return;
+    const start = e.key === "Home" || (e.metaKey && e.key === "ArrowUp");
+    const end = e.key === "End" || (e.metaKey && e.key === "ArrowDown");
+    if (!start && !end) return;
+    e.preventDefault();
+    if (start) scroll.jumpTo(0);
+    else scroll.scrollToBottom(!reduceMotion.matches);
+  });
   const gestures = createGestureController({
     root,
     dock,
@@ -426,14 +445,19 @@ import "../fileview/main";
   });
 
   // ---- Swift -> JS Message Router ------------------------------------------
+  let connectionKey = "";
   function renderConnection(value: unknown): void {
+    const L = (en: string, zh: string) => LBase(appState.lang, en, zh);
     const data = value && typeof value === "object" ? value as Record<string, unknown> : null;
     const state = data?.state;
-    const text = typeof value === "string" ? value : state === "offline" ? "Offline" :
-      state === "stalled" ? "Cannot reach Hub" : state === "authFailed" ? "Sign in required" :
-      state === "reconnecting" ? "Reconnecting…" : "";
+    const text = typeof value === "string" ? value : state === "offline" ? L("Offline", "已离线") :
+      state === "stalled" ? L("Cannot reach Hub", "无法连接 Hub") : state === "authFailed" ? L("Sign in required", "请重新登录") :
+      state === "reconnecting" ? L("Reconnecting…", "正在重连…") : "";
     appState.linkDown = Boolean(text);
     if (!connPill) return;
+    const key = JSON.stringify([text, state, data?.canSwitchRoute, data?.alternateLabel]);
+    if (connectionKey === key) return;
+    connectionKey = key;
     const action = (label: string, action: string) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -444,9 +468,9 @@ import "../fileview/main";
     if (text) {
       connPill.replaceChildren(document.createTextNode(text));
       if (state === "stalled") {
-        action("Retry", "retryConnection");
-        if (data?.canSwitchRoute === true) action(String(data.alternateLabel || "Switch route"), "switchRoute");
-      } else if (state === "authFailed") action("Settings", "openSettings");
+        action(L("Retry", "重试"), "retryConnection");
+        if (data?.canSwitchRoute === true) action(String(data.alternateLabel || L("Switch route", "切换线路")), "switchRoute");
+      } else if (state === "authFailed") action(L("Settings", "设置"), "openSettings");
     }
     window.SwarmMotion?.present(connPill, Boolean(text), "pill", { speed: CHAT_MOTION_SPEED });
   }
@@ -454,6 +478,7 @@ import "../fileview/main";
   function applySessionMeta(msg: Record<string, unknown>): void {
     if (typeof msg.title === "string") appState.title = msg.title;
     if (typeof msg.readOnly === "boolean") appState.readOnly = msg.readOnly;
+    if (typeof msg.quickRepliesDisabled === "boolean") appState.quickRepliesDisabled = msg.quickRepliesDisabled;
     if (typeof msg.hasOlder === "boolean") appState.hasOlder = msg.hasOlder;
     if (typeof msg.refreshing === "boolean") appState.refreshing = msg.refreshing;
     if (typeof msg.loading === "boolean") appState.loading = msg.loading;
@@ -515,10 +540,11 @@ import "../fileview/main";
         break;
       }
       case "submitQueue": {
-        const field = document.activeElement?.closest("textarea, input");
-        const card = field?.closest(".question-card, .live-decision, .widget-draft");
-        if (card) card.querySelector<HTMLButtonElement>("[data-q-submit], [data-card-submit]")?.click();
-        else postToSwift({ action: "composerKey", key: "queue" });
+        const target = document.activeElement;
+        const card = target?.closest(".question-card, .live-decision, .widget-draft");
+        if (card) {
+          if (target?.matches("textarea, input")) card.querySelector<HTMLButtonElement>("[data-q-submit], [data-card-submit]")?.click();
+        } else if (!target?.closest("dialog")) postToSwift({ action: "composerKey", key: "queue" });
         break;
       }
       case "continueTurn": scroll.continueTurn(); break;
@@ -546,6 +572,7 @@ import "../fileview/main";
       case "init":
         editPending = msg.editPending === true;
         readTracking = msg.readTracking === true;
+        appState.fillReply = msg.fillReply === true;
         if (typeof msg.draftScope === "string") draftScope = msg.draftScope;
         appState.platform = msg.platform === "mac" ? "mac" : "ios";
         appState.lang = msg.lang === "zh" ? "zh" : "en";
@@ -581,9 +608,12 @@ import "../fileview/main";
         if (hostHidden === nextHidden) break;
         hostHidden = nextHidden;
         document.documentElement.classList.toggle("host-hidden", hostHidden);
-        liveArea.setHidden(hostHidden);
+        liveArea.setHidden(hostHidden || document.hidden);
         unread.schedule();
-        if (hostHidden) hideSelectionPill();
+        if (hostHidden) {
+          hideSelectionPill();
+          window.dispatchEvent(new Event("chatHidden"));
+        }
         break;
       }
       case "display":
@@ -636,6 +666,7 @@ import "../fileview/main";
         const hadVisibleChat = appState.screen === "chat" && reconciler.blockNodes.size > 0 && !root.classList.contains("arriving");
         const changed = (appState.screen !== "chat" || appState.sessionId !== sid) && !promoted;
         if (changed || promoted) {
+          window.dispatchEvent(new Event("chatHidden"));
           tools.close();
           unread.reset();
           find.clear();
@@ -661,6 +692,7 @@ import "../fileview/main";
         if (changed) {
           scroll.setFromPlaceholder(false);
           appState.readOnly = false;
+          appState.quickRepliesDisabled = false;
           appState.refreshing = false;
           appState.closedThrough = null;
           appState.progress = null;
@@ -767,6 +799,7 @@ import "../fileview/main";
         const prevError = appState.error;
         const prevWorking = appState.working;
         const prevReadOnly = appState.readOnly;
+        const prevBlocked = appState.quickRepliesDisabled;
         const prevQuestion = checkQuestion ? JSON.stringify(appState.question) : "";
         const prevProgress = checkProgress ? JSON.stringify(appState.progress) : "";
         const prevLiveSummary = checkLiveSummary ? JSON.stringify(appState.liveSummary) : "";
@@ -805,6 +838,7 @@ import "../fileview/main";
           appState.error !== prevError ||
           appState.working !== prevWorking ||
           appState.readOnly !== prevReadOnly ||
+          appState.quickRepliesDisabled !== prevBlocked ||
           (checkQuestion && JSON.stringify(appState.question) !== prevQuestion) ||
           (checkProgress && JSON.stringify(appState.progress) !== prevProgress) ||
           (checkLiveSummary && JSON.stringify(appState.liveSummary) !== prevLiveSummary) ||

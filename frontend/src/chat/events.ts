@@ -523,7 +523,12 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
 
     const qrBtn = target.closest<HTMLElement>(".qr-chip[data-quick-reply]");
     if (qrBtn && !(qrBtn as HTMLButtonElement).disabled) {
+      if (appState.readOnly || appState.quickRepliesDisabled) return;
       const text = qrBtn.dataset.quickReply || "";
+      if (e.altKey) {
+        if (appState.fillReply && text) postToSwift({ action: "fillReply", sessionId: appState.sessionId, text });
+        return;
+      }
       const key = qrBtn.dataset.quickReplyKey || "";
       if (key) dismissedQuickReplies.add(key);
       if (text) scroll.markUserSending();

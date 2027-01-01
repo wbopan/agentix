@@ -154,9 +154,32 @@ reloadSessionImgDims();
 
 export function installImageArrivalListener(root: HTMLElement, isArriving?: () => boolean): void {
   const shownPictures = new Set<string>();
+  root.addEventListener("error", e => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement) || !img.matches(".agent-body .md-img-frame > img[data-md-img]") || img.closest("a")) return;
+    const src = img.getAttribute("src");
+    if (!src) return;
+    const frame = img.parentElement!;
+    const lang = document.documentElement.dataset.lang === "zh" ? "zh" : "en";
+    const retry = frame.querySelector<HTMLButtonElement>(".md-img-retry") || document.createElement("button");
+    retry.type = "button";
+    retry.className = "md-img-retry";
+    retry.dataset.description = img.alt || L(lang, "Image unavailable", "图片加载失败");
+    retry.ariaLabel = L(lang, "Try again", "重试");
+    retry.disabled = false;
+    retry.onclick = () => {
+      retry.disabled = true;
+      retry.ariaLabel = L(lang, "Loading…", "加载中…");
+      // WebKit ignores a repeated assignment of the failed URL.
+      img.removeAttribute("src");
+      img.setAttribute("src", src);
+    };
+    if (!retry.parentElement) frame.append(retry);
+  }, true);
   document.addEventListener("load", (e) => {
     const img = e.target;
     if (!(img instanceof HTMLImageElement)) return;
+    if (img.matches("[data-md-img]")) img.parentElement?.querySelector(".md-img-retry")?.remove();
     const attrSrc = img.getAttribute("src") || "";
     if (img.naturalWidth > 0 && img.naturalHeight > 0) {
       rememberImgDims(attrSrc, img.naturalWidth, img.naturalHeight);

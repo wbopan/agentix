@@ -32,6 +32,28 @@ base.use({ viewport: { width: 560, height: 840 } });
 for (const browserName of ["chromium", "webkit"] as const) base.describe(browserName, () => {
   const test = base.extend({ browserName });
 
+  test("suggestions respect blocked composers and only insert on supported hosts", async ({ page }) => {
+    const items = [tool({ suggested_replies: ["Review first", "Send this"] })];
+    await visit(page, items);
+    const chip = page.locator(".qr-chip").first();
+    const actions = () => page.evaluate(() => window.__swarmSent.filter(m => ["fillReply", "send"].includes(m.action))
+      .map(m => [m.action, m.sessionId, m.text]));
+    await expect(chip).toBeEnabled();
+    await page.evaluate(() => window.SwarmChat!.receive({ type: "patch", quickRepliesDisabled: true }));
+    await expect(chip).toBeDisabled();
+    await page.evaluate(() => window.SwarmChat!.receive({ type: "patch", quickRepliesDisabled: false, readOnly: true }));
+    await expect(chip).toBeDisabled();
+    await page.evaluate(() => window.SwarmChat!.receive({ type: "patch", readOnly: false }));
+    await expect(chip).toBeEnabled();
+    expect(await actions()).toEqual([]);
+    await page.evaluate(() => window.SwarmChat!.receive({ type: "init", platform: "mac", fillReply: true }));
+    await chip.click({ modifiers: ["Alt"] });
+    expect(await actions()).toEqual([["fillReply", "project", "Review first"]]);
+    await page.locator(".qr-chip").last().click();
+    expect(await actions()).toEqual([["fillReply", "project", "Review first"], ["send", "project", "Send this"]]);
+    await expect(chip).toHaveCount(0);
+  });
+
   test("a custom reply can be deferred, recovered and confirmed without resending after a lost response", async ({ page }) => {
     const items = [tool({ decision_ids: ["msg_1"] })];
     const posts: unknown[] = [];
@@ -208,6 +230,77 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     expect(requests).toEqual(["read"]);
     await visit(page, draftItems);
     await expect(card.locator("textarea")).toHaveValue("Review later");
+  });
+
+  test("host queue shortcuts stay inside cards and hiding the chat cancels an outstanding Undo window", async ({ page }) => {
+    const requests: string[] = [];
+    await page.route("**/v1/drafts", route => {
+      requests.push(route.request().postDataJSON().action);
+      return route.fulfill({ json: draft });
+    });
+    const command = () => page.evaluate(() => window.SwarmChat!.receive({ type: "command", name: "submitQueue" }));
+    const queues = () => page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerKey"));
+    await visit(page, draftItems);
+    const card = page.locator(".widget-draft");
+    const field = card.locator("textarea");
+    await field.fill("");
+    await command();
+    await expect(field).toBeEnabled();
+    await field.fill("Edited here");
+    await command();
+    await expect(card.getByRole("button", { name: "Undo" })).toBeFocused();
+    await command();
+    await page.evaluate(() => window.SwarmChat!.receive({ type: "setHidden", hidden: true }));
+    await page.waitForTimeout(3150);
+    await page.evaluate(() => window.SwarmChat!.receive({ type: "setHidden", hidden: false }));
+    expect(requests).toEqual(["read"]);
+    expect(await queues()).toEqual([]);
+    await expect(field).toBeEnabled();
+    await expect(field).toHaveValue("Edited here");
+    const answers: unknown[] = [];
+    await page.route("**/v1/decisions/msg_1", route => {
+      if (route.request().method() === "POST") answers.push(route.request().postDataJSON());
+      return route.fulfill({ json: [answers.length ? {
+        ...decision, status: "answered_text", answer_message_id: "owner#4", answer_text: "Confirmed",
+      } : decision] });
+    });
+    await visit(page, [tool({ decision_ids: ["msg_1"] })]);
+    const custom = page.locator(".live-decision textarea");
+    await custom.focus();
+    await command();
+    expect(answers).toEqual([]);
+    await custom.fill("Deferred");
+    await custom.press("Escape");
+    await custom.fill("Confirmed");
+    await command();
+    await expect(page.locator(".live-decision")).toContainText("Answered in chat");
+    expect(answers).toEqual([{ text: "Confirmed" }]);
+    expect(await queues()).toEqual([]);
+  });
+
+  test("losing the submission and status responses keeps edits until a confirmed refresh", async ({ page }) => {
+    const attempts: string[] = [];
+    let available = false;
+    await page.route("**/v1/drafts", route => {
+      const { action } = route.request().postDataJSON();
+      attempts.push(action);
+      if (attempts.length === 1) return route.fulfill({ json: draft });
+      if (!available) return route.abort();
+      return route.fulfill({ json: { ...draft, body: "Edited here", status: "submitted" } });
+    });
+    await visit(page, draftItems);
+    const card = page.locator(".widget-draft");
+    await card.locator("textarea").fill("Edited here");
+    await card.getByRole("button", { name: "Send", exact: true }).click();
+    await card.getByRole("button", { name: "Send now" }).click();
+    await expect(card.getByRole("alert")).toContainText("Could not confirm");
+    await expect(card.locator("textarea")).toHaveValue("Edited here");
+    await expect(card.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+    await expect(card.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    available = true;
+    await card.getByRole("button", { name: "Refresh" }).click();
+    await expect(card.getByRole("status")).toContainText("Submitted to Planner");
+    expect(attempts).toEqual(["read", "send", "read", "read"]);
   });
 
   test("chart inspection stays local and a prompt waits for keyboard confirmation", async ({ page }) => {

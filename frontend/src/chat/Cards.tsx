@@ -6,7 +6,7 @@ import {
   artifactIcon, fileOutputSub, findCardButton, formatCardCountdown, formatCardRelative,
   formatClock, L, parseCardTimestampMs, type Lang,
 } from "./format";
-import type { AttachedOutput, ChatBlock, QuestionItem, QuestionOption, QuestionState } from "./types";
+import type { AppState, AttachedOutput, ChatBlock, QuestionItem, QuestionOption, QuestionState } from "./types";
 import type { TrackCardFold } from "./FoldingCard";
 
 export interface CardRenderCtx {
@@ -666,13 +666,16 @@ export function AttachedOutputs({ block, ctx }: { block: ChatBlock; ctx: CardRen
   );
 }
 
-export function QuickReplies({ block }: { block: ChatBlock }) {
+export function QuickReplies({ block, state }: { block: ChatBlock; state: AppState }) {
   const list = Array.isArray(block.replies) ? block.replies : [];
   if (!list.length) return null;
+  const hint = state.fillReply ? L(state.lang, "Send reply / Insert text (⌥-click)", "发送回复 / 填入输入框（⌥ 点击）") :
+    L(state.lang, "Send reply", "发送回复");
   return (
     <div className="qr-row">
       {list.map((r, i) => (
-        <button key={i} className="qr-chip" type="button" data-quick-reply={r} data-quick-reply-key={block.key || ""}>
+        <button key={i} className="qr-chip" type="button" data-quick-reply={r} data-quick-reply-key={block.key || ""}
+          disabled={state.readOnly || state.quickRepliesDisabled} title={hint}>
           {r}
         </button>
       ))}

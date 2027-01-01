@@ -44,8 +44,24 @@ export function DraftCard({ id, ctx, fallback, newer }: {
   useLayoutEffect(() => {
     if (!scheduled) return;
     undoButton.current?.focus({ preventScroll: true });
+    // Background tabs can resume with expired timers. Cancel while
+    // the Undo control is inaccessible and leave the edit in place.
+    const pause = () => {
+      if (submitting.current) return;
+      clearTimeout(timer.current);
+      schedule(false);
+    };
+    const visibility = () => { if (document.hidden) pause(); };
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("pagehide", pause);
+    window.addEventListener("chatHidden", pause);
     const t = setInterval(() => remaining(n => Math.max(1, n - 1)), 1000);
-    return () => clearInterval(t);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("pagehide", pause);
+      window.removeEventListener("chatHidden", pause);
+    };
   }, [scheduled]);
   useEffect(() => {
     if (!armed) return;
@@ -92,7 +108,11 @@ export function DraftCard({ id, ctx, fallback, newer }: {
   }
 
   const submit = async (action: "send" | "cancel") => {
-    if (submitting.current || !editor.current?.isConnected || (action === "send" && draft?.paste_only)) return;
+    if (submitting.current || !editor.current?.isConnected || failed || (action === "send" && draft?.paste_only)) return;
+    if (document.hidden || document.documentElement.classList.contains("host-hidden")) {
+      schedule(false);
+      return;
+    }
     submitting.current = true;
     clearTimeout(timer.current);
     pending(true);
@@ -122,7 +142,7 @@ export function DraftCard({ id, ctx, fallback, newer }: {
   const editable = open && draft.canEditSubject && (draft.subject != null || /e-?mail/i.test(draft.channel));
   const badSubject = editable && subject !== "" && subject !== (draft.subject || "") &&
     (!subject.trim() || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(subject));
-  const canSend = open && !draft.paste_only && !busy && !scheduled && !tooLong && !badSubject && Boolean(body.trim());
+  const canSend = open && !draft.paste_only && !busy && !failed && !scheduled && !tooLong && !badSubject && Boolean(body.trim());
   function send() {
     if (!canSend) return;
     arm(false);
@@ -184,7 +204,7 @@ export function DraftCard({ id, ctx, fallback, newer }: {
           <button type="button" className="widget-confirm-btn" onClick={() => submit("send")}>{L(lang, "Send now", "立即发送")}</button>
           <button type="button" ref={undoButton} className="widget-confirm-btn primary" onClick={undo}>{L(lang, "Undo", "撤销")}</button>
         </> : <>
-          <button className="widget-confirm-btn" disabled={busy} onClick={() => dirty && !armed ? arm(true) : submit("cancel")}>
+          <button type="button" className="widget-confirm-btn" disabled={busy || failed} onClick={() => dirty && !armed ? arm(true) : submit("cancel")}>
             {armed ? L(lang, "Discard edits?", "放弃修改？") : L(lang, "Cancel", "取消")}</button>
           <button type="button" data-card-submit="" className="widget-confirm-btn primary" disabled={!canSend} onClick={send}>{L(lang, "Send", "发送")}</button>
         </>)}

@@ -374,6 +374,8 @@ export interface AppState {
   closedThrough: string | null;
   question: QuestionState | null;
   readOnly: boolean;
+  fillReply?: boolean;
+  quickRepliesDisabled?: boolean;
   model: string | null;
   models: unknown[];
   engine?: string;

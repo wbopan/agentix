@@ -16,6 +16,18 @@ export interface CardButtonSpec {
 
 export const L = (lang: Lang, en: string, zh: string) => (lang === "zh" ? zh : en);
 
+// Only summarize explicit failures. A trace can quote unrelated errors deeper in its output.
+export function failureLabel(text: string, lang: Lang): string {
+  const line = text.slice(0, 256).split("\n", 1)[0];
+  if (/\b(?:HTTP\s*429|too many requests|rate[ -]limit(?:ed| exceeded)?)\b|请求过于频繁|限流/i.test(line))
+    return L(lang, "Rate limited", "请求受限");
+  if (/\b(?:context_length_exceeded|context (?:length|window|limit) (?:exceeded|reached|is full)|exceeds? (?:the )?(?:maximum )?context length)\b|上下文(?:过长|已满)/i.test(line))
+    return L(lang, "Context limit reached", "上下文已满");
+  if (/\b(?:request timed out|deadline exceeded|ETIMEDOUT|gateway timeout)\b|请求超时/i.test(line))
+    return L(lang, "Timed out", "请求超时");
+  return "";
+}
+
 export function stepWaits(item: StepLike): boolean {
   if (typeof item.waits === "boolean") return item.waits;
   const t = item.tool;

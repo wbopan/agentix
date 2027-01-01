@@ -7,19 +7,32 @@ type Match = { block: HTMLElement; range: Range; offset: number };
 // Search consecutive text nodes as one run (including syntax tokens and emphasis),
 // but never match across unrelated list items, table cells or messages.
 function matches(block: HTMLElement, pattern: RegExp, out: Match[]) {
-  const runs = new Map<Element, Text[]>();
-  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  const runs: Text[][] = [];
+  let last: Element | null = null;
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!(node instanceof Element) || node.matches("br, hr, img")) return NodeFilter.FILTER_ACCEPT;
+      if (node.matches('[hidden], [aria-hidden=true], svg, script, style, textarea, .msg-hover-bar, .msg-hover-ts, .user-more, .md-code-head, .md-tools, .time-sep, .katex-mathml, .leaving')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_SKIP;
+    },
+  });
   while (walker.nextNode()) {
-    const node = walker.currentNode as Text;
+    const node = walker.currentNode;
+    if (!(node instanceof Text)) { last = null; continue; }
+    if (!node.length) continue;
     const el = node.parentElement!;
-    if (!node.length || el.closest('[hidden], [aria-hidden=true], svg, script, style, textarea, .msg-hover-bar, .md-code-head, .md-tools, .time-sep, .katex-mathml, .leaving')) continue;
     const group = el.closest("p, li, pre, h1, h2, h3, h4, h5, h6, th, td, summary, button, div") || el;
-    if (!runs.has(group)) runs.set(group, []);
-    runs.get(group)!.push(node);
+    if (last !== group) runs.push([]);
+    runs[runs.length - 1].push(node);
+    last = group;
   }
   let base = 0;
-  for (const nodes of runs.values()) {
+  for (const nodes of runs) {
     const text = nodes.map(n => n.data).join("");
+    // Never ask WebKit for geometry per match. A common character can occur
+    // thousands of times even in the first page of a transcript.
+    const parent = nodes[0].parentElement!;
+    if (parent.checkVisibility?.() === false && getComputedStyle(parent).display !== "contents") continue;
     let at = 0, start = 0;
     for (const result of text.matchAll(pattern)) {
       const i = result.index!;
@@ -29,7 +42,7 @@ function matches(block: HTMLElement, pattern: RegExp, out: Match[]) {
       range.setStart(nodes[at], i - start);
       while (start + nodes[at].length < end) start += nodes[at++].length;
       range.setEnd(nodes[at], end - start);
-      if (range.getClientRects().length) out.push({ block, range, offset: base + i });
+      out.push({ block, range, offset: base + i });
     }
     base += text.length;
   }
@@ -60,12 +73,19 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
     }
     if (active && move) {
       const el = active.range.startContainer.parentElement!;
+      el.closest(".user-quote-fold.clamp:not(.open)")?.querySelector<HTMLElement>(".user-quote-toggle")?.click();
+      if (el.closest(".user-text")) el.closest(".user-bubble.clamp:not(.open)")?.querySelector<HTMLButtonElement>("[data-user-more]")?.click();
       const code = el.closest<HTMLElement>(".md-code");
       code?.querySelector<HTMLElement>('[data-code-fold][aria-expanded="false"]')?.click();
       const table = el.closest(".md-table-wrap");
       if (table) {
         const r = active.range.getBoundingClientRect(), box = table.getBoundingClientRect();
         if (r.left < box.left || r.right > box.right) table.scrollLeft += r.left - box.left - 16;
+      }
+      const detail = el.closest(".failure-body");
+      if (detail) {
+        const r = active.range.getBoundingClientRect(), box = detail.getBoundingClientRect();
+        if (r.top < box.top || r.bottom > box.bottom) detail.scrollTop += r.top - box.top - 8;
       }
       jump(active.range.getBoundingClientRect());
     }
@@ -82,8 +102,11 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
         if (el?.isConnected && b.type !== "live") matches(el, pattern, results);
       }
       if (typeof Highlight === "function" && CSS.highlights) {
-        const all = new Highlight();
-        for (const m of results) all.add(m.range);
+        // WebKit checks the existing set on every add(). Batch the common case
+        // while keeping the constructor call below browser argument limits.
+        const batch = 32768;
+        const all = new Highlight(...results.slice(0, batch).map(m => m.range));
+        for (let i = batch; i < results.length; i++) all.add(results[i].range);
         CSS.highlights.set("chat-find", all);
       }
     }

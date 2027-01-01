@@ -260,6 +260,7 @@ function Composer() {
     if (r.name === "waiting") return;
     if (S.composerFocusTick !== lastFocusTick.current) {
       lastFocusTick.current = S.composerFocusTick;
+      recall(null);
       if (r.name === "chat") area.current?.focus();
     }
   }, [S.composerFocusTick, r.name]);

@@ -101,6 +101,7 @@ export interface Chat {
 export interface Frame { el: HTMLIFrameElement | null; ready: boolean; win: Window | null }
 
 export interface DetailState {
+  revealId?: string;
   open: boolean; sessionId: string; tab: "status" | "steps" | "overview"; info: ShellSessionInfo | null; expandedId: string; showAllSubs: boolean;
   fullItems: Map<string, ShellItem>; windowHrs: number; granSec: number; timelineOpen: boolean; showTriggers: boolean;
   search: string; filters: Set<string>; collapsedTurns: Set<string>; autoFollow: boolean;

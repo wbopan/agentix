@@ -540,6 +540,8 @@ export function createReconciler(deps: ReconcilerDeps) {
       const sigDeps = {
         lang: appState.lang,
         readOnly: appState.readOnly,
+        quickRepliesDisabled: appState.quickRepliesDisabled,
+        fillReply: appState.fillReply,
         openFolds,
         localCardChoices,
         membersKey: agents.membersKey,

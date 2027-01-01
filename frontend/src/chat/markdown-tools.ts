@@ -24,7 +24,7 @@ function edges(wrap: HTMLElement) {
 
 // Add controls only to the renderer's opaque Markdown islands in the chat.
 // Other surfaces use the same renderer with their own file and page commands.
-export function createMarkdownTools(scroll: ScrollController, copy: (text: string) => void) {
+export function createMarkdownTools(scroll: ScrollController, copy: (text: string) => void, theme: () => string) {
   let viewer: HTMLDialogElement | undefined;
   const watched = new Set<HTMLElement>();
   const observer = new ResizeObserver(entries => {
@@ -84,9 +84,12 @@ export function createMarkdownTools(scroll: ScrollController, copy: (text: strin
       } else if (source != null) {
         block.prepend(tools);
         const toggle = button(label("Show code", "显示源码"), btn => {
+          const y = scrollY;
           const show = block.classList.toggle("show-source");
           btn.ariaLabel = show ? label("Show diagram", "显示图表") : label("Show code", "显示源码");
           btn.setAttribute("aria-pressed", String(show));
+          scroll.jumpTo(y);
+          block.dispatchEvent(new Event("toggle"));
         });
         toggle.className = "md-source-toggle";
         tools.append(toggle);
@@ -103,8 +106,16 @@ export function createMarkdownTools(scroll: ScrollController, copy: (text: strin
         body.className = "md-viewer-body";
         const content = block.cloneNode(true) as HTMLElement;
         content.classList.remove("more-left", "more-right", "code-folded");
-        content.querySelectorAll(".md-tools, .md-code-head").forEach(el => el.remove());
+        content.querySelectorAll(".md-tools, .md-code-head, .md-img-retry").forEach(el => el.remove());
         content.querySelectorAll("a").forEach(a => a.removeAttribute("href"));
+        // Mermaid styles and arrows reference document-wide SVG IDs. Give the
+        // enlarged diagram its own rendering, without touching the source view.
+        if (source != null) {
+          content.querySelector(".md-mermaid-svg")?.remove();
+          content.classList.remove("is-rendered");
+          delete content.dataset.mermaidTheme;
+          delete content.dataset.mermaidBusy;
+        }
         body.append(content);
         dialog.append(bar, body);
         dialog.addEventListener("close", () => {
@@ -116,6 +127,7 @@ export function createMarkdownTools(scroll: ScrollController, copy: (text: strin
         dialog.addEventListener("click", e => { if (e.target === dialog) close(); });
         document.body.append(dialog);
         dialog.showModal();
+        if (source != null) void window.SwarmMarkdown.renderMermaid(dialog, theme());
       }));
       if (!header) tools.append(copyBtn());
     }

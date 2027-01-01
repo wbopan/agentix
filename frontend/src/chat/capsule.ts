@@ -2,7 +2,7 @@
 // Keeps meaningful targets (filenames, domains, @agent/#channel recipients, and high-signal command
 // categories such as git/tests/build/named scripts) while dropping raw command args, inline Python,
 // paths, line ranges, search regexes, UUIDs, and thought headings.
-import { L as LBase, stepParts, type Lang } from "./format";
+import { failureLabel, L as LBase, stepParts, type Lang } from "./format";
 import type { ChatItem, PhaseEntry, ToolInfo } from "./types";
 
 type CapsuleInput =
@@ -429,7 +429,7 @@ export function capsulePhasePhrase(item: Partial<PhaseEntry> | null | undefined,
     return item.running ? L("Stopping", "停止中") : L("Stopped", "已停止");
   }
   if (item.id === "ph:error") {
-    return item.quiet ? L("Connection error", "连接异常") : L("Failed", "执行失败");
+    return item.quiet ? L("Connection error", "连接异常") : failureLabel(item.act || "", lang) || L("Failed", "执行失败");
   }
   if (item.error || item.quiet) {
     if (item.id === "ph:send") return L("Send failed", "发送失败");

@@ -8,7 +8,7 @@ import { loadBoard } from "./data";
 import { closeAgentDetail, openAgentDetail } from "./detail";
 import { api, apiCamel, pageApi } from "./hub";
 import { agentLabels, looksFor } from "./looks";
-import { addPendingAnnotation, changed, S, type Frame, type PageName, type Route } from "./store";
+import { addPendingAnnotation, changed, getDraft, routeChat, S, setDraft, type Frame, type PageName, type Route } from "./store";
 import { platform } from "./chat";
 import { retryConnection } from "./stream";
 
@@ -110,8 +110,9 @@ function receive(handler: string, msg: unknown, win: Window) {
 const copy = (text: string) => { navigator.clipboard?.writeText(text).catch(() => {}); };
 const openConversation = (id: string) => { location.hash = `#/chat/${encodeURIComponent(id)}`; };
 
-type ChatAction = bridge.SwarmAction & { belowUnreadCount?: number; sessionId?: string | null } |
+type ChatAction = bridge.SwarmAction & { belowUnreadCount?: number; sessionId?: string | null; itemId?: string } |
   { action: "retryConnection"; sessionId: string } |
+  { action: "fillReply"; sessionId: string; text: string } |
   { action: "findResult"; sessionId: string; index: number; total: number; hasOlder: boolean } |
   { action: "markReadReached"; sessionId: string; ts: number };
 
@@ -157,13 +158,21 @@ function chatMessage(f: Frame, m: ChatAction) {
       if (S.route.name === "chat") show();
       break;
     case "stop": stop(); break;
+    case "fillReply": {
+      const chat = routeChat();
+      if (!chat || chat.id !== m.sessionId || chat.state.canSend === false || chat.state.subagent || !m.text) break;
+      const { text } = getDraft();
+      S.composerFocusTick++;
+      setDraft({ text: text + (text && !text.endsWith("\n") ? "\n" : "") + m.text });
+      break;
+    }
     case "retryConnection": if (m.sessionId === S.chat?.id) void retryConnection(); break;
     case "send": if (m.text && (!m.sessionId || m.sessionId === S.chat?.id)) send(m.text, m.mode === "queue"); break;
     case "loadOlder": loadOlder(); break;
     case "retryLoad": if (S.chat) openChat(S.chat.id, true); break;
     case "answer": if (S.chat) api("POST", `/v1/requests/${encodeURIComponent(m.questionId)}`, JSON.parse(m.payload || "{}")).catch(() => {}); break;
     case "openSession": case "openMember": if (m.sessionId) openConversation(m.sessionId); break;
-    case "agentMenu": openAgentDetail(m.sessionId || (S.chat && S.chat.id), m.tab === "steps" ? "steps" : "status"); break;
+    case "agentMenu": openAgentDetail(m.sessionId || S.chat?.id, m.tab === "steps" ? "steps" : "status", m.itemId); break;
     case "composerQuote":
       if (m.text) {
         addPendingAnnotation({

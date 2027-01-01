@@ -10,7 +10,7 @@ import { DecisionStack } from "./DecisionStack";
 import { AnsweredCard, ArtifactCard, AttachedOutputs, InteractiveCard, QuickReplies, type CardRenderCtx } from "./Cards";
 import { WidgetBlock, type WidgetRenderCtx } from "./WidgetCard";
 import {
-  boardBody, boardWho, formatClock, formatHoverTimestamp, formatNote, L as LBase, MONTHS_EN,
+  boardBody, boardWho, failureLabel, formatClock, formatHoverTimestamp, formatNote, L as LBase, MONTHS_EN,
   splitLeadingQuote, timeSepLabel,
 } from "./format";
 import { statusGlyph } from "./phases";
@@ -482,9 +482,11 @@ function EventBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
   if (!label) return sep ? <div className="time-sep">{sep}</div> : null;
 
   const tipParts: string[] = [];
-  if (ev === "compacted" && meta && meta.trigger) {
+  const trigger = (ev === "compacted" || ev === "recycled") &&
+    (meta?.trigger === "manual" || meta?.trigger === "auto") ? meta.trigger : null;
+  if (ev === "compacted" && meta && trigger) {
     tipParts.push(meta.trigger === "manual" ? L("Manual compact", "手动压缩") : L("Auto compact", "自动压缩"));
-  } else if (ev === "recycled" && meta && meta.trigger) {
+  } else if (ev === "recycled" && meta && trigger) {
     tipParts.push(meta.trigger === "manual" ? L("Manual recycle", "手动回收") : L("Auto recycle", "自动回收"));
   }
   const ts = block.item && block.item.ts;
@@ -500,6 +502,7 @@ function EventBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
     <span className="ev-core">
       {icon ? <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: icon }} /> : null}
       <span className="ev-label">{label}</span>
+      {trigger && <span className="ev-trigger">{trigger === "manual" ? L("Manual", "手动") : L("Auto", "自动")}</span>}
     </span>
   );
 
@@ -508,7 +511,7 @@ function EventBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
       {sep ? <div className="time-sep">{sep}</div> : null}
       <div className={`chat-event ev-${safeEv}${isBoundary ? " is-boundary" : ""}`} data-event-kind={safeEv} title={tip}>
         {isBoundary ? <span className="ev-rule" aria-hidden="true" /> : null}
-        {isBoundary ? <button type="button" className="boundary-details" data-inspect-steps="1">{core}</button> : core}
+        {isBoundary ? <button type="button" className="boundary-details" data-inspect-steps={block.item?.id}>{core}</button> : core}
         {isBoundary ? <span className="ev-rule" aria-hidden="true" /> : null}
       </div>
     </>
@@ -693,7 +696,7 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
       </>;
     }
     case "quick-replies":
-      return <QuickReplies block={block} />;
+      return <QuickReplies block={block} state={appState} />;
     case "board":
       return <BoardBlock block={block} env={env} />;
     case "event":
@@ -708,12 +711,12 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
       return (
         <div className={`block-failure${conn ? " conn" : ""}`}>
           <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: sym(conn ? "cloud_off" : "error", 16) }} />
-          <span className="block-failure-text">
-            {conn ? connText() : long ? <details><summary>{text.split("\n")[0].slice(0, 160)}…</summary>
+          <div className="block-failure-text">
+            {conn ? connText() : long ? <details><summary>{failureLabel(text, appState.lang) || text.slice(0, 160).split("\n")[0] + "…"}</summary>
               <div className="failure-body">{text}</div></details> : text}
             {count > 1 ? <> <span className="block-failure-count">×{count}</span></> : null}
-          </span>
-          {(long || conn) && <button type="button" className="failure-details" data-inspect-steps="1">
+          </div>
+          {(long || conn) && <button type="button" className="failure-details" data-inspect-steps={block.item?.id}>
             {LBase(appState.lang, "Details", "详情")}
           </button>}
         </div>

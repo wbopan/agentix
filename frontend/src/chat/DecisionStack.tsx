@@ -110,11 +110,15 @@ function Decision({ d, ctx, ts, previous }: {
     onKeyDown={e => {
       if (e.nativeEvent.isComposing || e.repeat || !open || deferred || busy) return;
       if (e.target instanceof HTMLTextAreaElement) {
-        if (e.key === "Escape") e.target.blur();
-        if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && custom && !tooLong) {
+        if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
-          void submit({ text: custom });
+          e.target.blur();
+        }
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (custom && !tooLong) void submit({ text: custom });
         }
         return;
       }
