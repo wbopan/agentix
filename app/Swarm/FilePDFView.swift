@@ -51,6 +51,9 @@ struct FilePDFView: View {
         ZStack {
             Color.paper
             if let document {
+                // The find bar reserves its own row below the toolbar. Overlays
+                // use the coordinates of the remaining PDF viewport.
+                let overlayTopInset = bridge.search.finder.visible ? 0 : self.overlayTopInset
                 ZStack {
                     PDFKitHostView(
                         document: document,
@@ -159,6 +162,7 @@ struct FilePDFView: View {
                         )
                     }
                 }
+                .modifier(PDFSearchBar(finder: bridge.search.finder, topInset: self.overlayTopInset))
                 .padding(.top, topPadding)
 #if os(macOS)
                 .background(OptionKeyMonitorView(topInset: overlayTopInset) { held in
@@ -191,25 +195,39 @@ struct FilePDFView: View {
         }
         .animation(Motion.arrive, value: document == nil)
         .onAppear { wireController() }
+        .onChange(of: document) { _, document in
+            let finder = bridge.search.finder
+            if document == nil {
+                detachSearch()
+            } else {
+                controller?.pdfFinder = finder
+                nav.keys.pdfFind = (ref, finder)
+                if finder.visible { finder.run("find") }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .agentixComposerAnnotationsChanged)) { _ in
             pinnedRegions = PinnedRegionMark.prune(pinnedRegions)
         }
         .onChange(of: nav.pane) { _, next in
-            if next != .file(ref), controller?.capturingRegion == true {
-                controller?.capturingRegion = false
+            if next != .file(ref) {
+                bridge.search.finder.close()
+                if controller?.capturingRegion == true { controller?.capturingRegion = false }
             }
         }
         .onChange(of: nav.showPane) { _, shown in
-            if nav.split, !shown, controller?.capturingRegion == true {
-                controller?.capturingRegion = false
+            if nav.split, !shown {
+                bridge.search.finder.close()
+                if controller?.capturingRegion == true { controller?.capturingRegion = false }
             }
         }
         .onChange(of: nav.drawer) { _, next in
-            if !nav.split, next != .swarm, controller?.capturingRegion == true {
-                controller?.capturingRegion = false
+            if !nav.split, next != .swarm {
+                bridge.search.finder.close()
+                if controller?.capturingRegion == true { controller?.capturingRegion = false }
             }
         }
         .onDisappear {
+            detachSearch()
             controller?.capturingRegion = false
             controller?.onShare = nil
             optionHeld = false
@@ -230,6 +248,7 @@ struct FilePDFView: View {
             let identity = "\(ref.path)|\(ref.machine ?? "")"
             if loadedIdentity != identity {
                 loadedIdentity = identity
+                detachSearch()
                 document = nil
                 rawBox.clear()
                 hasRawData = false
@@ -246,6 +265,13 @@ struct FilePDFView: View {
             }
             await load()
         }
+    }
+
+    private func detachSearch() {
+        let finder = bridge.search.finder
+        finder.close()
+        if controller?.pdfFinder === finder { controller?.pdfFinder = nil }
+        if nav.keys.pdfFind?.finder === finder { nav.keys.pdfFind = nil }
     }
 
     private func wireController() {
@@ -430,14 +456,17 @@ private struct PDFDocumentBox: @unchecked Sendable {
 
 @MainActor
 private final class PDFViewBridge {
-    weak var pdfView: AnnotatablePDFView?
+    let search = PDFSearch()
+    weak var pdfView: AnnotatablePDFView? {
+        didSet { search.view = pdfView }
+    }
 
     var hasSelection: Bool {
         !(pdfView?.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
     }
 
     func clearSelection() {
-        pdfView?.highlightedSelections = nil
+        search.replyHighlight = nil
         pdfView?.clearSelection()
     }
 
@@ -445,7 +474,7 @@ private final class PDFViewBridge {
         guard let pdfView else { return }
         guard active, let current = pdfView.currentSelection,
               let copy = current.copy() as? PDFSelection else {
-            pdfView.highlightedSelections = nil
+            search.replyHighlight = nil
             return
         }
 #if os(macOS)
@@ -453,7 +482,7 @@ private final class PDFViewBridge {
 #else
         copy.color = UIColor.systemBlue.withAlphaComponent(0.30)
 #endif
-        pdfView.highlightedSelections = [copy]
+        search.replyHighlight = copy
     }
 
     func captureVisibleImage() -> CGImage? {

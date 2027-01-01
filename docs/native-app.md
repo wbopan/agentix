@@ -17,63 +17,8 @@ open beside your current chat or in the right drawer on iPhone. From Channels, W
 the app returns to your most recent chat or Everything before opening the agent.
 Choose **Open in Main** to move a conversation to the main column without pinning it.
 
-On Mac and on iPads that support multiple scenes, use **Open in New Window** on
-an agent or press ⇧⌘N for a new window at Everything. Use ⌥⇧⌘O to open the side
-pane’s chat, file or artifact in a separate window. Each window keeps its own
-history. Use **Chat → Main History** to return to a previous chat or page.
-The side pane has its own history in the Back button’s context menu.
-On Mac, press ⌘Return in Command Center to open the selected agent or page in a new window.
-
 Drag an empty part of the toolbar above the sidebar or chat to move the window.
 With title bar double-click set to Zoom, double-click there to resize or restore the window.
-
-### Finding conversations and messages
-
-Press ⌘P for Command Center or ⌘K to search messages. Press ⌘F to search
-from the sidebar. The sidebar search field lets you narrow results to
-**Messages** or browse **Archived** conversations before typing.
-Both Command Center and sidebar search show message snippets. If searching
-the Hub fails, you can retry while keeping local results. A result with a
-message ID opens the matching message when available. For a very long
-conversation, choose **Keep Searching** to load another batch of earlier messages.
-If an older transcript renderer cannot jump to that ID, the app offers text matches.
-
-Use **Find in Chat** in the conversation menu or ⇧⌘F to search the active
-transcript or web-rendered document. ⌘E starts with the selection. ⌘G and
-⇧⌘G move between matches. When the transcript supports it, **Search Earlier**
-extends the search beyond the loaded messages. Press ⌘/ for the shortcut list
-or open **Settings → Voice & Input → Keyboard Shortcuts**.
-
-Use **Copy Link** to link to an agent by name. The app accepts
-`agentix://agent/example`, `agentix://chat/session?msg=message` and
-`agentix://settings/network`. It also recognizes chat links under your
-configured primary and alternate Hub addresses. Links open within the current
-Hub account.
-
-On Hubs with manual read markers, swipe a pinned chat or use its menu to
-mark it read or unread. ⇧⌘U toggles the current chat. ⌥⌘U jumps to the next
-unread chat in the visible pin order. ⌥⌘J looks for a conversation waiting for
-you, including peers of the current chat. Use **Move Pin** on a sidebar row
-to reorder it without dragging. Undo is available for sibling moves and for
-moving a single chat between groups. With the Mac pin list focused, ↑ and ↓
-visit visible chats. Use ← and → to collapse or expand a group, go to its
-parent or enter the first child. ⌥↑ and ⌥↓ move a pin among its siblings.
-
-### Drafts and attachments
-
-A pencil beside a chat indicates an unfinished draft. The app saves unsent
-text locally, including when you close the window. Other windows showing the
-same chat pick up edits when their text still matches the previous draft.
-Adding or removing a file also updates windows that share the same attachment list.
-For long drafts, choose **+ → Expand Composer**. Attachments stay in memory
-and may need to be added again after a restart. If you stop dictation and
-press ⌘Return while it finishes, the app queues the final text. Switching
-away from the chat cancels that request. Return alone stops dictation for editing.
-
-If the app closes before delivery is confirmed, select **Review Unconfirmed
-Messages** in the chat menu. Check the transcript before copying the text
-back into the composer. The app does not resend those copies on launch.
-Removing a failed message offers Undo, which restores the item for manual retry.
 
 The message field and toolbar share one background in light and dark mode, including during dictation.
 An empty conversation shows a large spinner while loading. Fetching earlier messages shows a small
@@ -168,14 +113,11 @@ In **Settings → Network & Services → Hub**, enter a trusted HTTPS address in
 and choose **Apply**. Both addresses receive the same bearer token. Changing the primary
 address clears the alternate field. Use **Endpoint** to switch immediately without losing
 your open conversation. The choice is local to this device. If a route is offline,
-select the other one manually. After an extended interruption, use the
-connection menu in the sidebar to retry, switch routes or open network settings.
-Removing the alternate returns you to Primary.
+select the other one manually. Removing the alternate returns you to Primary.
 
-Changing the primary address or token starts a separate session. Copy important
-drafts first. The app closes open chats, starts a new local draft store and stops
-retrying pending sends across this boundary. To keep your drafts and open chats,
-switch between endpoints using the picker.
+Changing the primary address or token starts a separate session. Save any drafts
+first. The app clears open chats and drafts and stops retrying pending sends across
+this boundary. To keep them, switch between endpoints using the picker.
 
 To prefill both addresses in a private build, use the following in `Config/Local.xcconfig`.
 The empty expansion keeps the two slashes from starting a comment.
@@ -196,18 +138,6 @@ tests, which run on any Mac without the app:
 ```bash
 swift test --package-path app/Packages/AgentixCore
 ```
-
-After building the unsigned macOS Debug app, run
-`bash scripts/mac-navigation.sh /path/to/DerivedData` from `app/`.
-This opens two offscreen AppKit windows and checks routing, WebKit Find,
-input method cancellation, draft recovery and attachment handling. See the
-[Mac regression checks](../app/README.md) for the sidebar, local Hub and
-inline reply tests.
-
-The [simulator instructions](../app/README.md) cover the default UI suite.
-Two additional probes, `testDraftRecoveryAndExpansion` and
-`testNavigationLinksAndFind`, exercise the composer across a restart, check
-that Find stays below the system bars, and open chat and settings links.
 
 To check sidebar recovery with the native app and a local Hub, start with a cached
 sidebar and an unpinned chat. Use a loopback proxy to close the first resumed

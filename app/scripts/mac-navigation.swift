@@ -1,5 +1,7 @@
 // Link against the unsigned Debug app with scripts/mac-navigation.sh.
 import AppKit
+import CoreText
+import PDFKit
 import os
 import SwiftUI
 import WebKit
@@ -23,6 +25,86 @@ struct NavigationCheck {
         try await windows(dir)
         try await documents()
         try await sidebar()
+        try await pdf()
+    }
+
+    static func pdf() async throws {
+        let model = AppModel()
+        let nav = Nav()
+        let window = window(nav, model: model)
+        defer { window.close() }
+        let file = FileRef(path: "/sample/report.pdf", machine: "local")
+        let data = NSMutableData()
+        var media = CGRect(x: 0, y: 0, width: 520, height: 680)
+        let context = CGContext(consumer: CGDataConsumer(data: data)!, mediaBox: &media, nil)!
+        for text in ["Page one: Navigator", "Page two: navigator"] {
+            context.beginPDFPage(nil)
+            let line = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 18)])
+            context.textPosition = CGPoint(x: 60, y: 600)
+            CTLineDraw(CTLineCreateWithAttributedString(line), context)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        let cache = ChatMediaCache.shared
+        cache.storeRemote(data as Data, mime: "application/pdf", for: file.rawPath)
+        let deadline = ContinuousClock.now + .seconds(8)
+        while await cache.cachedFileEntry(for: file.rawPath) == nil {
+            precondition(ContinuousClock.now < deadline, "PDF did not reach the disk cache")
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        nav.openInMain("docs")
+        nav.openFile(file, in: "docs")
+        nav.keys.paneFocused = true
+        let controls = FileViewerController()
+        let root = NSHostingView(rootView: FileViewerView(ref: file, overlayTopInset: 44, controller: controls)
+            .environment(model).environment(nav))
+        root.frame = window.contentView!.frame
+        window.contentView = root
+        func viewer(_ view: NSView) -> PDFView? {
+            if let pdf = view as? PDFView { return pdf }
+            for child in view.subviews {
+                if let pdf = viewer(child) { return pdf }
+            }
+            return nil
+        }
+        try await waitUntil("Native PDF did not mount") { viewer(root)?.document?.pageCount == 2 }
+        let view = viewer(root)!
+        let document = view.document!
+        precondition(document.findString("Navigator", withOptions: .caseInsensitive).count == 2)
+        let commands = CommandContext(nav: nav, model: model, openWindow: nil, target: "docs")
+        precondition(controls.supportsSearch && Cmd.find.needs(commands), "Find unavailable in native PDF")
+        _ = Cmd.find.run(commands)
+        try await waitUntil("Missing PDF find field") { findField(in: root) != nil }
+        let finder = nav.activeFinder!
+        precondition(finder !== nav.rootHost.finder)
+        finder.query = "page"
+        finder.query = "not-in-this-file"
+        try await waitUntil("A stale PDF search won") { finder.count == "0" }
+        finder.query = "Navigator"
+        try await waitUntil("PDFKit did not find both matches") { finder.count == "1/2" }
+        func highlightedPage() -> PDFPage? { view.highlightedSelections?.last?.pages.first }
+        precondition(highlightedPage() === document.page(at: 0))
+        _ = Cmd.findNext.run(commands)
+        precondition(finder.count == "2/2" && highlightedPage() === document.page(at: 1))
+        _ = Cmd.findNext.run(commands)
+        precondition(finder.count == "1/2" && highlightedPage() === document.page(at: 0))
+        _ = Cmd.findPrevious.run(commands)
+        precondition(finder.count == "2/2" && highlightedPage() === document.page(at: 1))
+        precondition(view.currentSelection?.string?.isEmpty != false, "Find triggered a quote")
+        finder.close()
+        precondition(view.highlightedSelections?.isEmpty != false && !finder.visible)
+        let quote = document.findString("Page two", withOptions: []).first!
+        view.setCurrentSelection(quote, animate: false)
+        _ = Cmd.findSelection.run(commands)
+        try await waitUntil("PDF selection was not searchable") { finder.query == "Page two" && finder.count == "1/1" }
+        precondition(view.currentSelection?.string == "Page two", "Find overwrote an active quote")
+        finder.query = "Page"
+        finder.close()
+        try await Task.sleep(for: .milliseconds(300))
+        precondition(finder.count.isEmpty && finder.query.isEmpty && !finder.visible)
+        nav.openFile(FileRef(path: "/sample/image.png", machine: "local"), in: "docs")
+        precondition(nav.activeFinder == nil)
+        print("PDFKit search, cancellation, wrapping, selection isolation and file switching passed")
     }
 
     static func sidebar() async throws {

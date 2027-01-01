@@ -1,9 +1,11 @@
+import PDFKit
 import SwiftUI
 import WebKit
 
 @MainActor @Observable
 final class DocumentFind {
     @ObservationIgnored private weak var host: ChatWebHost?
+    @ObservationIgnored private weak var pdf: PDFSearch?
     private(set) var visible = false
     private(set) var focus = 0
     private(set) var count = ""
@@ -18,6 +20,7 @@ final class DocumentFind {
     }
 
     init(host: ChatWebHost) { self.host = host }
+    init(pdf: PDFSearch) { self.pdf = pdf }
 
     // The transcript extends under the title bar. UIKit includes that bar
     // in the web view's safe area. AppKit passes the full inset explicitly.
@@ -57,6 +60,7 @@ final class DocumentFind {
         count = ""
         earlier = false
         revision += 1
+        pdf?.clear()
         host?.webView.evaluateJavaScript("window.ChatFind?.findClear?.(); void 0", completionHandler: nil)
         if usedWebKit {
             host?.webView.find("", configuration: WKFindConfiguration(), completionHandler: { _ in })
@@ -66,14 +70,33 @@ final class DocumentFind {
 
     func update(_ result: [String: Any]) {
         guard visible, !query.isEmpty, let total = result["total"] as? Int else { return }
-        earlier = result["hasOlder"] as? Bool == true
-        let index = result["index"] as? Int ?? 0
+        report(index: result["index"] as? Int ?? 0, total: total, hasEarlier: result["hasOlder"] as? Bool == true)
+    }
+
+    func report(index: Int, total: Int, hasEarlier: Bool = false) {
+        guard visible, !query.isEmpty else { return }
+        earlier = hasEarlier
         count = total == 0 ? "0" : "\(index)/\(total)" + (earlier ? "+" : "")
     }
 
     func step(_ delta: Int) { run("findStep", delta: delta) }
 
     func run(_ method: String, delta: Int = 0) {
+        if let pdf {
+            switch method {
+            case "find":
+                count = query.isEmpty ? "" : "…"
+                pdf.search(query)
+            case "getSelectionForFind":
+                if let text = pdf.view?.currentSelection?.string, !text.isEmpty {
+                    query = text
+                    focus += 1
+                }
+            case "findStep", "findJump": pdf.move(by: delta)
+            default: break
+            }
+            return
+        }
         guard let web = host?.webView else { return }
         revision += 1
         let current = revision
@@ -124,7 +147,10 @@ extension Nav {
             case .member:
                 guard let host = loadedPaneHost, !host.isHidden else { return nil }
                 return host.finder
-            case .file(let file) where file.isImage || file.isMedia || file.isPDF || file.isQuickLook:
+            case .file(let file) where file.isPDF:
+                guard let pdf = keys.pdfFind, pdf.file == file else { return nil }
+                return pdf.finder
+            case .file(let file) where file.isImage || file.isMedia || file.isQuickLook:
                 return nil
             case .file, .artifact:
                 guard let host = loadedArtifactHost?.inner, !host.isHidden else { return nil }
@@ -159,7 +185,24 @@ struct FindOverlay: ViewModifier {
     }
 }
 
-private struct FindBar: View {
+struct PDFSearchBar: ViewModifier {
+    let finder: DocumentFind
+    let topInset: CGFloat
+
+    func body(content: Content) -> some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            if finder.visible {
+                FindBar(find: finder)
+                    .padding(.horizontal, 12)
+                    .padding(.top, topInset + 8)
+                    .padding(.bottom, 8)
+            }
+            content
+        }
+    }
+}
+
+struct FindBar: View {
     @Bindable var find: DocumentFind
     @FocusState private var focused: Bool
 
