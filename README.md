@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)
 
-[Getting started](docs/getting-started.md) · [How it works](docs/how-it-works.md) · [Documentation](#documentation) · [Security](SECURITY.md)
+[Getting started](docs/getting-started.md) · [How it works](docs/how-it-works.md) · [Design paper](docs/design-paper.pdf) · [Documentation](#documentation) · [Security](SECURITY.md)
 
 <br>
 
@@ -90,6 +90,7 @@ More in [How Agentix works](docs/how-it-works.md).
 
 | Guide | Covers |
 |---|---|
+| [Design paper](docs/design-paper.pdf) | System design, benchmarks, and 27-day usage study |
 | [Getting started](docs/getting-started.md) | Install, first run, repositories, first agents, MCP clients |
 | [How it works](docs/how-it-works.md) | The board, local engines, roles and what agents read |
 | [Browser and phone](docs/remote-access.md) | The web client and publishing it over Tailscale or Cloudflare |
