@@ -1,6 +1,6 @@
 import type { ReconcilerController } from "./reconciler";
 import type { ScrollController } from "./scroll";
-import type { AppState, ChatBlock } from "./types";
+import type { AppState } from "./types";
 
 type Match = { block: HTMLElement; range: Range; offset: number };
 
@@ -53,45 +53,29 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
   let query = "";
   let results: Match[] = [];
   let index = -1;
-  let earlier: { before: string } | { pending: Set<HTMLElement>; reads: AbortController } | undefined;
+  let seekBefore: string | undefined;
+  const seekCards = new Set<HTMLElement>();
+  let reads: AbortController | undefined;
   let frame = 0;
   let pulse: Animation | undefined;
   // Cards can load, fold or revise independently of a transcript update.
   // Observe only searchable cards, and only while a query is active.
   const cards = new MutationObserver(refresh);
-  function cancelSeek() {
-    if (earlier && "reads" in earlier) earlier.reads.abort();
-    earlier = undefined;
+  function watchCard(el: HTMLElement) {
+    cards.observe(el, { subtree: true, childList: true, characterData: true, attributeFilter: ["hidden", "aria-hidden", "data-read-pending"] });
   }
-  // Only follow the page explicitly requested by Search earlier. Its first
-  // render may contain placeholders, even after the last page has arrived.
-  function earlierHit(blocks: ChatBlock[]) {
-    if (!earlier) return false;
-    if ("before" in earlier) {
-      const { before } = earlier;
-      const end = blocks.findIndex(b => b.id === before);
-      if (end === 0 && state.hasOlder) return false;
-      const pending = new Set<HTMLElement>();
-      for (let i = 0; i < end; i++) {
-        const el = transcript.blockNodes.get(blocks[i].id)?.el;
-        if (el) pending.add(el);
-      }
-      const reads = new AbortController();
-      earlier = { pending, reads };
-      if (!results.length) {
-        for (const el of pending) {
-          el.querySelector(".decision-stack[data-read-pending]")?.dispatchEvent(
-            new CustomEvent("findDecision", { detail: reads.signal }));
-        }
-      }
-    }
-    const { pending } = earlier;
-    const hit = results.length > 0 && pending.has(results[0].block);
-    for (const el of pending) {
-      if (!el.isConnected || !el.querySelector("[data-read-pending]") || el.querySelector('[role="alert"]')) pending.delete(el);
-    }
-    if (results.length || !pending.size) cancelSeek();
-    return hit;
+  function cancelSeek() {
+    seekBefore = undefined;
+    seekCards.clear();
+  }
+  // The newest decision loads on its own. A query can also need decisions
+  // outside the viewport, including ones on pages already in the transcript.
+  // Keep their bounded reads alive across edits without forcing a jump.
+  function searchDecision(el: HTMLElement) {
+    const stack = el.querySelector(".decision-stack[data-read-pending]");
+    if (!stack || stack.querySelector('[role="alert"]')) return;
+    reads ??= new AbortController();
+    stack.dispatchEvent(new CustomEvent("findDecision", { detail: reads.signal }));
   }
   function report() {
     const status = { index: index + 1, total: results.length, hasOlder: state.hasOlder };
@@ -140,19 +124,45 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
     const old = results[index];
     results = [];
     if (move || !query) cancelSeek();
+    if (!query) {
+      reads?.abort();
+      reads = undefined;
+    }
     CSS.highlights?.delete("chat-find");
     if (query) {
       const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
       const blocks = transcript.getLastBlocks();
-      for (const b of blocks) {
+      // Only a requested page can claim a pending Search earlier jump.
+      const end = seekBefore ? blocks.findIndex(b => b.id === seekBefore) : -1;
+      if (end !== 0 || !state.hasOlder) seekBefore = undefined;
+      for (const [i, b] of blocks.entries()) {
         const el = transcript.blockNodes.get(b.id)?.el;
         if (!el?.isConnected || b.type === "live") continue;
         matches(el, pattern, results);
-        if (b.type === "card" || b.type === "widget") {
-          cards.observe(el, { subtree: true, childList: true, characterData: true, attributeFilter: ["hidden", "aria-hidden", "data-read-pending"] });
+        if (i < end) seekCards.add(el);
+        if (b.type === "card" || b.type === "widget") watchCard(el);
+        if (b.decisionIds && !b.newestDecision) {
+          searchDecision(el);
+          if (move) seekCards.add(el);
         }
       }
-      if (earlierHit(blocks)) move = true;
+      // A waiting question and its temporary receipt share the slot after
+      // the message list. The saved answer replaces that slot in history.
+      // The fading copy is aria-hidden and can outlive the real question.
+      const question = transcript.getTranscriptEl()?.querySelector<HTMLElement>('[data-slot="question"]:not([hidden], [aria-hidden=true])');
+      if (question) {
+        matches(question, pattern, results);
+        watchCard(question);
+      }
+      if (results.length) {
+        if (seekCards.has(results[0].block)) move = true;
+        cancelSeek();
+      } else {
+        // Keep only placeholders that can still yield the first match.
+        for (const el of seekCards) {
+          if (!el.isConnected || !el.querySelector("[data-read-pending]") || el.querySelector('[role="alert"]')) seekCards.delete(el);
+        }
+      }
       if (typeof Highlight === "function" && CSS.highlights) {
         // WebKit checks the existing set on every add(). Batch the common case
         // while keeping the constructor call below browser argument limits.
@@ -191,7 +201,7 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
       const before = transcript.getLastBlocks()[0]?.id;
       if (query && !results.length && state.hasOlder && before) {
         cancelSeek();
-        earlier = { before };
+        seekBefore = before;
       }
       if (state.hasOlder && !transcript.isFillingOlder()) transcript.resetOlderPaging();
       return show(move);
