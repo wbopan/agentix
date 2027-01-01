@@ -190,12 +190,17 @@ export async function startOnboarding(h: Hub, request: Request): Promise<Respons
     if (existing.row && !existing.bound && !existing.row.archived_at) {
       h.board.archive(existing.row);
     }
+    const keepActiveBound = Boolean(existing.row && existing.bound && existing.active);
     const agentsHistory = trackedAgents(stored);
     const channelsHistory = trackedChannels(h, stored);
     h.appState.setOnboarding({
       completed: true,
       skipped: true,
       completed_at: h.board.now(),
+      ...(keepActiveBound && existing.row ? {
+        setup_agent: String(existing.row.name),
+        setup_channel: String(existing.row.channel || stored?.setup_channel || "onboarding"),
+      } : {}),
       ...(agentsHistory.length ? { setup_agents: agentsHistory } : {}),
       ...(channelsHistory.length ? { setup_channels: channelsHistory } : {}),
       ...(stored?.goals ? { goals: stored.goals } : {}),
@@ -207,6 +212,15 @@ export async function startOnboarding(h: Hub, request: Request): Promise<Respons
 
   const existing = inspectSetupAgent(h, stored?.setup_agent);
   if (existing.row && existing.active && (existing.status === "ready" || existing.status === "pending")) {
+    if (stored?.skipped) {
+      const { skipped: _cleared, ...rest } = stored;
+      h.appState.setOnboarding({
+        ...rest,
+        completed: existing.bound || Boolean(stored.completed),
+        setup_agent: String(existing.row.name),
+        setup_channel: String(existing.row.channel || stored.setup_channel || "onboarding"),
+      });
+    }
     return json({
       ok: true,
       already_started: true,

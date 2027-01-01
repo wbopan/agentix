@@ -795,21 +795,40 @@ struct OnboardingView: View {
             var resolvedSession = result.sessionId
             var latestStatus: OnboardingStatusResponse?
 
-            // Wait briefly for the local engine to bind a session_id so async engine startup errors
-            // surface right here with retry instead of closing into an empty screen.
+            // Wait within a real wall-clock deadline for the local engine to bind a session_id.
+            // Never silently dismiss on timeout, cancellation, or poll failure so the user can retry or skip.
             if resolvedSession == nil || resolvedSession?.isEmpty == true {
-                for _ in 0..<24 {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    guard let polled = try? await client.onboardingStatus() else { continue }
-                    latestStatus = polled
-                    if let sid = polled.setupSession, !sid.isEmpty {
-                        resolvedSession = sid
-                        break
+                let deadline = ContinuousClock.now + .seconds(15)
+                var lastPollError: String?
+                while ContinuousClock.now < deadline {
+                    try Task.checkCancellation()
+                    try await Task.sleep(for: .milliseconds(500))
+                    try Task.checkCancellation()
+                    do {
+                        let polled = try await client.onboardingStatus()
+                        lastPollError = nil
+                        latestStatus = polled
+                        if let sid = polled.setupSession, !sid.isEmpty {
+                            resolvedSession = sid
+                            break
+                        }
+                        if polled.setupStatus == "failed" {
+                            launchError = "Setup Agent failed to start. Check your engine sign-in and try again, or skip to Everything."
+                            return
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        lastPollError = error.localizedDescription
                     }
-                    if polled.setupStatus == "failed" {
-                        launchError = "Setup Agent failed to start. Check your engine sign-in and try again, or skip to Everything."
-                        return
+                }
+                if resolvedSession == nil || resolvedSession?.isEmpty == true {
+                    if let lastPollError {
+                        launchError = "Could not verify Setup Agent startup: \(lastPollError). Try again or skip to Everything."
+                    } else {
+                        launchError = "Setup Agent is still starting. Select Launch Setup Agent again to check status, or skip to Everything."
                     }
+                    return
                 }
             }
 
@@ -819,9 +838,9 @@ struct OnboardingView: View {
                 model.onboardingStatus = polled
             } else if let current = verifiedStatus {
                 model.onboardingStatus = OnboardingStatusResponse(
-                    completed: resolvedSession != nil,
+                    completed: true,
                     needsOnboarding: false,
-                    setupStatus: resolvedSession != nil ? "ready" : "pending",
+                    setupStatus: "ready",
                     person: OnboardingPerson(id: current.person.id, name: displayName.isEmpty ? current.person.name : displayName, lang: replyLang),
                     machine: current.machine,
                     engines: current.engines,
@@ -833,12 +852,12 @@ struct OnboardingView: View {
             }
             if let sid = resolvedSession, !sid.isEmpty {
                 model.pendingOnboardingSession = sid
-            } else if let agent = result.agent, !agent.isEmpty {
-                model.pendingOnboardingAgent = agent
             }
             model.markOnboardingDismissed()
             Task { try? await model.refreshList() }
             dismiss()
+        } catch is CancellationError {
+            launchError = "Setup Agent launch was cancelled. Try again or skip to Everything."
         } catch {
             launchError = error.localizedDescription
         }

@@ -84,6 +84,44 @@ it("tracks pending -> ready -> archived without losing completed state, and post
     setup_session: "sid-setup-1",
   });
 
+  // Verify exactly one pinned Setup Agent exists with expected display metadata.
+  const agentsBeforeSkip = (await (await fetch(base + "/api/agents", { headers })).json()) as Array<Record<string, unknown>>;
+  expect(agentsBeforeSkip.filter((a) => String(a.name).startsWith("setup"))).toHaveLength(1);
+  expect(agentsBeforeSkip.find((a) => a.name === "setup")).toMatchObject({
+    display_name: "Setup Agent",
+    pin: "toplevel",
+    session_id: "sid-setup-1",
+  });
+
+  // Skipping while a bound Setup Agent is active and then clicking Launch again must reuse @setup (no duplicate setup-2).
+  const skipWhileReady = await fetch(base + "/v1/onboarding/start", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ skip: true }),
+  });
+  expect(skipWhileReady.status).toBe(200);
+  const reopenAfterSkip = (await (await fetch(base + "/v1/onboarding/start", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ name: "Ada", lang: "zh", goals: ["repos"] }),
+  })).json()) as Record<string, unknown>;
+  expect(reopenAfterSkip).toMatchObject({
+    ok: true,
+    already_started: true,
+    pending: false,
+    agent: "setup",
+    session_id: "sid-setup-1",
+  });
+  const agentsAfterReopen = (await (await fetch(base + "/api/agents", { headers })).json()) as Array<Record<string, unknown>>;
+  expect(agentsAfterReopen.filter((a) => String(a.name).startsWith("setup"))).toHaveLength(1);
+  expect(await (await fetch(base + "/v1/onboarding", { headers })).json()).toMatchObject({
+    completed: true,
+    needs_onboarding: false,
+    setup_status: "ready",
+    setup_agent: "setup",
+    setup_session: "sid-setup-1",
+  });
+
   // Archiving the finished Setup Agent must preserve completed=true and needs_onboarding=false.
   const archiveRes = await fetch(base + "/v1/sessions/sid-setup-1/archive", {
     method: "POST",

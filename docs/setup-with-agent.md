@@ -62,8 +62,7 @@ Execute idempotently so custom `--port` and `--expose` flags are never lost by a
    ./agentix up \
      --user <id> --name "<Name>" --pronoun <he|she|they> --lang <en|zh> \
      [--port <port>] [--sandbox auto] [--expose tailscale|cloudflare] \
-     >/dev/null
-   ./agentix status
+     >/dev/null && ./agentix status
    ```
    - `./agentix up` installs workspace npm packages, builds `hub/` and `runner-ts/`, installs ACP adapters for detected engines, initializes `~/AGENTS.md`, `~/PRINCIPLES.md`, `~/MEMORY-RULES.md`, role skills, and `~/personal-wiki/`, registers every git clone in `~/projects`, and starts one local Node Hub process.
 4. If the user wants their existing Claude Code CLI connected to the board via MCP, construct the URL from `~/.config/agentix/hub` and `~/.agentix/hub/token` without enabling shell tracing (`set -x`) or echoing the URL:
