@@ -26,6 +26,9 @@ struct SwarmApp: App {
             .writingToolsBehavior(.disabled)
             .writingToolsAffordanceVisibility(.hidden)
             .environment(model)
+            .sheet(isPresented: $model.showOnboarding) {
+                OnboardingView().environment(model)
+            }
             .onAppear {
                 NotificationManager.shared.attach(model: model)
                 // Screenshots and recordings (-open, -cycle): no permission alert over the app.
@@ -34,6 +37,7 @@ struct SwarmApp: App {
                 }
                 model.consumePendingNotificationDrafts()
                 model.start()
+                model.presentOnboardingIfNeededOnLaunch()
 #if os(macOS)
                 MacWindows.reopenMainWindow = { openMainWindow(id: MacWindows.mainWindowID) }
 #endif
@@ -2754,6 +2758,28 @@ struct RootView: View {
 #if os(iOS)
         .sheet(isPresented: $model.showSettings) { SettingsView().environment(model) }
 #endif
+        .onChange(of: model.connected, initial: true) { _, isConnected in
+            if isConnected { model.refreshOnboardingStatusIfNeeded() }
+        }
+        .onChange(of: model.pendingOnboardingSession, initial: true) { _, sid in
+            if let sid, !sid.isEmpty {
+                model.pendingOnboardingSession = nil
+                nav.open(sid)
+            }
+        }
+        .onChange(of: model.pendingOnboardingAgent, initial: true) { _, pending in
+            if let pending, let sid = model.sessionID(forAgentName: pending) {
+                model.pendingOnboardingAgent = nil
+                nav.open(sid)
+            }
+        }
+        .onChange(of: model.boardIDs, initial: true) { _, _ in
+            if let pending = model.pendingOnboardingAgent,
+               let sid = model.sessionID(forAgentName: pending) {
+                model.pendingOnboardingAgent = nil
+                nav.open(sid)
+            }
+        }
         .modifier(BugReportSheetHost())
         .onReceive(NotificationCenter.default.publisher(for: .deviceShaken)) { _ in
             BugReport.begin(model: model, nav: nav)
@@ -2907,8 +2933,15 @@ private struct Detail: View {
                 ContentUnavailableView {
                     Label(model.connected ? "Waiting for Everything" : "Not connected", systemImage: "network")
                 } description: {
-                    Text(model.lastError ?? "Connect a runner to start.")
+                    Text(model.lastError ?? "Connect a Hub to start.")
                 } actions: {
+                    if !model.connected {
+                        Button("Set Up Agentix") {
+                            model.onboardingOpenedManually = true
+                            model.showOnboarding = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                     Button("Show Sidebar") { nav.toggle() }
                 }
             }

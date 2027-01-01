@@ -13,6 +13,7 @@ import { search } from "../board/search";
 import { withClientSendIdempotency } from "./idempotency";
 import { callTool } from "../board/tools";
 import * as machines from "./machines";
+import * as onboarding from "./onboarding";
 import * as overview from "./overview";
 import * as relay from "./relay";
 import * as sessions from "./sessions";
@@ -55,6 +56,12 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   if (hookPath.test(url.pathname)) return hook(h, request, parts[1]);
   if (parts[0] === "hooks") return json({ error: "Unknown webhook" }, 404);
   if (parts[0] === "routines" || parts[0] === "webhooks") return triggers(h, request, parts[0], parts, url);
+  if (request.method === "GET" && parts.length === 1 && parts[0] === "onboarding") {
+    return onboarding.getOnboarding(h);
+  }
+  if (request.method === "POST" && parts.length === 2 && parts[0] === "onboarding" && parts[1] === "start") {
+    return onboarding.startOnboarding(h, request);
+  }
   if (parts.length === 2 && parts[0] === "decisions" && /^msg_[1-9]\d*$/.test(parts[1])) {
     const id = parts[1];
     if (request.method === "POST") return json(answerDecision(h.board, id, await bodyOf(request, DecisionAnswer)));

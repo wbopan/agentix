@@ -395,6 +395,11 @@ struct NetworkServicesPane: View {
                     model.configureHub(API.defaultEndpoints, token: API.defaultToken)
                 }
                 .disabled(!dirty && model.endpoints == API.defaultEndpoints && model.token == API.defaultToken)
+                Button("Setup Assistant…") {
+                    model.showSettings = false
+                    model.onboardingOpenedManually = true
+                    model.showOnboarding = true
+                }
                 Spacer()
                 if dirty {
                     Button("Apply") { apply() }.disabled(!valid)
