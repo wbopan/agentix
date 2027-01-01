@@ -154,7 +154,7 @@ it.each([
     } });
     if (outcome !== "injected") break;
     expect(f.events()[0]).toMatchObject({ minutes, preset });
-    expect(commands().at(-1).params.prompt[0].text).toContain(`at least ${minutes} minutes`);
+    expect(commands().at(-1).params.prompt[0].text).toContain(`in ${minutes} minutes`);
     f.advance(100);
     if (i === 1) f.calls(2);
     else f.tracker.event("interim");
@@ -230,13 +230,13 @@ it.each([
   f.advance(first * minute - 1);
   expect(existsSync(f.token)).toBe(false);
   f.advance(1);
-  expect(readFileSync(f.token, "utf8")).toContain(`at least ${first} minutes`);
+  expect(readFileSync(f.token, "utf8")).toContain(`in ${first} minutes`);
   f.tracker.event("interim");
   f.advance(next * minute - 1);
   f.calls(3);
   expect(existsSync(f.token)).toBe(false);
   f.advance(1);
-  expect(readFileSync(f.token, "utf8")).toContain(`at least ${next} minutes`);
+  expect(readFileSync(f.token, "utf8")).toContain(`in ${next} minutes`);
   set("off");
   f.advance(1000);
   expect(existsSync(f.token)).toBe(false);
@@ -260,7 +260,7 @@ it.each([2, 3])("restarts silence and tool counting after an interim send follow
     expect(existsSync(f.token)).toBe(false);
     f.calls(1);
   }
-  expect(readFileSync(f.token, "utf8")).toContain("at least 10 minutes");
+  expect(readFileSync(f.token, "utf8")).toContain("in 10 minutes");
 });
 
 it("keeps Codex steering off for an entire silent request", () => {
