@@ -58,6 +58,7 @@ export interface ReconcilerDeps {
   renderPendingTray: (items: ChatItem[], animate: boolean) => boolean;
   clearPendingTray: () => boolean;
   postToSwift: (msg: Record<string, unknown>) => void;
+  onQuestionStored: (slot: HTMLElement, block: HTMLElement) => void;
   onTranscriptUpdated?: () => void;
 }
 
@@ -222,11 +223,12 @@ export function createReconciler(deps: ReconcilerDeps) {
     return Boolean(prevFirst && nextFirst && prevFirst !== nextFirst && appState.itemsMap.has(prevFirst));
   }
 
-  function takeAnswered(): number {
+  function takeAnswered(block: HTMLElement): number {
     const qSlot = transcriptEl && transcriptEl.querySelector<HTMLElement>("[data-slot='question']");
     if (!answered || !qSlot || answered.done) return 0;
     answered.done = true;
     if (qSlot.hidden || qSlot.dataset.qid !== answered.id) return 0;
+    deps.onQuestionStored(qSlot, block);
     const h = qSlot.offsetHeight;
     qSlot.hidden = true;
     portals.delete("slot:question");
@@ -587,7 +589,7 @@ export function createReconciler(deps: ReconcilerDeps) {
             portals.set(portalId, el, renderTranscriptBlock(block, ctx, blockEnv));
             committedPortal = true;
           }
-          const fromAnswer = block.type === "asked" && answered && answered.steps.has(block.id) ? takeAnswered() : 0;
+          const fromAnswer = block.type === "asked" && answered && answered.steps.has(block.id) ? takeAnswered(el) : 0;
           if (block.type === "user") enteredUser = true;
           if (fromAnswer && animateThisBlock) {
             grown.push([el, fromAnswer, 0]);

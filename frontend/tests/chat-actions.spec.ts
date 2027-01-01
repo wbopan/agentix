@@ -225,6 +225,28 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     });
   }
 
+  test("Find waits for the first match in a decision that was already loading @gate", async ({ page }) => {
+    const card = { blocks: [{ type: "section", text: "Select an account" }, ...decision.card.blocks] };
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/v1/decisions/msg_1", async route => {
+      await held;
+      await route.fulfill({ json: [{ ...decision, card }] });
+    });
+    const later = Array.from({ length: 36 }, (_, i) => ({
+      id: "note-" + i, ord: i + 2, ts: 101 + i, kind: "user", text: "Note " + i,
+    }));
+    try {
+      await visit(page, [tool({ bubbles: [], decision_ids: ["msg_1"] }), ...later]);
+      await expect(page.locator("[data-read-pending]")).toHaveCount(1);
+      await expect(page.getByText("Note 35")).toBeInViewport();
+      expect(await page.evaluate(() => window.ChatFind!.find("account").total)).toBe(0);
+      expect(await page.evaluate(() => window.ChatFind!.findStep(1).total)).toBe(0);
+    } finally { release(); }
+    await expect(page.getByText("Select an account")).toBeInViewport();
+    await expect.poll(() => page.evaluate(() => [...CSS.highlights.get("chat-find-active")!][0].toString())).toBe("account");
+  });
+
   test("Find updates as a decision loads, defers and resumes @gate", async ({ page }) => {
     const card = { blocks: [{ type: "section", text: "Review the checklist before publishing." }, ...decision.card.blocks] };
     let release!: () => void;
@@ -1048,6 +1070,45 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await page.evaluate(() => window.SwarmChat!.receive({ type: "patch", remove: ["ask"] }));
     await expect.poll(current).toEqual([0, null, null]);
   });
+
+  for (const selected of [2, 3]) {
+    test("Find keeps occurrence " + selected + " when a repeated question moves into history @gate", async ({ page }) => {
+      const title = "Keep the compact layout?";
+      const question = { id: "form", questions: [{ key: "layout", title, options: [
+        { id: "keep", name: "Keep it" }, { id: "change", name: "Change it" },
+      ] }] };
+      const rows = Array.from({ length: 35 }, (_, i) => ({
+        id: "note-" + i, ord: i + 1, ts: 103 + i, kind: "user", text: i === 0 || i === 12 ? title : "Note " + i,
+      }));
+      const ask = { id: "ask", ord: 36, ts: 138, kind: "tool", tool: { name: "ask_question", status: "running",
+        args: JSON.stringify({ questions: [{ question: title }] }) } };
+      await visit(page, [...rows, ask]);
+      await page.evaluate(question => window.SwarmChat!.receive({ type: "patch", question }), question);
+      const card = page.locator(".question-card.live");
+      await expect(card).toBeVisible();
+      expect(await page.evaluate(() => window.ChatFind!.find("compact layout").total)).toBe(3);
+      expect(await page.evaluate(selected => window.ChatFind!.findStep(selected === 3 ? -1 : 1).index, selected)).toBe(selected);
+      if (selected === 2) await page.evaluate(() => window.SwarmChat!.receive({ type: "command", name: "scrollToBottom" }));
+      await expect(card).toBeInViewport();
+      await card.getByRole("button", { name: "Keep it" }).click();
+      await card.getByRole("button", { name: "Submit" }).click();
+      const current = () => page.evaluate(() => {
+        const range = [...(CSS.highlights.get("chat-find-active") ?? [])][0];
+        const target = range?.startContainer.parentElement?.closest<HTMLElement>("[data-block-id], [data-slot]");
+        const last = window.__swarmSent.findLast(m => m.action === "findResult");
+        return [last?.index, last?.total, range?.toString(), target?.dataset.blockId || target?.dataset.slot];
+      });
+      await page.evaluate(() => window.SwarmChat!.receive({ type: "patch", question: null }));
+      await expect(page.locator('[data-slot="question"] .question-card.answered')).toContainText("Keep it");
+      await expect.poll(current).toEqual([selected, 3, "compact layout", selected === 2 ? "note-12" : "question"]);
+      const done = { ...ask, tool: { ...ask.tool, status: "done", output: "A1: Keep it" } };
+      await page.evaluate(done => window.SwarmChat!.receive({ type: "patch", upsert: [done] }), done);
+      await expect(page.locator('[data-block-id="ask"] .question-answer')).toHaveText("Keep it");
+      await expect.poll(current).toEqual([selected, 3, "compact layout", selected === 2 ? "note-12" : "ask"]);
+      if (selected === 3) await expect(page.locator('[data-block-id="ask"] .question-title')).toBeInViewport();
+      expect(await page.evaluate(() => window.ChatFind!.findStep(1).index)).toBe(selected === 3 ? 1 : 3);
+    });
+  }
 
   test("question choices keep IDs and typed answers through a member rename", async ({ page }) => {
     const question = { id: "question", questions: [

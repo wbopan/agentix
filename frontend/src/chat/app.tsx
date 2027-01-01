@@ -326,6 +326,7 @@ import "../fileview/main";
     renderPendingTray,
     clearPendingTray,
     postToSwift,
+    onQuestionStored: (slot, block) => find.moveQuestion(slot, block),
     onTranscriptUpdated: () => {
       hoverCtrl?.refresh();
       tools.enhance(root, appState.lang);

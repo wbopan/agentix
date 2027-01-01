@@ -123,6 +123,9 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
     cards.disconnect();
     const old = results[index];
     results = [];
+    // Editing a query cancels its outstanding Search earlier jump. Keep
+    // counting those responses without transferring the old destination.
+    const superseded = move && seekBefore ? new Set(seekCards) : undefined;
     if (move || !query) cancelSeek();
     if (!query) {
       reads?.abort();
@@ -133,18 +136,14 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
       const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
       const blocks = transcript.getLastBlocks();
       // Only a requested page can claim a pending Search earlier jump.
-      const end = seekBefore ? blocks.findIndex(b => b.id === seekBefore) : -1;
-      if (end !== 0 || !state.hasOlder) seekBefore = undefined;
+      const end = seekBefore && !seekCards.size ? blocks.findIndex(b => b.id === seekBefore) : -1;
       for (const [i, b] of blocks.entries()) {
         const el = transcript.blockNodes.get(b.id)?.el;
         if (!el?.isConnected || b.type === "live") continue;
         matches(el, pattern, results);
-        if (i < end) seekCards.add(el);
+        if (i < end || (move && b.decisionIds && !superseded?.has(el))) seekCards.add(el);
         if (b.type === "card" || b.type === "widget") watchCard(el);
-        if (b.decisionIds && !b.newestDecision) {
-          searchDecision(el);
-          if (move) seekCards.add(el);
-        }
+        if (b.decisionIds && !b.newestDecision) searchDecision(el);
       }
       // A waiting question and its temporary receipt share the slot after
       // the message list. The saved answer replaces that slot in history.
@@ -162,6 +161,7 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
         for (const el of seekCards) {
           if (!el.isConnected || !el.querySelector("[data-read-pending]") || el.querySelector('[role="alert"]')) seekCards.delete(el);
         }
+        if (!seekCards.size && (end !== 0 || !state.hasOlder)) seekBefore = undefined;
       }
       if (typeof Highlight === "function" && CSS.highlights) {
         // WebKit checks the existing set on every add(). Batch the common case
@@ -232,5 +232,11 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
     }
     return true;
   }
-  return { api, refresh, clear, cancelSeek, scrollToItem };
+  function moveQuestion(slot: HTMLElement, block: HTMLElement) {
+    // Transfer the active occurrence before React replaces the receipt.
+    // The text offset survives even though both the node and its host change.
+    const active = results[index];
+    if (active?.block === slot) active.block = block;
+  }
+  return { api, refresh, clear, cancelSeek, scrollToItem, moveQuestion };
 }
