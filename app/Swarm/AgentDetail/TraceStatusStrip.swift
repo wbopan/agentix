@@ -50,6 +50,7 @@ struct TraceStatusStrip: View {
     @Environment(AppModel.self) private var model
     let id: String
     let state: AgentState
+    let items: [Item]
     let nextWake: Double?
     let jump: (Item?) -> Void
     let openQuestion: () -> Void
@@ -73,7 +74,6 @@ struct TraceStatusStrip: View {
 
     var body: some View {
         let detail = model.details[id]
-        let items = detail?.items ?? []
         let working = detail?.state.working == true
         let last = working ? nil : TraceLayout.latestStep(in: items)
         let active = TraceLayout.activeRunningItem(in: items, working: working, isWaitingTool: StepText.waits)

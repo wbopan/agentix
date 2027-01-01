@@ -16,6 +16,7 @@ struct UnifiedTraceStudioView: View {
     let id: String
     let look: Look
     let state: AgentState
+    let liveItems: [Item]
     let dismissAndRun: (@escaping @MainActor () -> Void) -> Void
 
     @State private var info: SessionInfo?
@@ -29,7 +30,6 @@ struct UnifiedTraceStudioView: View {
     @State private var jump: TraceJump?
 
     private var facts: AgentFacts { AgentFacts(id: id, model: model) }
-    private var liveItems: [Item] { model.details[id]?.items ?? [] }
     @State private var automations = AutomationStore()
     private var signals: AgentDetailSignals {
         AgentDetailSignals(id: id, model: model, info: info, automations: automations)
@@ -39,11 +39,13 @@ struct UnifiedTraceStudioView: View {
         id: String,
         look: Look,
         state: AgentState,
+        liveItems: [Item],
         dismissAndRun: @escaping (@escaping @MainActor () -> Void) -> Void
     ) {
         self.id = id
         self.look = look
         self.state = state
+        self.liveItems = liveItems
         self.dismissAndRun = dismissAndRun
     }
 
@@ -51,7 +53,7 @@ struct UnifiedTraceStudioView: View {
         let generation = model.serverGeneration
         VStack(spacing: 0) {
             studioHeader
-            TraceStatusStrip(id: id, state: state, nextWake: signals.nextWake) { item in
+            TraceStatusStrip(id: id, state: state, items: liveItems, nextWake: signals.nextWake) { item in
                 if let item, TraceFilter.isError(item) { jump = TraceJump(.step(item.id)) }
                 else { jump = TraceJump(.live) }
             } openQuestion: {

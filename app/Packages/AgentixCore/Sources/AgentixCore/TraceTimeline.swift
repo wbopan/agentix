@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 // MARK: - Agent Detail Trace Turn Layout
 
@@ -249,6 +250,54 @@ public enum TraceLayout {
             return thought
         }
         return nil
+    }
+}
+
+/// History omits output and exit codes. Keep only the extra failure information
+/// discovered in the step reader, scoped to the lifetime of the inspector.
+@MainActor @Observable
+public final class TraceFailureIndex {
+    private struct Key: Hashable {
+        let generation: Int
+        let session: String
+        let step: String
+    }
+
+    private struct Failure {
+        let preview: Item
+        let exit: Int
+        let message: String
+    }
+
+    private var failures: [Key: Failure] = [:]
+
+    public init() {}
+
+    public func record(_ full: Item, for preview: Item, session: String, generation: Int) {
+        guard preview.kind == "tool", preview.local == nil, preview.live != true,
+              let tool = preview.tool, !tool.running, tool.output == nil, tool.exit == nil,
+              full.id == preview.id, full.kind == preview.kind, full.ord == preview.ord, full.ts == preview.ts,
+              full.live != true, full.tool?.name == tool.name, full.tool?.status == tool.status else { return }
+        let key = Key(generation: generation, session: session, step: preview.id)
+        let detail = TraceWireProperties.failureDetail(for: full)
+        guard let exit = detail.exit, exit != 0 else {
+            if failures[key] != nil { failures[key] = nil }
+            return
+        }
+        failures[key] = Failure(preview: preview, exit: exit, message: String(detail.message.prefix(240)))
+    }
+
+    /// Use a presentation copy. The session cache and the raw step stay unchanged.
+    public func applying(to items: [Item], session: String, generation: Int) -> [Item] {
+        guard !failures.isEmpty else { return items }
+        var result = items
+        for (i, item) in items.enumerated() where item.kind == "tool" {
+            let key = Key(generation: generation, session: session, step: item.id)
+            guard let failure = failures[key], failure.preview == item else { continue }
+            result[i].tool?.exit = failure.exit
+            if item.body.isEmpty { result[i].text = failure.message }
+        }
+        return result
     }
 }
 

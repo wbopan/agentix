@@ -24,6 +24,13 @@ final class AutomationStore {
         }
     }
 
+    func schedule(for overview: SessionOverview, in model: AppModel) -> [OverviewScheduleEntry] {
+        OverviewGrouping.mergedSchedule(
+            overview: overview, currentAgent: model.boardIDs[overview.session],
+            triggers: visible(in: model), archivedSessions: model.archivedSessions
+        )
+    }
+
     func load(_ model: AppModel, session: String? = nil,
               change: (AutomationTrigger, AutomationTrigger.Action)? = nil) async {
         guard !Task.isCancelled else { return }

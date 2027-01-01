@@ -114,6 +114,68 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(sampled.errors, [0: 3])
     }
 
+    @MainActor
+    func testLoadingRemoteExitFromSlimHistoryUpdatesEveryErrorSurface() throws {
+        let preview = Item(id: "s2", ord: 8, kind: "tool", text: "", ts: 121, tool: ToolInfo(
+            name: "mcp__nodehub__node_exec", status: "done", summary: "Run command"
+        ))
+        var full = preview
+        full.tool?.args = #"{"command":"swift test"}"#
+        full.tool?.output = #"{"stdout":"","stderr":"failed test","exit_code":2}"#
+        let index = TraceFailureIndex()
+        let original = [Item(id: "s1", ord: 4, kind: "user", ts: 120), preview]
+        XCTAssertFalse(TraceFilter.isError(preview))
+        index.record(full, for: preview, session: "one", generation: 1)
+        let items = index.applying(to: original, session: "one", generation: 1)
+        let layout = TraceLayout.build(from: items, working: false)
+        XCTAssertEqual(layout.visibleItems.filter { TraceFilter.errors.matches($0) }.map(\.id), ["s2"])
+        let last = try XCTUnwrap(TraceLayout.latestStep(in: items))
+        XCTAssertTrue(TraceFilter.errors.matches(last, query: "Exit 2"))
+        XCTAssertTrue(TraceFilter.commands.matches(last, query: "failed test"))
+        XCTAssertEqual(TraceWireProperties.failureDetail(for: last).message, "failed test")
+        XCTAssertEqual(TraceActivity.target(in: items, range: 120..<180, near: 120, errorsOnly: true)?.id, "s2")
+        let activity = TraceActivity(start: 120, seconds: 60, spend: [0], calls: [1],
+                                     dots: [.init(ts: 120, cat: "shell", n: 1)], items: items)
+        XCTAssertEqual(activity.errors, [0: 1])
+        XCTAssertEqual(activity.firstError, [0: 121])
+        XCTAssertNil(last.tool?.output)
+        XCTAssertNil(original.last?.tool?.exit)
+        XCTAssertEqual(original.last?.text, "")
+        XCTAssertEqual(index.applying(to: original, session: "two", generation: 1), original)
+        XCTAssertEqual(index.applying(to: original, session: "one", generation: 2), original)
+        var changed = preview
+        changed.tool?.summary = "Another command"
+        XCTAssertEqual(index.applying(to: [changed], session: "one", generation: 1), [changed])
+        var success = full
+        success.tool?.output = #"{"stdout":"passed","stderr":"","exit_code":0}"#
+        index.record(success, for: preview, session: "one", generation: 1)
+        XCTAssertEqual(index.applying(to: original, session: "one", generation: 1), original)
+    }
+
+    @MainActor
+    func testMismatchedAndUnfinishedDetailsCannotChangeAPreview() throws {
+        let preview = Item(id: "s", ord: 4, kind: "tool", ts: 100, tool: ToolInfo(name: "Bash", status: "done"))
+        let index = TraceFailureIndex()
+        var full = preview
+        full.tool?.exit = 1
+        let changes: [(inout Item) -> Void] = [
+            { $0.id = "next" }, { $0.ord = 5 }, { $0.ts = 105 }, { $0.kind = "agent" },
+            { $0.tool?.name = "Read" }, { $0.tool?.status = "running" }, { $0.live = true }
+        ]
+        for change in changes {
+            var stale = full
+            change(&stale)
+            index.record(stale, for: preview, session: "one", generation: 1)
+            XCTAssertEqual(index.applying(to: [preview], session: "one", generation: 1), [preview])
+        }
+        full.tool?.output = String(repeating: "x", count: 20_000)
+        index.record(full, for: preview, session: "one", generation: 1)
+        let item = try XCTUnwrap(index.applying(to: [preview], session: "one", generation: 1).first)
+        XCTAssertEqual(item.tool?.exit, 1)
+        XCTAssertLessThanOrEqual(item.body.count, 240)
+        XCTAssertNil(item.tool?.output)
+    }
+
     func testTimelineTargetsOnlyLoadedStepsInTheSelectedSlot() {
         let items = [
             Item(id: "previous", ord: 1, kind: "error", ts: 119),
@@ -476,6 +538,44 @@ final class InspectorTests: XCTestCase {
         let entries = merge(triggers)
         XCTAssertEqual(entries.map(\.id), ["3:review", "3:test", "r_report", "h_test"])
         guard case .automation = entries[2] else { return XCTFail("Expected the actionable routine") }
+    }
+
+    func testScheduleExcludesArchivedOwnersBeforeCountingWakesAndTriggers() throws {
+        let tracks = [OverviewTrack(name: "old", displayName: "Old", archivedAt: 10)]
+        let wakes = ["review", "old"].map {
+            OverviewScheduled(id: 3, at: 180000, channel: "tests", title: "Build", sender: "review",
+                              agent: $0, agentLabel: $0)
+        }
+        let overview = SessionOverview(session: "s", agent: "review", tracks: tracks, scheduled: wakes)
+        let triggers = try [trigger("r_report"), trigger("h_old", agent: "old")]
+        let entries = OverviewGrouping.mergedSchedule(
+            overview: overview, currentAgent: nil, triggers: triggers, archivedSessions: ["s"]
+        )
+        XCTAssertTrue(entries.isEmpty)
+        XCTAssertEqual(OverviewGrouping.availableFilters(for: overview, schedule: entries), [])
+    }
+
+    func testSchedulePickerIncludesTriggerOnlyOwnersAndMatchesTheVisibleRows() throws {
+        var overview = SessionOverview(session: "s", agent: "review")
+        let active = try trigger("r_active", fields: #","next_run_at":180000000"#)
+        let paused = try trigger("r_paused", enabled: false)
+        let hook = try trigger("h_main")
+        let other = try trigger("r_other", agent: "other")
+        for triggers in [[active], [paused], [hook], [active, paused, hook]] {
+            let rows = OverviewGrouping.mergedSchedule(
+                overview: overview, currentAgent: nil, triggers: triggers + [other], archivedSessions: []
+            )
+            XCTAssertEqual(OverviewGrouping.availableFilters(for: overview, schedule: rows), [.all, .files, .scheduled])
+            XCTAssertEqual(rows.map(\.id), triggers.map(\.id))
+        }
+        overview.scheduled = [OverviewScheduled(id: 4, at: 10, channel: "tests", title: "Check",
+                                                sender: "review", agent: "review", agentLabel: "Review")]
+        let rows = OverviewGrouping.mergedSchedule(
+            overview: overview, currentAgent: nil, triggers: [active, paused, hook, other], archivedSessions: []
+        )
+        XCTAssertEqual(rows.count, 4)
+        XCTAssertEqual(OverviewToolbarLayout.label(for: .scheduled, filesCount: 0,
+                                                    scheduledCount: rows.count, showCounts: true), "Scheduled 4")
     }
 
     func testScheduleDayBoundariesUseCalendarAndCorrectWireUnits() throws {

@@ -810,6 +810,7 @@ struct SwarmPane: View {
     @State private var agentCard: AgentCardTarget?
     @State private var pendingAgentCardAction: (@MainActor () -> Void)?
     @State private var overviewFilter: OverviewFilter = .all
+    @State private var overviewAutomations = AutomationStore()
 #if os(macOS)
     @State private var overviewFilterSyncNonce = 0
     @State private var overviewNow: Double = Date().timeIntervalSince1970
@@ -1008,6 +1009,7 @@ struct SwarmPane: View {
     private var overviewToolbarState: OverviewToolbarState {
         let focusID = overviewFocusID
         let ov = model.resolvedOverview(for: focusID, now: overviewNow)
+        let schedule = overviewAutomations.schedule(for: ov, in: model)
         let merged = OverviewGrouping.mergedDeliverables(
             overview: ov,
             localArtifacts: model.artifacts(for: focusID),
@@ -1018,7 +1020,7 @@ struct SwarmPane: View {
             || !ov.connected.isEmpty
             || !merged.isEmpty
             || !ov.references.isEmpty
-            || !ov.scheduled.isEmpty
+            || !schedule.isEmpty
             || !ov.workspace.isEmpty
             || !nav.webTabs(in: scopeID).isEmpty
             || !nav.openDesktopMachines(in: scopeID).isEmpty
@@ -1031,10 +1033,10 @@ struct SwarmPane: View {
                 plan: OverviewToolbarLayout.Plan(showInToolbar: false, showCounts: true, pickerWidth: 0, trailingWidth: 0)
             )
         }
-        let filters = OverviewGrouping.availableFilters(for: ov)
+        let filters = OverviewGrouping.availableFilters(for: ov, schedule: schedule)
         let recentCount = OverviewGrouping.partitionDeliverables(merged, now: overviewNow).recent.count
         let filesCount = recentCount + ov.workspace.files.count + ov.references.count
-        let scheduledCount = ov.scheduled.count
+        let scheduledCount = schedule.count
         func pickerWidth(showCounts: Bool) -> CGFloat {
             let key = OverviewToolbarLayout.labelsKey(
                 filters: filters, filesCount: filesCount, scheduledCount: scheduledCount, showCounts: showCounts
@@ -1303,7 +1305,8 @@ struct SwarmPane: View {
             topScrollEdgeHard: true,
             externalFilter: $overviewFilter,
             showFilterStrip: !inToolbar,
-            onOpenPeer: { nav.open($0) }
+            onOpenPeer: { nav.open($0) },
+            automationStore: overviewAutomations
         )
     }
 

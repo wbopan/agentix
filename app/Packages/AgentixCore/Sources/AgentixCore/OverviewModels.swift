@@ -653,14 +653,13 @@ public enum OverviewGrouping {
         return (recent: recent, older: older)
     }
 
-    /// Top filter strip is omitted for standalone workers (no owned tracks and no scheduled watches).
-    public static func availableFilters(for overview: SessionOverview) -> [OverviewFilter] {
-        guard overview.isCoordinator || !overview.scheduled.isEmpty else { return [] }
-        var out: [OverviewFilter] = [.all, .files]
-        if !overview.scheduled.isEmpty {
-            out.append(.scheduled)
-        }
-        return out
+    /// Older overview snapshots contain only one-off watches. When the automation lists
+    /// are available the picker must use the same scoped rows as the Scheduled tab.
+    public static func availableFilters(
+        for overview: SessionOverview, schedule: [OverviewScheduleEntry]? = nil
+    ) -> [OverviewFilter] {
+        if !(schedule?.isEmpty ?? overview.scheduled.isEmpty) { return [.all, .files, .scheduled] }
+        return overview.isCoordinator ? [.all, .files] : []
     }
 
     /// Board-wide lists add paused routines and webhooks to an owner's scheduled work.
@@ -671,14 +670,19 @@ public enum OverviewGrouping {
         triggers: [AutomationTrigger],
         archivedSessions: Set<String>
     ) -> [OverviewScheduleEntry] {
-        let archived = Set(overview.tracks.filter { track in
-            track.status == .archived || track.session.map(archivedSessions.contains) == true
+        let current = overview.agent ?? currentAgent
+        var archived = Set(overview.tracks.filter { track in
+            track.status == .archived || (track.archivedAt ?? 0) > 0 || track.session.map(archivedSessions.contains) == true
         }.map(\.name))
+        if let current, archivedSessions.contains(overview.session) { archived.insert(current) }
+        for watch in overview.scheduled where watch.agentSession.map(archivedSessions.contains) == true {
+            archived.insert(watch.agent)
+        }
         let watches = overview.scheduled.filter {
-            !archived.contains($0.agent) && $0.agentSession.map(archivedSessions.contains) != true
+            !archived.contains($0.agent)
         }
         var owners = Set(overview.tracks.map(\.name) + watches.map(\.agent))
-        if let name = overview.agent ?? currentAgent, !archivedSessions.contains(overview.session) { owners.insert(name) }
+        if let current { owners.insert(current) }
         let owned = triggers.filter { owners.contains($0.agent) && !archived.contains($0.agent) }
         let known = Set(owned.map(\.id))
         let remaining = watches.filter { $0.automationID.map(known.contains) != true }

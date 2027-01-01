@@ -92,7 +92,7 @@ struct RuntimeUsageView: View {
                             .font(index == 0 ? .subheadline.weight(.semibold) : .caption)
                             .monospacedDigit().fixedSize()
                     }
-                    RuntimeProgressBar(fraction: remaining, tint: RuntimeFormat.quotaTint(remaining))
+                    RuntimeProgressBar(fraction: remaining)
                         .overlay {
                             if let pace {
                                 GeometryReader { geo in

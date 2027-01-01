@@ -322,7 +322,8 @@ struct RuntimePluginDetailCards: View {
                     .font(.caption)
                     .foregroundStyle(Color.ink2)
             } else {
-                let ck = detail?.check ?? plugin.check
+                let newerList = plugin.check?.isNewer(than: detail?.check) == true
+                let ck = newerList ? plugin.check : detail?.check
                 let running = store.checkingPlugins.contains(plugin.name)
                 let word = !plugin.enabled ? "Off" : ck == nil ? "Not Checked" : ck!.ok ? "Healthy" : RuntimeFormat.checkFailure(ck!.error)
                 let failed = plugin.enabled && ck?.ok == false
@@ -333,7 +334,7 @@ struct RuntimePluginDetailCards: View {
                     return hm
                 }()
                 let checks: [Bool?] = {
-                    if let list = detail?.checks, !list.isEmpty {
+                    if !newerList, let list = detail?.checks, !list.isEmpty {
                         return Array(list.suffix(48)).map { $0?.ok }
                     }
                     return Array((plugin.recent ?? []).suffix(48))

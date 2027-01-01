@@ -49,6 +49,7 @@ extension StepText {
 
 struct TraceItemReader: View {
     @Environment(AppModel.self) private var model
+    @Environment(TraceFailureIndex.self) private var failures: TraceFailureIndex?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let item: Item
@@ -64,7 +65,30 @@ struct TraceItemReader: View {
         var id: String { rawValue }
     }
 
-    @State private var fullItem: (source: String, value: Item)?
+    private struct Source: Equatable {
+        let generation: Int
+        let session: String
+        let id: String
+        let ord: Double
+        let ts: Double?
+        let kind: String
+        let tool: String?
+
+        func matches(_ step: Item) -> Bool {
+            id == step.id && ord == step.ord && ts == step.ts && kind == step.kind && tool == step.tool?.name
+        }
+    }
+
+    private struct Request: Equatable {
+        let source: Source
+        let retry: Int
+        let status: String?
+        let live: Bool
+        let hasDuration: Bool
+    }
+
+    @State private var fullItem: (source: Source, value: Item)?
+    @State private var requestID: UUID?
     @State private var incomplete = false
     @State private var retry = 0
     @State private var mode: ViewMode = .overview
@@ -100,11 +124,16 @@ struct TraceItemReader: View {
         return full
     }
 
-    private var source: String { "\(model.serverGeneration)|\(sessionID)|\(item.id)" }
+    private var source: Source {
+        let step = liveItem
+        return Source(generation: model.serverGeneration, session: sessionID, id: step.id,
+                      ord: step.ord, ts: step.ts, kind: step.kind, tool: step.tool?.name)
+    }
 
-    private var fetchKey: String {
+    private var fetchKey: Request {
         let live = liveItem
-        return "\(source)|\(retry)|\(live.tool?.status ?? live.kind)|\(live.live == true)|\(live.tool?.secs != nil)"
+        return Request(source: source, retry: retry, status: live.tool?.status,
+                       live: live.live == true, hasDuration: live.tool?.secs != nil)
     }
 
     private var displayTitle: String { TraceWireProperties.displayName(for: activeItem) }
@@ -239,17 +268,19 @@ struct TraceItemReader: View {
         }
         .task(id: fetchKey) {
             let step = liveItem
-            let generation = model.serverGeneration
-            let requested = source
+            let request = fetchKey
+            let token = UUID()
+            requestID = token
             incomplete = false
             guard step.local == nil else { return }
             do {
                 let loaded = try await model.api.item(sessionID, step.id)
-                guard !Task.isCancelled, generation == model.serverGeneration else { return }
-                guard loaded.id == step.id else { throw CocoaError(.coderInvalidValue) }
-                fullItem = (requested, loaded)
+                guard !Task.isCancelled, token == requestID, request == fetchKey else { return }
+                guard request.source.matches(loaded) else { throw CocoaError(.coderInvalidValue) }
+                fullItem = (request.source, loaded)
+                failures?.record(loaded, for: step, session: sessionID, generation: request.source.generation)
             } catch {
-                guard !Task.isCancelled, generation == model.serverGeneration else { return }
+                guard !Task.isCancelled, token == requestID, request == fetchKey else { return }
                 // Only tools and saved thoughts are shortened by the transcript endpoint.
                 incomplete = (step.kind == "thought" && step.live != true)
                     || (step.kind == "tool" && step.tool?.args == nil && step.tool?.output == nil)

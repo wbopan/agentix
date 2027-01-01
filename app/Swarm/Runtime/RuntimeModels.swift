@@ -99,6 +99,13 @@ struct RuntimePluginCheck: Decodable, Hashable, Sendable {
     var tool: String?
     var text: String?
     var error: String?
+
+    /// The Hub uses the check timestamp to reconcile responses from different machines.
+    /// A repeated response for the same probe must not add another tick.
+    func isNewer(than other: Self?) -> Bool {
+        guard let other else { return true }
+        return (ts ?? 0) > (other.ts ?? 0)
+    }
 }
 
 struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
@@ -150,6 +157,19 @@ struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
 
     var isServer: Bool { server?.isEmpty == false }
     var isCheckable: Bool { checkable ?? isServer }
+
+    mutating func record(_ result: RuntimePluginCheck) {
+        guard result.isNewer(than: check) else { return }
+        check = result
+        recent = (recent ?? []) + [result.ok]
+    }
+
+    mutating func preserveChecks(from previous: Self?) {
+        guard let previous, previous.check?.isNewer(than: check) == true else { return }
+        check = previous.check
+        recent = previous.recent
+    }
+
     var iconKey: String {
         if let server, !server.isEmpty,
            server.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil {
@@ -190,6 +210,12 @@ struct RuntimePluginDetail: Decodable, Sendable {
     var check: RuntimePluginCheck?
     var checks: [RuntimePluginCheck?]?
     var tools: [RuntimePluginTool]?
+
+    mutating func record(_ result: RuntimePluginCheck) {
+        guard result.isNewer(than: check) else { return }
+        check = result
+        checks = (checks ?? []) + [result]
+    }
 }
 
 struct RuntimePluginCheckResponse: Decodable, Sendable {
@@ -782,11 +808,5 @@ enum RuntimeFormat {
         case "node": return "Node"
         default: return key
         }
-    }
-
-    static func quotaTint(_ remaining: Double) -> Color {
-        if remaining < 0.15 { return .red }
-        if remaining < 0.40 { return .orange }
-        return .accentColor
     }
 }

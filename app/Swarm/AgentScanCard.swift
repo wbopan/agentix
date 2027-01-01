@@ -48,6 +48,7 @@ struct AgentCardSheet: View {
     @State private var recycling = false
     @State private var jump: TraceJump?
     @State private var navPath = NavigationPath()
+    @State private var failures = TraceFailureIndex()
 
     private var isWideDesktop: Bool {
 #if os(macOS)
@@ -62,7 +63,9 @@ struct AgentCardSheet: View {
         model.agentState(id) ?? model.peer(for: id).map { model.agentState($0) } ?? .idle
     }
     private var facts: AgentFacts { AgentFacts(id: id, model: model) }
-    private var liveItems: [Item] { model.details[id]?.items ?? [] }
+    private var liveItems: [Item] {
+        failures.applying(to: model.details[id]?.items ?? [], session: id, generation: model.serverGeneration)
+    }
     @State private var automations = AutomationStore()
     private var signals: AgentDetailSignals {
         AgentDetailSignals(id: id, model: model, info: info, automations: automations)
@@ -85,6 +88,7 @@ struct AgentCardSheet: View {
                     id: id,
                     look: look,
                     state: state,
+                    liveItems: liveItems,
                     dismissAndRun: { action in
                         scheduleAfterDismiss(action)
                         dismiss()
@@ -99,15 +103,17 @@ struct AgentCardSheet: View {
         .onChange(of: model.serverGeneration) { _, _ in dismiss() }
         .environment(model)
         .environment(nav)
+        .environment(failures)
         .modifier(AgentDetailSheetSizing(isWideDesktop: isWideDesktop, selectedDetent: $selectedDetent))
     }
 
     private var compactPhoneSheet: some View {
         let generation = model.serverGeneration
+        let items = liveItems
         return NavigationStack(path: $navPath) {
             VStack(spacing: 0) {
                 compactPhoneHeader
-                TraceStatusStrip(id: id, state: state, nextWake: signals.nextWake) { item in
+                TraceStatusStrip(id: id, state: state, items: items, nextWake: signals.nextWake) { item in
                     if let item { navPath.append(item) } else { jump = TraceJump(.live) }
                 } openQuestion: {
                     scheduleAfterDismiss { nav.open(id) }
@@ -116,7 +122,7 @@ struct AgentCardSheet: View {
 
                 TrajectoryTimelineView(
                     info: info,
-                    liveItems: liveItems,
+                    liveItems: items,
                     compactMode: true,
                     infoLoadFailed: infoLoadFailed,
                     onRetryInfo: {

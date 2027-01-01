@@ -36,7 +36,8 @@ struct PaneOverviewView: View {
     @State private var inspecting: AgentCardTarget?
     @State private var afterInspection: (@MainActor () -> Void)?
     @State private var hoveringTrack: String?
-    @State private var automationStore = AutomationStore()
+    // The desktop toolbar passes its store. A standalone drawer owns its own snapshot.
+    @State var automationStore = AutomationStore()
     @State private var filterSyncNonce = 0
     @State private var showAllIdle = false
     @State private var showArchived = false
@@ -61,14 +62,6 @@ struct PaneOverviewView: View {
 
     private var overview: SessionOverview {
         model.resolvedOverview(for: focusID, now: now)
-    }
-
-    private var availableFilters: [OverviewFilter] {
-        OverviewGrouping.availableFilters(for: overview)
-    }
-
-    private var effectiveFilter: OverviewFilter {
-        availableFilters.contains(currentFilter) ? currentFilter : .all
     }
 
     private var mergedDeliverables: [OverviewDeliverable] {
@@ -107,12 +100,11 @@ struct PaneOverviewView: View {
         return model.look(of: track.name)
     }
 
-    private var hasAnyContent: Bool {
+    private var hasOtherContent: Bool {
         !overview.tracks.isEmpty
             || !overview.connected.isEmpty
             || !mergedDeliverables.isEmpty
             || !overview.references.isEmpty
-            || !overview.scheduled.isEmpty
             || !overview.workspace.isEmpty
             || !openWebTabs.isEmpty
             || !openDesktopMachines.isEmpty
@@ -145,26 +137,30 @@ struct PaneOverviewView: View {
 
     var body: some View {
         let _ = Perf.count("body.PaneOverviewView")
-        let filters = availableFilters
-        let activeFilter = effectiveFilter
+        let rows = automationStore.schedule(for: overview, in: model)
+        let filters = OverviewGrouping.availableFilters(for: overview, schedule: rows)
+        let activeFilter = filters.contains(currentFilter) ? currentFilter : .all
         // The refresh tracker is value state. Follow its observable request lifetime even
         // on a failed request, which deliberately leaves the previous snapshot unchanged.
         let loading = model.loadingOverview.contains(focusID)
         ScrollView {
-            if hasAnyContent {
+            if !rows.isEmpty || hasOtherContent {
                 LazyVStack(alignment: .leading, spacing: 18) {
                     if showFilterStrip && !filters.isEmpty {
-                        filterStrip(filters: filters, selected: activeFilter)
+                        filterStrip(filters: filters, selected: activeFilter, scheduledCount: rows.count)
                     }
 
                     if refreshFailed { refreshNotice }
+                    if automationStore.failure != nil && activeFilter == .all {
+                        AutomationRefreshStatus(store: automationStore)
+                    }
                     switch activeFilter {
                     case .all:
                         allContent
                     case .files:
                         filesContent
                     case .scheduled:
-                        scheduledContent
+                        scheduledContent(rows)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -172,7 +168,9 @@ struct PaneOverviewView: View {
                 .padding(.bottom, 34)
             } else if refreshFailed {
                 refreshNotice.padding(.horizontal, 16).padding(.top, topPadding + 16)
-            } else if loading {
+            } else if automationStore.failure != nil {
+                AutomationRefreshStatus(store: automationStore).padding(16)
+            } else if loading || automationStore.busy {
                 NativeSpinner(size: 14).padding(.top, topPadding + 48)
             } else {
                 ContentUnavailableView(
@@ -193,7 +191,7 @@ struct PaneOverviewView: View {
             async let pr: () = model.loadPeers(focusID)
             async let ar: () = model.loadArtifacts(focusID)
             _ = await (ov, pr, ar)
-            if activeFilter == .scheduled { await automationStore.load(model) }
+            await automationStore.load(model)
             now = Date().timeIntervalSince1970
         }
 #if os(macOS)
@@ -211,8 +209,8 @@ struct PaneOverviewView: View {
                 .environment(model)
                 .environment(nav)
         }
-        .task(id: "\(focusID)|\(activeFilter.rawValue)|\(model.serverGeneration)") {
-            guard activeFilter == .scheduled else { return }
+        .task(id: "\(focusID)|\(model.serverGeneration)") {
+            // A routine or webhook may be the only content attached to this thread.
             await automationStore.load(model)
         }
         .onChange(of: focusID) { _, _ in
@@ -222,8 +220,8 @@ struct PaneOverviewView: View {
             showOlderArtifacts = false
             now = Date().timeIntervalSince1970
         }
-        .onChange(of: availableFilters, initial: true) { _, filters in
-            if !filters.isEmpty && !filters.contains(currentFilter) {
+        .onChange(of: filters, initial: true) { _, filters in
+            if currentFilter != .all && !filters.contains(currentFilter) {
                 setFilter(.all)
             }
         }
@@ -268,16 +266,7 @@ struct PaneOverviewView: View {
 
     // MARK: - Top Filter Strip (Proposal A: Threads | Files | Scheduled)
 
-    private func filterLabel(for tab: OverviewFilter) -> String {
-        OverviewToolbarLayout.label(
-            for: tab,
-            filesCount: filesTabCount,
-            scheduledCount: overview.scheduled.count,
-            showCounts: true
-        )
-    }
-
-    private func filterStrip(filters: [OverviewFilter], selected: OverviewFilter) -> some View {
+    private func filterStrip(filters: [OverviewFilter], selected: OverviewFilter, scheduledCount: Int) -> some View {
         let selection = Binding<OverviewFilter>(
             get: { selected },
             set: { next in
@@ -295,7 +284,8 @@ struct PaneOverviewView: View {
         )
         return Picker("Filter", selection: selection) {
             ForEach(filters, id: \.self) { tab in
-                Text(filterLabel(for: tab)).tag(tab)
+                Text(OverviewToolbarLayout.label(for: tab, filesCount: filesTabCount,
+                                                 scheduledCount: scheduledCount, showCounts: true)).tag(tab)
             }
         }
 #if os(macOS)
@@ -448,13 +438,7 @@ struct PaneOverviewView: View {
 
     // MARK: - Scheduled Tab Content
 
-    private var scheduledContent: some View {
-        let rows = OverviewGrouping.mergedSchedule(
-            overview: overview,
-            currentAgent: model.boardIDs[focusID],
-            triggers: automationStore.visible(in: model),
-            archivedSessions: model.archivedSessions
-        )
+    private func scheduledContent(_ rows: [OverviewScheduleEntry]) -> some View {
         let groups = Dictionary(grouping: rows) { $0.section(now: Date(timeIntervalSince1970: now)) }
         return VStack(alignment: .leading, spacing: 14) {
             AutomationRefreshStatus(store: automationStore)
@@ -475,9 +459,6 @@ struct PaneOverviewView: View {
                         }
                     }
                 }
-            }
-            if rows.isEmpty && automationStore.fetched != nil && automationStore.failure == nil {
-                ContentUnavailableView("No Scheduled Watches", systemImage: "clock")
             }
         }
     }

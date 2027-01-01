@@ -10,10 +10,9 @@ Working threads appear newest first by creation time. A clock marks the next sch
 wake. Open a row's menu to inspect the agent. On Mac, hover for quick actions.
 Idle and archived conversations remain available below the active groups.
 
-**Files** marks deliverables awaiting review. **Scheduled** appears when the conversation
-has upcoming wakes. It groups them by local date and includes routines and webhooks
-belonging to this conversation and its tracks. To find a paused routine with no upcoming
-wake, open **Runtime → Automations**.
+**Files** marks deliverables awaiting review. **Scheduled** counts each visible wake,
+routine and webhook belonging to this conversation or its unarchived tracks once.
+It appears even for a single paused routine. Upcoming runs are grouped by local date.
 
 ## Agent Detail
 
@@ -27,7 +26,9 @@ The upper chart shows context consumption. **R** marks recycling and **C** marks
 compaction. The lower bars show model calls, including calls without a metered price.
 Older runners may only report cost. When telemetry is unavailable, **Steps** counts
 only the loaded history. Select an interval to find the corresponding step. Red marks
-prioritize errors. Load earlier turns if the selected interval predates the visible history.
+prioritize errors. Some commands report an exit code only in the full result. Opening
+the step adds any such failure to **Errors** and the timeline for this inspection.
+Load earlier turns if the selected interval predates the visible history.
 
 Use the filters or press ⌘F to search loaded steps. A run of four or more successful
 reads or searches can be expanded in place. Selecting a step opens **Overview**,

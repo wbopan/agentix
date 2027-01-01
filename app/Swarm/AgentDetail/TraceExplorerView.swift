@@ -24,6 +24,7 @@ struct TraceJump: Identifiable {
 
 struct TraceExplorerView: View {
     @Environment(AppModel.self) private var model
+    @Environment(TraceFailureIndex.self) private var failures: TraceFailureIndex?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let id: String
@@ -60,6 +61,11 @@ struct TraceExplorerView: View {
 
     private var detail: SessionDetail? { model.details[id] }
     private var working: Bool { detail?.state.working ?? false }
+    private var layout: TraceLayoutResult {
+        let raw = detail?.items ?? []
+        let items = failures?.applying(to: raw, session: id, generation: model.serverGeneration) ?? raw
+        return TraceLayout.build(from: items, working: working)
+    }
 
     private func showsThinkingFrontier(for turn: TraceTurn) -> Bool {
         guard turn.isRunning else { return false }
@@ -67,7 +73,7 @@ struct TraceExplorerView: View {
     }
 
     var body: some View {
-        let built = TraceLayout.build(from: detail?.items ?? [], working: working)
+        let built = layout
         let all = built.visibleItems + built.pendingItems
         let errors = all.filter(TraceFilter.isError).count
         let visibleItems = filtering ? built.visibleItems.filter { filter.matches($0, query: query) } : built.visibleItems
@@ -591,7 +597,7 @@ struct TraceExplorerView: View {
                     await model.loadOlder(id)
                     loadingOlder = false
                     if let earlierSlot {
-                        navigate(earlierSlot, built: TraceLayout.build(from: detail?.items ?? [], working: working))
+                        navigate(earlierSlot, built: layout)
                     }
                 }
             } label: {

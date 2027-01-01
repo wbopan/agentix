@@ -29,6 +29,8 @@ final class RuntimeStore {
     var pluginDetails: [String: RuntimePluginDetail] = [:]
     var pluginDetailsFetched: [String: Date] = [:]
     var pluginDetailErrors: [String: String] = [:]
+    // The first detail read has no stored history to amend until its response arrives.
+    @ObservationIgnored private var checksDuringDetailRead: [String: [RuntimePluginCheck]] = [:]
     var checkingPlugins = Set<String>()
     var selectedPlugin: String?
     var pluginSearchActive = false
@@ -156,7 +158,16 @@ final class RuntimeStore {
         do {
             let r: RuntimePluginsOverviewResponse = try await snapshot("/v1/plugins/overview", api: api)
             pluginsFetched = .now
-            plugins = r.plugins
+            let previous = Dictionary((plugins ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            plugins = r.plugins.map { plugin in
+                var row = plugin
+                row.preserveChecks(from: previous[row.name])
+                if let detail = pluginDetails[row.name], detail.check?.isNewer(than: row.check) == true {
+                    row.check = detail.check
+                    row.recent = detail.checks?.map { $0?.ok }
+                }
+                return row
+            }
             pluginsError = nil
             applyEnvPluginStates()
         } catch {
@@ -169,9 +180,29 @@ final class RuntimeStore {
     }
 
     func loadPluginDetail(_ name: String, api: API) async {
+        guard !Task.isCancelled else { return }
         let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        let path = "/v1/plugins/\(encoded)?days=7"
+        checksDuringDetailRead[name] = []
+        defer {
+            if latestRead[path] == nil { checksDuringDetailRead[name] = nil }
+        }
         do {
-            let d: RuntimePluginDetail = try await snapshot("/v1/plugins/\(encoded)?days=7", api: api)
+            var d: RuntimePluginDetail = try await snapshot(path, api: api)
+            // A check can finish after the runner assembled the GET but before it arrived.
+            // Reapply only newer probes, keeping the response's tools and prior history.
+            for result in checksDuringDetailRead[name] ?? [] { d.record(result) }
+            if let previous = pluginDetails[name], previous.check?.isNewer(than: d.check) == true {
+                d.check = previous.check
+                d.checks = previous.checks
+            }
+            if let i = plugins?.firstIndex(where: { $0.name == name }) {
+                if let current = plugins?[i].check { d.record(current) }
+                if d.check?.isNewer(than: plugins?[i].check) == true {
+                    plugins?[i].check = d.check
+                    plugins?[i].recent = d.checks?.map { $0?.ok }
+                }
+            }
             pluginDetails[name] = d
             pluginDetailsFetched[name] = .now
             pluginDetailErrors[name] = nil
@@ -195,18 +226,10 @@ final class RuntimeStore {
             guard !Task.isCancelled else { return nil }
             if let ck = resp.check {
                 if let idx = plugins?.firstIndex(where: { $0.name == name }) {
-                    plugins?[idx].check = ck
-                    var recent = plugins?[idx].recent ?? []
-                    recent.append(ck.ok)
-                    plugins?[idx].recent = recent
+                    plugins?[idx].record(ck)
                 }
-                if var detail = pluginDetails[name] {
-                    detail.check = ck
-                    var checks = detail.checks ?? []
-                    checks.append(ck)
-                    detail.checks = checks
-                    pluginDetails[name] = detail
-                }
+                pluginDetails[name]?.record(ck)
+                checksDuringDetailRead[name]?.append(ck)
                 return ck.ok
             }
         } catch {
@@ -274,8 +297,9 @@ final class RuntimeStore {
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             if let resp = try? decoder.decode(RuntimePluginToggleResponse.self, from: data),
-               let updated = resp.plugin {
+               var updated = resp.plugin {
                 if let currentIdx = plugins?.firstIndex(where: { $0.name == name }) {
+                    updated.preserveChecks(from: plugins?[currentIdx])
                     plugins?[currentIdx] = updated
                 }
                 pluginDetails[name]?.enabled = updated.enabled
