@@ -360,6 +360,20 @@ it("round-trips labels, relative deadlines and timezone and runs a one-off overr
   expect((await request("/v1/routines", "POST", { agent, text: "x", delay_minutes: 1, cron: "0 1 * * *" })).status).toBe(400);
 });
 
+it("labels the board time for a routine running in another time zone", async () => {
+  const b = host.hub.board;
+  addPeer("parent");
+  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+  const routine = await call("routines", {
+    action: "create", title: "Check", text: "Queue", cron: "15 8 * * *", timezone: "America/New_York",
+  });
+  expect(routine.next_run_local).toContain("08:15:00 America/New_York");
+  const time = new Date(routine.next_run_at + 8 * 3600_000).toISOString().slice(0, 16).replace("T", " ") + " UTC+8";
+  const parent = b.agent("parent")!;
+  expect(b.call(parent, "agents", {}).text).toContain("wakes itself at " + time);
+  expect(boardSnapshot(b, parent)).toContain("[wake " + time + "]");
+});
+
 it("projects a worker's routine and queues a private pause alert to its active spawner", async () => {
   const b = host.hub.board;
   b.create("parent", { machine: "local", path: "." }, { engine: "codex", model: "default" }, "parent");

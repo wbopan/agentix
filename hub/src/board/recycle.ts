@@ -106,7 +106,7 @@ export function boardSnapshot(b: Board, a: Row): string {
     const peerLines = owned.map((p) => {
       const wake = wakesMap.get(String(p.name));
       const pinTag = String(p.pin || "none") !== "none" ? `, pin:${p.pin}` : "";
-      return `- @${p.name} (${b.state(p)}, ${p.engine}/${p.model}${pinTag}): ${p.brief_title || p.display_name || "no title"}${wake ? ` [wake ${stamp(wake.at * 1000)}]` : ""}`;
+      return `- @${p.name} (${b.state(p)}, ${p.engine}/${p.model}${pinTag}): ${p.brief_title || p.display_name || "no title"}${wake ? ` [wake ${stamp(wake.at * 1000)} UTC+8]` : ""}`;
     });
     parts.push(`## Active & pinned peers\n${peerLines.join("\n")}`);
   }

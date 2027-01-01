@@ -47,7 +47,7 @@ export function line(b: Board, a: Row, me?: Row): string {
     subText,
     b.one("SELECT 1 FROM ci_watches WHERE agent=? AND expires>? LIMIT 1", a.name, b.now()) ? "watching CI" : "",
     quiet >= 30 ? `quiet for ${quiet >= 120 ? `${Math.floor(quiet / 60)} h` : `${quiet} min`}` : "",
-    wake ? `${wake.self ? "wakes itself" : "wakes"} at ${stamp(wake.at * 1000)}${wake.title ? ` (${wake.title})` : ""}` : "",
+    wake ? `${wake.self ? "wakes itself" : "wakes"} at ${stamp(wake.at * 1000)} UTC+8${wake.title ? ` (${wake.title})` : ""}` : "",
   ].filter(Boolean).join(", ");
   return `- @${a.name}${label ? ` (${label})` : ""}: ${state}.${a.brief_title ? ` ${a.brief_title}` : ""}`;
 }
