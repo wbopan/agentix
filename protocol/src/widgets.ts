@@ -57,7 +57,7 @@ function validAction(raw: string): boolean {
   if (!match || match[1].length > 1000) return false;
   // Match the renderer's blocked schemes and explicit requests to open a URI.
   // Plain labels and key:value pairs are local text.
-  return !/[/\\]{2}|(?:javascript|data|vbscript|https?|file|mailto|tel|ftp|blob|wss?|about|swarm|sidecar|sms):|\b(?:open|launch|visit)\s+[a-z][a-z0-9+.-]*:/i.test(match[1]);
+  return !/[/\\]{2}|(?:^|[^a-z])(?:javascript|data|vbscript|https?|file|mailto|tel|ftp|blob|wss?|about|swarm|sidecar|sms):|\b(?:open|launch|visit)\s+[a-z][a-z0-9+.-]*:/i.test(match[1]);
 }
 
 function cardError(code: string): string | null {

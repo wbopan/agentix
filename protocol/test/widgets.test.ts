@@ -51,7 +51,8 @@ it.each([
   expect(valid(`<ui-card><ui-button action="${action}">Go</ui-button></ui-card>`)).toBe(false);
 });
 
-it.each(["press: pick_1", "copy: 4417#", "prompt: Choose a time ($slot)", "prompt: Review R&D"])(
+it.each(["press: pick_1", "copy: 4417#", "prompt: Choose a time ($slot)", "prompt: Review R&D",
+  "prompt: News: item", "copy: metadata: abc", "copy: Profile: local"])(
   "accepts local actions %j", action => {
     expect(valid(`<ui-card><ui-button action="${action}">Go</ui-button></ui-card>`)).toBe(true);
   });
