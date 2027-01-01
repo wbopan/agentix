@@ -30,15 +30,17 @@ struct TraceItemReader: View {
     let turn: TraceTurn?
     let sessionID: String
     let embedded: Bool
+    var openFile: ((String) -> Void)?
 
     private enum ViewMode: String, CaseIterable, Identifiable {
+        case overview = "Overview"
         case fields = "Fields"
         case raw = "Raw"
         var id: String { rawValue }
     }
 
     @State private var fullItem: Item?
-    @State private var mode: ViewMode = .fields
+    @State private var mode: ViewMode = .overview
     @State private var showMoreFields = false
     @State private var expandedIDs: Set<String> = []
     @State private var copied = false
@@ -79,7 +81,7 @@ struct TraceItemReader: View {
 
     private var displayTitle: String { TraceWireProperties.displayName(for: activeItem) }
     private var isLive: Bool { activeItem.kind == "tool" && activeItem.tool?.running == true && !StepText.waits(activeItem) }
-    private var isError: Bool { activeItem.kind == "error" || activeItem.tool?.status == "failed" }
+    private var isError: Bool { TraceFilter.isError(activeItem) }
 
     var body: some View {
         let current = activeItem
@@ -107,6 +109,12 @@ struct TraceItemReader: View {
                         .background(Color.bubble.opacity(0.65), in: .rect(cornerRadius: Corner.row))
                         .padding(.horizontal, embedded ? 18 : 16)
                         .padding(.vertical, 12)
+                } else if mode == .overview,
+                          let presentation = TraceContentPresentation.overview(for: current, stripInbox: StepText.inbox) {
+                    TraceOverviewContent(item: current, content: presentation, openFile: openFile)
+                        .padding(.horizontal, embedded ? 18 : 16)
+                        .padding(.vertical, 14)
+                        .id(current.id)
                 } else {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(partitioned.primary.enumerated()), id: \.element.id) { idx, prop in
@@ -160,6 +168,7 @@ struct TraceItemReader: View {
                     .padding(.vertical, 6)
                 }
             }
+            .id(current.id)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
                 let w = newSize.width.rounded()
                 let h = newSize.height.rounded()
@@ -186,13 +195,16 @@ struct TraceItemReader: View {
             }
         }
         .onChange(of: item.id) { _, _ in
+            mode = .overview
             fullItem = nil
             showMoreFields = false
             expandedIDs.removeAll()
         }
         .task(id: fetchKey) {
             let targetID = liveItem.id
-            if let loaded = try? await model.api.item(sessionID, targetID), loaded.id == item.id {
+            let generation = model.serverGeneration
+            if let loaded = try? await model.api.item(sessionID, targetID), loaded.id == item.id,
+               !Task.isCancelled, generation == model.serverGeneration {
                 fullItem = loaded
             }
         }
@@ -204,7 +216,7 @@ struct TraceItemReader: View {
                 if isLive { NativeSpinner(size: 11) }
                 Text(displayTitle)
                     .font(.ui(size: 13, weight: .semibold))
-                    .foregroundStyle(isLive ? Color.green : (isError ? Color.red : Color.primary))
+                    .foregroundStyle(isError ? Color.red : Color.primary)
                     .lineLimit(1)
             }
 

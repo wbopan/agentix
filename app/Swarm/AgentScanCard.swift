@@ -46,7 +46,7 @@ struct AgentCardSheet: View {
     @State private var selectedSlotIdx: Int? = nil
     @State private var activeOverlaySheet: PhoneOverlaySheet? = nil
     @State private var recycling = false
-    @State private var jumpToTimestamp: Double? = nil
+    @State private var jump: TraceJump?
     @State private var navPath = NavigationPath()
 
     private var isWideDesktop: Bool {
@@ -65,13 +65,19 @@ struct AgentCardSheet: View {
     private var liveItems: [Item] { model.details[id]?.items ?? [] }
     private var working: Bool { model.details[id]?.state.working ?? false }
 
-    private var activeRunningItem: Item? {
-        TraceLayout.activeRunningItem(
-            in: liveItems,
-            working: working,
-            isWaitingTool: StepText.waits,
-            fallbackToThoughtOrCommentary: true
-        )
+    @State private var automations = AutomationStore()
+
+    private var canRecycle: Bool {
+        !facts.isSubagent && facts.boardID(model) != nil && !model.archivedSessions.contains(id)
+            && !state.isBusy && !working && model.details[id] != nil
+            && (model.details[id]?.state.backgroundTasks ?? []).isEmpty && !recycling
+    }
+
+    private var nextWake: Double? {
+        let wakes = (info?.triggers?.scheduledWakes ?? []).map(\.at)
+        let routines = automations.visible(in: model).compactMap { $0.nextRunAt.map { $0 / 1000 } }
+        let now = Date.now.timeIntervalSince1970
+        return (wakes + routines).filter { $0 > now }.min()
     }
 
     init(
@@ -82,7 +88,6 @@ struct AgentCardSheet: View {
         self.id = id
         self.initialTab = initialTab
         self.scheduleAfterDismiss = scheduleAfterDismiss
-        _info = State(initialValue: AgentCardInfoCache.get(id))
     }
 
     var body: some View {
@@ -101,6 +106,7 @@ struct AgentCardSheet: View {
                 compactPhoneSheet
             }
         }
+        .task(id: id) { await model.load(id) }
         .environment(model)
         .environment(nav)
         .modifier(AgentDetailSheetSizing(isWideDesktop: isWideDesktop, selectedDetent: $selectedDetent))
@@ -110,6 +116,12 @@ struct AgentCardSheet: View {
         NavigationStack(path: $navPath) {
             VStack(spacing: 0) {
                 compactPhoneHeader
+                TraceStatusStrip(id: id, state: state, nextWake: nextWake) { item in
+                    if let item { navPath.append(item) } else { jump = TraceJump(.live) }
+                } openQuestion: {
+                    scheduleAfterDismiss { nav.open(id) }
+                    dismiss()
+                }
 
                 TrajectoryTimelineView(
                     info: info,
@@ -122,7 +134,7 @@ struct AgentCardSheet: View {
                     },
                     window: $window,
                     selectedSlotIdx: $selectedSlotIdx,
-                    onSelectSlotTimestamp: { ts in jumpToTimestamp = ts }
+                    onSelect: { jump = $0 }
                 )
                 .padding(.horizontal, 14)
                 .padding(.top, 2)
@@ -133,7 +145,7 @@ struct AgentCardSheet: View {
                 TraceExplorerView(
                     id: id,
                     splitMode: false,
-                    externalScrollTargetTs: jumpToTimestamp
+                    jump: jump
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -145,7 +157,11 @@ struct AgentCardSheet: View {
                     item: item,
                     turn: nil,
                     sessionID: id,
-                    embedded: false
+                    embedded: false,
+                    openFile: { path in
+                        scheduleAfterDismiss { nav.openFile(FileRef(path: path, machine: API.machine(of: id)), in: nav.active) }
+                        dismiss()
+                    }
                 )
                 .environment(model)
                 .inlineNavigationTitle()
@@ -165,7 +181,12 @@ struct AgentCardSheet: View {
                             onRetryInfo: {
                                 infoLoadFailed = false
                                 infoReloadNonce += 1
-                            }
+                            },
+                            onRecycle: canRecycle ? {
+                                activeOverlaySheet = nil
+                                scheduleAfterDismiss { Task { await model.recycle(id) } }
+                                dismiss()
+                            } : nil
                         )
                         .padding(.top, 8)
                         .padding(.horizontal, 18)
@@ -184,11 +205,11 @@ struct AgentCardSheet: View {
                     }
                 case .triggers:
                     ScrollView {
-                        TriggersPanel(id: id, info: info) { action in
+                        TriggersPanel(id: id, info: info, dismissAndRun: { action in
                             activeOverlaySheet = nil
                             scheduleAfterDismiss(action)
                             dismiss()
-                        }
+                        }, automations: automations)
                         .padding(.top, 8)
                         .padding(.horizontal, 18)
                         .padding(.bottom, 20)
@@ -215,7 +236,11 @@ struct AgentCardSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .hidden()
         }
-        .task(id: "\(id)|\(state.isBusy)|\(infoReloadNonce)") {
+        .task(id: "\(id)|\(model.serverGeneration)|\(state.isBusy)") {
+            await automations.load(model, session: id)
+        }
+        .task(id: "\(id)|\(model.serverGeneration)|\(state.isBusy)|\(infoReloadNonce)") {
+            info = AgentCardInfoCache.get(id, generation: model.serverGeneration)
             infoLoadFailed = false
             await loadInfo(
                 id: id,
@@ -226,7 +251,7 @@ struct AgentCardSheet: View {
                     infoLoadFailed = false
                 },
                 onFailure: {
-                    if info == nil { infoLoadFailed = true }
+                    infoLoadFailed = true
                 }
             )
         }
@@ -239,7 +264,9 @@ struct AgentCardSheet: View {
         let bgCount = model.details[id]?.state.backgroundTasks?.count ?? 0
         let wakeCount = info?.triggers?.scheduledWakes.count ?? 0
         let subCount = info?.triggers?.subscriptions.count ?? 0
-        let triggerCount = bgCount + wakeCount + subCount + (info?.triggers?.activeTriggers ?? 0)
+        let rows = automations.visible(in: model)
+        let count = automations.fetched == nil ? (info?.triggers?.activeTriggers ?? 0) : rows.filter(\.badgeVisible).count
+        let triggerCount = bgCount + wakeCount + subCount + count
 
         return ModalInspectorHeader {
             HStack(spacing: 10) {
@@ -269,33 +296,7 @@ struct AgentCardSheet: View {
                     .buttonStyle(.plain)
                     .disabled(!canEdit)
 
-                    if working {
-                        TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
-                            let running = activeRunningItem
-                            let label: String = {
-                                guard let running else { return "Working" }
-                                if running.kind == "thought" { return "Thinking" }
-                                if running.kind == "commentary" || running.kind == "agent" { return "Responding" }
-                                return StepText.line(running, running: true)
-                            }()
-                            let sec = running?.ts.map { max(0.1, ctx.date.timeIntervalSince1970 - $0) }
-                            Button {
-                                if let running { navPath.append(running) }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(label)
-                                    if let sec {
-                                        Text(StepText.duration(sec))
-                                            .monospacedDigit()
-                                    }
-                                }
-                                .font(.ui(size: 11.5, weight: .medium))
-                                .foregroundStyle(Color.green)
-                                .lineLimit(1)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    } else {
+                    Group {
                         HStack(spacing: 6) {
                             if let boardID = agent.boardID(model) {
                                 Text("@\(boardID)")
@@ -321,6 +322,7 @@ struct AgentCardSheet: View {
                         Button { activeOverlaySheet = .triggers } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "bell")
+                                    .foregroundStyle(rows.contains(where: \.tripped) ? Color.orange : Color.primary)
                                     .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
                                 Text("\(triggerCount)")
                                     .font(.ui(size: ModalMetrics.capsuleFontSize, weight: .medium))
@@ -332,7 +334,7 @@ struct AgentCardSheet: View {
                             .hitArea(.capsule)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(triggerCount == 1 ? "1 active trigger" : "\(triggerCount) active triggers")
+                        .accessibilityLabel(triggerCount == 1 ? "1 trigger" : "\(triggerCount) triggers")
 
                         ModalGlassClusterDivider()
 

@@ -26,20 +26,25 @@ struct UnifiedTraceStudioView: View {
     @State private var showContextPopover = false
     @State private var showTriggersPopover = false
     @State private var recycling = false
-    @State private var jumpToTimestamp: Double? = nil
-    @State private var liveJumpNonce = 0
+    @State private var jump: TraceJump?
 
     private var facts: AgentFacts { AgentFacts(id: id, model: model) }
     private var liveItems: [Item] { model.details[id]?.items ?? [] }
     private var working: Bool { model.details[id]?.state.working ?? false }
 
-    private var activeRunningItem: Item? {
-        TraceLayout.activeRunningItem(
-            in: liveItems,
-            working: working,
-            isWaitingTool: StepText.waits,
-            fallbackToThoughtOrCommentary: true
-        )
+    @State private var automations = AutomationStore()
+
+    private var canRecycle: Bool {
+        !facts.isSubagent && facts.boardID(model) != nil && !model.archivedSessions.contains(id)
+            && !state.isBusy && !working && model.details[id] != nil
+            && (model.details[id]?.state.backgroundTasks ?? []).isEmpty && !recycling
+    }
+
+    private var nextWake: Double? {
+        let wakes = (info?.triggers?.scheduledWakes ?? []).map(\.at)
+        let routines = automations.visible(in: model).compactMap { $0.nextRunAt.map { $0 / 1000 } }
+        let now = Date.now.timeIntervalSince1970
+        return (wakes + routines).filter { $0 > now }.min()
     }
 
     init(
@@ -52,12 +57,17 @@ struct UnifiedTraceStudioView: View {
         self.look = look
         self.state = state
         self.dismissAndRun = dismissAndRun
-        _info = State(initialValue: AgentCardInfoCache.get(id))
     }
 
     var body: some View {
         VStack(spacing: 0) {
             studioHeader
+            TraceStatusStrip(id: id, state: state, nextWake: nextWake) { item in
+                if let item, TraceFilter.isError(item) { jump = TraceJump(.step(item.id)) }
+                else { jump = TraceJump(.live) }
+            } openQuestion: {
+                dismissAndRun { nav.open(id) }
+            }
 
             TrajectoryTimelineView(
                 info: info,
@@ -70,7 +80,7 @@ struct UnifiedTraceStudioView: View {
                 },
                 window: $window,
                 selectedSlotIdx: $selectedSlotIdx,
-                onSelectSlotTimestamp: { ts in jumpToTimestamp = ts }
+                onSelect: { jump = $0 }
             )
             .padding(.horizontal, ui(18))
             .padding(.top, 2)
@@ -81,13 +91,19 @@ struct UnifiedTraceStudioView: View {
             TraceExplorerView(
                 id: id,
                 splitMode: true,
-                externalScrollTargetTs: jumpToTimestamp,
-                liveJumpNonce: liveJumpNonce
+                jump: jump,
+                openFile: { path in
+                    dismissAndRun { nav.openFile(FileRef(path: path, machine: API.machine(of: id)), in: nav.active) }
+                }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color.paper)
-        .task(id: "\(id)|\(state.isBusy)|\(infoReloadNonce)") {
+        .task(id: "\(id)|\(model.serverGeneration)|\(state.isBusy)") {
+            await automations.load(model, session: id)
+        }
+        .task(id: "\(id)|\(model.serverGeneration)|\(state.isBusy)|\(infoReloadNonce)") {
+            info = AgentCardInfoCache.get(id, generation: model.serverGeneration)
             infoLoadFailed = false
             await loadInfo(
                 id: id,
@@ -98,7 +114,7 @@ struct UnifiedTraceStudioView: View {
                     infoLoadFailed = false
                 },
                 onFailure: {
-                    if info == nil { infoLoadFailed = true }
+                    infoLoadFailed = true
                 }
             )
         }
@@ -111,7 +127,9 @@ struct UnifiedTraceStudioView: View {
         let bgCount = model.details[id]?.state.backgroundTasks?.count ?? 0
         let wakeCount = info?.triggers?.scheduledWakes.count ?? 0
         let subCount = info?.triggers?.subscriptions.count ?? 0
-        let triggerCount = bgCount + wakeCount + subCount + (info?.triggers?.activeTriggers ?? 0)
+        let rows = automations.visible(in: model)
+        let count = automations.fetched == nil ? (info?.triggers?.activeTriggers ?? 0) : rows.filter(\.badgeVisible).count
+        let triggerCount = bgCount + wakeCount + subCount + count
 
         return ModalInspectorHeader {
             HStack(spacing: ui(10)) {
@@ -146,9 +164,6 @@ struct UnifiedTraceStudioView: View {
                         if let modelLabel {
                             Text(modelLabel)
                         }
-                        if working {
-                            liveInlineStatus
-                        }
                     }
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color(.tertiaryLabel))
@@ -172,7 +187,11 @@ struct UnifiedTraceStudioView: View {
                         onRetryInfo: {
                             infoLoadFailed = false
                             infoReloadNonce += 1
-                        }
+                        },
+                        onRecycle: canRecycle ? {
+                            showContextPopover = false
+                            dismissAndRun { Task { await model.recycle(id) } }
+                        } : nil
                     )
                     .padding(16)
                     .frame(width: ui(340))
@@ -192,6 +211,7 @@ struct UnifiedTraceStudioView: View {
                             } label: {
                                 HStack(spacing: 4.5) {
                                     Image(systemName: "bell")
+                                        .foregroundStyle(rows.contains(where: \.tripped) ? Color.orange : Color.primary)
                                         .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
                                     Text("\(triggerCount)")
                                         .font(.ui(size: ModalMetrics.capsuleFontSize, weight: .medium))
@@ -203,7 +223,7 @@ struct UnifiedTraceStudioView: View {
                                 .hitArea(.capsule)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(triggerCount == 1 ? "1 active trigger" : "\(triggerCount) active triggers")
+                            .accessibilityLabel(triggerCount == 1 ? "1 trigger" : "\(triggerCount) triggers")
 
                             ModalGlassClusterDivider()
 
@@ -232,7 +252,7 @@ struct UnifiedTraceStudioView: View {
                 }
                 .popover(isPresented: $showTriggersPopover, arrowEdge: .top) {
                     ScrollView {
-                        TriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun)
+                        TriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun, automations: automations)
                             .padding(16)
                     }
                     .frame(width: ui(350), height: ui(320))
@@ -245,33 +265,6 @@ struct UnifiedTraceStudioView: View {
         }
     }
 
-    private var liveInlineStatus: some View {
-        TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
-            let running = activeRunningItem
-            let label: String = {
-                guard let running else { return "Working" }
-                if running.kind == "thought" { return "Thinking" }
-                if running.kind == "commentary" || running.kind == "agent" { return "Responding" }
-                return StepText.line(running, running: true)
-            }()
-            let sec = running?.ts.map { max(0.1, ctx.date.timeIntervalSince1970 - $0) }
-            Button {
-                liveJumpNonce += 1
-            } label: {
-                HStack(spacing: 4) {
-                    Text(label)
-                    if let sec {
-                        Text(StepText.duration(sec))
-                            .monospacedDigit()
-                    }
-                }
-                .font(.ui(size: 11.5, weight: .medium))
-                .foregroundStyle(Color.green)
-                .lineLimit(1)
-            }
-            .buttonStyle(.plain)
-        }
-    }
 }
 
 // MARK: - Quiet Overflow Menu (Pin / Recycle / Copy ID / Archive)

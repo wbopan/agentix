@@ -11,6 +11,23 @@ struct RuntimePluginsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            RuntimeRefreshNotice(date: store.pluginsFetched, error: store.pluginsError) {
+                await store.loadPlugins(api: model.api)
+            }
+            if store.checksTotal > 0 {
+                ProgressView(value: Double(store.checksDone), total: Double(store.checksTotal)) {
+                    Text("Checked \(store.checksDone) of \(store.checksTotal)").font(.caption).monospacedDigit()
+                }
+            }
+            if (store.plugins?.count ?? 0) > 10 || store.onlyActivePlugins {
+                Picker("Plugin activity", selection: $store.onlyActivePlugins) {
+                    Text("All").tag(false)
+                    Text("Used this week").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 240)
+            }
             if store.pluginSearchActive {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
@@ -326,8 +343,8 @@ struct RuntimePluginDetailCards: View {
             } else {
                 let ck = detail.check ?? plugin.check
                 let running = store.checkingPlugins.contains(plugin.name)
-                let word = !plugin.enabled ? "Off" : ck == nil ? "Not Checked" : ck!.ok ? "Working" : RuntimeFormat.errorShort(ck!.error)
-                let dotColor: Color = (!plugin.enabled || ck == nil) ? Color(.tertiaryLabel) : (ck!.ok ? .green : .red)
+                let word = !plugin.enabled ? "Off" : ck == nil ? "Not Checked" : ck!.ok ? "Healthy" : RuntimeFormat.checkFailure(ck!.error)
+                let failed = plugin.enabled && ck?.ok == false
                 let when: String = {
                     guard let ck, let ts = ck.ts else { return "" }
                     let hm = RuntimeFormat.clockHM(ts)
@@ -342,10 +359,11 @@ struct RuntimePluginDetailCards: View {
                 }()
 
                 HStack(spacing: 8) {
-                    Circle().fill(dotColor).frame(width: 8, height: 8)
+                    Image(systemName: failed ? "exclamationmark.circle" : (plugin.enabled && ck?.ok == true ? "checkmark.circle" : "minus.circle"))
+                        .foregroundStyle(failed ? Color.red : Color.ink2)
                     Text(word)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(dotColor == .red ? .red : .primary)
+                        .foregroundStyle(failed ? Color.red : Color.primary)
                     if !when.isEmpty {
                         Text(when)
                             .font(.caption.monospacedDigit())
@@ -368,7 +386,7 @@ struct RuntimePluginDetailCards: View {
                         .background(Color.pillFill, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .disabled(running)
+                    .disabled(running || store.checksTotal > 0)
                 }
 
                 CheckStripView(checks: checks, slots: 48, mini: false)
@@ -376,16 +394,14 @@ struct RuntimePluginDetailCards: View {
                 if let ck {
                     let msg = (ck.ok ? ck.text : ck.error) ?? ""
                     if !msg.isEmpty {
-                        let snippet = msg.split(separator: "\n").prefix(3).joined(separator: " ")
-                        HStack(alignment: .top, spacing: 6) {
-                            if let tool = ck.tool, !tool.isEmpty {
-                                Text(tool).font(.caption.monospaced()).foregroundStyle(Color.ink2)
-                            }
-                            Text(snippet)
-                                .font(.caption)
+                        DisclosureGroup(ck.tool ?? "Check details") {
+                            Text(verbatim: msg)
+                                .font(.caption.monospaced())
                                 .foregroundStyle(Color.ink2)
                                 .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .font(.caption)
                     }
                 }
             }
@@ -592,7 +608,7 @@ private struct CheckStripView: View {
                 let value: Bool? = i < pad ? nil : checks[i - pad]
                 let color: Color = {
                     guard let value else { return Color(.tertiarySystemFill) }
-                    return value ? .green : .red
+                    return value ? .secondary : .red
                 }()
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(color)

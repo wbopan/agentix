@@ -112,6 +112,8 @@ struct ContextUsagePanel: View {
     var infoLoadFailed: Bool = false
     var onRetryInfo: (() -> Void)? = nil
 
+    var onRecycle: (() -> Void)?
+
     private struct ContextBucket: Identifiable {
         let id: String
         let label: String
@@ -132,13 +134,13 @@ struct ContextUsagePanel: View {
             }
         }
         let sumTokens = messages + tools + thinking + other
-        if sumTokens == 0, c.used > 0 { messages = c.used }
+        if sumTokens < c.used { other += c.used - sumTokens }
         let effectiveTotal = max(sumTokens, c.used)
         let denom = max(c.max, effectiveTotal, 1)
         let raw: [(String, String, Int, Double)] = [
-            ("messages", "Msg", messages, 0.84),
+            ("messages", "Messages", messages, 0.84),
             ("tools", "Tools", tools, 0.54),
-            ("thinking", "Think", thinking, 0.34),
+            ("thinking", "Thinking", thinking, 0.34),
             ("other", "Other", other, 0.17),
         ]
         return raw.compactMap { id, label, tok, op in
@@ -283,13 +285,13 @@ struct ContextUsagePanel: View {
             .frame(height: 6.5)
 
             if !buckets.isEmpty {
-                HStack(spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 125), alignment: .leading)], spacing: 6) {
                     ForEach(buckets) { b in
                         HStack(spacing: 3.5) {
                             Circle()
                                 .fill(Color.primary.opacity(b.opacity))
                                 .frame(width: 5.5, height: 5.5)
-                            Text("\(b.label) \(compact(b.tokens))")
+                            Text("\(b.label) \(compact(b.tokens))  \(Int((b.share * 100).rounded()))%")
                                 .font(.ui(size: 10.5))
                                 .monospacedDigit()
                                 .foregroundStyle(Color(.tertiaryLabel))
@@ -299,6 +301,11 @@ struct ContextUsagePanel: View {
                     }
                 }
                 .padding(.top, 8)
+            }
+            if nearLimit, let onRecycle {
+                Button("Recycle Session", action: onRecycle)
+                    .controlSize(.small)
+                    .padding(.top, 8)
             }
         }
     }
@@ -320,30 +327,17 @@ struct ContextUsagePanel: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                metricCell(label: primary.label, value: primary.value)
-                metricCell(label: "72h Spend", value: spend72hValue)
-                metricCell(label: "Cache Hit", value: cacheHitPercent)
+            HStack {
+                Text("Cache hit")
+                Text(cacheHitPercent).fontWeight(.semibold)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(Color.pillFill, in: .rect(cornerRadius: Corner.block))
+            .font(.ui(size: 13)).monospacedDigit()
+            HStack(spacing: 12) {
+                Text("\(primary.label) \(primary.value)")
+                if info?.timeline72h != nil { Text("72h Spend \(spend72hValue)") }
+            }
+            .font(.ui(size: 11)).monospacedDigit().foregroundStyle(Color.ink2)
         }
-    }
-
-    private func metricCell(label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.ui(size: 10.5))
-                .foregroundStyle(Color(.tertiaryLabel))
-                .lineLimit(1)
-            Text(value)
-                .font(.ui(size: 13, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(Color.primary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -358,47 +352,17 @@ struct TriggersPanel: View {
     let info: SessionInfo?
     var dismissAndRun: ((@escaping @MainActor () -> Void) -> Void)? = nil
 
-    private struct Trigger: Decodable, Identifiable, Sendable {
-        let id: String
-        let enabled: Bool
-        let text: String?
-        let cron: String?
-        let timezone: String?
-        let at: Double?
-        let lastStatus: String?
-        let nextRunAt: Double?
-        let lastReceivedAt: Double?
-
-        var path: String { text == nil ? "/v1/webhooks/\(id)" : "/v1/routines/\(id)" }
-        var expired: Bool { at.map { $0 / 1000 <= Date.now.timeIntervalSince1970 } ?? false }
-        var detail: String {
-            if text == nil {
-                let received = lastReceivedAt.map { "Received " + stamp($0) } ?? "No events yet"
-                return received + (lastStatus.map { "\nLast " + $0 } ?? "")
-            }
-            let schedule = cron.map { $0 + " " + (timezone ?? "UTC") } ?? "Once"
-            let next = nextRunAt.map { "\nNext " + stamp($0) } ?? ""
-            return schedule + next + (lastStatus.map { "\nLast " + $0 } ?? "")
-        }
-        private func stamp(_ ms: Double) -> String {
-            Date(timeIntervalSince1970: ms / 1000).formatted(date: .abbreviated, time: .shortened)
-        }
-    }
-
-    private struct Routines: Decodable, Sendable { let routines: [Trigger] }
-    private struct Hooks: Decodable, Sendable { let webhooks: [Trigger] }
-    @State private var triggers: [Trigger] = []
-    @State private var failure: String?
-    @State private var busy = false
+    let automations: AutomationStore
     @State private var showAllSubs = false
 
     var body: some View {
+        let triggers = automations.visible(in: model)
         let bgTasks = model.details[id]?.state.backgroundTasks ?? []
         let wakes = info?.triggers?.scheduledWakes ?? []
         let subs = info?.triggers?.subscriptions ?? []
         let visibleSubs = showAllSubs ? subs : Array(subs.prefix(3))
         let hiddenSubCount = max(0, subs.count - visibleSubs.count)
-        let isEmpty = bgTasks.isEmpty && wakes.isEmpty && subs.isEmpty && triggers.isEmpty && failure == nil && !busy
+        let isEmpty = bgTasks.isEmpty && wakes.isEmpty && subs.isEmpty && triggers.isEmpty && automations.failure == nil && !automations.busy
 
         let summaryText: String = {
             var parts: [String] = []
@@ -421,15 +385,20 @@ struct TriggersPanel: View {
                     .foregroundStyle(Color(.tertiaryLabel))
             }
 
-            if triggers.contains(where: { $0.lastStatus == "pending" }) && failure == nil {
-                Button("Refresh") { Task { await loadTriggers() } }.disabled(busy)
-            }
-            if let failure {
-                Text(failure).font(.caption).foregroundStyle(.secondary)
-                Button("Retry") { Task { await loadTriggers() } }
-            }
-            ForEach(triggers) { trigger in
-                triggerRow(trigger).disabled(busy)
+            AutomationRefreshStatus(store: automations)
+            if !triggers.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(triggers) { item in
+                        if item.id != triggers.first?.id { triggerRowDivider }
+                        AutomationRow(trigger: item, store: automations, showOwner: false)
+                    }
+                }
+                .background(Color.pillFill, in: .rect(cornerRadius: Corner.block))
+                if triggers.contains(where: { $0.pending }) {
+                    Button("Refresh") { Task { await automations.load(model, session: id) } }
+                        .controlSize(.small)
+                        .disabled(automations.busy)
+                }
             }
             if isEmpty {
                 HStack(spacing: 10) {
@@ -520,51 +489,7 @@ struct TriggersPanel: View {
                 .background(Color.pillFill, in: .rect(cornerRadius: Corner.block))
             }
         }
-        .task(id: id) { await loadTriggers() }
-    }
-
-    private func triggerRow(_ item: Trigger) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(item.text ?? "Webhook " + String(item.id.prefix(10)))
-                .font(.subheadline.weight(.medium)).lineLimit(2)
-            Text(item.detail).font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Toggle(item.enabled ? "Active" : (item.expired ? "Ended" : "Paused"), isOn: Binding(
-                    get: { item.enabled },
-                    set: { value in
-                        Task { await loadTriggers(action: item.path + (value ? "/resume" : "/pause")) }
-                    }
-                ))
-                .toggleStyle(.switch)
-                .disabled(!item.enabled && item.expired)
-                if item.text != nil {
-                    Spacer()
-                    Button("Run Now") { Task { await loadTriggers(action: item.path + "/run") } }
-                        .disabled(item.lastStatus == "pending")
-                }
-            }
-            .controlSize(.small)
-        }
-        .padding(12)
-        .background(Color.pillFill, in: .rect(cornerRadius: Corner.block))
-    }
-
-    private func loadTriggers(action: String? = nil) async {
-        guard !busy else { return }
-        busy = true
-        defer { busy = false }
-        var query = URLComponents()
-        query.queryItems = [URLQueryItem(name: "session", value: id)]
-        let suffix = "?" + (query.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
-        do {
-            if let action { try await model.api.post(action) }
-            let schedules: Routines = try await model.api.get("/v1/routines" + suffix)
-            let hooks: Hooks = try await model.api.get("/v1/webhooks" + suffix)
-            triggers = schedules.routines + hooks.webhooks
-            failure = nil
-        } catch {
-            if !Task.isCancelled { failure = error.localizedDescription }
-        }
+        .task(id: id) { await automations.load(model, session: id) }
     }
 
     private var triggerRowDivider: some View {
@@ -606,7 +531,7 @@ struct TriggersPanel: View {
                 Text(elapsed)
                     .font(.ui(size: 12, weight: .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(Color.green)
+                    .foregroundStyle(Color.primary)
             }
             if task.conversation != nil {
                 Image(systemName: "chevron.right")
@@ -714,9 +639,16 @@ struct TriggersPanel: View {
 @MainActor
 enum AgentCardInfoCache {
     private static var entries: [String: SessionInfo] = [:]
-    static func get(_ id: String) -> SessionInfo? { entries[id] }
+    private static var generation: Int?
+    private static var timestamps: [String: Date] = [:]
+    static func get(_ id: String, generation gen: Int) -> SessionInfo? {
+        if generation != gen { generation = gen; entries.removeAll(); timestamps.removeAll() }
+        return entries[id]
+    }
+    static func timestamp(_ id: String) -> Date? { timestamps[id] }
     static func set(_ info: SessionInfo) {
-        if entries.count > 64 { entries.removeAll(keepingCapacity: true) }
+        if entries.count > 64 { entries.removeAll(keepingCapacity: true); timestamps.removeAll() }
+        timestamps[info.id] = .now
         entries[info.id] = info
     }
 }
@@ -729,12 +661,13 @@ func loadInfo(
     onUpdate: @escaping (SessionInfo) -> Void,
     onFailure: (() -> Void)? = nil
 ) async {
-    var loaded = AgentCardInfoCache.get(id) != nil
+    let gen = model.serverGeneration
+    var loaded = AgentCardInfoCache.get(id, generation: gen) != nil
     var retries = 0
-    while !Task.isCancelled {
+    while !Task.isCancelled && model.serverGeneration == gen {
         do {
             let fresh = try await model.api.info(id)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, model.serverGeneration == gen else { return }
             AgentCardInfoCache.set(fresh)
             onUpdate(fresh)
             loaded = true
@@ -742,16 +675,14 @@ func loadInfo(
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, model.serverGeneration == gen else { return }
             if !loaded && retries < 3 {
                 retries += 1
                 let delay: Double = retries == 1 ? 1.0 : (retries == 2 ? 2.0 : 3.5)
                 try? await Task.sleep(for: .seconds(delay))
                 continue
             }
-            if !loaded {
-                onFailure?()
-            }
+            onFailure?()
         }
         guard isBusy, !Task.isCancelled else { return }
         try? await Task.sleep(for: .seconds(30))

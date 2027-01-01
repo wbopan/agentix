@@ -45,11 +45,9 @@ struct TrajectorySnapshot {
     var start: Double
     var end: Double
     var bucketSeconds: Double
-    var spend: [Double]
-    var calls: [Int]
-    var windowMaxSpend: Double
-    var spend72h: Double
-    var estimated: Bool
+    var activity: TraceActivity
+    var windowPeak: Double
+    var earlierActivity: Bool
     var maxContext: Int
     var hasDeclaredContextLimit: Bool
     var usedContext: Int
@@ -68,7 +66,7 @@ struct TrajectoryTimelineView: View {
     var onRetryInfo: (() -> Void)? = nil
     @Binding var window: TimelineWindow
     @Binding var selectedSlotIdx: Int?
-    var onSelectSlotTimestamp: ((Double) -> Void)? = nil
+    var onSelect: ((TraceJump) -> Void)? = nil
 
     private var snapshot: TrajectorySnapshot {
         let nowFallback = Date().timeIntervalSince1970
@@ -84,30 +82,30 @@ struct TrajectoryTimelineView: View {
         let rawStart: Double
         let bucketSec: Double
         let rawSpend: [Double]
-        let rawCalls: [Int]
+        let rawCalls: [Int]?
 
         if targetGran == .m1, let s1 = t72?.spend1m, !s1.isEmpty, let st1 = t72?.spend1mStart {
             rawStart = st1
             bucketSec = 60
             rawSpend = s1
-            rawCalls = t72?.calls1m ?? Array(repeating: 0, count: s1.count)
+            rawCalls = t72?.calls1m
         } else if (targetGran == .m5 || targetGran == .m1),
                   let s5 = t72?.spend5m, !s5.isEmpty, let st5 = t72?.spend5mStart {
             rawStart = st5
             bucketSec = 300
             rawSpend = s5
-            rawCalls = t72?.calls5m ?? Array(repeating: 0, count: s5.count)
+            rawCalls = t72?.calls5m
         } else if targetGran != .h1,
                   let s15 = t72?.spend15m, !s15.isEmpty, let st15 = t72?.fineStart {
             rawStart = st15
-            bucketSec = t72?.fineBucketSeconds ?? 900
+            bucketSec = max(60, t72?.fineBucketSeconds ?? 900)
             rawSpend = s15
-            rawCalls = t72?.calls15m ?? Array(repeating: 0, count: s15.count)
+            rawCalls = t72?.calls15m
         } else if let t72 {
             rawStart = t72.start
             bucketSec = max(60, t72.bucketSeconds)
             rawSpend = t72.hourlySpend
-            rawCalls = t72.hourlyCalls ?? Array(repeating: 0, count: t72.hourlySpend.count)
+            rawCalls = t72.hourlyCalls
         } else if let act48 {
             rawStart = act48.start
             bucketSec = 3600
@@ -118,13 +116,13 @@ struct TrajectoryTimelineView: View {
             }
             while hourly.count < 48 { hourly.insert(0, at: 0) }
             rawSpend = hourly
-            rawCalls = Array(repeating: 0, count: hourly.count)
+            rawCalls = nil
         } else {
             let count = max(24, Int((window.seconds / targetGran.seconds).rounded()))
             rawStart = floor(end / targetGran.seconds) * targetGran.seconds - Double(count - 1) * targetGran.seconds
             bucketSec = targetGran.seconds
             rawSpend = Array(repeating: 0, count: count)
-            rawCalls = Array(repeating: 0, count: count)
+            rawCalls = nil
         }
 
         let effectiveEnd = max(rawStart + bucketSec, end)
@@ -136,21 +134,18 @@ struct TrajectoryTimelineView: View {
         let ceiling = TimelineTrackGeometry.contextCeiling(declaredMax: declaredMax, peakTokens: peakTok)
         let points = rawSeries.map { TimelineContextPoint(ts: $0.0, frac: min(1.0, Double($0.1) / Double(ceiling))) }
 
-        let visibleSlots = min(rawSpend.count, max(1, Int((window.seconds / bucketSec).rounded())))
-        let sliceStart = max(0, rawSpend.count - visibleSlots)
-        let slice = Array(rawSpend[sliceStart..<rawSpend.count])
-        let maxVal = slice.max() ?? 0
-
-        let allSpendTotal = rawSpend.reduce(0, +)
+        let activity = TraceActivity(start: rawStart, seconds: bucketSec, spend: rawSpend, calls: rawCalls,
+                                     dots: t72?.callDots ?? [], items: liveItems)
+        let visibleSlots = max(1, Int((window.seconds / bucketSec).rounded()))
+        let peak = activity.bars.suffix(visibleSlots).max() ?? 0
+        let earlier = t72?.hourlyCalls?.contains(where: { $0 > 0 }) ?? ((t72?.spend72h ?? rawSpend.reduce(0, +)) > 0)
         return TrajectorySnapshot(
             start: rawStart,
             end: effectiveEnd,
             bucketSeconds: bucketSec,
-            spend: rawSpend,
-            calls: rawCalls,
-            windowMaxSpend: maxVal,
-            spend72h: max(t72?.spend72h ?? 0, allSpendTotal),
-            estimated: t72?.estimated ?? info?.cost48h?.estimated ?? info?.cost?.estimated ?? false,
+            activity: activity,
+            windowPeak: peak,
+            earlierActivity: earlier,
             maxContext: declaredMax > 0 ? declaredMax : peakTok,
             hasDeclaredContextLimit: declaredMax > 0,
             usedContext: info?.context.map(\.used) ?? (rawSeries.last?.1 ?? 0),
@@ -164,7 +159,8 @@ struct TrajectoryTimelineView: View {
         if info == nil {
             return infoLoadFailed ? "Timeline unavailable" : "Loading timeline"
         }
-        var parts: [String] = []
+        var parts: [String] = [snap.activity.calls == nil ? "Estimated spend" : "Model calls"]
+        if !snap.activity.errors.isEmpty { parts.append("Errors marked in red") }
         if let pct = TimelineTrackGeometry.contextPercent(used: snap.usedContext, max: snap.maxContext),
            snap.hasDeclaredContextLimit {
             parts.append("Context \(compact(snap.usedContext)) of \(compact(snap.maxContext)), \(pct)%")
@@ -179,14 +175,17 @@ struct TrajectoryTimelineView: View {
     }
 
     private func selectedReadout(_ snap: TrajectorySnapshot) -> String? {
-        guard let idx = selectedSlotIdx, idx >= 0, idx < snap.spend.count else { return nil }
+        guard let idx = selectedSlotIdx, idx >= 0, idx < snap.activity.bars.count else { return nil }
         let t0 = snap.start + Double(idx) * snap.bucketSeconds
         let t1 = min(snap.end, t0 + snap.bucketSeconds)
-        let v = snap.spend[idx]
-        if v > TimelineTrackGeometry.minVisibleSpend {
-            return "\(clockHM(t0))–\(clockHM(t1))  \(money(v, estimated: snap.estimated))"
+        var parts = ["\(clockHM(t0))–\(clockHM(t1))"]
+        if let calls = snap.activity.calls {
+            parts.append("\(calls[idx]) \(calls[idx] == 1 ? "call" : "calls")")
         }
-        return "\(clockHM(t0))–\(clockHM(t1))"
+        if let n = snap.activity.errors[idx] {
+            parts.append("\(n) \(n == 1 ? "error" : "errors")")
+        }
+        return parts.joined(separator: "  ")
     }
 
     var body: some View {
@@ -200,8 +199,8 @@ struct TrajectoryTimelineView: View {
             hasDeclaredLimit: snap.hasDeclaredContextLimit
         )
         let hasEarlierActivity = info != nil
-            && snap.windowMaxSpend <= TimelineTrackGeometry.minVisibleSpend
-            && snap.spend72h > TimelineTrackGeometry.minVisibleSpend
+            && snap.windowPeak <= TimelineTrackGeometry.minVisibleSpend
+            && snap.earlierActivity && snap.activity.errors.isEmpty
             && window != .h72
 
         VStack(alignment: .leading, spacing: 6) {
@@ -257,6 +256,20 @@ struct TrajectoryTimelineView: View {
                 }
             }
 
+            if infoLoadFailed, let info, let retry = onRetryInfo {
+                HStack {
+                    if let date = AgentCardInfoCache.timestamp(info.id) {
+                        Text("Couldn’t refresh. Showing data from \(date.formatted(date: .abbreviated, time: .shortened))")
+                    } else {
+                        Text("Couldn’t refresh timeline")
+                    }
+                    Spacer()
+                    Button("Retry", action: retry).buttonStyle(.borderless)
+                }
+                .font(.caption)
+                .foregroundStyle(Color.ink2)
+            }
+
             GeometryReader { geo in
                 let axisW = CGFloat(metrics.axisGutterWidth)
                 let hasMeasuredWidth = geo.size.width > axisW + 40
@@ -264,7 +277,7 @@ struct TrajectoryTimelineView: View {
                 let dataAndBucketSpan = TimelineTrackGeometry.canvasSpanSeconds(
                     visibleSeconds: 0,
                     dataSpanSeconds: snap.end - snap.start,
-                    bucketCount: snap.spend.count,
+                    bucketCount: snap.activity.bars.count,
                     bucketSeconds: snap.bucketSeconds
                 )
                 let visibleSeconds = min(window.seconds, max(snap.bucketSeconds * 4, dataAndBucketSpan))
@@ -272,7 +285,7 @@ struct TrajectoryTimelineView: View {
                 let totalSpan = TimelineTrackGeometry.canvasSpanSeconds(
                     visibleSeconds: visibleSeconds,
                     dataSpanSeconds: snap.end - snap.start,
-                    bucketCount: snap.spend.count,
+                    bucketCount: snap.activity.bars.count,
                     bucketSeconds: snap.bucketSeconds
                 )
                 let contentW = max(plotViewportW, ceil(totalSpan * pxPerSec))
@@ -313,13 +326,16 @@ struct TrajectoryTimelineView: View {
                                 guard info != nil else { return }
                                 let ts = snap.start + Double(loc.x) / max(0.0001, pxPerSec)
                                 let idx = Int(floor((ts - snap.start) / snap.bucketSeconds))
-                                guard idx >= 0, idx < snap.spend.count else { return }
+                                guard idx >= 0, idx < snap.activity.bars.count else { return }
                                 let next: Int? = (selectedSlotIdx == idx) ? nil : idx
                                 withAnimation(Motion.quick) {
                                     selectedSlotIdx = next
                                 }
                                 if next != nil {
-                                    onSelectSlotTimestamp?(ts)
+                                    let start = snap.start + Double(idx) * snap.bucketSeconds
+                                    let error = snap.activity.firstError[idx]
+                                    onSelect?(TraceJump(.slot(start..<(start + snap.bucketSeconds),
+                                                              near: error ?? ts, errorsOnly: error != nil)))
                                 }
                             }
                         }
@@ -333,7 +349,9 @@ struct TrajectoryTimelineView: View {
                 }
             }
             .frame(height: canvasHeight)
+            .help("R: session recycled, C: context compacted. Red marks show errors.")
         }
+        .onChange(of: snap.start) { _, _ in selectedSlotIdx = nil }
         .onChange(of: window) { _, _ in
             selectedSlotIdx = nil
         }
@@ -399,6 +417,9 @@ struct TrajectoryTimelineView: View {
             .font(.system(size: 9, weight: .medium).monospacedDigit())
             .foregroundStyle(Color(.tertiaryLabel))
         g.draw(g.resolve(zeroText), at: CGPoint(x: labelX, y: ctxBot), anchor: .trailing)
+        let unit = (snap.activity.calls == nil ? Text("Cost") : Text("Calls"))
+            .font(.system(size: 9, weight: .medium)).foregroundStyle(Color.ink2)
+        g.draw(g.resolve(unit), at: CGPoint(x: labelX, y: CGFloat(metrics.spendBottom) - 6), anchor: .trailing)
     }
 
     private func drawTimelineCanvas(
@@ -569,7 +590,7 @@ struct TrajectoryTimelineView: View {
         spendBase.addLine(to: CGPoint(x: w, y: spBot))
         g.stroke(spendBase, with: .color(gridColor), lineWidth: 0.7)
 
-        if let sel = selectedIdx, sel >= 0, sel < snap.spend.count {
+        if let sel = selectedIdx, sel >= 0, sel < snap.activity.bars.count {
             let sx = CGFloat(sel) * slotW
             let wash = CGRect(x: sx, y: ctxTop, width: max(4, slotW), height: spBot - ctxTop)
             g.fill(Path(roundedRect: wash, cornerRadius: 3), with: .color(Color.accentColor.opacity(dark ? 0.14 : 0.08)))
@@ -709,17 +730,17 @@ struct TrajectoryTimelineView: View {
         let spBot = CGFloat(metrics.spendBottom)
         let spH = CGFloat(metrics.spendHeight)
         let subtleGrid = Color.primary.opacity(dark ? 0.05 : 0.038)
-        let maxSpend = TimelineTrackGeometry.spendScaleCeiling(
-            windowPeak: snap.windowMaxSpend,
-            allPeak: snap.spend.max() ?? 0
-        )
+        let ceiling = snap.activity.calls == nil ? TimelineTrackGeometry.spendScaleCeiling(
+            windowPeak: snap.windowPeak,
+            allPeak: snap.activity.bars.max() ?? 0
+        ) : max(1, snap.windowPeak, snap.activity.bars.max() ?? 0)
         let gap: CGFloat = slotW > 7 ? 1.8 : (slotW > 4 ? 1.0 : 0.5)
         let barW = max(1.6, slotW - gap)
         let barMuted = Color.primary.opacity(dark ? 0.36 : 0.30)
         let barSel = Color.accentColor
 
-        for i in 0..<snap.spend.count {
-            let v = snap.spend[i]
+        for i in 0..<snap.activity.bars.count {
+            let v = snap.activity.bars[i]
             let rawBx = CGFloat(i) * slotW + gap / 2
             if v <= TimelineTrackGeometry.minVisibleSpend {
                 guard rawBx < w else { break }
@@ -730,10 +751,14 @@ struct TrajectoryTimelineView: View {
             }
             let drawW = min(barW, w)
             let bx = min(rawBx, max(0, w - drawW))
-            let bh = min(spH - 1.5, max(3.0, CGFloat(v / maxSpend) * (spH - 1.5)))
+            let bh = min(spH - 1.5, max(3.0, CGFloat(v / ceiling) * (spH - 1.5)))
             let isSel = (selectedIdx == i)
             let rect = CGRect(x: bx, y: spBot - bh, width: drawW, height: bh)
             g.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(isSel ? barSel : barMuted))
+        }
+        for i in snap.activity.errors.keys {
+            let x = CGFloat(i) * slotW + gap / 2
+            g.fill(Path(CGRect(x: x, y: spBot - 3, width: max(2, barW), height: 3)), with: .color(.red))
         }
     }
 

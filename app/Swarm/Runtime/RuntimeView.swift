@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Native SwiftUI Runtime control panel (Usage, Plugins, Processes).
+/// Native SwiftUI Runtime control panel (Usage, Automations, Plugins, Processes).
 /// Configuration and environment editing live in main Settings (`Environment` / `Network & Services`).
 struct EnvironmentView: View {
     @Environment(AppModel.self) private var model
@@ -9,17 +9,7 @@ struct EnvironmentView: View {
     @AppStorage("environmentTab") private var tab = "usage"
     @State private var store = RuntimeStore()
     @State private var checkAllTask: Task<Void, Never>?
-    private struct TriggerSummary: Decodable, Sendable {
-        struct Count: Decodable, Sendable {
-            let active: Int
-            let paused: Int
-        }
-        let routines: Count
-        let webhooks: Count
-    }
-
-    @State private var summary: TriggerSummary?
-    @State private var summaryFailed = false
+    @State private var automations = AutomationStore()
     @State private var refreshToken = 0
 
     private var compact: Bool { sizeClass == .compact }
@@ -48,6 +38,7 @@ struct EnvironmentView: View {
     private var sections: some View {
         Picker("Section", selection: tabSelection) {
             Text("Usage").tag("usage")
+            Text("Automations").tag("automations")
             Text("Plugins").tag("plugins")
             Text("Processes").tag("processes")
         }
@@ -67,17 +58,9 @@ struct EnvironmentView: View {
                         RuntimePluginsView(store: store)
                     case "processes":
                         RuntimeProcessesView(store: store)
+                    case "automations":
+                        RuntimeAutomationsView(store: automations)
                     default:
-                        if let summary {
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 16) { triggerCounts(summary) }
-                                VStack(alignment: .leading, spacing: 4) { triggerCounts(summary) }
-                            }
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        } else if summaryFailed {
-                            Text("Trigger counts unavailable").foregroundStyle(.secondary)
-                        }
                         RuntimeUsageView(store: store)
                     }
                 }
@@ -132,6 +115,7 @@ struct EnvironmentView: View {
                             checkAllTask?.cancel()
                             checkAllTask = Task { await store.runAllChecks(api: model.api) }
                         }
+                        .disabled(store.checksTotal > 0 || !store.checkingPlugins.isEmpty || store.plugins == nil)
                     } else {
                         Button("Refresh", systemImage: "arrow.clockwise") {
                             refreshToken += 1
@@ -154,23 +138,14 @@ struct EnvironmentView: View {
             checkAllTask?.cancel()
             checkAllTask = nil
         }
+        .onChange(of: model.serverGeneration) { _, _ in
+            checkAllTask?.cancel()
+            store = RuntimeStore()
+            automations = AutomationStore()
+            refreshToken += 1
+        }
         .task(id: "\(tab)#\(refreshToken)") {
             await loadForTab(tab)
-        }
-    }
-
-    @ViewBuilder
-    private func triggerCounts(_ value: TriggerSummary) -> some View {
-        Text("Routines  \(value.routines.active) active, \(value.routines.paused) paused")
-        Text("Webhooks  \(value.webhooks.active) active, \(value.webhooks.paused) paused")
-    }
-
-    private func loadSummary() async {
-        do {
-            summary = try await model.api.get("/v1/triggers/summary")
-            summaryFailed = false
-        } catch {
-            if !Task.isCancelled { summary = nil; summaryFailed = true }
         }
     }
 
@@ -182,10 +157,10 @@ struct EnvironmentView: View {
             if !Task.isCancelled, store.envConfig == nil { await store.loadEnv(api: api) }
         case "processes":
             await store.loadProcesses(api: api)
+        case "automations":
+            await automations.load(model)
         default:
-            async let counts: Void = loadSummary()
             await store.loadUsage(api: api)
-            await counts
             if !Task.isCancelled, store.plugins == nil { await store.loadPlugins(api: api) }
         }
     }

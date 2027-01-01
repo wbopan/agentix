@@ -4,14 +4,35 @@ import SwiftUI
 
 // MARK: - Usage (/v1/usage/agents)
 
+struct RuntimeUsageSnapshot: Decodable, Sendable {
+    struct Account: Decodable, Identifiable, Sendable {
+        let account: UsageAccount
+        let updated: Double?
+        var id: String { account.id }
+
+        /// A weekly key can have a real five-hour companion. Omit disabled windows and
+        /// non-key placeholders without a reset or usage, while retaining model-specific limits.
+        var windows: [UsageLimit] {
+            account.limits.filter {
+                $0.disabled != true && ($0.key || ($0.reset ?? 0) > 0 || $0.remaining < 1)
+            }.sorted { lhs, rhs in
+                if lhs.key != rhs.key { return lhs.key }
+                return lhs.remaining < rhs.remaining
+            }
+        }
+
+        private enum CodingKeys: String, CodingKey { case updated }
+        init(from decoder: Decoder) throws {
+            account = try UsageAccount(from: decoder)
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            updated = try c.decodeIfPresent(Double.self, forKey: .updated)
+        }
+    }
+    let accounts: [Account]
+}
+
 struct RuntimeAgentUsageResponse: Decodable, Sendable {
     var agents: [RuntimeAgentUsage]
-
-    private enum CodingKeys: String, CodingKey { case agents }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        agents = (try? c.decodeIfPresent([RuntimeAgentUsage].self, forKey: .agents)) ?? []
-    }
 }
 
 struct RuntimeAgentUsage: Decodable, Identifiable, Sendable {
@@ -36,7 +57,7 @@ struct RuntimeAgentUsage: Decodable, Identifiable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         name = try c.decodeIfPresent(String.self, forKey: .name)
         engine = try c.decodeIfPresent(String.self, forKey: .engine)
-        cost = (try? c.decode(Double.self, forKey: .cost)) ?? 0
+        cost = try c.decodeIfPresent(Double.self, forKey: .cost) ?? 0
         calls = try c.decodeIfPresent(Int.self, forKey: .calls)
         if let raw = try? c.decodeIfPresent([JSONValue].self, forKey: .plugins) {
             plugins = raw.compactMap { entry in
@@ -63,12 +84,6 @@ struct RuntimeAgentPluginCall: Identifiable, Hashable, Sendable {
 
 struct RuntimePluginsOverviewResponse: Decodable, Sendable {
     var plugins: [RuntimePlugin]
-
-    private enum CodingKeys: String, CodingKey { case plugins }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        plugins = (try? c.decodeIfPresent([RuntimePlugin].self, forKey: .plugins)) ?? []
-    }
 }
 
 struct RuntimePluginSkill: Decodable, Identifiable, Hashable, Sendable {
@@ -189,12 +204,6 @@ struct RuntimePluginToggleResponse: Decodable, Sendable {
 
 struct RuntimeProcessesResponse: Decodable, Sendable {
     var machines: [RuntimeMachineProcesses]
-
-    private enum CodingKeys: String, CodingKey { case machines }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        machines = (try? c.decodeIfPresent([RuntimeMachineProcesses].self, forKey: .machines)) ?? []
-    }
 }
 
 struct RuntimeMemoryInfo: Decodable, Hashable, Sendable {
@@ -254,6 +263,7 @@ struct RuntimeProcessGroup: Decodable, Identifiable, Hashable, Sendable {
 struct RuntimeMachineProcesses: Decodable, Identifiable, Hashable, Sendable {
     var id: String { machine }
     var machine: String
+    var at: Double?
     var cpus: Int?
     var load: [Double]?
     var memory: RuntimeMemoryInfo?
@@ -660,6 +670,28 @@ enum RuntimeFormat {
         }
         guard let idx = prefix.lastIndex(of: "_"), idx > prefix.startIndex else { return "" }
         return String(prefix[...idx])
+    }
+
+    static func checkFailure(_ error: String?) -> String {
+        let lower = error?.lowercased() ?? ""
+        if lower.contains("expired") && (lower.contains("auth") || lower.contains("token")) { return "Auth expired" }
+        if lower.contains("unauthorized") || lower.contains("forbidden") { return "Access denied" }
+        if lower.contains("timed out") || lower.contains("timeout") { return "Timed out" }
+        if lower.contains("unreachable") || lower.contains("connection refused") { return "Unreachable" }
+        return "Check failed"
+    }
+
+    /// Align the time marker with the remaining quota shown by the bar.
+    static func pace(_ limit: UsageLimit, at time: Double) -> Double? {
+        guard time > 0, let reset = limit.reset, reset > time else { return nil }
+        let duration: Double
+        switch limit.title.components(separatedBy: ", ").last {
+        case "5 Hours": duration = 5 * 3600
+        case "Week": duration = 7 * 24 * 3600
+        default: return nil
+        }
+        let fraction = (reset - time) / duration
+        return fraction <= 1 ? fraction : nil
     }
 
     static func errorShort(_ raw: String?) -> String {

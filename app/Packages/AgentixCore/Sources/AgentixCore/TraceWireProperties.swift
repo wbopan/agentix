@@ -169,19 +169,14 @@ public enum TraceWireProperties {
         }
     }
 
-    private static func toolWireObject(for item: Item) -> [String: JSONValue] {
-        guard let t = item.tool else { return ["type": .string("tool_call")] }
-        var obj: [String: JSONValue] = [
-            "type": .string("tool_call"),
-            "name": .string(t.name ?? "tool"),
-            "status": .string(t.status ?? "done"),
-        ]
-
-        // Request arguments: parse the JSON-encoded `t.args` envelope once.
+    /// The overview only needs arguments. Do not parse an unrelated, potentially large
+    /// response until the user opens Fields or Raw.
+    static func toolArguments(for item: Item) -> [String: JSONValue] {
+        guard let t = item.tool else { return [:] }
         if let parsedArgs = decodeJSONObject(t.args), !parsedArgs.isEmpty {
-            obj["arguments"] = .object(parsedArgs)
+            return parsedArgs
         } else if case .object(let msgObj)? = t.msg, !msgObj.isEmpty {
-            obj["arguments"] = .object(msgObj)
+            return msgObj
         } else {
             var fallbackArgs: [String: JSONValue] = [:]
             if let cmd = t.command, !cmd.isEmpty { fallbackArgs["command"] = .string(cmd) }
@@ -191,8 +186,20 @@ public enum TraceWireProperties {
             if let ttl = item.title, !ttl.isEmpty { fallbackArgs["title"] = .string(ttl) }
             if let mem = t.member, !mem.isEmpty { fallbackArgs["id"] = .string(mem) }
             if let rawArgs = t.args, !rawArgs.isEmpty { fallbackArgs["raw"] = .string(rawArgs) }
-            if !fallbackArgs.isEmpty { obj["arguments"] = .object(fallbackArgs) }
+            return fallbackArgs
         }
+    }
+
+    private static func toolWireObject(for item: Item) -> [String: JSONValue] {
+        guard let t = item.tool else { return ["type": .string("tool_call")] }
+        var obj: [String: JSONValue] = [
+            "type": .string("tool_call"),
+            "name": .string(t.name ?? "tool"),
+            "status": .string(t.status ?? "done"),
+        ]
+
+        let args = toolArguments(for: item)
+        if !args.isEmpty { obj["arguments"] = .object(args) }
 
         // Response payload: keep command/file/error text literal; parse structured tool JSON once.
         let toolKey = stripMcpPrefix(rawToolName(for: item)).lowercased()
@@ -541,7 +548,7 @@ public enum TraceWireProperties {
         return String(raw.prefix(maxChars)) + "\n…"
     }
 
-    private static func decodeJSONObject(_ text: String?) -> [String: JSONValue]? {
+    static func decodeJSONObject(_ text: String?) -> [String: JSONValue]? {
         guard case .object(let obj)? = decodeJSONValue(text) else { return nil }
         return obj
     }

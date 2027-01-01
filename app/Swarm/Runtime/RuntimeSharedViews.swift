@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Shared visual building blocks for the native Runtime control panel (Usage, Plugins, Processes, Settings).
+/// Shared visual building blocks for the native Runtime control panel (Usage, Automations, Plugins, Processes).
 /// Strictly uses `Theme.swift` tokens (`Corner.*`, `Color.*`, `Motion.*`) and system controls.
 
 struct RuntimeGroupCard<Extra: View, Content: View>: View {
@@ -285,5 +285,31 @@ struct RuntimeHairline: View {
             .fill(Color.cardHairline)
             .frame(height: 1)
             .padding(.leading, leadingInset)
+    }
+}
+
+struct RuntimeRefreshNotice: View {
+    let date: Date?
+    let error: String?
+    let refresh: @MainActor () async -> Void
+    @State private var refreshing = false
+
+    var body: some View {
+        if let date, let error {
+            HStack {
+                Text("\(error). Showing data from \(date.formatted(date: .abbreviated, time: .shortened))")
+                    .foregroundStyle(Color.ink2)
+                Spacer(minLength: 4)
+                Button("Retry") {
+                    refreshing = true
+                    Task {
+                        await refresh()
+                        refreshing = false
+                    }
+                }
+                .disabled(refreshing)
+            }
+            .font(.caption)
+        }
     }
 }

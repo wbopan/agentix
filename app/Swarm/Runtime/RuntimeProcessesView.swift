@@ -1,8 +1,11 @@
+import AgentixCore
 import SwiftUI
 
 /// Native Runtime > Processes view: per-machine Memory, Swap, Load, Disk tiles + Memory by Kind
 /// stacked bar and expandable process groups.
 struct RuntimeProcessesView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: RuntimeStore
@@ -10,6 +13,9 @@ struct RuntimeProcessesView: View {
     private var compact: Bool { sizeClass == .compact }
 
     var body: some View {
+        RuntimeRefreshNotice(date: store.processesFetched, error: store.processesError) {
+            await store.loadProcesses(api: model.api)
+        }
         if let response = store.processes {
             if response.machines.isEmpty {
                 RuntimeEmptyState(title: "No Machines")
@@ -68,6 +74,11 @@ struct RuntimeProcessesView: View {
             }
             .padding(.horizontal, 4)
 
+            if let at = m.at, at > 0 {
+                Text("Sampled \(Date(timeIntervalSince1970: at).formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption).foregroundStyle(Color.ink2).padding(.horizontal, 4)
+            }
+
             LazyVGrid(columns: columns, spacing: compact ? 10 : 12) {
                 sizeTile(name: "Memory", used: usedMem, total: totalMem)
                 if swapTotal > 0 {
@@ -75,6 +86,7 @@ struct RuntimeProcessesView: View {
                 }
                 RuntimeMetricTile(
                     name: "Load",
+                    trailingLabel: cpus > 0 ? String(format: "%.2f×", load / Double(cpus)) : nil,
                     primary: String(format: "%.1f", load),
                     secondary: cpus > 0 ? "on \(cpus) cores" : "",
                     fraction: cpus > 0 ? load / Double(cpus) : nil,
@@ -93,6 +105,7 @@ struct RuntimeProcessesView: View {
         let unit = formatted.count > 1 ? String(formatted[1]) : "MB"
         return RuntimeMetricTile(
             name: name,
+            trailingLabel: total > 0 ? RuntimeFormat.share(used / total) : nil,
             primary: number,
             secondary: "\(unit) of \(RuntimeFormat.gb(total))",
             fraction: total > 0 ? used / total : nil
@@ -222,6 +235,14 @@ struct RuntimeProcessesView: View {
         }
     }
 
+    private func owner(of detail: String) -> String? {
+        guard let marker = detail.range(of: "/worktrees/"),
+              let name = detail[marker.upperBound...].split(separator: "/").first,
+              let session = model.sessionID(forAgentName: String(name)),
+              model.boardIDs[session] == String(name) else { return nil }
+        return session
+    }
+
     private func processItemsView(_ items: [RuntimeProcessItem]) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
@@ -235,7 +256,18 @@ struct RuntimeProcessesView: View {
                             }
                         }
                         if let detail = item.detail, !detail.isEmpty {
+                            if let session = owner(of: detail) {
+                                Button { nav.open(session) } label: {
+                                    HStack(spacing: 4) {
+                                        BadgeMark(look: model.look(of: session), size: 13)
+                                        Text(model.summary(session)?.title ?? session).font(.caption).lineLimit(1)
+                                    }
+                                }
+                                .buttonStyle(.borderless)
+                            }
                             Text(detail)
+                                .textSelection(.enabled)
+                                .help(detail)
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(Color.ink2)
                                 .lineLimit(1)

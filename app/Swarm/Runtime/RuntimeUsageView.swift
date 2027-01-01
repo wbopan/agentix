@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Native Runtime > Usage view: account quota tiles + agent metered-cost breakdown by engine.
 struct RuntimeUsageView: View {
+    @Environment(Nav.self) private var nav
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -13,7 +14,13 @@ struct RuntimeUsageView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
+            RuntimeRefreshNotice(date: store.usageFetched, error: store.usageError) {
+                await store.loadUsage(api: model.api)
+            }
             accountsSection
+            RuntimeRefreshNotice(date: store.agentsFetched[store.usageDays], error: store.agentUsageErrors[store.usageDays]) {
+                await store.loadUsage(api: model.api)
+            }
             agentsSection
         }
     }
@@ -22,18 +29,26 @@ struct RuntimeUsageView: View {
 
     private var accountsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Accounts")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.ink2)
-                .padding(.horizontal, 4)
+            HStack {
+                Text("Accounts").font(.subheadline.weight(.semibold))
+                Spacer()
+                if store.usage?.accounts.contains(where: { account in
+                    account.windows.contains { RuntimeFormat.pace($0, at: account.updated ?? 0) != nil }
+                }) == true {
+                    HStack(spacing: 4) {
+                        Capsule().fill(Color.primary).frame(width: 2, height: 10)
+                        Text("Time left in window").font(.caption)
+                    }
+                }
+            }
+            .foregroundStyle(Color.ink2)
+            .padding(.horizontal, 4)
 
             if let usage = store.usage {
                 if usage.accounts.isEmpty {
                     RuntimeMetricTile(name: "Accounts", primary: "", secondary: "No accounts")
                 } else {
-                    let columns = compact
-                        ? [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-                        : [GridItem(.adaptive(minimum: 220), spacing: 12)]
+                    let columns = [GridItem(.adaptive(minimum: compact ? 175 : 224), spacing: 12)]
                     LazyVGrid(columns: columns, spacing: compact ? 10 : 12) {
                         ForEach(usage.accounts) { account in
                             accountTile(account)
@@ -48,43 +63,67 @@ struct RuntimeUsageView: View {
         }
     }
 
-    private func accountTile(_ account: UsageAccount) -> some View {
-        let bindingLimits = account.limits.filter { $0.key && $0.disabled != true }
-        if let err = account.error, !err.isEmpty {
-            return RuntimeMetricTile(
-                name: account.name,
-                primary: "",
-                secondary: "",
-                subtitle: err,
-                stale: account.stale == true
-            )
+    private func accountTile(_ snapshot: RuntimeUsageSnapshot.Account) -> some View {
+        let account = snapshot.account
+        let windows = snapshot.windows
+        let time = snapshot.updated ?? (account.stale == true ? nil : store.usageFetched?.timeIntervalSince1970)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(account.name).font(.subheadline.weight(.semibold))
+                if let plan = account.plan, !plan.isEmpty {
+                    Spacer(minLength: 4)
+                    Text(plan).font(.caption).foregroundStyle(Color.ink2)
+                }
+            }
+            if let error = account.error, !error.isEmpty {
+                DisclosureGroup("Quota unavailable") {
+                    Text(verbatim: error).textSelection(.enabled)
+                }
+                .font(.caption)
+            } else if windows.isEmpty {
+                Text("No limits").font(.caption).foregroundStyle(Color.ink2)
+            }
+            ForEach(Array(windows.enumerated()), id: \.offset) { index, limit in
+                let remaining = max(0, min(1, limit.remaining))
+                let pace = time.flatMap { RuntimeFormat.pace(limit, at: $0) }
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(limit.title).font(.caption).foregroundStyle(Color.ink2)
+                        Spacer(minLength: 3)
+                        Text("\(RuntimeFormat.share(remaining)) left")
+                            .font(index == 0 ? .subheadline.weight(.semibold) : .caption)
+                            .monospacedDigit().fixedSize()
+                    }
+                    RuntimeProgressBar(fraction: remaining, tint: RuntimeFormat.quotaTint(remaining))
+                        .overlay {
+                            if let pace {
+                                GeometryReader { geo in
+                                    Capsule().fill(Color.primary)
+                                        .frame(width: 2, height: geo.size.height + 4)
+                                        .offset(x: max(0, (geo.size.width - 2) * pace), y: -2)
+                                }
+                            }
+                        }
+                        .help(pace.map { "\(RuntimeFormat.share($0)) of the window remaining" } ?? limit.title)
+                        .accessibilityLabel("Time remaining")
+                        .accessibilityValue(pace.map { RuntimeFormat.share($0) } ?? "")
+                        .accessibilityHidden(pace == nil)
+                    if let reset = limit.reset, reset > 0 {
+                        Text(RuntimeFormat.resetWords(reset)).font(.caption).foregroundStyle(Color.ink2)
+                    }
+                }
+            }
+            if let updated = snapshot.updated, updated > 0 {
+                let stamp = Date(timeIntervalSince1970: updated).formatted(date: .abbreviated, time: .shortened)
+                Text(account.stale == true ? "Cached \(stamp)" : "Updated \(stamp)")
+                    .foregroundStyle(Color.ink2).font(.caption)
+            } else if account.stale == true {
+                Text("Cached quota").font(.caption).foregroundStyle(Color.ink2)
+            }
         }
-        guard let low = bindingLimits.min(by: { $0.remaining < $1.remaining }) else {
-            return RuntimeMetricTile(
-                name: account.name,
-                primary: "",
-                secondary: "",
-                subtitle: "No limits",
-                stale: account.stale == true
-            )
-        }
-        let left = max(0, min(1, low.remaining))
-        let others = bindingLimits
-            .filter { $0.id != low.id }
-            .map { "\($0.title) \(RuntimeFormat.share($0.remaining))" }
-            .joined(separator: ", ")
-        let reset = RuntimeFormat.resetWords(low.reset)
-        return RuntimeMetricTile(
-            name: account.name,
-            trailingLabel: low.title,
-            primary: RuntimeFormat.share(left),
-            secondary: "left",
-            fraction: left,
-            tint: RuntimeFormat.quotaTint(left),
-            subtitle: reset.isEmpty ? (account.plan ?? "") : reset,
-            footnote: others.isEmpty ? nil : others,
-            stale: account.stale == true
-        )
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color.paper, in: .rect(cornerRadius: Corner.tile))
     }
 
     // MARK: - Agents
@@ -184,11 +223,21 @@ struct RuntimeUsageView: View {
 
             ForEach(Array(top.enumerated()), id: \.element.id) { idx, agent in
                 if idx > 0 { RuntimeHairline() }
-                if compact {
-                    compactAgentRow(agent, total: total, maxCost: maxCost)
-                } else {
-                    wideAgentRow(agent, total: total, maxCost: maxCost)
+                let linked = !agent.id.hasPrefix("other:") && model.summary(agent.id) != nil
+                Button {
+                    if linked { nav.open(agent.id) }
+                } label: {
+                    Group {
+                        if compact {
+                            compactAgentRow(agent, total: total, maxCost: maxCost)
+                        } else {
+                            wideAgentRow(agent, total: total, maxCost: maxCost)
+                        }
+                    }
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
+                .disabled(!linked)
             }
 
             if !rest.isEmpty {
@@ -223,7 +272,11 @@ struct RuntimeUsageView: View {
         let meta = RuntimeFormat.engineDisplay(agent.engine)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Circle().fill(meta.color).frame(width: 7, height: 7)
+                if model.summary(agent.id) != nil {
+                    AgentIcon(look: model.look(of: agent.id), size: 22, state: model.agentState(agent.id) ?? .idle)
+                } else {
+                    Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(Color.ink2)
+                }
                 Text(agent.displayName)
                     .font(.subheadline)
                     .foregroundStyle(.primary)
@@ -243,7 +296,11 @@ struct RuntimeUsageView: View {
         let meta = RuntimeFormat.engineDisplay(agent.engine)
         return HStack(spacing: 12) {
             HStack(spacing: 8) {
-                Circle().fill(meta.color).frame(width: 8, height: 8)
+                if model.summary(agent.id) != nil {
+                    AgentIcon(look: model.look(of: agent.id), size: 22, state: model.agentState(agent.id) ?? .idle)
+                } else {
+                    Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(Color.ink2)
+                }
                 Text(agent.displayName)
                     .font(.subheadline)
                     .foregroundStyle(.primary)

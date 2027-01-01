@@ -33,6 +33,10 @@ struct PaneOverviewView: View {
     let onOpenPeer: (String) -> Void
 
     @State private var filter: OverviewFilter = .all
+    @State private var inspecting: AgentCardTarget?
+    @State private var afterInspection: (@MainActor () -> Void)?
+    @State private var hoveringTrack: String?
+    @State private var automationStore = AutomationStore()
     @State private var filterSyncNonce = 0
     @State private var showAllIdle = false
     @State private var showArchived = false
@@ -160,6 +164,7 @@ struct PaneOverviewView: View {
             async let pr: () = model.loadPeers(focusID)
             async let ar: () = model.loadArtifacts(focusID)
             _ = await (ov, pr, ar)
+            if activeFilter == .scheduled { await automationStore.load(model) }
             now = Date().timeIntervalSince1970
         }
 #if os(macOS)
@@ -168,6 +173,19 @@ struct PaneOverviewView: View {
         .scrollEdgeEffectStyle(topScrollEdgeHard ? .hard : .automatic, for: .top)
 #endif
         .iconPicker($picking)
+        .sheet(item: $inspecting, onDismiss: {
+            let action = afterInspection
+            afterInspection = nil
+            action?()
+        }) { target in
+            AgentCardSheet(id: target.id, initialTab: .steps) { afterInspection = $0 }
+                .environment(model)
+                .environment(nav)
+        }
+        .task(id: "\(focusID)|\(activeFilter.rawValue)|\(model.serverGeneration)") {
+            guard activeFilter == .scheduled else { return }
+            await automationStore.load(model)
+        }
         .onChange(of: focusID) { _, _ in
             setFilter(.all)
             showArchived = false
@@ -274,9 +292,13 @@ struct PaneOverviewView: View {
         if ov.isCoordinator {
             let sections = trackSections
 
+            if sections.needsAttention.isEmpty && sections.working.isEmpty && model.overviewFetchedAt[focusID] != nil {
+                Text("All quiet").font(.ui(size: 13)).foregroundStyle(Color.ink2)
+            }
+
             if !sections.needsAttention.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    attentionSectionHeader("Needs Attention", count: sections.needsAttention.count)
+                    sectionHeader("Needs Attention", count: sections.needsAttention.count)
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(sections.needsAttention.enumerated()), id: \.element.id) { idx, track in
                             if idx > 0 { streamDivider }
@@ -397,22 +419,41 @@ struct PaneOverviewView: View {
 
     // MARK: - Scheduled Tab Content
 
-    @ViewBuilder
     private var scheduledContent: some View {
-        let items = overview.scheduled
-        if items.isEmpty {
-            ContentUnavailableView("No Scheduled Watches", systemImage: "clock")
-                .frame(maxWidth: .infinity)
-                .padding(.top, 36)
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                sectionHeader("Upcoming", count: items.count)
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.rowKey) { idx, item in
-                        if idx > 0 { streamDivider }
-                        scheduledRow(item)
+        let ov = overview
+        let archived = Set(ov.tracks.filter { $0.status == .archived }.map(\.name))
+        let owners = Set(ov.tracks.map(\.name) + ov.scheduled.map(\.agent) + [ov.agent ?? model.boardIDs[focusID] ?? ""])
+            .subtracting(archived)
+        let triggers = automationStore.visible(in: model).filter { owners.contains($0.agent) }
+        let known = Set(triggers.map(\.id))
+        let watches = ov.scheduled.filter {
+            !archived.contains($0.agent) && !model.archivedSessions.contains($0.agentSession ?? "")
+                && !known.contains($0.automationID ?? "")
+        }
+        let rows = watches.map(OverviewScheduleEntry.watch) + triggers.map(OverviewScheduleEntry.automation)
+        let groups = Dictionary(grouping: rows) { $0.section(now: Date(timeIntervalSince1970: now)) }
+        return VStack(alignment: .leading, spacing: 14) {
+            AutomationRefreshStatus(store: automationStore)
+            ForEach(OverviewScheduleEntry.Section.allCases, id: \.self) { section in
+                if let group = groups[section] {
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionHeader(section.rawValue, count: group.count)
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(group.sorted { $0.time < $1.time }) { row in
+                                switch row {
+                                case .watch(let watch): scheduledRow(watch)
+                                case .automation(let trigger):
+                                    AutomationRow(trigger: trigger, store: automationStore) {
+                                        model.scheduleOverviewRefresh(for: focusID)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+            }
+            if rows.isEmpty && !automationStore.busy {
+                ContentUnavailableView("No Scheduled Watches", systemImage: "clock")
             }
         }
     }
@@ -439,7 +480,7 @@ struct PaneOverviewView: View {
             if track.status == .failed {
                 TrackSubtitle(badgeLabel: "Failed", badgeTint: .red, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
             } else if track.status == .needsInput {
-                TrackSubtitle(badgeLabel: "Needs input", badgeTint: Color.orange, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
+                TrackSubtitle(badgeLabel: track.inputLabel, badgeTint: Color.orange, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
             } else {
                 TrackSubtitle(badgeLabel: "Unread", badgeTint: Color.accentColor, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
             }
@@ -485,7 +526,11 @@ struct PaneOverviewView: View {
                                 .background(Color.pillFill, in: Capsule())
                         }
                         Spacer(minLength: 6)
-                        trackRightMeta(track, isWaitOnly: isWaitOnly)
+                        if hoveringTrack == track.id && track.session != nil {
+                            Color.clear.frame(width: track.status == .ready ? 62 : 30, height: 1)
+                        } else {
+                            trackRightMeta(track, isWaitOnly: isWaitOnly)
+                        }
                     }
 
                     if let badgeLabel = subtitle.badgeLabel {
@@ -516,15 +561,78 @@ struct PaneOverviewView: View {
         }
         .buttonStyle(OverviewRowButtonStyle())
         .disabled(track.session == nil)
+#if os(macOS)
+        .overlay(alignment: .topTrailing) {
+            if hoveringTrack == track.id, let session = track.session {
+                HStack(spacing: 4) {
+                    if track.status == .ready {
+                        quickAction("Mark Read", symbol: "checkmark.circle") { model.markRead(session, force: true) }
+                    }
+                    if (bucket == .idle || track.status == .ready) && canArchive(track, session) {
+                        quickAction("Archive", symbol: "archivebox") { nav.archive(session, model: model) }
+                    } else {
+                        quickAction("Inspect", symbol: "list.bullet.indent") { inspect(session) }
+                    }
+                }
+                .padding(.top, 3)
+            }
+        }
+        .onHover { inside in
+            if inside { hoveringTrack = track.id }
+            else if hoveringTrack == track.id { hoveringTrack = nil }
+        }
+#endif
         .contextMenu {
-            if let conv = track.session { AgentMenu(id: conv) }
+            if let conv = track.session {
+                Button("Inspect", systemImage: "list.bullet.indent") { inspect(conv) }
+                if track.status == .ready {
+                    Button("Mark Read", systemImage: "checkmark.circle") {
+                        guard !nav.isIgnoringDrawerTap else { return }
+                        model.markRead(conv, force: true)
+                    }
+                }
+                AgentMenu(id: conv)
+            }
         }
     }
+
+    private func inspect(_ session: String) {
+        guard !nav.isIgnoringDrawerTap else { return }
+        inspecting = AgentCardTarget(id: session, initialTab: .steps)
+    }
+
+#if os(macOS)
+    private func canArchive(_ track: OverviewTrack, _ session: String) -> Bool {
+        !track.subagent && session != model.homeSessionID && !model.archivedSessions.contains(session)
+    }
+
+    private func quickAction(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button {
+            guard !nav.isIgnoringDrawerTap else { return }
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: ui(12), weight: .medium))
+                .foregroundStyle(Color.ink2)
+                .frame(width: 28, height: 28)
+                .background(Color.pillFill, in: .circle)
+                .hitArea(.circle)
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+    }
+#endif
 
     @ViewBuilder
     private func trackRightMeta(_ track: OverviewTrack, isWaitOnly: Bool) -> some View {
         let hasWakeClock = (track.nextWake ?? 0) > 0
         HStack(spacing: 6) {
+            if isWaitOnly && track.waitKind == .ci {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 11)).foregroundStyle(Color.ink2)
+                    .accessibilityLabel("Waiting for CI")
+            }
             if let wake = track.nextWake, wake > 0 {
                 HStack(spacing: 3) {
                     Image(systemName: "clock")
@@ -771,17 +879,23 @@ struct PaneOverviewView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         if item.needsReview == true && !model.archivedSessions.contains(item.session ?? focusID) {
-                            Circle()
-                                .fill(Color.orange)
-                                .frame(width: 6, height: 6)
+                            Text("Review")
+                                .font(.ui(size: 11, weight: .medium))
+                                .foregroundStyle(Color.orange)
+                                .fixedSize()
                         }
                     }
                     if let subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.ui(size: 12.5))
-                            .foregroundStyle(Color.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        HStack(spacing: 4) {
+                            if let sid = item.session, let owner = item.ownerLabel, !owner.isEmpty, subtitle.hasPrefix(owner) {
+                                BadgeMark(look: model.look(of: sid), size: 12)
+                            }
+                            Text(subtitle)
+                                .font(.ui(size: 12.5))
+                                .foregroundStyle(Color.ink2)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
                 }
                 Spacer(minLength: 6)
@@ -879,14 +993,23 @@ struct PaneOverviewView: View {
                         .lineLimit(1)
                         .agentSpans()
                     HStack(spacing: 8) {
-                        Text(Self.scheduleTimeLabel(watch.at))
-                            .font(.ui(size: 12.5))
-                            .monospacedDigit()
-                            .foregroundStyle(Color.ink2)
-                        Text("in \(until(watch.at))")
-                            .font(.ui(size: 12))
-                            .monospacedDigit()
-                            .foregroundStyle(Color(.tertiaryLabel))
+                        if watch.paused == true {
+                            Text("Paused").font(.ui(size: 12)).foregroundStyle(Color.orange)
+                        } else if let cron = watch.cron {
+                            Text(RoutineScheduleFormat.cadence(cron, zone: watch.timezone))
+                                .font(.ui(size: 12)).foregroundStyle(Color.ink2)
+                        } else if watch.at > 0 {
+                            Text(Self.scheduleTimeLabel(watch.at))
+                                .font(.ui(size: 12.5))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.ink2)
+                            if watch.at > now {
+                                Text("in \(until(watch.at))")
+                                    .font(.ui(size: 12))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color(.tertiaryLabel))
+                            }
+                        }
                         if !watch.agentLabel.isEmpty, watch.agentLabel != watch.title {
                             Text(watch.agentLabel)
                                 .font(.ui(size: 12))
@@ -1032,22 +1155,6 @@ struct PaneOverviewView: View {
     }
 
     // MARK: - Primitives
-
-    private func attentionSectionHeader(_ title: String, count: Int) -> some View {
-        HStack(alignment: .center, spacing: 6) {
-            Circle()
-                .fill(Color.orange)
-                .frame(width: 6, height: 6)
-            Text(title)
-                .font(.ui(size: 13.5, weight: .semibold))
-                .foregroundStyle(Color.orange)
-            Spacer(minLength: 0)
-            Text("\(count)")
-                .font(.ui(size: 12, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(Color(.tertiaryLabel))
-        }
-    }
 
     private func sectionHeader(_ title: String, count: Int? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {

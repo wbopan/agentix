@@ -240,6 +240,15 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         if let created, created > 0 { return created }
         return stableTs
     }
+    public var inputLabel: String {
+        switch statusReason {
+        case .question: "Question"
+        case .card: "Decision"
+        case .approval: "Review"
+        default: "Needs input"
+        }
+    }
+
     public var hasScheduledWatch: Bool { (nextWake ?? 0) > 0 }
     public var hasActiveWait: Bool { hasScheduledWatch || waitKind != nil }
 
@@ -378,8 +387,17 @@ public struct OverviewScheduled: Codable, Identifiable, Hashable, Sendable {
     public var agentColor: String?
     public var selfWake: Bool
 
+    public var routineId: String?
+    public var webhookId: String?
+    public var cron: String?
+    public var timezone: String?
+    public var paused: Bool?
+    public var consecutiveFailures: Int?
+    public var lastStatus: String?
+    public var automationID: String? { routineId ?? webhookId }
+
     /// Unique per-row SwiftUI identity when one scheduled `later` post targets multiple agents.
-    public var rowKey: String { "\(id):\(agent)" }
+    public var rowKey: String { automationID ?? "\(id):\(agent)" }
 
     public init(
         id: Int,
@@ -1184,5 +1202,48 @@ public enum OverviewToolbarLayout {
         }
 
         return Plan(showInToolbar: false, showCounts: true, pickerWidth: 0, trailingWidth: 0)
+    }
+}
+
+public enum OverviewScheduleEntry: Identifiable, Sendable {
+    case watch(OverviewScheduled)
+    case automation(AutomationTrigger)
+
+    public enum Section: String, CaseIterable, Sendable {
+        case paused = "Paused", earlier = "Earlier", today = "Today", tomorrow = "Tomorrow"
+        case later = "Later", routines = "Routines", webhooks = "Webhooks", ended = "Ended"
+    }
+
+    public var id: String {
+        switch self {
+        case .watch(let watch): watch.rowKey
+        case .automation(let item): item.id
+        }
+    }
+
+    public var time: Double {
+        switch self {
+        case .watch(let watch): watch.at
+        case .automation(let item): (item.nextRunAt ?? 0) / 1000
+        }
+    }
+
+    public func section(now: Date, calendar: Calendar = .current) -> Section {
+        switch self {
+        case .watch(let watch):
+            if watch.webhookId != nil { return .webhooks }
+            if watch.paused == true { return .paused }
+        case .automation(let item):
+            if !item.routine { return .webhooks }
+            if item.ended(at: now) { return .ended }
+            if !item.enabled && !item.pending { return .paused }
+        }
+        guard time > 0 else { return .routines }
+        let date = Date(timeIntervalSince1970: time)
+        if calendar.isDate(date, inSameDayAs: now) { return .today }
+        if date < now { return .earlier }
+        if let next = calendar.date(byAdding: .day, value: 1, to: now),
+           calendar.isDate(date, inSameDayAs: next) { return .tomorrow }
+        return .later
     }
 }

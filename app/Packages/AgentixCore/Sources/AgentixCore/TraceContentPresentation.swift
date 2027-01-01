@@ -291,3 +291,179 @@ public enum TraceContentPresentation {
         return 1
     }
 }
+
+extension TraceContentPresentation {
+    public struct Command: Sendable {
+        public let source: String
+        public let location: String?
+        public let exit: Int?
+        public let stdout: String
+        public let stderr: String
+    }
+
+    public struct Edit: Sendable {
+        public enum Line: Equatable, Sendable {
+            case context(String), addition(String), removal(String), header(String)
+        }
+        public let path: String?
+        public let lines: [Line]
+        public var added: Int { lines.count { if case .addition = $0 { true } else { false } } }
+        public var removed: Int { lines.count { if case .removal = $0 { true } else { false } } }
+
+        /// Keep blank lines, including a change to/from an empty file. Bound the quadratic
+        /// worst case for entirely different files; the original values remain in Fields.
+        static func replacement(from old: String, to new: String) -> [Line]? {
+            let before = splitLines(old), after = splitLines(new)
+            guard before.count + after.count <= 2_000 else { return nil }
+            // Keep an otherwise invisible line-ending-only change in the literal field view.
+            if before == after && old != new { return nil }
+            let diff = after.difference(from: before)
+            var deleted = Set<Int>(), inserted = Set<Int>()
+            for change in diff {
+                switch change {
+                case .remove(let i, _, _): deleted.insert(i)
+                case .insert(let i, _, _): inserted.insert(i)
+                }
+            }
+            var i = 0, j = 0, rows: [Line] = []
+            while i < before.count || j < after.count {
+                if deleted.contains(i) {
+                    rows.append(.removal(before[i]))
+                    i += 1
+                } else if inserted.contains(j) {
+                    rows.append(.addition(after[j]))
+                    j += 1
+                } else {
+                    rows.append(.context(before[i]))
+                    i += 1
+                    j += 1
+                }
+            }
+            return rows
+        }
+
+        static func splitLines(_ text: String) -> [String] {
+            guard !text.isEmpty else { return [] }
+            var lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+            if lines.last == "" { lines.removeLast() }
+            return lines
+        }
+
+        static func patch(_ text: String) -> [Line]? {
+            let lines = splitLines(text)
+            guard lines.count <= 4_000 else { return nil }
+            var inHunk = false
+            var rows: [Line] = []
+            for line in lines {
+                if line.hasPrefix("*** ") || line.hasPrefix("diff --git ") || line.hasPrefix("@@") {
+                    inHunk = line.hasPrefix("@@") || line.hasPrefix("*** Add File:")
+                        || line.hasPrefix("*** Update File:") || line.hasPrefix("*** Move to:")
+                    rows.append(.header(line))
+                } else if !inHunk && (line.hasPrefix("--- ") || line.hasPrefix("+++ ")) {
+                    rows.append(.header(line))
+                } else if inHunk, line.hasPrefix("+") {
+                    rows.append(.addition(String(line.dropFirst())))
+                } else if inHunk, line.hasPrefix("-") {
+                    rows.append(.removal(String(line.dropFirst())))
+                } else if inHunk, line.hasPrefix(" ") {
+                    rows.append(.context(String(line.dropFirst())))
+                } else {
+                    rows.append(.header(line))
+                }
+            }
+            return rows.contains(where: {
+                switch $0 {
+                case .addition, .removal: return true
+                default: return false
+                }
+            }) ? rows : nil
+        }
+    }
+
+    public enum Overview: Sendable {
+        case prose(title: String?, audience: String?, body: String)
+        case command(Command)
+        case edit(Edit)
+        case error(String)
+    }
+
+    public static func overview(for item: Item, stripInbox: (String) -> String = { $0 }) -> Overview? {
+        if item.kind == "error" { return .error(item.body) }
+        if proseItemKinds.contains(item.kind) {
+            let inbox = item.kind == "inbox" || item.kind == "wake"
+            let parts = [item.cite, inbox ? stripInbox(item.body) : item.body].compactMap { $0 }.filter { !$0.isEmpty }
+            guard !parts.isEmpty else { return nil }
+            return .prose(title: item.title, audience: item.sender.map { "@\($0)" }, body: parts.joined(separator: "\n\n"))
+        }
+        guard let tool = item.tool else { return nil }
+        guard let category = TraceFilter.category(item) else { return nil }
+        var args = TraceWireProperties.toolArguments(for: item)
+        if tool.name == "call_mcp_tool", case .object(let nested)? = args["Arguments"] { args = nested }
+        func string(_ keys: String...) -> String? {
+            for key in keys {
+                if case .string(let value)? = args[key] { return value }
+            }
+            return nil
+        }
+        func strings(_ key: String) -> [String] {
+            guard case .array(let values)? = args[key] else { return [] }
+            return values.compactMap { if case .string(let value) = $0 { value } else { nil } }
+        }
+        let key = TraceWireProperties.displayName(for: item).lowercased()
+        switch category {
+        case .commands:
+            let command = tool.command ?? string("command", "CommandLine", "cmd", "input", "code")
+                ?? strings("command").joined(separator: " ")
+            guard !command.isEmpty else { return nil }
+            var output = tool.output ?? "", stderr = ""
+            var exit = tool.exit
+            // Only a remote command has a documented response envelope. Local stdout can
+            // itself contain arbitrary JSON, including strings named "stderr" and "exit_code".
+            if key == "node_exec", let result = TraceWireProperties.decodeJSONObject(tool.output),
+               case .string(let out)? = result["stdout"] {
+                output = out
+                if case .string(let err)? = result["stderr"] { stderr = err }
+                if case .int(let code)? = result["exit_code"] { exit = Int(exactly: code) }
+            }
+            let location = [string("node_id"), string("workdir", "cwd", "Cwd", "working_directory") ?? tool.cwd]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  ")
+            return .command(Command(source: command, location: location.isEmpty ? nil : location,
+                                    exit: exit, stdout: output, stderr: stderr))
+        case .edits:
+            let path = string("file_path", "Path", "path", "TargetFile")
+            if let patch = string("patch", "input", "diff", "raw"), patch.utf8.count <= 256_000,
+               let lines = Edit.patch(patch) { return .edit(Edit(path: path, lines: lines)) }
+            var pairs = [args]
+            if case .array(let edits)? = args["edits"] ?? args["Edits"] ?? args["ReplacementChunks"] {
+                pairs = edits.compactMap { if case .object(let pair) = $0 { pair } else { nil } }
+                guard pairs.count == edits.count, pairs.count <= 100 else { return nil }
+            }
+            var lines: [Edit.Line] = []
+            for pair in pairs {
+                guard case .string(let old)? = pair["old_string"] ?? pair["Target"] ?? pair["TargetContent"],
+                      case .string(let new)? = pair["new_string"] ?? pair["Replacement"] ?? pair["ReplacementContent"],
+                      old.utf8.count + new.utf8.count <= 256_000,
+                      let changes = Edit.replacement(from: old, to: new) else { return nil }
+                if !lines.isEmpty { lines.append(.header("@@")) }
+                lines += changes
+                guard lines.count <= 4_000 else { return nil }
+            }
+            if !lines.isEmpty { return .edit(Edit(path: path, lines: lines)) }
+            return nil
+        case .board:
+            let bubbles = strings("bubbles")
+            let message = bubbles.isEmpty
+                ? string("text", "message", "Message", "brief", "prompt", "body", "reason") ?? tool.post ?? item.userMessageText
+                : bubbles.joined(separator: "\n\n")
+            guard let message, !message.isEmpty else { return nil }
+            var names = strings("to")
+            if names.isEmpty, let one = string("to", "Recipient"), !one.isEmpty { names = [one] }
+            if names.isEmpty, key == "spawn", let name = string("id") { names = [name] }
+            let recipients = names.map { $0.hasPrefix("@") ? $0 : "@" + $0 }.joined(separator: ", ")
+            let audience = [recipients, string("channel").map { "#" + $0 }].compactMap { $0 }
+                .filter { !$0.isEmpty }.joined(separator: "  ")
+            return .prose(title: string("title"), audience: audience.isEmpty ? nil : audience, body: message)
+        default: return nil
+        }
+    }
+}
