@@ -30,7 +30,7 @@ for ((i=0; i<100; i++)); do
   kill -0 "$hub" "$stall"
   port=$(sed -nE 's|^swarmd listening on http://127.0.0.1:([0-9]+).*|\1|p' "$work/hub.log")
   if [[ -n "$port" && -s "$work/stall.log" ]]; then
-    "$bundle/MacOS/RouteCheck" "$port" "$work/data/token" "$work/stall.log"
+    HOME="$work" CFFIXED_USER_HOME="$work" "$bundle/MacOS/RouteCheck" "$port" "$work/data/token" "$work/stall.log"
     exit 0
   fi
   sleep 0.1

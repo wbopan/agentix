@@ -1019,6 +1019,7 @@ struct ChatView: View {
             }
 
         case .retry(let itemId):
+            guard model.unsentPayloads[itemId]?.sessionID == sessionID else { return }
             Task { await model.retry(itemId) }
 
         case .editPending(let itemId):
@@ -1038,7 +1039,7 @@ struct ChatView: View {
             composer.focus()
 
         case .discard(let itemId):
-            model.discard(itemId)
+            model.discardFailed(itemId, in: sessionID, feedback: nav.keys.feedback, undo: nav.keys.undo)
 
         case .loadOlder:
             shown = max(shown, initialShownCount(for: detail?.items)) + 80

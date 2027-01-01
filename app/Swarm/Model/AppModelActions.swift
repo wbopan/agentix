@@ -337,6 +337,40 @@ extension AppModel {
         )
     }
 
+    /// Only a local failure can be undone. Restoring the original retry key preserves
+    /// deduplication, and a reconnect must never send a restored message automatically.
+    func discardFailed(_ key: String, in session: String, feedback: ToastCenter, undo: UndoManager?) {
+        guard let payload = unsentPayloads[key], payload.sessionID == session,
+              sendGuard.unsent[key]?.sessionID == session,
+              let item = details.peek(session)?.items.first(where: { $0.id == key && $0.local == "failed" }) else { return }
+        let generation = serverGeneration
+        discard(key)
+        feedback.offerUndo("Message removed", name: "Remove Message", manager: undo) { [weak self, weak feedback] in
+            guard let self, generation == self.serverGeneration,
+                  !self.sendGuard.inFlight.contains(key), self.unsentPayloads[key] == nil else { return }
+            guard var detail = self.details.peek(session), self.createdNew[session] == nil else {
+                feedback?.show("Conversation changed. Couldn’t restore the message.")
+                return
+            }
+            detail.apply(upsert: [item], remove: [])
+            guard detail.items.contains(where: { $0.id == key }) else {
+                feedback?.show("Message already delivered")
+                return
+            }
+            let entry = SendQueueGuard.Entry(key: key, sessionID: session, seq: payload.seq, retryable: false,
+                                             clientMsgID: payload.clientMsgID, startedAt: payload.started.timeIntervalSince1970)
+            guard self.sendGuard.fail(entry) else { return }
+            self.unsentPayloads[key] = payload
+            for (id, image) in zip(payload.draftKeys, payload.attachments.filter(\.isImage)) {
+                ChatMediaCache.shared.saveDraft(image, key: id)
+            }
+            self.drafts.retainSend(payload.clientMsgID, session: session, text: payload.text,
+                                   hasAttachments: !payload.attachments.isEmpty)
+            self.drafts.flush()
+            self.details[session] = detail
+        }
+    }
+
     func discard(_ key: String) {
         sendGuard.discard(key)
         sendSleepTasks.removeValue(forKey: key)?.cancel()

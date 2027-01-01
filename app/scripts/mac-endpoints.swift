@@ -70,6 +70,30 @@ struct HubEndpointTest {
         }
         print("Hub endpoint round trip passed")
 
+        // Exercise the same action that the connection menu and the transcript call.
+        model.switchRoute()
+        try await waitForStream("alternate", previous: "primary", count: 2)
+        precondition(model.endpoints.route == .alternate && model.serverGeneration == generation)
+        precondition(model.drafts[state.id] == "Draft" && model.details[state.id] == detail)
+        model.switchRoute()
+        try await waitForStream("primary", previous: "alternate", count: 3)
+        precondition(model.endpoints.route == .primary && model.api.token == token)
+        print("Connection menu route switch passed")
+
+        // The ephemeral Hub has no such conversation. A failed marker must roll back
+        // without advancing either of the timestamp-based watermarks.
+        let initialRead = model.readStates.peek(state.id)
+        model.toggleUnread(state.id)
+        precondition(model.hasUnread(state.id))
+        for _ in 0..<200 {
+            if !model.hasUnread(state.id) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        precondition(!model.hasUnread(state.id) && model.actionError != nil)
+        precondition(model.readStates.peek(state.id) == initialRead)
+        model.actionError = nil
+        print("Rejected manual mark rollback passed")
+
         // The disposable Hub has no runner. Hold a real send in backoff, then change credentials.
         let file = Attachment(name: "sample.txt", mime: "text/plain", data: Data("demo".utf8))
         let sending = Task { await model.send(state.id, text: "test", attachments: [file]) }
@@ -90,6 +114,31 @@ struct HubEndpointTest {
             $0["kind"] as? String == "http" && $0["path"] as? String == "/v1/sessions/chat/messages"
         }.count == 1)
         print("Hub identity isolation passed")
+
+        // A send rejected by the disposable Hub must be recoverable, even after
+        // removing it and typing something else. Undo cannot implicitly retry it.
+        model.details[state.id] = detail
+        let message = model.drafts.beginSend(state.id, text: "unsent", hasAttachments: true)
+        await model.send(state.id, text: "unsent", attachments: [file], clientMsgID: message)
+        guard let key = model.unsentPayloads.first(where: { $0.value.clientMsgID == message })?.key else {
+            fatalError("The rejected message did not reach the pending tray")
+        }
+        let feedback = ToastCenter()
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        manager.beginUndoGrouping()
+        model.discardFailed(key, in: state.id, feedback: feedback, undo: manager)
+        manager.endUndoGrouping()
+        precondition(feedback.first?.label == "Undo" && manager.canUndo && model.unsentPayloads[key] == nil)
+        model.drafts[state.id] = "New text"
+        manager.undo()
+        precondition(feedback.first == nil && model.drafts[state.id] == "New text")
+        precondition(model.unsentPayloads[key]?.clientMsgID == message)
+        precondition(model.unsentPayloads[key]?.attachments.first?.data == file.data)
+        precondition(model.sendGuard.unsent[key]?.retryable == false && model.sendGuard.inFlight.isEmpty)
+        precondition(model.details[state.id]?.items.contains { $0.id == key && $0.local == "failed" } == true)
+        model.discard(key)
+        print("Rejected send, native undo and draft preservation passed")
 
         let endpoints = model.endpoints
         model.configureHub(endpoints, token: token)

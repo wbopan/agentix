@@ -7,7 +7,7 @@ lib="$app/MacOS"
 work=$(mktemp -d)
 bundle="$work/NavigationCheck.app/Contents"
 mkdir -p "$bundle/MacOS" "$bundle/Resources"
-ln -s "$app/Resources/Web" "$bundle/Resources/Web"
+cp -R "$app/Resources/Web" "$bundle/Resources/Web"
 plutil -create xml1 "$bundle/Info.plist"
 plutil -insert CFBundleIdentifier -string "com.example.navigation-check.$(uuidgen)" "$bundle/Info.plist"
 plutil -insert CFBundleExecutable -string NavigationCheck "$bundle/Info.plist"

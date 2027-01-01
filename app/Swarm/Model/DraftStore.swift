@@ -71,13 +71,16 @@ final class DraftStore {
     /// Neither file bytes nor an instruction to retry are written to disk.
     func beginSend(_ session: String, text: String, hasAttachments: Bool, from sender: ChatWebHost? = nil) -> String {
         let id = UUID().uuidString.lowercased()
-        if !text.isEmpty {
-            awaiting.append(Interrupted(id: id, session: session, text: text, hasAttachments: hasAttachments))
-            dirty = true
-        }
+        retainSend(id, session: session, text: text, hasAttachments: hasAttachments)
         publish("", for: session, from: sender)
         flush()
         return id
+    }
+
+    func retainSend(_ id: String, session: String, text: String, hasAttachments: Bool) {
+        guard !text.isEmpty, !awaiting.contains(where: { $0.id == id }) else { return }
+        awaiting.append(Interrupted(id: id, session: session, text: text, hasAttachments: hasAttachments))
+        dirty = true
     }
 
     func resolve(_ id: String) {
