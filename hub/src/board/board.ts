@@ -588,7 +588,10 @@ export class Board {
         if (ref && this.one("SELECT 1 FROM post_citations WHERE ref = ? AND seq = ?", ref, latestCitation.seq)) triggerId = ref;
       }
       turnSource = hasCitedHuman ? "person" : selfWake ? "self" : (personSubOnly || peerSubOnly) ? "sub" : "board";
-      const isBackgroundWake = turnSource === "board" || turnSource === "self" || turnSource === "sub";
+      // A failed system report must not propagate again. Keep the source on
+      // the turn across restarts, including when unrelated subscriptions arrive.
+      if (turnSource === "board" && batch.every(p => !p.is_direct || p.sender === SYSTEM)) turnSource = "system";
+      const isBackgroundWake = turnSource === "board" || turnSource === "self" || turnSource === "sub" || turnSource === "system";
       const isUserWake = turnSource === "person";
       const idleMs = recycle.idleDurationMs(this, a, now);
       if (

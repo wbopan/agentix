@@ -1,3 +1,5 @@
+import { SYSTEM } from "../src/board/base";
+import { CI_PREFIX } from "../src/board/ci";
 import { boardSnapshot } from "../src/board/recycle";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -117,7 +119,7 @@ async function runner() {
   const wakes = engine.turns;
   await vi.waitFor(() => expect(host.hub.board.link.connected("local")).toBe(true));
   return {
-    wakes,
+    engine, wakes,
     async wake(index: number) {
       await vi.waitFor(() => expect(wakes[index]?.session_id).toBe(session), { timeout: 2500 });
       return wakes[index];
@@ -131,6 +133,89 @@ async function runner() {
     },
   };
 }
+
+function addPeer(name: string, parent?: string) {
+  const b = host.hub.board;
+  b.create(name, { machine: "local", path: "." }, { engine: "codex", model: "default" }, name);
+  b.sql.exec("UPDATE agents SET session_id=?,spawned_by=? WHERE name=?", name, parent ?? "", name);
+}
+
+it("ignores a replayed end frame both while idle and during a new direct turn", async () => {
+  const b = host.hub.board;
+  addPeer("parent");
+  addPeer("sender");
+  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+  const { engine, wake } = await runner();
+  b.post("sender", agent, "Review", "Check the patch", [agent]);
+  const failure = { type: "turn_end" as const, agent, turn: (await wake(0)).turn, stop: "error", error: "Failed once" };
+  engine.receive({ ...failure, turn: failure.turn - 1 });
+  expect(b.agent(agent)).toMatchObject({ working: 1, turn: failure.turn });
+  engine.receive(failure);
+  const recipients = () => b.all("SELECT name FROM posts JOIN mentions USING(seq) WHERE sender=?", SYSTEM);
+  expect(recipients()).toEqual([{ name: "sender" }]);
+  const finished = b.agent(agent);
+  engine.receive(failure);
+  engine.receive({ ...failure, agent: null, session_id: session });
+  expect(recipients()).toEqual([{ name: "sender" }]);
+  expect(b.agent(agent)).toEqual(finished);
+  engine.receive({ type: "own_turn", session_id: session });
+  const direct = b.agent(agent);
+  expect(direct).toMatchObject({ working: 2, turn: failure.turn });
+  engine.receive({ ...failure, stop: "cancelled" });
+  engine.receive(failure);
+  expect(b.agent(agent)).toEqual(direct);
+  expect(recipients()).toEqual([{ name: "sender" }]);
+  engine.receive({ type: "own_end", session_id: session, stop: "error", error: "Direct input failed" });
+  expect(recipients()).toEqual([{ name: "sender" }, { name: "parent" }]);
+});
+
+it("does not forward the failure of a system report up another level", async () => {
+  const b = host.hub.board;
+  addPeer("parent");
+  addPeer("sender", "parent");
+  const { engine, wake } = await runner();
+  b.post("sender", agent, "Review", "Check the patch", [agent]);
+  engine.receive({ type: "turn_end", agent, turn: (await wake(0)).turn, stop: "error", error: "Build failed" });
+  const sender = b.agent("sender")!;
+  expect(sender.working).toBe(1);
+  engine.receive({ type: "turn_end", agent: "sender", turn: sender.turn, stop: "error", error: "Report failed" });
+  expect(b.agent("sender")!.last_error).toContain("Report failed");
+  expect(b.all("SELECT name FROM posts JOIN mentions USING(seq) WHERE sender=?", SYSTEM)).toEqual([{ name: "sender" }]);
+  expect(b.agent("parent")!.working).toBe(0);
+});
+
+it("preserves a real requester when its post arrives with a system notice", async () => {
+  const b = host.hub.board;
+  addPeer("parent");
+  addPeer("sender");
+  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+  b.post(SYSTEM, agent, "Notice", "Previous failure", [agent], false, undefined, "direct");
+  b.post("sender", agent, "Review", "New request", [agent]);
+  const { wake, end } = await runner();
+  const first = await wake(0);
+  expect(first.text).toContain("Previous failure");
+  expect(first.text).toContain("New request");
+  await end(first.turn);
+  expect(b.all("SELECT name FROM posts JOIN mentions USING(seq) WHERE sender=? ORDER BY seq", SYSTEM))
+    .toEqual([{ name: agent }, { name: "sender" }]);
+});
+
+it.each(["private reminder", "CI", "webhook"])("still reports a failed %s to the spawner", async kind => {
+  const b = host.hub.board;
+  addPeer("parent");
+  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+  const { wake, end } = await runner();
+  if (kind === "webhook") {
+    const hook = await (await request("/v1/webhooks", "POST", { agent })).json() as { id: string; token: string };
+    expect((await request("/v1/hooks/" + hook.id, "POST", "build", hook.token)).status).toBe(202);
+  } else {
+    b.sql.exec("INSERT INTO inbox(agent,text,ts,private_wake) VALUES(?,?,?,?)",
+      agent, kind === "CI" ? CI_PREFIX + "build" : "Check back", b.now(), Number(kind !== "CI"));
+    b.pump(agent);
+  }
+  await end((await wake(0)).turn);
+  expect(b.all("SELECT name FROM posts JOIN mentions USING(seq) WHERE sender=?", SYSTEM)).toEqual([{ name: "parent" }]);
+});
 
 it.each(["event", "alert"])("retries an undelivered %s with its private trigger identity", async kind => {
   const b = host.hub.board;
@@ -149,6 +234,9 @@ it.each(["event", "alert"])("retries an undelivered %s with its private trigger 
   expect(first.text).toContain(kind === "event" ? "[Webhook event]" : "[Routine alert]");
   expect(first.text).not.toContain("scheduled wake-up");
   await peer.end(first.turn, true);
+  const waiting = b.agent(agent);
+  await peer.end(first.turn, true);
+  expect(b.agent(agent)).toEqual(waiting);
   expect(b.all("SELECT trigger_id,private_wake FROM inbox")).toEqual([{ trigger_id: id, private_wake: 1 }]);
   expect(b.agent(agent)!.retry_at).toBeGreaterThan(0);
   b.sql.exec("UPDATE agents SET retry_at=1 WHERE name=?", agent);

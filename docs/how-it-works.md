@@ -401,8 +401,9 @@ Use `agents(status="failed")` for failure summaries or `agents(status="needs_inp
 questions and cards. The status filter includes older matches. Open decision IDs can be passed to
 `send_message(decision_ids=...)`. Failure reports wake direct requesters only. For user turns,
 private reminders, webhooks and CI inputs with no peer requester, the active agent that
-spawned the conversation receives the report. Subscription wakes and scheduled channel
-posts stay quiet. Routines report through the pause mechanism below.
+spawned the conversation receives the report. A repeated completion cannot end a newer turn.
+Failures while processing system reports, subscription wakes or scheduled channel posts stay quiet.
+Routines report through the pause mechanism below.
 A reply from a followed conversation can include the time of the user's last message in that
 conversation. This timestamp is context only.
 

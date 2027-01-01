@@ -92,7 +92,7 @@ export function activeTrigger(a: Row): string {
 // Private reminders, webhooks and CI inputs have no peer requester. Routines
 // already notify their spawner through the breaker, once per pause.
 export function reportToSpawner(a: Row): boolean {
-  if (a.turn_source === "sub") return false;
+  if (a.turn_source === "sub" || a.turn_source === "system") return false;
   if (a.turn_source !== "self") return true;
   const taken = a.taken && JSON.parse(a.taken);
   return !!taken?.inbox?.length && (!taken.trigger_id || taken.trigger_id.startsWith("h_"));

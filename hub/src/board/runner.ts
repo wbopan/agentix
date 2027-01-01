@@ -298,6 +298,9 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
     if (reply && (m.type === "own_end" || (m.type === "turn_end" && m.turn === a.turn))) reply.closed = true;
     return;
   }
+  // A direct turn reuses the last board turn number. Check ownership before
+  // dispatching even a session-only frame, so a replay cannot open or end it.
+  if (m.type === "turn_end" && (a.working !== 1 || m.turn !== a.turn)) return;
   if (!m.agent) {
     if (m.type === "own_end") {
       if (!a.working) return b.finishChat(a.name);
@@ -439,7 +442,6 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       b.sql.exec("UPDATE agents SET turn_outcome = 'pending' WHERE name = ?", a.name);
     }
   } else if (m.type === "turn_end") {
-    if (m.turn !== a.turn) return;
     let retrying = false;
     if (m.stop === "cancelled") b.finishChat(a.name);
     const trigger = activeTrigger(a);
