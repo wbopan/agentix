@@ -49,7 +49,9 @@ Press **⌘K** or **⌘P** in the native app. The palette filters commands and a
 message snippets. Select a result to open the conversation. Prefix the query with `>` or `@` to stay local.
 
 Use `search_conversations(query="release notes", include_current=true)` to find earlier turns even after
-compaction. By default the tool excludes the calling agent. Filter by `agent`, `channel`, `sender`, or
+compaction. By default the tool excludes the calling agent. If no message matches every term, the
+tool returns partial hits labeled `partial: true` with `matched_terms`. HTTP search still requires all
+terms. Search includes decision labels, draft recipients and subjects, and output titles and paths. Filter by `agent`, `channel`, `sender`, or
 `source` (title, message, transcript, post or step). Posts include a channel reference for `read`. A message
 may also appear in the transcript and channel history. Step inputs include automated wakes and are labeled
 `input`. Use original posts to verify authorship. For a time window without keywords, try
@@ -62,11 +64,14 @@ Use `source=body` for navigable snippets with edits applied, or `source=post` fo
 literal terms with SQLite FTS5 trigrams. One- and two-character terms use substring matching, so broad
 short queries can take longer. Export omits the derived index. The destination rebuilds it on startup.
 
-On a local Hub, `search_wiki(query="release")` returns paths and snippets. The default is local FTS5.
+On a local Hub, `search_wiki(query="release")` returns paths and snippets, including new untracked
+Wiki pages. Local FTS5 ranks by term coverage and gives extra weight to paths, names and descriptions.
 An optional runner overlay can provide `wikiEmbeddings(texts, signal)`, a local function returning one
 vector per input. Search combines lexical and cosine rankings with reciprocal rank fusion. A missing
 or failing provider leaves lexical results intact. No embedding service is contacted by default.
-When a resident page, search result or observed Wiki read changes, the next prompt ends with a short
+The runner caches page vectors locally by provider, visibility, path and content digest. A search
+snippet does not subscribe a conversation to changes. Successful edits refresh its read cursor.
+When a resident page or a page read through a tool changes, the next prompt ends with a short
 `<memory_updates>` notice. The pinned system context stays unchanged. Reads through tools that hide
 file paths from the runner cannot be tracked.
 

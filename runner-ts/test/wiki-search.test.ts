@@ -1,15 +1,17 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { HOME, STATE } from "../src/env/paths";
 import { seedWiki } from "../src/home/home";
+import { pinSessionResident, residentFiles } from "../src/home/wiki";
 import { searchWiki } from "../src/home/wiki-search";
 import { memoryUpdates, trackWikiRead } from "../src/home/wiki-updates";
 import { overlay } from "../src/overlay";
 
+seedWiki(join(HOME, "personal-wiki"), {});
+
 it("combines local vector and text results and falls back when the provider fails", async () => {
   const root = join(HOME, "personal-wiki");
-  seedWiki(root, {});
   const path = "topics/guide.md";
   writeFileSync(join(root, path), "compiling tests");
   const lexical = await searchWiki("compiling", 1, "test", false);
@@ -24,6 +26,8 @@ it("combines local vector and text results and falls back when the provider fail
     expect(await searchWiki("compiling", 1, "test", false)).toEqual(lexical);
     expect(await searchWiki("compiled", 1, "test", false)).toEqual([]);
   } finally { overlay.wikiEmbeddings = previous; }
+  // Only a full tool read should subscribe this search session to drift.
+  trackWikiRead("test", { title: "Read", rawInput: { file_path: join(root, path) } });
   trackWikiRead("reader", { kind: "read", rawInput: { file_path: join(root, path) } });
   writeFileSync(join(root, path), "changed");
   expect(await searchWiki("compiling", 1, "new", false)).toEqual([]);
@@ -33,4 +37,138 @@ it("combines local vector and text results and falls back when the provider fail
     change!.accepted();
     expect(memoryUpdates(HOME, STATE, "codex", sid)).toBeUndefined();
   }
+});
+
+it("keeps snippet hits out of read cursors and advances only completed edits", async () => {
+  const path = "topics/cursor.md";
+  const file = join(HOME, "personal-wiki", path);
+  writeFileSync(file, "cursor-guide");
+  expect(await searchWiki("cursor-guide", 1, "snippets", false)).toHaveLength(1);
+  trackWikiRead("editor", { title: "Read", rawInput: { path: file } });
+  trackWikiRead("editor", { title: "Edit", toolCallId: "edit", status: "in_progress", rawInput: { file_path: file } });
+  writeFileSync(file, "second");
+  trackWikiRead("editor", { toolCallId: "edit", status: "completed" });
+  expect.soft(memoryUpdates(HOME, STATE, "codex", "editor")).toBeUndefined();
+  expect.soft(memoryUpdates(HOME, STATE, "codex", "snippets")).toBeUndefined();
+  writeFileSync(file, "third");
+  trackWikiRead("editor", { title: "Write", rawInput: { file_path: file }, status: "failed" });
+  expect(memoryUpdates(HOME, STATE, "codex", "editor")?.text).toContain(path);
+});
+
+it("keeps completed edits when a prompt acknowledges an earlier revision", () => {
+  const path = "topics/delayed-ack.md";
+  const file = join(HOME, "personal-wiki", path);
+  writeFileSync(file, "first");
+  trackWikiRead("late", { title: "Read", rawInput: { path: file } });
+  writeFileSync(file, "peer");
+  const pending = memoryUpdates(HOME, STATE, "codex", "late");
+  expect(pending?.text).toContain(path);
+  writeFileSync(file, "own");
+  trackWikiRead("late", { title: "Edit", status: "completed", rawInput: { path: file } });
+  pending!.accepted();
+  expect(memoryUpdates(HOME, STATE, "codex", "late")).toBeUndefined();
+  writeFileSync(file, "another peer");
+  expect(memoryUpdates(HOME, STATE, "codex", "late")?.text).toContain(path);
+});
+
+it("tracks changes in completed ACP diff events without subscribing to cancelled edits", () => {
+  const path = "topics/diff.md";
+  const file = join(HOME, "personal-wiki", path);
+  writeFileSync(file, "first");
+  trackWikiRead("diff", { title: "Read", rawInput: { path: file } });
+  writeFileSync(file, "second");
+  trackWikiRead("diff", { kind: "edit", status: "completed", content: [{ type: "diff", path: file }] });
+  expect(memoryUpdates(HOME, STATE, "codex", "diff")).toBeUndefined();
+  trackWikiRead("diff", { kind: "edit", status: "in_progress", locations: [{ path: file }], toolCallId: "1" });
+  writeFileSync(file, "third");
+  trackWikiRead("diff", { toolCallId: "1", status: "cancelled" });
+  expect(memoryUpdates(HOME, STATE, "codex", "diff")?.text).toContain(path);
+});
+
+it("keeps the Claude cursor and snippets on the filtered side of the resident snapshot", async () => {
+  const oldFilter = overlay.filterClaudeWiki;
+  const file = join(HOME, "personal-wiki", "profile.md");
+  const before = readFileSync(file, "utf8");
+  try {
+    overlay.filterClaudeWiki = (_name, text) => text.replace(/^hidden:.*$/gm, "");
+    writeFileSync(file, "text\nhidden:old");
+    pinSessionResident(STATE, "filtered", "claude", residentFiles(HOME, "claude"));
+    writeFileSync(file, "edit\nhidden:confidential");
+    trackWikiRead("filtered", { title: "Write", rawInput: { file_path: file }, status: "completed" });
+    expect(memoryUpdates(HOME, STATE, "claude", "filtered")).toBeUndefined();
+    expect(await searchWiki("confidential", 1, "filtered", true)).toEqual([]);
+    expect(await searchWiki("confidential", 1, "other", false)).toMatchObject([{ path: "profile.md" }]);
+    writeFileSync(file, "peer edit\nhidden:confidential");
+    expect(memoryUpdates(HOME, STATE, "claude", "filtered")?.text).toContain("profile.md");
+  } finally {
+    writeFileSync(file, before);
+    overlay.filterClaudeWiki = oldFilter;
+  }
+});
+
+it("discovers new unindexed pages, ranks term coverage and strips frontmatter", async () => {
+  const root = join(HOME, "personal-wiki");
+  const path = "topics/new-page.md";
+  writeFileSync(join(root, path), "---\nname: telescope\ndescription: sunrise optics\n---\nUseful guide");
+  writeFileSync(join(root, "topics/other.md"), "sunrise");
+  const hits = await searchWiki("optics sunrise absent", 3, "fresh", false);
+  expect(hits[0]).toMatchObject({ path, snippet: "Useful guide" });
+  expect(hits[1].path).toBe("topics/other.md");
+});
+
+it("uses path and description for short queries and ranks more matching terms first", async () => {
+  const root = join(HOME, "personal-wiki");
+  writeFileSync(join(root, "topics/aaa.md"), "星图");
+  writeFileSync(join(root, "topics/zzz.md"), "---\nname: sky\ndescription: 星图\n---\nSurvey");
+  writeFileSync(join(root, "topics/zzzz.md"), "星图 catalog");
+  const results = await searchWiki("星图 catalog", 3, "short", false);
+  expect(results.map(r => r.path)).toEqual(["topics/zzzz.md", "topics/zzz.md", "topics/aaa.md"]);
+});
+
+it("rejects unusable provider results and refreshes cached vectors after a dimension change", async () => {
+  const previous = overlay.wikiEmbeddings;
+  const root = join(HOME, "personal-wiki");
+  writeFileSync(join(root, "topics/health.md"), "weather bulletin");
+  try {
+    const sizes: number[] = [];
+    let dimensions = 0;
+    overlay.wikiEmbeddings = async texts => {
+      sizes.push(texts.length);
+      return texts.map(text => Array.from({ length: dimensions }, () => text.length + 1));
+    };
+    const run = () => searchWiki("weather", 1, "dimensions", false);
+    expect(await run()).toMatchObject([{ path: "topics/health.md" }]);
+    dimensions = 3;
+    await run();
+    dimensions = 2;
+    await run();
+    await run();
+    expect(sizes[0]).toBeGreaterThan(1);
+    expect(sizes).toEqual([sizes[0], sizes[0], 1, sizes[0], 1]);
+  } finally { overlay.wikiEmbeddings = previous; }
+});
+
+it("caches unchanged vectors but recomputes the query and edited pages", async () => {
+  const root = join(HOME, "personal-wiki");
+  const file = join(root, "topics/cached.md");
+  writeFileSync(file, "stable entry");
+  const previous = overlay.wikiEmbeddings;
+  const calls: string[][] = [];
+  try {
+    overlay.wikiEmbeddings = async texts => {
+      calls.push(texts);
+      return texts.map(t => [1, t.length]);
+    };
+    for (const query of ["first", "second"]) await searchWiki(query, 2, "cache", false);
+    writeFileSync(file, "new entry");
+    await searchWiki("third", 2, "cache", false);
+    expect(calls[0]).toContain("stable entry");
+    expect(calls[1]).toEqual(["second"]);
+    expect(calls[2]).toEqual(["third", "new entry"]);
+    const cache = join(STATE, "wiki-embeddings.json");
+    expect(statSync(cache).mode & 0o777).toBe(0o600);
+    expect(readFileSync(cache, "utf8")).not.toContain("new entry");
+    await searchWiki("filtered", 1, "cache", true);
+    expect(calls[3]).toContain("new entry");
+  } finally { overlay.wikiEmbeddings = previous; }
 });

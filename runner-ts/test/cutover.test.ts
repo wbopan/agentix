@@ -137,8 +137,9 @@ it("binds direct sessions once on first MCP use and delivers a spawned peer's re
   const wiki = join(f.home, "personal-wiki");
   seedWiki(wiki, {});
   writeFileSync(join(wiki, "topics/guide.md"), "\u7d22\u5f15\u6d4b\u8bd5 reference");
+  writeFileSync(join(wiki, "topics/snippet.md"), "snippet-only");
   // Keep the reviewer active through the parent’s own_end quiet window.
-  const { e } = await f.engine({ FAKE_SLOW_MS: "9000" });
+  const { e } = await f.engine({ FAKE_SLOW_MS: "9000", FAKE_READ_FILE: join(wiki, "topics/guide.md") });
   e.detach();
   writeFileSync(join(f.state, "claude-models.json"), JSON.stringify({ models: [{ id: "m1", name: "Test" }], default: "m1" }));
   const local = async () => {
@@ -186,7 +187,7 @@ it("binds direct sessions once on first MCP use and delivers a spawned peer's re
   };
   const home = { name: "everything", session_id: "home-everything", machine: "m1", is_home: true };
   await vi.waitFor(async () => expect(await listAgents()).toMatchObject([home]), wait);
-  const res = await post("/v1/sessions", { cwd: f.home, engine: "claude-code", model: "m1", text: "first" });
+  const res = await post("/v1/sessions", { cwd: f.home, engine: "claude-code", model: "m1", text: "READ_FIXTURE" });
   const body = await res.text();
   expect(res.status, body + f.output()).toBe(200);
   const sid = JSON.parse(body).session.id;
@@ -217,6 +218,14 @@ it("binds direct sessions once on first MCP use and delivers a spawned peer's re
   for (const query of ["\u7d22", "\u7d22\u5f15", "\u7d22\u5f15\u6d4b\u8bd5", "REFERENCE"]) {
     expect(JSON.parse(await call("search_wiki", { query }))).toContainEqual(expect.objectContaining({ path: "topics/guide.md" }));
   }
+  // The engine read guide.md. The other hit never left the search results.
+  const cursors = join(f.state, "wiki-reads");
+  await vi.waitFor(() => {
+    const seen = readdirSync(cursors).map(path => readFileSync(join(cursors, path), "utf8"));
+    expect(seen.join(""), f.output()).toContain("topics/guide.md");
+  }, wait);
+  expect(await call("search_wiki", { query: "snippet-only" })).toContain("topics/snippet.md");
+  writeFileSync(join(wiki, "topics/snippet.md"), "Updated snippet");
   writeFileSync(join(wiki, "topics/guide.md"), "Updated reference");
   writeFileSync(join(wiki, "recent.md"), "Updated resident");
   // Use the bound session over HTTP and observe prompts delivered to the engine host.
@@ -244,6 +253,7 @@ it("binds direct sessions once on first MCP use and delivers a spawned peer's re
   await vi.waitFor(() => expect(f.output()).toContain("turn 1 of reviewer end_turn"), { timeout: 15_000 });
   await vi.waitFor(() => expect(prompts(), f.output()).toEqual([expect.stringMatching(/review-complete.*review-report/)]), wait);
   expect(prompts()[0]).toMatch(/review-report.*<memory_updates>.*guide.md.*recent.md.*<\/memory_updates>/);
+  expect(prompts()[0]).not.toContain("topics/snippet.md");
   expect(prompts()[0]).not.toContain("Updated resident");
   await call("spawn", { ...task, id: "blind", channel: "blind", subscribe: false });
   expect(await call("subscribe")).not.toContain("blind");

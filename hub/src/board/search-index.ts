@@ -25,11 +25,23 @@ const itemText = `CASE WHEN json_valid(s.body) THEN CASE
   WHEN ${json("kind")} IN ('agent','user','inbox') THEN
     trim(coalesce(${json("cite")},'')||char(10)||coalesce(${json("text")},''))
   END END`;
+// Index only visible labels and destinations, never draft bodies or raw widget code.
+const messageBody = `s.text
+  || CASE WHEN s.card_design!='' AND json_valid(s.card_design) THEN
+    coalesce((SELECT char(10)||group_concat(json_extract(value,'$.label'),char(10))
+      FROM json_each(s.card_design,'$.options') WHERE type='object'),'') ELSE '' END
+  || CASE WHEN json_valid(s.widget) THEN CASE WHEN json_extract(s.widget,'$.type')='draft'
+    THEN char(10)||coalesce(json_extract(s.widget,'$.recipient'),'')||char(10)||coalesce(json_extract(s.widget,'$.subject'),'')
+    ELSE '' END ELSE '' END
+  || CASE WHEN s.attached_outputs!='[]' AND json_valid(s.attached_outputs) THEN
+    coalesce((SELECT char(10)||group_concat(coalesce(json_extract(value,'$.title'),'')||char(10)||coalesce(json_extract(value,'$.ref'),''),char(10))
+      FROM json_each(s.attached_outputs) WHERE type='object'),'') ELSE '' END`;
+
 const sources = [
   { table: "posts", key: "seq", body: "trim(s.title||char(10)||s.text)", source: "post",
     replica: "CASE WHEN s.chat_batch<>0 THEN '' END",
     ref: "s.channel||'#'||s.n", channel: "s.channel", sender: "s.sender", ts: "s.ts/1000.0" },
-  { table: "user_messages", key: "id", body: "s.text", source: "message",
+  { table: "user_messages", key: "id", body: messageBody, source: "message",
     agent: "s.agent", channel: "s.channel", sender: "s.agent", ts: "s.updated_at/1000.0" },
   { table: "steps", key: "step", scope: "agent", body: "CASE WHEN s.role IN ('user','assistant') THEN s.text END",
     source: "step", agent: "s.agent", sender: "CASE WHEN s.role='assistant' THEN s.agent ELSE 'input' END", ts: "s.ts/1000.0" },
@@ -46,7 +58,7 @@ const match = ({ table, scope, key }: Source, alias: string) =>
 // The key map and FTS can both be empty after import, or drift without
 // changing size. Check the indexed projection against the source of truth.
 function current(b: Board) {
-  const installed = b.one("SELECT count(*) AS n FROM sqlite_master WHERE type='trigger' AND name GLOB 'search_v2_*'")?.n;
+  const installed = b.one("SELECT count(*) AS n FROM sqlite_master WHERE type='trigger' AND name GLOB 'search_v3_*'")?.n;
   if (installed !== sources.length * 3) return false;
   const counts = b.one(`SELECT count(*) total,count(CASE
       WHEN kind='bubble' THEN 1 WHEN kind='local' AND scope IN (SELECT id FROM search_local) THEN 1 END) local,
@@ -104,12 +116,12 @@ function installTriggers(b: Board) {
         FROM ${table} s CROSS JOIN search_keys ON ${match(spec,"s")}${one ? " WHERE "+where("s") : ""};`;
     sql.exec(insert(false));
     for (const op of ["insert", "update", "delete"]) {
-      const name = `search_v2_${table}_${op}`;
+      const name = `search_v3_${table}_${op}`;
       // A replacement can remove an earlier edit, even if the new item
       // isn't a tool. Queue each affected session once per batch.
       const enqueue = (alias: string) => table === "items"
         ? `INSERT INTO search_pending VALUES(${alias}.session) ON CONFLICT DO NOTHING;` : "";
-      sql.exec(`DROP TRIGGER IF EXISTS search_v1_${table}_${op}; DROP TRIGGER IF EXISTS ${name};
+      sql.exec(`DROP TRIGGER IF EXISTS search_v1_${table}_${op}; DROP TRIGGER IF EXISTS search_v2_${table}_${op}; DROP TRIGGER IF EXISTS ${name};
         CREATE TRIGGER ${name} AFTER ${op} ON ${table} BEGIN
         ${op === "insert" ? remove("NEW") : remove("OLD")}
         ${op === "delete" ? "" : insert(true)}

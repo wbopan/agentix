@@ -37,6 +37,12 @@ const recent = `WITH history AS (${summaries}), activity AS (
 
 export async function search(b: Board, args: Row, signal: AbortSignal, caller?: Row) {
   b.link.syncSearch?.();
+  const hits = await lookup(b, args, signal, caller, false);
+  if (hits.length || !caller || signal.aborted || !/\S\s+\S/.test(String(args.query ?? ""))) return hits;
+  return lookup(b, args, signal, caller, true);
+}
+
+async function lookup(b: Board, args: Row, signal: AbortSignal, caller: Row | undefined, partial: boolean) {
   const browse = args.mode === "recent" || args.recent === true;
   if (args.mode && !["recent","search"].includes(args.mode)) refuse("Unknown search mode");
   const terms = String(args.query ?? args.q ?? "").toLowerCase().split(/\s+/).filter(Boolean);
@@ -69,11 +75,15 @@ export async function search(b: Board, args: Row, signal: AbortSignal, caller?: 
   }
   const long = terms.filter(t => [...t].length >= 3);
   const short = terms.filter(t => [...t].length < 3);
-  const predicates = short.map(() => "instr(lower(f.body),?)>0");
-  const bindings: unknown[] = [...short];
-  if (long.length) {
+  const indexed = long.length > 0 && (!partial || !short.length);
+  const predicates = partial ? [] : short.map(() => "instr(lower(f.body),?)>0");
+  const bindings: unknown[] = partial ? [] : [...short];
+  if (indexed) {
     predicates.unshift("conversation_fts MATCH ?");
-    bindings.unshift(long.map(t => '"'+t.replaceAll('"','""')+'"').join(" AND "));
+    bindings.unshift(long.map(t => '"'+t.replaceAll('"','""')+'"').join(partial ? " OR " : " AND "));
+  } else if (partial) {
+    predicates.push("EXISTS (SELECT 1 FROM json_each(?) WHERE instr(lower(f.body),value)>0)");
+    bindings.push(JSON.stringify(terms));
   }
   // Chat posts are immutable history. Render edits from user_messages,
   // retaining standalone transcript bubbles when the board copy is absent.
@@ -82,22 +92,28 @@ export async function search(b: Board, args: Row, signal: AbortSignal, caller?: 
       SELECT 1 FROM user_messages u WHERE u.id=k.replica)))`);
   }
   // Keep payloads out of the window sort. Rejoin only the winning rows.
-  const order = "(source='title') DESC, score, ts DESC, doc DESC";
+  const order = partial ? "score, (source='title') DESC, ts DESC, doc DESC"
+    : "(source='title') DESC, score, ts DESC, doc DESC";
   const partition = caller ? "doc" : "id";
   // Use the key B-tree to bound substring scans. FTS can seek directly
   // with MATCH. Rank prefix and phrase matches without computing corpus-
   // wide term frequencies again for each page.
-  const from = long.length ? "conversation_fts f CROSS JOIN search_keys k" : "search_keys k CROSS JOIN conversation_fts f";
+  const score = partial
+    ? "-(SELECT count(*) FROM json_each(?) WHERE instr(lower(f.body),value)>0)"
+    : "CASE instr(lower(f.body),?) WHEN 0 THEN 2 WHEN 1 THEN 0 ELSE 1 END";
+  const uniqueTerms = [...new Set(terms)];
+  const ranking = partial ? JSON.stringify(uniqueTerms) : terms.join(" ");
+  const from = indexed ? "conversation_fts f CROSS JOIN search_keys k" : "search_keys k CROSS JOIN conversation_fts f";
   const query = `WITH candidates AS (
     SELECT k.doc, f.source, f.source_id, f.channel, f.sender,
-      coalesce(f.ts,l.updated,s.sort,0) ts, CASE instr(lower(f.body),?) WHEN 0 THEN 2 WHEN 1 THEN 0 ELSE 1 END score,
+      coalesce(f.ts,l.updated,s.sort,0) ts, ${score} score,
       f.session, coalesce(f.agent,a.name,r.agent,CASE WHEN f.source='post' THEN
         CASE WHEN f.sender=? THEN (SELECT name FROM mentions WHERE seq=CAST(k.key AS INTEGER) ORDER BY name LIMIT 1)
         ELSE f.sender END END) owner
     FROM ${from} ON f.rowid=k.doc
       LEFT JOIN search_local l ON l.id=f.session LEFT JOIN sessions s ON s.id=f.session
       LEFT JOIN agents a ON a.session_id=f.session LEFT JOIN retired r ON r.session=f.session
-    WHERE ${predicates.join(" AND ")} AND ${long.length ? "f.rowid" : "k.doc"} BETWEEN ? AND ? AND (l.id IS NULL OR k.kind='local')
+    WHERE ${predicates.join(" AND ")} AND ${indexed ? "f.rowid" : "k.doc"} BETWEEN ? AND ? AND (l.id IS NULL OR k.kind='local')
   ), results AS (
     SELECT doc,source,source_id,score,ts,owner agent,coalesce(c.channel,a.channel) channel,
       CASE WHEN c.source='title' THEN NULL WHEN c.sender IS NULL THEN ? ELSE coalesce(nullif(c.sender,''),owner,c.session) END sender,
@@ -110,7 +126,8 @@ export async function search(b: Board, args: Row, signal: AbortSignal, caller?: 
   // Bound each synchronous SQLite call. A chunk's top distinct conversations
   // suffice for the global top N. Skip gaps between sparse trigram matches.
   const last = b.one("SELECT max(doc) n FROM search_keys")?.n ?? 0;
-  const compare = (a: Row, b: Row) => Number(b.source === "title") - Number(a.source === "title")
+  const compare = (a: Row, b: Row) => (partial && a.score - b.score)
+    || Number(b.source === "title") - Number(a.source === "title")
     || a.score - b.score || b.ts - a.ts || b.doc - a.doc;
   let rows: Row[] = [];
   let yielded = Date.now();
@@ -120,12 +137,13 @@ export async function search(b: Board, args: Row, signal: AbortSignal, caller?: 
       yielded = Date.now();
     }
     if (signal.aborted) return [];
-    const first = long.length ? b.one(`SELECT rowid doc FROM conversation_fts
+    const first = indexed ? b.one(`SELECT rowid doc FROM conversation_fts
       WHERE conversation_fts MATCH ? AND rowid>=? ORDER BY rowid LIMIT 1`, bindings[0], start)?.doc
       : b.one("SELECT min(doc) doc FROM search_keys WHERE doc>=?", start)?.doc;
     if (first == null || first > last) break;
-    const end = Math.min(first + 1023, last);
-    const page = b.all(query, terms.join(" "), person.id, ...bindings, first, end, person.id, ...values, limit);
+    const chunk = partial ? Math.max(16, Math.floor(1024 / terms.length)) : 1024;
+    const end = Math.min(first + chunk - 1, last);
+    const page = b.all(query, ranking, person.id, ...bindings, first, end, person.id, ...values, limit);
     const seen = new Set();
     rows = rows.concat(page).sort(compare).filter(row => {
       const key = row[partition];
@@ -139,13 +157,17 @@ export async function search(b: Board, args: Row, signal: AbortSignal, caller?: 
     const row = b.one(`SELECT f.body,l.title,l.preview,s.summary,a.display_name,a.brief_title
       FROM conversation_fts f LEFT JOIN search_local l ON l.id=? LEFT JOIN sessions s ON s.id=?
       LEFT JOIN agents a ON a.name=? WHERE f.rowid=? AND f.source=? AND f.source_id=?`, id,id,agent,doc,source,source_id);
-    if (!row || !terms.every(t => String(row.body).toLowerCase().includes(t))) return [];
+    if (!row) return [];
+    const body = String(row.body).toLowerCase();
+    const matched = uniqueTerms.filter(t => body.includes(t));
+    if (!matched.length || (!partial && matched.length !== uniqueTerms.length)) return [];
     let summary: Row = {};
     if (!row.title && row.summary) {
       try { summary = JSON.parse(row.summary) || {}; } catch { /* malformed import */ }
     }
     const title = row.title || summary.title || row.display_name || agent || id;
     const text = source === "title" ? row.preview || summary.preview || row.brief_title || "" : row.body;
-    return { id, title, snippet: extractSnippet(String(text), terms), ts, agent, channel, sender, source, source_id };
+    return { id, title, snippet: extractSnippet(String(text), matched), ts, agent, channel, sender, source, source_id,
+      ...(partial && { partial: true, matched_terms: matched }) };
   });
 }
