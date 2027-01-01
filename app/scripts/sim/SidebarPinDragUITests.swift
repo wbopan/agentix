@@ -85,6 +85,12 @@ final class SidebarPinDragUITests: XCTestCase {
         XCTAssertTrue(progress.waitForExistence(timeout: 10))
         let chatBar = app.navigationBars[host]
         let chatsButton = chatBar.buttons["Chats"].firstMatch
+        if !pad {
+            // The new composer can appear while the drawer is still sliding away.
+            // Establish a fully closed reference before measuring the next open.
+            XCTAssertTrue(chatBar.wait(for: \.frame.minX, toEqual: app.frame.minX, timeout: 5),
+                          "selecting a chat did not close the drawer")
+        }
         let closedBar = pad ? CGRect.zero : chatBar.frame
         if !pad { chatsButton.tap() }
         @MainActor func session(_ id: String) async throws -> [String: Any] {
