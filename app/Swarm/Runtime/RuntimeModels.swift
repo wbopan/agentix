@@ -103,7 +103,6 @@ struct RuntimePluginCheck: Decodable, Hashable, Sendable {
     // came from the last full snapshot, even across multiple local retries.
     private var snapshotBeforeAppend: Double?
     private var confirmedThrough: Double { snapshotBeforeAppend ?? ts ?? 0 }
-    var hasLocalResults: Bool { snapshotBeforeAppend != nil }
 
     private enum CodingKeys: String, CodingKey {
         case ts, ok, secs, tool, text, error
@@ -127,6 +126,11 @@ struct RuntimePluginCheck: Decodable, Hashable, Sendable {
     func replacesHistory(of other: Self?) -> Bool {
         guard let other, let ts, ts == other.ts else { return isNewer(than: other) }
         return confirmedThrough > other.confirmedThrough
+    }
+
+    func sharesHistory(with other: Self?) -> Bool {
+        guard let other, let ts else { return false }
+        return ts == other.ts && confirmedThrough == other.confirmedThrough
     }
 }
 
@@ -192,7 +196,7 @@ struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
         if latest.replacesHistory(of: check) {
             check = latest
             recent = history
-        } else if !latest.hasLocalResults, let ts = latest.ts, ts == check?.ts, let history {
+        } else if latest.sharesHistory(with: check), let history {
             // Both endpoints report the same rolling day, oldest first. With
             // an unchanged last probe, expired checks drop from the front.
             if let recent {
@@ -212,7 +216,7 @@ struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
             return
         }
         mergeChecks(detail.check, history: detail.checks?.map { $0?.ok })
-        guard check?.hasLocalResults == false, let checks = detail.checks,
+        guard check?.sharesHistory(with: detail.check) == true, let checks = detail.checks,
               let recent, recent.count < checks.count else { return }
         let window = checks.suffix(recent.count)
         if window.map({ $0?.ok }) == recent { detail.checks = Array(window) }
