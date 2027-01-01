@@ -1662,6 +1662,7 @@ final class Nav {
     /// Select an agent from any surface. History and explicit Open in Main restore a
     /// specific column and bypass selection. Only switching main chats swaps saved layouts.
     func open(_ id: String) {
+        keys.pendingLink = nil
         keys.messageTarget = nil
         let target = resolvedSessionID(id)
         guard !target.isEmpty else { return }
@@ -1844,6 +1845,7 @@ final class Nav {
     /// build 182 only the agent rows did, so a pinned worker row (and the right drawer) dropped the
     /// drawer in one frame instead of sliding it back.
     private func selectMain(_ id: String) {
+        keys.pendingLink = nil
         let target = resolvedSessionID(id)
         if keys.sidebarKeyTarget != target { keys.sidebarKeyTarget = nil }
         keys.memberCycle = nil
@@ -1883,6 +1885,7 @@ final class Nav {
     }
 
     func openPage(_ p: Page) {
+        keys.pendingLink = nil
         keys.messageTarget = nil
         keys.memberCycle = nil
         paneTransitionAnimated = false

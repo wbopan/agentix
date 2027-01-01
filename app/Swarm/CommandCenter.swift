@@ -614,8 +614,10 @@ struct CommandCenter: View {
         switch row.kind {
         case .agent:
             close()
-            nav.open(row.id)
-            nav.keys.messageTarget = row.message.map { MessageTarget(session: nav.resolvedSessionID(row.id), item: $0, query: bodyQuery) }
+            nav.withSessionDirectory(for: row.id) { [bodyQuery] nav in
+                nav.open(row.id)
+                nav.keys.messageTarget = nav.target(from: row.id, message: row.message, query: bodyQuery)
+            }
         case .command(let command):
             RecentUse.note(row.id)
             let ctx = context

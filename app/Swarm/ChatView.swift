@@ -946,9 +946,9 @@ struct ChatView: View {
         }
         // Older renderers cannot land on a message. Avoid paging through
         // history in that case and offer a text search when we have a query.
-        if let found = await jumpToItem(target.item) {
+        if let found = await jumpToItem(target.lookupID) {
             if found { return }
-            var itemID = target.item
+            var itemID = target.lookupID
             let channel = model.hostKey(for: sessionID)
             var remainingPages = 8
             while let detail {
@@ -974,7 +974,7 @@ struct ChatView: View {
             }
             for _ in 0..<12 {
                 guard !Task.isCancelled, presentedTarget == target else { return }
-                let found = await jumpToItem(target.item, fallback: itemID)
+                let found = await jumpToItem(target.lookupID, fallback: itemID)
                 if found == true { return }
                 if found == nil { break }
                 try? await Task.sleep(for: .milliseconds(100))
@@ -999,7 +999,8 @@ struct ChatView: View {
                                label: stalled ? "Retry" : "Keep Searching", navigation: true) { [weak nav, weak host] in
             guard let nav, host?.presentedSession == target.session,
                   nav.windowVisibleSessionIDs.contains(target.session) else { return }
-            nav.keys.messageTarget = MessageTarget(session: target.session, item: target.item, query: target.query)
+            nav.keys.messageTarget = MessageTarget(session: target.session, item: target.item,
+                                                   query: target.query, predecessor: target.predecessor)
         }
     }
 

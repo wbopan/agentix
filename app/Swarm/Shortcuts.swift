@@ -635,6 +635,7 @@ final class Keys {
     var showShortcuts = false
     var pdfFind: (file: FileRef, finder: DocumentFind)?
     var draftReview: DraftReview?
+    @ObservationIgnored var pendingLink: UUID?
     var messageTarget: MessageTarget? {
         didSet { feedback.dismissNavigation() }
     }

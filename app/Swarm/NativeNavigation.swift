@@ -27,10 +27,20 @@ struct MessageTarget: Equatable {
     let session: String
     let item: String
     var query: String? = nil
+    var predecessor: String? = nil
     let request = UUID()
 
+    // The Hub namespaces stitched items so a newer message with the same
+    // local ID cannot intercept a link into an earlier conversation.
+    var lookupID: String {
+        guard let predecessor, !item.hasPrefix("sh~") else { return item }
+        return "sh~" + predecessor + "~" + item
+    }
+
     func matches(_ candidate: Item, in channel: String) -> Bool {
-        if candidate.id == item || candidate.messageId == item { return true }
+        if candidate.id == lookupID { return true }
+        if let predecessor, !candidate.id.hasPrefix("sh~" + predecessor + "~") { return false }
+        if candidate.messageId == item { return true }
         if let seq = candidate.seq, item == "\(candidate.channel ?? channel)#\(seq)" { return true }
         if case .object(let message)? = candidate.tool?.msg {
             if message["head_id"] == .string(item) || message["headId"] == .string(item) { return true }
@@ -41,21 +51,48 @@ struct MessageTarget: Equatable {
 }
 
 extension Nav {
-    func openResult(_ id: String, message: String?) {
-        open(id)
-        keys.messageTarget = message.map { MessageTarget(session: resolvedSessionID(id), item: $0) }
+    /// The pinned list can arrive before the directory of retired sessions.
+    /// Share the in-flight directory request for unknown IDs. A newer navigation
+    /// or a change of Hub always supersedes the pending destination.
+    func withSessionDirectory(for id: String, _ visit: @escaping @MainActor (Nav) -> Void) {
+        keys.pendingLink = nil
+        guard let model = appModel, model.listed.peek(id) == nil, model.boardIDs[id] == nil,
+              resolvedSessionID(id) == id else { return visit(self) }
+        let request = UUID()
+        keys.pendingLink = request
+        let generation = model.serverGeneration
+        Task { [weak self] in
+            await Mentions.refresh(model)
+            guard let self, keys.pendingLink == request else { return }
+            keys.pendingLink = nil
+            guard appModel === model, generation == model.serverGeneration else { return }
+            visit(self)
+        }
+    }
+
+    func target(from id: String, message: String?, query: String? = nil) -> MessageTarget? {
+        guard let message else { return nil }
+        let target = resolvedSessionID(id)
+        let retired = target != id && appModel?.boardRetired[id] != nil
+        return MessageTarget(session: target, item: message, query: query, predecessor: retired ? id : nil)
     }
 
     func follow(_ link: DeepLink, model: AppModel, settings: SettingsOpener) {
+        keys.pendingLink = nil
         switch link {
         case .chat(let session, let message):
-            openResult(session, message: message)
-        case .agent(let name):
-            guard let session = model.sessionID(forAgentName: name) else {
-                keys.feedback.show("Agent unavailable")
-                return
+            withSessionDirectory(for: session) { nav in
+                nav.open(session)
+                nav.keys.messageTarget = nav.target(from: session, message: message)
             }
-            open(session)
+        case .agent(let name):
+            withSessionDirectory(for: name) { nav in
+                guard let session = model.sessionID(forAgentName: name) else {
+                    nav.keys.feedback.show("Agent unavailable")
+                    return
+                }
+                nav.open(session)
+            }
         case .wiki: openPage(.memory)
         case .channels: openPage(.channels)
         case .settings(let pane):
@@ -125,17 +162,17 @@ struct WindowRoutes: ViewModifier {
         if let page = launch.page.flatMap(Page.init(rawValue:)) {
             nav.openPage(page)
         } else if let session = launch.session {
-            let target = nav.resolvedSessionID(session)
-            if model.manualUnread.peek(target) == true { model.markRead(target, force: true) }
-            nav.openInMain(target)
-            if let item = launch.message {
-                nav.keys.messageTarget = MessageTarget(session: target, item: item, query: launch.searchQuery)
-            }
-            if let pane = launch.pane {
-                switch pane {
-                case .file(let ref): nav.openFile(ref, in: target)
-                case .artifact(let path, let owner): nav.openArtifact(path, in: owner ?? target)
-                default: break
+            nav.withSessionDirectory(for: session) { [model] nav in
+                let target = nav.resolvedSessionID(session)
+                if model.manualUnread.peek(target) == true { model.markRead(target, force: true) }
+                nav.openInMain(target)
+                nav.keys.messageTarget = nav.target(from: session, message: launch.message, query: launch.searchQuery)
+                if let pane = launch.pane {
+                    switch pane {
+                    case .file(let ref): nav.openFile(ref, in: target)
+                    case .artifact(let path, let owner): nav.openArtifact(path, in: owner ?? target)
+                    default: break
+                    }
                 }
             }
         } else {

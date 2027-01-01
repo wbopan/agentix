@@ -451,6 +451,15 @@ struct NavigationCheck {
             SessionSummary(id: $0, title: $0, working: false, waitingOnYou: false,
                            pin: "toplevel", updated: 1, preview: "")
         }
+        model.boardIDs = ["first": "editor"]
+        model.setBoardRetired(["old": "editor"])
+        let old = one.target(from: "old", message: "reply")!
+        precondition(old.session == "first" && old.lookupID == "sh~old~reply")
+        precondition(old.matches(Item(id: old.lookupID, ord: -1, kind: "agent"), in: "editor"))
+        precondition(!old.matches(Item(id: "reply", ord: 1, kind: "agent"), in: "editor"))
+        precondition(one.target(from: "first", message: "reply")?.lookupID == "reply")
+        model.boardIDs = [:]
+        model.setBoardRetired([:])
         one.keys.feedback.show("Saved")
         one.keys.feedback.show("Earlier messages", label: "Keep Searching", navigation: true) {
             fatalError("An old lookup survived navigation")

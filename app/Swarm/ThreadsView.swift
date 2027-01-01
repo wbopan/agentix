@@ -486,9 +486,11 @@ struct ThreadsView: View {
                     ForEach(remoteHits) { hit in
                         SearchHitRow(hit: hit, query: query, selected: hit.id == selection) {
                             guard !nav.isIgnoringDrawerTap else { return }
-                            open(hit.id)
-                            if let item = hit.sourceId, hit.source != "title" {
-                                nav.keys.messageTarget = MessageTarget(session: nav.resolvedSessionID(hit.id), item: item, query: query)
+                            nav.withSessionDirectory(for: hit.id) { [open, query] nav in
+                                open(hit.id)
+                                if hit.source != "title" {
+                                    nav.keys.messageTarget = nav.target(from: hit.id, message: hit.sourceId, query: query)
+                                }
                             }
                         }
                         .modifier(RowChrome(sidebar: sidebar))
