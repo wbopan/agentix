@@ -1036,7 +1036,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 nextVisibleWindows: visibleIDs
             )
             for sid in sessionsToRead {
-                model.markRead(sid)
+                model.markReadOnDisplay(sid)
             }
         }
     }

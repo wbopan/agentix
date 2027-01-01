@@ -770,7 +770,7 @@ private struct PinnedChildRow: View {
         .onHover { hovering = $0 }
         .onChange(of: selected ? (session.unreadAt ?? session.effectiveSortAt) : nil, initial: true) { _, _ in
             if selected, NotificationManager.shared.isSessionActivelyVisible(session.id) {
-                model.markRead(session.id)
+                model.markReadOnDisplay(session.id)
             }
         }
         .accessibilityLabel(state == .asking ? "\(name), waiting on you" : unread ? "\(name), unread" : name)
@@ -1137,7 +1137,7 @@ struct SidebarRow<Items: View>: View {
         .onHover { hovering = $0 }
         .onChange(of: selected ? (session.unreadAt ?? session.effectiveSortAt) : nil, initial: true) { _, _ in
             if selected, NotificationManager.shared.isSessionActivelyVisible(session.id) {
-                model.markRead(session.id)
+                model.markReadOnDisplay(session.id)
             }
         }
     }

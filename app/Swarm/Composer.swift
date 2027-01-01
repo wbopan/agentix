@@ -48,6 +48,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let chipButton = ModelChipButton()
     private let progressButton = ProgressCapsule()
     private let downButton = ComposerDownButton()
+    private let unreadCount = UILabel()
     private let actionButton = ComposerActionButton()
     private let continueButton = UIButton(type: .system)
     // Voice
@@ -256,6 +257,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         downButton.isHidden = true
         downButton.addTarget(self, action: #selector(downTapped), for: .touchUpInside)
         addSubview(downButton)
+        unreadCount.isHidden = true
+        unreadCount.textAlignment = .center
+        unreadCount.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        unreadCount.backgroundColor = Self.accent
+        unreadCount.textColor = .white
+        unreadCount.layer.cornerRadius = 8
+        unreadCount.clipsToBounds = true
+        downButton.addSubview(unreadCount)
 
         var continueConfig = UIButton.Configuration.filled()
         continueConfig.baseBackgroundColor = .tintColor
@@ -1296,7 +1305,15 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
         let downShouldShow = page.below != nil && config.screen == .chat
         if let below = page.below, downShouldShow {
-            downButton.show(below)
+            let badge = page.unreadBadge
+            downButton.show(badge == nil ? below : "")
+            unreadCount.isHidden = badge == nil
+            if let badge {
+                unreadCount.text = badge
+                let width = max(16, ceil(unreadCount.intrinsicContentSize.width) + 6)
+                unreadCount.frame = CGRect(x: ComposerDownButton.side + 4 - width, y: -4, width: width, height: 16)
+                downButton.accessibilityValue = "\(page.belowUnreadCount) unread messages"
+            }
         }
         if downShouldShow != showsDownButton {
             showsDownButton = downShouldShow

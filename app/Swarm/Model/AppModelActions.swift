@@ -144,7 +144,6 @@ extension AppModel {
         let now = Date().timeIntervalSince1970
         if let i = sessions.firstIndex(where: { $0.id == id }) {
             sessions[i].sortAt = max(sessions[i].effectiveSortAt, now)
-            sessions[i].readAt = max(sessions[i].readAt ?? 0, now)
         }
         markRead(id, force: true)
         let working = details[id]?.state.working ?? listed[id]?.working ?? false

@@ -73,6 +73,7 @@ extension AppModel {
                 if let b = e.boot { boot = b }
                 seq = e.seq ?? 0
                 watermarks.reset()
+                resetManualReadClock()
                 agentStates.restartStream()
             }
             removedItems.removeAll()
@@ -176,7 +177,8 @@ extension AppModel {
             let isUnreadAfter = isUnread(updatedSummary)
             let hasAnyUnread = hasUnread(st.id)
             let freshForRead = hasDetail ? freshForDetail : freshForList
-            if freshForRead, visibleSessionIDs.contains(st.id), NotificationManager.shared.isSessionActivelyVisible(st.id), hasAnyUnread {
+            if freshForRead, webReadSupport == false, manualUnread.peek(st.id) != true,
+               visibleSessionIDs.contains(st.id), NotificationManager.shared.isSessionActivelyVisible(st.id), hasAnyUnread {
                 markRead(st.id)
             } else if inPinnedList {
                 badgeDirty = true

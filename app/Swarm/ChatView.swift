@@ -186,6 +186,7 @@ struct ChatView: View {
         h.combine(model.details.revision(sessionID))
         h.combine(model.detailSnapshotVersion[sessionID] ?? 0)
         h.combine(model.isRefreshing(sessionID))
+        h.combine(model.readStates.revision(sessionID))
         h.combine(model.artifacts(for: sessionID))
         h.combine(model.progress(for: sessionID))
         h.combine(model.liveSummary(for: sessionID))
@@ -564,6 +565,18 @@ struct ChatView: View {
     private func bindHost() {
         let generation = model.serverGeneration
         host.composer?.feedback = nav.keys.feedback
+        host.onWebReadSupport = { [weak model] supported in
+            guard let model, generation == model.serverGeneration else { return }
+            model.setWebReadSupport(supported)
+        }
+        if let supported = host.webReadSupport { model.setWebReadSupport(supported) }
+        host.onReadReached = { [weak model, weak host, weak nav, sessionID] id, ts in
+            guard id == sessionID, let model, let nav, let host, generation == model.serverGeneration,
+                  nav.windowVisibleSessionIDs.contains(id),
+                  NotificationManager.shared.isWindowActive(nav.presenceWindowID),
+                  host.readVisit.accepts(session: id, timestamp: ts, state: model.readStates.peek(id)) else { return }
+            model.markRead(id)
+        }
         host.onConnectionAction = { [weak model, settingsOpener] action in
             guard let model, generation == model.serverGeneration else { return }
             model.handleConnectionAction(action, settings: settingsOpener)
@@ -778,6 +791,11 @@ struct ChatView: View {
             || refreshedSnapshot
             || (!lastHadDetail && hasDetail)
 
+        let unreadBoundary = host.readVisit.update(
+            sessionID, state: model.readStates.peek(sessionID),
+            latestReply: visible.last(where: { $0.kind == "agent" && $0.live != true })?.ts,
+            full: needsFull
+        )
         if needsFull {
             let placeholder = inPane && !title.isEmpty ? "Message \(title)" : "Reply"
             let promotedFrom: String? = {
@@ -823,7 +841,7 @@ struct ChatView: View {
                 nextWake: snapshot.nextWake,
                 nextWakeTitle: snapshot.nextWakeTitle,
                 backgroundTasks: snapshot.backgroundTasks,
-                promotedFrom: promotedFrom
+                promotedFrom: promotedFrom, unreadBoundary: unreadBoundary
             )
             lastSessionID = sessionID
             lastHadDetail = hasDetail
@@ -835,6 +853,7 @@ struct ChatView: View {
 
         // Incremental patch for same session
         var fields: [String: Any] = [:]
+        fields["unreadBoundary"] = unreadBoundary
         if let prev = lastSnapshot {
             if prev.title != snapshot.title { fields["title"] = snapshot.title }
             if prev.state != snapshot.state {
@@ -947,6 +966,7 @@ struct ChatView: View {
                 return
             }
             guard !text.isEmpty || !files.isEmpty else { return }
+            host.readVisit = ReadVisit()
             model.drafts[sessionID] = ""
             // Enter = steer (invert: false), Cmd+Enter = queue (invert: true).
             let invert = (mode == "queue")

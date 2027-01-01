@@ -64,7 +64,7 @@ struct SwarmApp: App {
                 NotificationManager.shared.refreshAuthorizationStatus()
                 if NotificationManager.shared.isAppActive {
                     for id in NotificationManager.shared.activelyVisibleSessionIDs {
-                        model.markRead(id)
+                        model.markReadOnDisplay(id)
                     }
                 }
                 model.syncBadge(force: true)
@@ -1969,7 +1969,7 @@ final class Nav {
                 windowID: presenceWindowID
             )
             if let current, NotificationManager.shared.isWindowActive(presenceWindowID) {
-                model?.markRead(current)
+                model?.markReadOnDisplay(current)
             }
         case .page(let p):
             openPage(p)
@@ -2835,7 +2835,7 @@ struct RootView: View {
             syncWindowPresenceState(focused: nav.focusedSessionID ?? nav.active)
             if NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
                 for id in visible where model.hasUnread(id) {
-                    model.markRead(id)
+                    model.markReadOnDisplay(id)
                 }
             }
         }
@@ -2851,7 +2851,7 @@ struct RootView: View {
             syncWindowPresenceState(focused: nav.focusedSessionID ?? nav.active)
             if NotificationManager.shared.isWindowActive(wid) {
                 for id in nav.windowVisibleSessionIDs {
-                    model.markRead(id)
+                    model.markReadOnDisplay(id)
                 }
             }
         }
@@ -2872,7 +2872,7 @@ struct RootView: View {
                 windowID: nav.presenceWindowID
             )
             if let current, NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
-                model.markRead(current)
+                model.markReadOnDisplay(current)
             }
         }
         .onChange(of: nav.pane) { _, _ in
@@ -2886,7 +2886,7 @@ struct RootView: View {
             guard active else { return }
             if NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
                 for id in nav.windowVisibleSessionIDs {
-                    model.markRead(id)
+                    model.markReadOnDisplay(id)
                 }
             }
             model.syncBadge(force: true)
@@ -2921,7 +2921,7 @@ struct RootView: View {
             windowID: nav.presenceWindowID
         )
         if NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
-            model.markRead(focused)
+            model.markReadOnDisplay(focused)
         }
     }
 

@@ -80,6 +80,8 @@ final class MacComposerState {
     var showDown = false
     var downShown = false
     var downBelow: String?
+    var downUnreadBadge: String?
+    var downUnreadCount = 0
     /// How far the button's box sits above the foot of its host, which spans the panel's column: it
     /// rides the panel's top edge on the panel's own spring.
     var downBottom: CGFloat = 0

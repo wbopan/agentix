@@ -86,6 +86,11 @@ struct ComposerPageState: Equatable {
     /// The agent's badge above the composer while the reader is away from the end of the chat: nil hides it, otherwise
     /// what waits at the end ("working", "unread", "waiting" or "").
     var below: String?
+    var belowUnreadCount = 0
+    var unreadBadge: String? {
+        guard below == "unread", belowUnreadCount > 1 else { return nil }
+        return belowUnreadCount > 99 ? "99+" : String(belowUnreadCount)
+    }
 
     struct Progress: Equatable {
         var count: String

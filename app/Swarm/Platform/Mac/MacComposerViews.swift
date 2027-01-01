@@ -667,7 +667,7 @@ struct MacComposerDownView: View {
     private func statusLabel(for below: String) -> String {
         switch below {
         case "waiting": return "Waiting for reply"
-        case "unread": return "Unread messages"
+        case "unread": return state.downUnreadCount > 1 ? "\(state.downUnreadCount) unread messages" : "Unread messages"
         default: return ""
         }
     }
@@ -683,7 +683,15 @@ struct MacComposerDownView: View {
                         .frame(width: 32, height: 32)
                         .glassControl(.circle)
                         .overlay(alignment: .topTrailing) {
-                            if let dotColor = statusDotColor(for: below) {
+                            if let badge = state.downUnreadBadge {
+                                Text(badge)
+                                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 3)
+                                    .frame(minWidth: 16, minHeight: 16)
+                                    .background(Color.accentColor, in: Capsule())
+                                    .offset(x: 4, y: -4)
+                            } else if let dotColor = statusDotColor(for: below) {
                                 Circle()
                                     .fill(dotColor)
                                     .frame(width: 9, height: 9)

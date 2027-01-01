@@ -373,6 +373,9 @@ final class AppModel {
     private(set) var readStates = Keyed<ReadState>()
     private(set) var manualUnread = Keyed<Bool>()
     @ObservationIgnored private var manualSeq: [String: Int] = [:]
+    @ObservationIgnored var webReadSupport: Bool?
+
+    func resetManualReadClock() { manualSeq.removeAll() }
     @ObservationIgnored private var readWrites: [String: (id: UUID, task: Task<Void, Never>)] = [:]
 
     /// Manual marks are independent of both clock-based reply watermarks. A list requested
@@ -619,12 +622,12 @@ final class AppModel {
     var visibleSessionIDs: Set<String> { Set(visibleCounts.keys) }
 
     func retainVisible(_ id: String, windowID: String? = nil, allowMarkRead: Bool = true) {
-        // markRead runs before ChatView starts the first fetch.
+        // A legacy page may acknowledge before ChatView starts the first fetch.
         if details.peek(id) == nil && hasUnread(id) { openedUnread.insert(id) }
         visibleCounts[id, default: 0] += 1
         touchDetail(id)
         if allowMarkRead && NotificationManager.shared.isWindowActive(windowID) {
-            markRead(id)
+            markReadOnDisplay(id)
         }
     }
 

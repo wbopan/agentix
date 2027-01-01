@@ -665,6 +665,8 @@ final class ComposerView: NSView {
             if downHost.frame != downFrame { downHost.frame = downFrame }
             state.downBottom = max(0, targetPanelFrame.height - downHitFrame.maxY - pad)
             state.downBelow = page.below
+            state.downUnreadBadge = page.unreadBadge
+            state.downUnreadCount = page.belowUnreadCount
             downHideTask?.cancel()
             downHideTask = nil
             if !state.showDown {

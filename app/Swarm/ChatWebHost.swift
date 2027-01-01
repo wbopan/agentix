@@ -361,6 +361,10 @@ final class ChatWebHost {
     var onAnnotateText: ((DraftAnnotation) -> Bool)?
     /// Set only after the transcript is laid out, never for the delayed spinner.
     var onConnectionAction: ((String) -> Void)?
+    var onReadReached: ((String, Double) -> Void)?
+    var onWebReadSupport: ((Bool) -> Void)?
+    var webReadSupport: Bool?
+    var readVisit = ReadVisit()
     var otherRouteTitle: String?
     lazy var finder = DocumentFind(host: self)
     var presentedSession: String?
@@ -753,6 +757,10 @@ final class ChatWebHost {
         apiProvider = nil
         mentionProvider = nil
         onReloadReady = nil
+        onConnectionAction = nil
+        onReadReached = nil
+        onWebReadSupport = nil
+        readVisit = ReadVisit()
         onInteraction = nil
         onVoiceRecordingChanged = nil
         setVoiceRecording(false)
@@ -783,6 +791,10 @@ final class ChatWebHost {
         apiProvider = nil
         mentionProvider = nil
         onReloadReady = nil
+        onConnectionAction = nil
+        onReadReached = nil
+        onWebReadSupport = nil
+        readVisit = ReadVisit()
         if hide { setHidden(true) }
     }
 
@@ -818,7 +830,7 @@ final class ChatWebHost {
                     items: [Item], peers: [PeerAgent], peerStates: [String: AgentState], peerUnread: Set<String> = [], peerLookFor: (PeerAgent) -> Look, artifacts: [ArtifactSummary] = [], progress: WorkProgress? = nil, liveSummary: LiveSummary? = nil,
                     hasOlder: Bool, refreshing: Bool = false, connection: String = "", draft: String,
                     look: [String: Any] = [:], nextWake: Double? = nil, nextWakeTitle: String? = nil, backgroundTasks: [BackgroundTask] = [],
-                    promotedFrom: String? = nil) {
+                    promotedFrom: String? = nil, unreadBoundary: Double? = nil) {
         clearPendingPatch()
         let prevSession = latestBootstrap?["sessionId"] as? String
         let isPromoted = promotedFrom != nil && prevSession == promotedFrom
@@ -881,6 +893,7 @@ final class ChatWebHost {
             "backgroundTasks": Self.serializeBackgroundTasks(backgroundTasks),
         ]
         payload["draftId"] = composer?.draftID.uuidString
+        payload["unreadBoundary"] = unreadBoundary
         if isPromoted, let promotedFrom {
             payload["promotedFrom"] = promotedFrom
         }

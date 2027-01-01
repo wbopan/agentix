@@ -64,6 +64,7 @@ extension AppModel {
         if fresh {
             boot = ""
             watermarks.reset()
+            resetManualReadClock()
             agentStates.restartStream()
             overviewRefresh.reset()
             for task in overviewRefreshTasks.values { task.cancel() }
@@ -535,6 +536,7 @@ extension AppModel {
         if !fromHub && boot != list.boot {
             agentStates.restartStream()
             watermarks.reset()
+            resetManualReadClock()
         }
         for s in list.sessions {
             report(s, seq: list.seq)
@@ -567,9 +569,9 @@ extension AppModel {
         if NotificationManager.shared.isAppActive {
             for id in NotificationManager.shared.activelyVisibleSessionIDs {
                 if let s = sessions.first(where: { $0.id == id }), isUnread(s) {
-                    markRead(id)
+                    markReadOnDisplay(id)
                 } else if hasUnread(id) {
-                    markRead(id)
+                    markReadOnDisplay(id)
                 }
             }
         }
@@ -804,8 +806,9 @@ extension AppModel {
                     report(incoming.state.summary, seq: appliedSeq)
                     observeManualUnread(id, incoming.state.manualUnread, seq: r.seq)
                     let badgeChanged = recordReadState(id, unreadAt: incoming.state.unreadAt, readAt: incoming.state.readAt)
-                    if visibleSessionIDs.contains(id), NotificationManager.shared.isSessionActivelyVisible(id), hasUnread(id) {
-                        markRead(id)
+                    if webReadSupport == false, manualUnread.peek(id) != true, visibleSessionIDs.contains(id),
+                       NotificationManager.shared.isSessionActivelyVisible(id), hasUnread(id) {
+                        markReadOnDisplay(id)
                     } else if badgeChanged {
                         syncBadge()
                     }

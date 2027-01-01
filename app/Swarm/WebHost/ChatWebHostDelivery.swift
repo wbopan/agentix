@@ -211,6 +211,9 @@ extension ChatWebHost {
                 msg.connection = { state, canSwitchRoute: !!alternate, alternateLabel: alternate };
             }
             window.SwarmChat?.receive(msg);
+            if (msg.type === 'patch' && typeof msg.unreadBoundary === 'number') {
+                window.SwarmChat?.setUnreadBoundary?.(msg.unreadBoundary, false);
+            }
             """,
             arguments: ["msg": payload, "state": connectionState, "alternate": otherRouteTitle ?? ""],
             in: nil,
@@ -321,6 +324,13 @@ extension ChatWebHost {
 
     fileprivate func handleReady() {
         ready = true
+        if hostMode == nil {
+            webView.evaluateJavaScript("typeof window.SwarmChat?.setUnreadBoundary === 'function'") { [weak self] value, _ in
+                guard let self, let supported = value as? Bool else { return }
+                self.webReadSupport = supported
+                self.onWebReadSupport?(supported)
+            }
+        }
         if MotionProbe.enabled { MotionProbe.log("ready \(hostMode ?? "chat") pending=\(swapPending)") }
         if !sentIcons {
             injectIconNamesIfReady()
@@ -643,6 +653,11 @@ extension ChatWebHost {
         case "retryConnection", "switchRoute", "openSettings":
             guard hostMode == nil, !isHidden, presentedSession != nil else { return }
             onConnectionAction?(action)
+        case "markReadReached":
+            guard hostMode == nil, !isHidden,
+                  let id = body["sessionId"] as? String, presentedSession == id,
+                  let ts = (body["ts"] as? NSNumber)?.doubleValue else { return }
+            onReadReached?(id, ts)
         case "findResult":
             guard body["sessionId"] as? String == presentedSession else { return }
             finder.update(body)
@@ -966,6 +981,7 @@ extension ChatWebHost {
         state.stopping = (body["stopping"] as? Bool) ?? false
         state.history = (body["history"] as? [String]) ?? []
         state.below = body["below"] as? String
+        state.belowUnreadCount = max(0, body["belowUnreadCount"] as? Int ?? 0)
         if let p = body["progress"] as? [String: Any] {
             state.progress = .init(count: (p["count"] as? String) ?? "", expanded: (p["expanded"] as? Bool) ?? false,
                                    wide: (p["wide"] as? Bool) ?? false)
