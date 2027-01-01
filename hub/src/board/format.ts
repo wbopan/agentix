@@ -11,6 +11,10 @@ export function formatSub(s: Row): string {
   return parts.length ? `${channel} (${parts.join(", ")})` : channel;
 }
 
+export function selfWakeAt(b: Board, a: Row): number | null {
+  return b.one("SELECT min(at) AS at FROM later WHERE sender = ? AND recipients LIKE ?", a.name, `%"${a.name}"%`)?.at as number | null;
+}
+
 /** An agent as tools show it: a list item of two lines. */
 export function record(b: Board, a: Row, me?: Row): string {
   const last = a.last_post && b.one("SELECT channel, n FROM posts WHERE seq = ?", a.last_post);

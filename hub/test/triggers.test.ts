@@ -569,6 +569,33 @@ it("round-trips labels, relative deadlines and timezone and runs a one-off overr
   expect((await request("/v1/routines", "POST", { agent, text: "x", delay_minutes: 1, cron: "0 1 * * *" })).status).toBe(400);
 });
 
+it("reports a scheduled self-post independently of the next wake in an MCP channel listing", async () => {
+  const b = host.hub.board;
+  addPeer("peer");
+  b.post(agent, agent, "Start", "Ready", []);
+  const listing = async (title: string, selfWake: boolean) => {
+    const res = await request("/mcp/management", "POST", {
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "agents", arguments: { channel: agent }, _meta: { "agentix/session_id": session } },
+    });
+    expect(await res.json()).toMatchObject({ result: {
+      isError: false,
+      content: [{ text: expect.stringContaining("UTC+8 (" + title + ")") }],
+      _meta: { "agentix/agents": { [agent]: { status: "idle", self_wake: selfWake } } },
+    } });
+  };
+  await call("routines", { action: "create", title: "Review", text: "Private note", delay_minutes: 10 });
+  await listing("Review", false);
+  const post = { channel: agent, to: [agent], text: "Check", title: "Dream", replace_key: "dream",
+    at: new Date(Date.now() + 3600_000).toISOString() };
+  expect(b.call(b.agent(agent)!, "post", { ...post, private: true }).isError).toBe(false);
+  await listing("Review", true);
+  expect(b.call(b.agent("peer")!, "post", { ...post, title: "Earlier", at: new Date(Date.now() + 180_000).toISOString() }).isError).toBe(false);
+  await listing("Earlier", true);
+  expect(b.call(b.agent(agent)!, "cancel_scheduled", { replace_key: "dream" }).isError).toBe(false);
+  await listing("Earlier", false);
+});
+
 it("labels the board time for a routine running in another time zone", async () => {
   const b = host.hub.board;
   addPeer("parent");

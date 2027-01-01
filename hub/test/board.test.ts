@@ -131,6 +131,23 @@ describe("board", () => {
     expect(t.call("lead", "post", { channel: "files", title: "T", text: "x", at: "soon" }).text).toMatch(/at is a time/);
   });
 
+  it("reports channel status and self-wakes independently of labels and other senders' timers", () => {
+    for (const name of ["lead", "peer"]) {
+      startAgent(t.board, { name, text: "go", model: "claude-code/haiku" });
+      t.end(name);
+      t.board.post(name, "files", "Start", "ready", []);
+    }
+    const at = new Date(t.now() + 120_000).toISOString();
+    const post = { channel: "files", title: "Alarm", text: "check", at };
+    t.call("lead", "update", { name: "Wiki (daily): ready, catch-up" });
+    t.sql.exec("UPDATE agents SET turn_outcome = 'failed' WHERE name = 'lead'");
+    const members = () => t.call("peer", "agents", { channel: "files" })._meta?.["agentix/agents"];
+    expect(t.call("peer", "post", { ...post, to: ["lead"] }).isError).toBe(false);
+    expect(members()).toMatchObject({ lead: { status: "failed", self_wake: false } });
+    expect(t.call("lead", "post", { ...post, to: ["lead"] }).isError).toBe(false);
+    expect(members()).toMatchObject({ lead: { status: "failed", self_wake: true } });
+  });
+
   it("upgrades legacy timers, replaces by sender across channels and cancels only pending keys", () => {
     t = setup(db => db.exec(`
       CREATE TABLE later (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, channel TEXT, title TEXT, text TEXT, recipients TEXT, at INTEGER);
