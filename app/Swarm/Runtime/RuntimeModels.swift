@@ -164,10 +164,33 @@ struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
         recent = (recent ?? []) + [result.ok]
     }
 
-    mutating func preserveChecks(from previous: Self?) {
-        guard let previous, previous.check?.isNewer(than: check) == true else { return }
-        check = previous.check
-        recent = previous.recent
+    mutating func mergeChecks(_ latest: RuntimePluginCheck?, history: [Bool?]?) {
+        guard let latest else { return }
+        if latest.isNewer(than: check) {
+            check = latest
+            recent = history
+        } else if let ts = latest.ts, ts == check?.ts, let history {
+            // Both endpoints report the same rolling day, oldest first. With
+            // an unchanged last probe, expired checks drop from the front.
+            if let recent {
+                guard history.count < recent.count, recent.suffix(history.count).elementsEqual(history) else { return }
+            }
+            recent = history
+        }
+    }
+
+    mutating func synchronizeChecks(with detail: inout RuntimePluginDetail) {
+        if let check, check.isNewer(than: detail.check) {
+            detail.record(check)
+            // A list refresh may include several probes since the last detail
+            // read. Use its complete strip until the full records arrive.
+            if let recent, detail.checks?.map({ $0?.ok }) != recent { detail.checks = nil }
+            return
+        }
+        mergeChecks(detail.check, history: detail.checks?.map { $0?.ok })
+        guard let checks = detail.checks, let recent, recent.count < checks.count else { return }
+        let window = checks.suffix(recent.count)
+        if window.map({ $0?.ok }) == recent { detail.checks = Array(window) }
     }
 
     var iconKey: String {
@@ -214,7 +237,7 @@ struct RuntimePluginDetail: Decodable, Sendable {
     mutating func record(_ result: RuntimePluginCheck) {
         guard result.isNewer(than: check) else { return }
         check = result
-        checks = (checks ?? []) + [result]
+        checks?.append(result)
     }
 }
 

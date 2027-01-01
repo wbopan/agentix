@@ -154,20 +154,24 @@ final class RuntimeStore {
         return enabledServers + enabledLocal + disabled
     }
 
+    private func refreshedPlugin(_ plugin: RuntimePlugin, replacing previous: RuntimePlugin?) -> RuntimePlugin {
+        var row = plugin
+        if let previous {
+            row.mergeChecks(previous.check, history: previous.recent)
+        }
+        if var detail = pluginDetails[row.name] {
+            row.synchronizeChecks(with: &detail)
+            pluginDetails[row.name] = detail
+        }
+        return row
+    }
+
     func loadPlugins(api: API) async {
         do {
             let r: RuntimePluginsOverviewResponse = try await snapshot("/v1/plugins/overview", api: api)
             pluginsFetched = .now
             let previous = Dictionary((plugins ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-            plugins = r.plugins.map { plugin in
-                var row = plugin
-                row.preserveChecks(from: previous[row.name])
-                if let detail = pluginDetails[row.name], detail.check?.isNewer(than: row.check) == true {
-                    row.check = detail.check
-                    row.recent = detail.checks?.map { $0?.ok }
-                }
-                return row
-            }
+            plugins = r.plugins.map { refreshedPlugin($0, replacing: previous[$0.name]) }
             pluginsError = nil
             applyEnvPluginStates()
         } catch {
@@ -197,11 +201,7 @@ final class RuntimeStore {
                 d.checks = previous.checks
             }
             if let i = plugins?.firstIndex(where: { $0.name == name }) {
-                if let current = plugins?[i].check { d.record(current) }
-                if d.check?.isNewer(than: plugins?[i].check) == true {
-                    plugins?[i].check = d.check
-                    plugins?[i].recent = d.checks?.map { $0?.ok }
-                }
+                plugins?[i].synchronizeChecks(with: &d)
             }
             pluginDetails[name] = d
             pluginDetailsFetched[name] = .now
@@ -297,10 +297,9 @@ final class RuntimeStore {
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             if let resp = try? decoder.decode(RuntimePluginToggleResponse.self, from: data),
-               var updated = resp.plugin {
-                if let currentIdx = plugins?.firstIndex(where: { $0.name == name }) {
-                    updated.preserveChecks(from: plugins?[currentIdx])
-                    plugins?[currentIdx] = updated
+               let updated = resp.plugin {
+                if let currentIdx = plugins?.firstIndex(where: { $0.name == name }), let current = plugins?[currentIdx] {
+                    plugins?[currentIdx] = refreshedPlugin(updated, replacing: current)
                 }
                 pluginDetails[name]?.enabled = updated.enabled
             }

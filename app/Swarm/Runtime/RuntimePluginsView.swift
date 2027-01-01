@@ -351,7 +351,7 @@ struct RuntimePluginDetailCards: View {
                 let word = plugin.enabled ? ck?.resultLabel ?? "Not checked" : "Off"
                 let failed = plugin.enabled && ck?.ok == false
                 let checks: [Bool?] = {
-                    if !newerList, let list = detail?.checks, !list.isEmpty {
+                    if !newerList, let list = detail?.checks {
                         return Array(list.suffix(48)).map { $0?.ok }
                     }
                     return Array((plugin.recent ?? []).suffix(48))
