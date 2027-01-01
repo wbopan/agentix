@@ -1,5 +1,9 @@
 import SwiftUI
 
+private extension RuntimePluginCheck {
+    var resultLabel: String { ok ? "Healthy" : RuntimeFormat.checkFailure(error) }
+}
+
 /// Native Runtime > Plugins view: call-ordered plugin table/list with 7-day sparklines, failure
 /// share, check strip, inline detail expansion (wide), and pushed detail view (compact).
 struct RuntimePluginsView: View {
@@ -111,9 +115,20 @@ struct RuntimePluginsView: View {
                         .font(.body)
                         .foregroundStyle(plugin.enabled ? .primary : Color.ink2)
                         .lineLimit(1)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(Color.ink2)
+                    HStack(spacing: 9) {
+                        Text(subtitle)
+                        if plugin.enabled && plugin.isServer && plugin.isCheckable {
+                            if store.checkingPlugins.contains(plugin.name) {
+                                NativeSpinner(size: 11).accessibilityLabel("Checking")
+                            } else if let check = plugin.check {
+                                Label(check.resultLabel, systemImage: check.ok ? "checkmark.circle" : "exclamationmark.circle")
+                                    .labelStyle(.titleAndIcon)
+                                    .foregroundStyle(check.ok ? Color.ink2 : Color.red)
+                            }
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Color.ink2)
                 }
                 Spacer(minLength: 8)
                 if let calls, calls > 0, let failures = plugin.fails {
@@ -238,6 +253,9 @@ struct RuntimePluginsView: View {
             NativeSpinner(size: 13)
         } else if let recent = plugin.recent, !recent.isEmpty {
             CheckStripView(checks: Array(recent.suffix(24)), slots: 24, mini: true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(plugin.check?.resultLabel ?? "Recent checks")
+                .help(plugin.check?.resultLabel ?? "Recent checks")
         } else {
             Text("Not checked").font(.caption).foregroundStyle(Color.ink2)
         }
@@ -325,7 +343,7 @@ struct RuntimePluginDetailCards: View {
                 let newerList = plugin.check?.isNewer(than: detail?.check) == true
                 let ck = newerList ? plugin.check : detail?.check
                 let running = store.checkingPlugins.contains(plugin.name)
-                let word = !plugin.enabled ? "Off" : ck == nil ? "Not Checked" : ck!.ok ? "Healthy" : RuntimeFormat.checkFailure(ck!.error)
+                let word = plugin.enabled ? ck?.resultLabel ?? "Not Checked" : "Off"
                 let failed = plugin.enabled && ck?.ok == false
                 let when: String = {
                     guard let ck, let ts = ck.ts else { return "" }

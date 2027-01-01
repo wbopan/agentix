@@ -205,7 +205,8 @@ struct PaneOverviewView: View {
             afterInspection = nil
             action?()
         }) { target in
-            AgentCardSheet(id: target.id, initialTab: .steps) { afterInspection = $0 }
+            AgentCardSheet(id: target.id, initialTab: target.initialTab) { afterInspection = $0 }
+                .modifier(PreviewShortcut(nav: nav))
                 .environment(model)
                 .environment(nav)
         }
@@ -508,14 +509,24 @@ struct PaneOverviewView: View {
         let isWaitOnly = bucket == .working && !isLiveWorking && track.hasActiveWait
         let subtitle = trackSubtitle(for: track, bucket: bucket, isLiveWorking: isLiveWorking, isWaitOnly: isWaitOnly)
 
-        return Button {
-            guard !nav.isIgnoringDrawerTap else { return }
-            if let session = track.session { onOpenPeer(session) }
-        } label: {
-            HStack(alignment: .top, spacing: 11) {
+        return HStack(alignment: .top, spacing: 3) {
+            Button {
+                if let session = track.session { inspect(session) }
+            } label: {
                 AgentIcon(look: look, size: 28, state: bucket == .archived ? .idle : model.agentState(peer))
-                    .padding(.top, 1)
+                    .padding(8)
+                    .hitArea(.rect)
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, -8)
+            .padding(.top, 2)
+            .accessibilityLabel("Inspect \(track.label)")
+            .help("Inspect \(track.label)")
 
+            Button {
+                guard !nav.isIgnoringDrawerTap else { return }
+                if let session = track.session { onOpenPeer(session) }
+            } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(track.label)
@@ -560,11 +571,11 @@ struct PaneOverviewView: View {
                             .agentSpans()
                     }
                 }
+                .padding(.vertical, 9)
+                .hitArea(.rect)
             }
-            .padding(.vertical, 9)
-            .hitArea(.rect)
+            .buttonStyle(OverviewRowButtonStyle())
         }
-        .buttonStyle(OverviewRowButtonStyle())
         .disabled(track.session == nil)
 #if os(macOS)
         .overlay(alignment: .topTrailing) {
@@ -588,21 +599,14 @@ struct PaneOverviewView: View {
         }
 #endif
         .contextMenu {
-            if let conv = track.session {
-                Button("Inspect", systemImage: "list.bullet.indent") { inspect(conv) }
-                if track.status == .ready {
-                    Button("Mark Read", systemImage: "checkmark.circle") {
-                        guard !nav.isIgnoringDrawerTap else { return }
-                        model.markRead(conv, force: true)
-                    }
-                }
-                AgentMenu(id: conv)
-            }
+            if let conv = track.session { AgentMenu(id: conv) }
         }
     }
 
     private func inspect(_ session: String) {
         guard !nav.isIgnoringDrawerTap else { return }
+        PlatformApp.resignFirstResponder()
+        afterInspection = nil
         inspecting = AgentCardTarget(id: session, initialTab: .steps)
     }
 
