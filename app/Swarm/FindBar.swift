@@ -113,6 +113,23 @@ final class DocumentFind {
                 if (input) window.SwarmChat?.fileCommand?.({ command: 'closeFind' });
                 return value;
             }
+            if (method === 'findJump' && !api?.findJump) {
+                // WKWebView.find selects its result. Running it again would advance.
+                // Reveal the existing range even in a scrollable file or code block.
+                const selection = window.getSelection();
+                if (!query || !selection?.rangeCount ||
+                    String(selection).toLocaleLowerCase() !== query.toLocaleLowerCase()) return {};
+                const range = selection.getRangeAt(0);
+                for (let node = range.startContainer.parentElement; node; node = node.parentElement) {
+                    if (node.scrollHeight <= node.clientHeight && node.scrollWidth <= node.clientWidth) continue;
+                    const hit = range.getBoundingClientRect(), box = node.getBoundingClientRect();
+                    if (hit.top < box.top || hit.bottom > box.bottom)
+                        node.scrollTop += hit.top - box.top - node.clientHeight / 2;
+                    if (hit.left < box.left || hit.right > box.right)
+                        node.scrollLeft += hit.left - box.left - node.clientWidth / 2;
+                }
+                return {};
+            }
             if (typeof api?.[method] !== 'function') return null;
             return (await api[method](method === 'find' ? query : delta)) ?? {};
             """, arguments: ["method": method, "query": term, "delta": delta],
@@ -123,7 +140,7 @@ final class DocumentFind {
                 if !selection.isEmpty { query = selection; focus += 1 }
             } else if let fields = result as? [String: Any] {
                 update(fields)
-            } else if method == "find" || method == "findStep" || method == "findJump" {
+            } else if method == "find" || method == "findStep" {
                 // Legacy chat bundles and standalone file viewers still support native WebKit find.
                 let config = WKFindConfiguration()
                 config.backwards = delta < 0

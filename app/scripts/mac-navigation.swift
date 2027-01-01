@@ -187,7 +187,8 @@ struct NavigationCheck {
         root.frame = surface.contentView!.frame
         surface.contentView = root
         host.setInsets(top: 34, bottom: 12)
-        host.setFile(["path": file.path, "name": "notes.txt", "text": "Document filefixture",
+        let text = "Document filefixture\n" + String(repeating: "sample\n", count: 160) + "Second filefixture"
+        host.setFile(["path": file.path, "name": "notes.txt", "text": text,
                       "truncated": false, "isDir": false], swapKey: file.path, theme: "light")
         try await verifyDocument("filefixture", in: host)
         let document = ArtifactSummary(id: "note", name: "Note", relPath: "note.md", kind: "markdown")
@@ -233,6 +234,25 @@ struct NavigationCheck {
         try await waitUntil("Incorrect match in document") { find.count == "0" }
         find.query = text
         try await waitUntil("Missing document match") { find.count != "0" }
+        if file {
+            func scrollPosition() async throws -> Int {
+                let y = try await host.webView.evaluateJavaScript("""
+                    Math.round(Math.max(...Array.from(document.querySelectorAll('*'), node => node.scrollTop)))
+                    """)
+                return y as! Int
+            }
+            let start = try await scrollPosition()
+            find.run("findJump")
+            try await Task.sleep(for: .milliseconds(400))
+            let same = try await scrollPosition()
+            precondition(same == start, "Jump to Match advanced to the other match")
+            find.step(1)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while abs(try await scrollPosition() - start) < 300 {
+                precondition(ContinuousClock.now < deadline, "Find Next did not move")
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
         find.close()
         precondition(find.query.isEmpty && !find.visible && host.inner.effectiveTopInset == 34)
     }
