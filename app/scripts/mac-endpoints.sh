@@ -6,7 +6,8 @@ lib="$products/Agentix.app/Contents/MacOS"
 work=$(mktemp -d)
 # NotificationCenter requires a bundle when the real sidebar updates its badge.
 bundle="$work/RouteCheck.app/Contents"
-mkdir -p "$bundle/MacOS"
+mkdir -p "$bundle/MacOS" "$bundle/Resources"
+cp -R "$products/Agentix.app/Contents/Resources/Web" "$bundle/Resources/Web"
 plutil -create xml1 "$bundle/Info.plist"
 plutil -insert CFBundleIdentifier -string "com.example.routecheck.$(uuidgen)" "$bundle/Info.plist"
 plutil -insert CFBundleExecutable -string RouteCheck "$bundle/Info.plist"
@@ -41,6 +42,11 @@ FROM (SELECT '{"id":"paged","title":"History","working":false,"waiting_on_you":f
 WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<160)
 INSERT INTO items(session,id,ord,body)
 SELECT 'paged','item-' || n,n,json_object('id','item-' || n,'ord',n,'kind','user','text','Question ' || n,'ts',n) FROM seq;
+-- A channel number differs from its global sequence. Post 25 predates the newest page.
+WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<730),
+rows(seq,ch,n) AS (SELECT i,CASE WHEN i%2=1 THEN 'current' ELSE 'other' END,(i+1)/2 FROM ids)
+INSERT INTO posts(seq,channel,n,sender,text,ts)
+SELECT seq,ch,n,ch,ch || ' entry ' || n,unixepoch()*1000-(732-seq)*1000 FROM rows;
 COMMIT;
 SQL
     HOME="$work" CFFIXED_USER_HOME="$work" "$bundle/MacOS/RouteCheck" "$port" "$work/data/token" "$work/stall.log"

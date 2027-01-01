@@ -1,11 +1,14 @@
 // Link against the unsigned Debug app and run with a disposable local Hub (app/README.md).
-import Foundation
+import AppKit
+import SwiftUI
+import WebKit
 @testable import AgentixCore
 @testable import Swarm
 
 @main @MainActor
 struct HubEndpointTest {
     static func main() async throws {
+        NSApplication.shared.setActivationPolicy(.prohibited)
         let primary = "http://127.0.0.1:\(CommandLine.arguments[1])"
         let alternate = "http://localhost:\(CommandLine.arguments[1])"
         let token = try String(contentsOfFile: CommandLine.arguments[2], encoding: .utf8)
@@ -218,5 +221,73 @@ struct HubEndpointTest {
         }
         for reader in readers { await reader.value }
         print("Concurrent lookups shared the earlier page on the local Hub")
+        try await channelLinks(model)
+    }
+
+    static func channelLinks(_ model: AppModel) async throws {
+        let nav = Nav()
+        nav.appModel = model
+        nav.split = true
+        func open(_ target: String) {
+            let link = DeepLink(URL(string: "agentix://channels/" + target)!)!
+            nav.follow(link, model: model, settings: EnvironmentValues().settingsOpener)
+            precondition(nav.page == .channels)
+        }
+        open("current#315")
+        let frame = NSRect(x: -24000, y: -24000, width: 820, height: 600)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let root = NSHostingView(rootView: ChannelsView().environment(nav).environment(model))
+        root.frame = NSRect(origin: .zero, size: frame.size)
+        window.contentView = root
+        window.setFrameOrigin(frame.origin)
+        window.orderBack(nil)
+        defer { window.close() }
+        func webView(in view: NSView) -> WKWebView? {
+            if let web = view as? WKWebView { return web }
+            for child in view.subviews {
+                if let web = webView(in: child) { return web }
+            }
+            return nil
+        }
+        // A hit can briefly appear in the viewport and then move away as the surrounding
+        // posts take their real height. Check the diagram's selection and the settled row.
+        func check(_ text: String, seq: Int) async throws {
+            let js = """
+                (() => {
+                    const tl = document.getElementById('timeline')?.getBoundingClientRect();
+                    const row = document.querySelector('article.post.cur[data-seq="\(seq)"]');
+                    if (!tl || !row || !row.innerText.includes('\(text)')) return false;
+                    const box = row.getBoundingClientRect();
+                    return box.top >= tl.top - 1 && box.bottom <= tl.bottom + 1;
+                })()
+                """
+            var since: ContinuousClock.Instant?
+            let deadline = ContinuousClock.now + .seconds(15)
+            while ContinuousClock.now < deadline {
+                if let web = webView(in: root), try await web.evaluateJavaScript(js) as? Bool == true {
+                    if let since, ContinuousClock.now - since >= .milliseconds(800) { return }
+                    if since == nil { since = .now }
+                } else {
+                    since = nil
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            let position = try await webView(in: root)?.evaluateJavaScript("""
+                JSON.stringify({
+                    posts: document.querySelectorAll('article.post').length,
+                    selected: document.querySelector('.post.cur')?.dataset.seq,
+                    bounds: document.getElementById('timeline')?.getBoundingClientRect(),
+                    target: document.querySelector('article.post[data-seq="\(seq)"]')?.getBoundingClientRect()
+                })
+                """)
+            fatalError("Channel link did not settle on \(text) (sequence \(seq)): \(position ?? "no web view")")
+        }
+        try await check("current entry 315", seq: 629)
+        open("other#25")
+        try await check("other entry 25", seq: 50)
+        open("other#345")
+        try await check("other entry 345", seq: 690)
+        print("Cold, paged and same-channel post links passed")
     }
 }

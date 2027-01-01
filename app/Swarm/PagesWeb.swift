@@ -140,7 +140,9 @@ final class PageWebHost {
 
     func command(_ name: String) { run("Page.command(\(Self.literal(name)))") }
 
-    func select(_ name: String) { run("Page.select(\(Self.literal(name)))") }
+    func select(_ name: String) {
+        run("document.getElementById('timeline')?.agentixPostReveal?.abort(); Page.select(\(Self.literal(name)))")
+    }
 
     func setTop(_ value: CGFloat) {
         guard value != top else { return }
@@ -231,11 +233,11 @@ final class PageWebHost {
     }
 
     /// Use the timeline's own scrolling and selection so the diagram stays in
-    /// sync. Each new first row can request another page. A different selection
+    /// sync. Scrolling to the top requests older pages. A different selection
     /// cancels this task and navigating away tears down the page.
     func revealPost(_ number: Int, in channel: String) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(8)
-        var oldest = ""
+        let request = UUID().uuidString
         while !Task.isCancelled, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled, ready, postIDs.channel == channel, !postIDs.rows.isEmpty else { continue }
@@ -244,42 +246,54 @@ final class PageWebHost {
             let result: String = await withCheckedContinuation { done in
                 webView.callAsyncJavaScript("""
                     const timeline = document.getElementById('timeline');
-                    if (!timeline || document.getElementById('posts')?.style.opacity) return '';
-                    const row = timeline.querySelector('article.post[data-seq="' + seq + '"]');
-                    if (row) {
-                        // Offscreen posts have estimated heights. Wait for WebKit to
-                        // lay them out and for the timeline to finish tracking the
-                        // scroll before selecting the row in the sequence diagram.
-                        const input = new AbortController();
+                    const posts = document.getElementById('posts');
+                    if (!timeline || !posts || posts.style.opacity || !timeline.clientHeight) return '';
+                    if (timeline.agentixPostReveal?.id !== request) {
+                        timeline.agentixPostReveal?.abort();
+                        const move = timeline.agentixPostReveal = new AbortController();
+                        move.id = request;
                         for (const name of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
-                            document.addEventListener(name, () => input.abort(), { capture: true, signal: input.signal });
-                        }
-                        try {
-                            for (let pass = 0; pass < 6; ++pass) {
-                                const block = row.offsetHeight > timeline.clientHeight ? 'start' : 'center';
-                                row.scrollIntoView({ block, behavior: 'instant' });
-                                const top = row.getBoundingClientRect().top;
-                                await new Promise(resolve => setTimeout(resolve, 180));
-                                if (input.signal.aborted) return 'cancelled';
-                                if (!row.isConnected) return '';
-                                if (Math.abs(row.getBoundingClientRect().top - top) < 1) break;
-                            }
-                            row.click();
-                            return 'found';
-                        } finally {
-                            input.abort();
+                            document.addEventListener(name, () => move.abort(), { capture: true, signal: move.signal });
                         }
                     }
-                    const first = timeline.querySelector('article.post')?.dataset.seq;
-                    if (!first) return '';
-                    if (!seq && first !== oldest) timeline.scrollTop = 0;
-                    return first;
-                    """, arguments: ["seq": seq.map(String.init) ?? "", "oldest": oldest], in: nil, in: .page) { response in
+                    const move = timeline.agentixPostReveal;
+                    if (move.signal.aborted) return 'cancelled';
+                    if (!seq) {
+                        // Initial rendering can still be following the newest post.
+                        if (timeline.scrollTop > 0) timeline.scrollTop = 0;
+                        return '';
+                    }
+                    const row = posts.querySelector('article.post[data-seq="' + seq + '"]');
+                    if (!row) return '';
+                    // Use the scroll container's own alignment while WebKit replaces
+                    // estimated post heights. Release the alignment on any input.
+                    const height = timeline.clientHeight;
+                    row.style.contentVisibility = 'visible';
+                    const fraction = row.offsetTop / Math.max(1, timeline.scrollHeight);
+                    // Follow the reading line used by channels/sync.ts.
+                    const margin = 20 + (height - 60) * fraction - row.offsetHeight / 2;
+                    row.style.scrollMarginTop = Math.max(0, Math.min(height - row.offsetHeight, margin)) + 'px';
+                    row.style.scrollSnapAlign = 'start';
+                    timeline.style.scrollSnapType = 'y mandatory';
+                    move.signal.onabort = () => {
+                        timeline.style.removeProperty('scroll-snap-type');
+                        row.style.removeProperty('scroll-snap-align');
+                        row.style.removeProperty('scroll-margin-top');
+                        row.style.removeProperty('content-visibility');
+                        move.signal.onabort = null;
+                    };
+                    setTimeout(() => move.abort(), 2000);
+                    row.scrollIntoView({ block: 'start', behavior: 'instant' });
+                    await new Promise(resolve => setTimeout(resolve, 320));
+                    if (move.signal.aborted) return 'cancelled';
+                    if (!row.isConnected) return '';
+                    row.click();
+                    return 'found';
+                    """, arguments: ["seq": seq.map(String.init) ?? "", "request": request], in: nil, in: .page) { response in
                     done.resume(returning: (try? response.get()) as? String ?? "")
                 }
             }
             if result == "found" || result == "cancelled" { return true }
-            oldest = result
         }
         return false
     }
