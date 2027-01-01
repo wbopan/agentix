@@ -160,14 +160,22 @@ final class SidebarPinDragUITests: XCTestCase {
         if pad {
             app.typeKey("a", modifierFlags: [.command, .shift])
         } else {
-            let avatar = app.webViews.buttons["Agent menu"].firstMatch
-            XCTAssertTrue(avatar.waitForExistence(timeout: 5) && avatar.isHittable)
+            // The live capsule opens Steps. The agent menu is now on the
+            // native title, outside the transcript and its scrolling content.
+            let status = app.webViews.buttons["Inspect live steps"].firstMatch
+            XCTAssertTrue(status.waitForExistence(timeout: 5) && status.isHittable)
             XCTAssertFalse(app.webViews.buttons["Progress and steps"].exists)
-            avatar.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
-                .withOffset(CGVector(dx: 48, dy: 0)).tap()
+            status.tap()
+            let close = app.buttons["Close"].firstMatch
+            XCTAssertTrue(close.waitForExistence(timeout: 5) && close.isHittable)
             XCTAssertFalse(app.webViews.staticTexts["Verify device click flows"].firstMatch.exists)
             try shot("read-only-status")
-            avatar.tap()
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(progress.value as? String, "collapsed")
+            let avatar = chatBar.buttons[host].firstMatch
+            XCTAssertTrue(avatar.waitForExistence(timeout: 5) && avatar.isHittable)
+            avatar.press(forDuration: 0.8)
             let menuAction = app.buttons["Archive"].firstMatch
             XCTAssertTrue(menuAction.waitForExistence(timeout: 5))
             XCTAssertEqual(menuAction.label, "Archive")

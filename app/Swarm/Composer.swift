@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
     var onEvent: ((ComposerEvent) -> Void)?
+    var onArchiveShortcut: ((String) -> Void)?
     /// The composer's `@` menu: every board agent for the draft's chat (`Mentions.rows`).
     var agentRows: ((String?, String) async -> [Mentions.Row])?
     var apiProvider: (() -> API?)?
@@ -2641,6 +2642,15 @@ final class ComposerTextView: UITextView {
 
     override var keyCommands: [UIKeyCommand]? {
         var list = super.keyCommands ?? []
+        // A focused UITextView can treat Shift-Command-A as Select All before
+        // the scene's Chat menu gets it. Keep plain Command-A in the editor.
+        if markedTextRange == nil, owner?.config.screen == .chat, owner?.onArchiveShortcut != nil,
+           let key = Cmd.archive.key {
+            let item = UIKeyCommand(input: String(key.character), modifierFlags: [.command, .shift],
+                                    action: #selector(archiveChat))
+            item.wantsPriorityOverSystemBehavior = true
+            list.append(item)
+        }
         let queue = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(queueDraft))
         queue.wantsPriorityOverSystemBehavior = true
         list.append(queue)
@@ -2662,6 +2672,12 @@ final class ComposerTextView: UITextView {
     @objc private func sendOrPick() {
         guard markedTextRange == nil else { return }
         owner?.handleReturn()
+    }
+
+    @objc private func archiveChat() {
+        guard isFirstResponder, markedTextRange == nil, let owner, owner.config.screen == .chat,
+              let id = owner.config.sessionId else { return }
+        owner.onArchiveShortcut?(id)
     }
 
     @objc private func queueDraft() {

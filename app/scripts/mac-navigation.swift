@@ -77,9 +77,14 @@ struct NavigationCheck {
         editor.setSelectedRange(NSRange(location: 0, length: 0))
         list.addSubview(editor)
         precondition(panel.makeFirstResponder(editor))
+        // The app's local monitor sees all its windows. AppKit passes editing
+        // commands on to the text system only once the host is the key window.
+        panel.makeKey()
+        precondition(panel.firstResponder === editor)
         press(125, NSDownArrowFunctionKey)
         try await Task.sleep(for: .milliseconds(150))
-        precondition(nav.current == "host" && editor.selectedRange().location >= 4)
+        precondition(nav.current == "host", "The list consumed an arrow from the editor")
+        precondition(editor.selectedRange().location >= 4, "The editor did not receive the arrow")
         print("Focused sidebar arrows, parent and child traversal and editor isolation passed")
     }
 

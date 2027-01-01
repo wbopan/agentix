@@ -45,8 +45,9 @@ extension AppModel {
 extension Nav {
     func commitPinMove(_ drop: SidebarFolds.Drop, in tree: SidebarFolds.Tree, model: AppModel) {
         let generation = model.serverGeneration
-        Task { @MainActor [weak self] in
-            guard generation == model.serverGeneration, await model.movePin(drop, in: tree), let self else { return }
+        Task { @MainActor [weak self, weak model] in
+            guard let model, generation == model.serverGeneration, await model.movePin(drop, in: tree),
+                  generation == model.serverGeneration, let self else { return }
             let after = model.pinTree()
             guard let undo = tree.inverse(drop, after: after) else { return }
             keys.feedback.offerUndo("Pin moved", name: "Move Pin", manager: keys.undo) { [weak self, weak model] in

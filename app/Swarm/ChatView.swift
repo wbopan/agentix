@@ -517,8 +517,9 @@ struct ChatView: View {
             }
             .task(id: sessionID) {
                 if !model.drafts.recoverable(sessionID).isEmpty {
-                    nav.keys.feedback.show("Delivery unconfirmed", label: "Review") { [weak nav, sessionID] in
-                        nav?.keys.draftReview = DraftReview(session: sessionID)
+                    let keys = nav.keys
+                    keys.feedback.show("Delivery unconfirmed", label: "Review") { [weak keys, sessionID] in
+                        keys?.draftReview = DraftReview(session: sessionID)
                     }
                 }
                 // Opening a chat puts the cursor in the composer wherever typing needs no on-screen
@@ -580,6 +581,15 @@ struct ChatView: View {
         let generation = model.serverGeneration
         model.drafts.register(host)
         host.composer?.feedback = nav.keys.feedback
+#if os(iOS)
+        host.composer?.onArchiveShortcut = { [weak nav, weak model, weak host, sessionID] id in
+            guard id == sessionID, let model, generation == model.serverGeneration, let nav,
+                  host?.isHidden == false, nav.focusedSessionID == id, nav.keys.palette == nil else { return }
+            let context = CommandContext(nav: nav, model: model, openWindow: nil, target: id)
+            guard Cmd.archive.needs(context) else { return }
+            _ = Cmd.archive.run(context)
+        }
+#endif
         host.onWebReadSupport = { [weak model] supported in
             guard let model, generation == model.serverGeneration else { return }
             model.setWebReadSupport(supported)
