@@ -10,7 +10,11 @@ import type { AttachedOutput, ChatBlock, QuestionItem, QuestionOption, QuestionS
 import type { TrackCardFold } from "./FoldingCard";
 
 export interface CardRenderCtx {
+  onReply: () => void;
+  ownerHtml: (id: string) => string;
   trackFold: TrackCardFold;
+  draftScope: string;
+  sessionId: string;
   lang: Lang;
   agentTextHtml: (text: string, opts?: { interactive?: boolean }) => string;
   sym: (name: string, size?: number) => string;

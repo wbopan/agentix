@@ -13,6 +13,7 @@
   --hover: light-dark(rgba(0, 0, 0, .05), rgba(255, 255, 255, .08));
   --accent: light-dark(#007aff, #0a84ff);
   --accent-soft: light-dark(rgba(0, 122, 255, .14), rgba(10, 132, 255, .24));
+  --warn: #ff9500;
   --danger: light-dark(#ff3b30, #ff453a);
   --shadow: 0 2px 10px rgba(0, 0, 0, .06), 0 10px 28px rgba(0, 0, 0, .08);
   --side-w: 280px;
@@ -86,7 +87,7 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
 .badge-mark > svg { display: block; width: 100%; height: 100%; }
 .badge-corner { position: absolute; inset: 0; pointer-events: none; }
 .badge-ask, .badge-unread { position: absolute; border-radius: 50%; box-shadow: 0 0 0 2px var(--badge-under, var(--paper)); }
-.badge-ask { background: #ff9500; }
+.badge-ask { background: var(--warn); }
 .badge-unread { background: var(--accent); }
 .badge-ring { position: absolute; inset: 0; width: 100%; height: 100%; display: block; transform-origin: 50% 50%; animation: badge-turn 2.4s linear infinite; }
 .badge-ring circle { animation: badge-breathe 0.9s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate; }
@@ -113,6 +114,29 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
 #bar-sub { color: var(--ink2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #frames { position: relative; flex: 1; min-height: 0; }
 #frames iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; background: transparent; }
+.chat-find {
+  display: flex; flex-wrap: wrap; align-items: center;
+  padding: 4px 12px; border-bottom: 1px solid var(--line);
+}
+#find-text {
+  flex: 1; min-width: 84px; width: 0; margin-right: 8px; padding: 6px 10px;
+  border: 0; border-radius: var(--r-tile); font: inherit; color: inherit; background: var(--field);
+}
+.chat-find [role="status"] { font-size: 12px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.chat-find button:disabled { opacity: .45; cursor: default; }
+.find-earlier { color: var(--accent); border: 0; background: none; font: inherit; font-size: 13px; cursor: pointer; }
+.chat-tail {
+  position: absolute; bottom: 10px; left: 50%; translate: -50% 0;
+  border: 1px solid var(--line); color: var(--ink); background: var(--card); box-shadow: var(--shadow);
+}
+.chat-tail:hover { background: var(--field); }
+.chat-tail span {
+  position: absolute; right: -7px; top: -4px;
+  border-radius: var(--r-capsule); padding: 2px 5px;
+  font-size: 11px; font-weight: 600; color: white; background: var(--accent);
+}
+.chat-tail span:empty { right: 0; top: 0; width: 9px; height: 9px; padding: 0; }
+.chat-tail[data-badge="waiting"] span { background: var(--warn); }
 
 /* ---- The composer ---- */
 /* Match the chat iframe's --stage-pad-x and --read-w (Mac clamp(32px, 8%, 80px) / 960px desktop;
@@ -281,9 +305,9 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
   line-height: 1.4;
   padding: 11px 14px;
   min-height: 44px;
-  max-height: 40vh;
 }
 #draft::placeholder { color: var(--ink3); }
+.continue-btn { border: 0; background: var(--field); color: var(--accent); border-radius: var(--r-capsule); font: inherit; padding: 6px 12px; cursor: pointer; }
 .composer-row { display: flex; align-items: center; gap: 8px; padding: 8px 2px 0 4px; }
 .model-pick {
   position: relative;

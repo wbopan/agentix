@@ -156,7 +156,7 @@ export function blockSignature(
     const r = block.receipt;
     const day = !ctx.afterSource && block.item ? daySep(block.item.ts, ctx.since) : "";
     const w = block.widget;
-    return `widget:${day}|${block.msgId || ""}|${w?.type || ""}|${w?.title || ""}|${w?.widget_code || ""}|${block.widgetFallback || ""}|${r ? `${r.actionId}:${r.doneLabel || r.label}` : ""}`;
+    return `widget:${day}|${block.newerMessages ? 1 : 0}|${membersKey()}|${block.msgId || ""}|${w?.type || ""}|${w?.title || ""}|${w?.widget_code || ""}|${block.widgetFallback || ""}|${r ? `${r.actionId}:${r.doneLabel || r.label}` : ""}`;
   }
   if (block.type === "outputs") {
     const day = !ctx.afterSource && block.item ? daySep(block.item.ts, ctx.since) : "";

@@ -332,7 +332,7 @@ export function extractMessageText(msgEl: Element | null): string {
     return bodyEl ? trimSelectionText(bodyEl.innerText || bodyEl.textContent || "") : "";
   }
   const clone = msgEl.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll(".md-code-head, .md-carousel-nav, .embed-expand-btn").forEach((n) => n.remove());
+  clone.querySelectorAll(".md-code-head, .md-tools, .md-carousel-nav, .embed-expand-btn").forEach((n) => n.remove());
   if (!clone.querySelector(".katex")) return trimSelectionText(clone.innerText || clone.textContent || "");
   return trimSelectionText(plainText(clone));
 }

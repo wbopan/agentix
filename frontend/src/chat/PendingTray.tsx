@@ -1,5 +1,5 @@
 // React 19 component for the composer dock's pending message tray (`#pending-tray`).
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { annotationTargetPreview, singleLine, splitLeadingAnnotations } from "./annotations";
@@ -8,6 +8,8 @@ import { motionMs } from "./motion";
 import type { ChatItem, MediaAttachment } from "./types";
 
 export interface PendingTrayHelpers {
+  latestReply: number;
+  edit?: (id: string) => void;
   sym: (name: string, size?: number) => string;
   resolveMediaUrl: (url: string) => string;
   userTextHtml: (text: string) => string;
@@ -22,6 +24,14 @@ interface PendingCardEntry {
 function PendingCard({ entry, helpers }: { entry: PendingCardEntry; helpers: PendingTrayHelpers }) {
   const { item, animateIn } = entry;
   const kind = pendingKind(item);
+  const overtaken = item.ts > 0 && helpers.latestReply > item.ts;
+  const [confirmedAt, confirm] = useState(0);
+  const armed = overtaken && confirmedAt === helpers.latestReply;
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => confirm(0), 4000);
+    return () => clearTimeout(timer);
+  }, [armed]);
   const ref = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -98,17 +108,27 @@ function PendingCard({ entry, helpers }: { entry: PendingCardEntry; helpers: Pen
           </div>
         </div>
         {kind === "failed" ? (
+          <>
+          {overtaken && <span className="draft-meta" role="status">New replies arrived after this message.</span>}
           <div className="pending-failed-bar">
             <span className="pending-failed-label">
               <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: helpers.sym("error", 14) }} />
               <span>Not sent</span>
             </span>
             <div className="pending-failed-actions">
-              <button className="pending-retry" type="button" data-retry={item.id}>Retry</button>
+              {helpers.edit && <button type="button" className="pending-edit" onClick={() => helpers.edit?.(item.id)}>Edit</button>}
+              <button className="pending-retry" type="button" data-retry={overtaken && !armed ? undefined : item.id}
+                onClick={e => {
+                  if (overtaken && !armed) {
+                    e.stopPropagation();
+                    confirm(helpers.latestReply);
+                  }
+                }}>{armed ? "Send anyway" : "Retry"}</button>
               <button className="pending-discard" type="button" data-discard={item.id} aria-label="Delete"
                 dangerouslySetInnerHTML={{ __html: helpers.sym("close", 15) }} />
             </div>
           </div>
+          </>
         ) : null}
       </div>
     </div>
@@ -235,9 +255,9 @@ export class PendingTrayController {
     if (!this.trayEl) return false;
     if (!items.length) return this.clear(animate, reduceMotion);
 
-    const sig = items.map((it) => {
+    const sig = `${helpers.latestReply}|${!!helpers.edit}|` + items.map((it) => {
       const k = pendingKind(it);
-      return `${it.id}|${k}|${it.text || ""}|${JSON.stringify(it.media || [])}|${JSON.stringify(it.attachments || [])}`;
+      return `${it.id}|${it.ts}|${k}|${it.text || ""}|${JSON.stringify(it.media || [])}|${JSON.stringify(it.attachments || [])}`;
     }).join("\u0001");
     const wasHidden = this.trayEl.hidden;
     if (!wasHidden && sig === this.lastSig) return false;

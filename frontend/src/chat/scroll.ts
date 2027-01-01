@@ -1,7 +1,7 @@
 // Explicit scroll anchoring, floor spacer, visual viewport sync, dock height sync, arrival reveal,
 // back-to-bottom navigation state, composer state sync, and drag-and-drop file forwarding.
 import { installFileDropForwarder } from "./drop";
-import { L as LBase } from "./format";
+import { L as LBase, userHistory } from "./format";
 import { cardFold, layoutDocTop, motionMs, readerFoldAnchor, type FoldAnchor, type PinState } from "./motion";
 import { createWheelTracker } from "./wheel";
 import type { AppState, DockState, ProgressRow } from "./types";
@@ -526,32 +526,21 @@ export function createScrollController(deps: ScrollDeps) {
     progress: { count: string; expanded: boolean; wide: boolean } | null;
     history: string[];
     below: string | null;
-  } = { canContinue: false, stopping: false, progress: null, history: [], below: null };
+    belowUnreadCount: number;
+  } = { canContinue: false, stopping: false, progress: null, history: [], below: null, belowUnreadCount: 0 };
   let composerStateKey = "";
   let composerStateQueued = false;
-
-  function userHistory(): string[] {
-    const out: string[] = [];
-    for (let i = appState.itemsOrder.length - 1; i >= 0 && out.length < 50; i -= 1) {
-      const it = appState.itemsOrder[i];
-      if (it.kind !== "user" || !it.text) continue;
-      const t = String(it.text).trim();
-      if (!t || (out.length && out[out.length - 1] === t)) continue;
-      out.push(t);
-    }
-    return out;
-  }
 
   function pushComposerState(): void {
     if (composerStateQueued) return;
     composerStateQueued = true;
     queueMicrotask(() => {
       composerStateQueued = false;
-      composerState.history = appState.screen === "chat" ? userHistory() : [];
-      const key = JSON.stringify(composerState);
+      composerState.history = appState.screen === "chat" ? userHistory(appState.itemsOrder) : [];
+      const key = JSON.stringify([appState.sessionId, composerState]);
       if (key === composerStateKey) return;
       composerStateKey = key;
-      postToSwift({ action: "composerState", ...composerState });
+      postToSwift({ action: "composerState", sessionId: appState.sessionId, ...composerState });
     });
   }
 
@@ -924,6 +913,21 @@ export function createScrollController(deps: ScrollDeps) {
     composer,
     dockState,
     distanceFromBottom,
+    jumpTo(y: number) {
+      bottomJump = null;
+      wheel.reset();
+      snapUntil = 0;
+      setScroll(Math.max(0, y));
+      stickToBottom = distanceFromBottom() < 1;
+      pinBlock();
+      syncBackBottom();
+    },
+    setUnreadCount(count: number) {
+      if (composerState.belowUnreadCount === count) return;
+      composerState.belowUnreadCount = count;
+      if (count) belowUnread = true;
+      syncBackBottom();
+    },
     scrollToBottom,
     settling,
     setScroll,

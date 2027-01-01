@@ -32,6 +32,7 @@ interface LiveState {
   lastKind: string;
   timer: number;
   clock: number;
+  clockPeriod?: number;
   summaryTimer: number;
   summaryPlaying: LiveSummaryEntry | null;
   summaryQueue: LiveSummaryEntry[];
@@ -86,8 +87,33 @@ export function createLiveArea(deps: LiveAreaDeps) {
     }
   }
 
+  function activeTool(st: LiveState) {
+    const step = st.rawSteps?.at(-1);
+    return step?.kind === "tool" && step.ts > 0 && liveRunning(step) ? step : undefined;
+  }
+
+  function updateDetail(st: LiveState, phase?: PhaseEntry) {
+    const suffix = st.el.querySelector<HTMLElement>(".live-elapsed");
+    if (!suffix) return;
+    const tool = activeTool(st);
+    const start = tool ? tool.ts * 1000 : !st.rawSteps?.length && phase?.running ? phase.since : 0;
+    const elapsed = start ? Date.now() - start : 0;
+    const notice = st.summaryPlaying?.text || "";
+    let detail = "";
+    if (!st.done && !st.rest) {
+      if (notice && /rate[\s-]?limit|\b429\b|throttl|限流/i.test(notice)) detail = L("Rate limit", "限流");
+      else if (!notice && elapsed >= 20000) {
+        // A queued prompt is waiting behind a step. It is not a running tool.
+        if (phase?.id === "ph:behind" && !tool) detail = L("Queued", "排队中");
+        else if (tool || phase?.id === "ph:ttft") detail = phaseSpan(elapsed);
+      }
+    }
+    if (detail !== suffix.textContent) suffix.textContent = detail;
+  }
+
   function needsClock(st: LiveState | undefined): boolean {
     if (!st || !st.el.isConnected || st.done || st.rest || st.restingCard || deps.isHostHidden() || document.hidden) return false;
+    if (activeTool(st)) return true;
     if (st.phases) return phaseEntries(appState, st.phases, Date.now(), onRetryLoad).some((it) => it.running);
     return Boolean(st.waiting && st.waitStart && !st.waitTimedOut);
   }
@@ -101,10 +127,13 @@ export function createLiveArea(deps: LiveAreaDeps) {
     }
     if (needsClock(st)) {
       tracked.add(st);
-      if (!st.clock) st.clock = window.setInterval(() => tick(st), 100);
+      const period = activeTool(st) ? 1000 : 100;
+      if (st.clockPeriod !== period) stopClock(st);
+      st.clockPeriod = period;
+      if (!st.clock) st.clock = window.setInterval(() => tick(st), period);
     } else {
       stopClock(st);
-      if ((!st.phases && !st.waiting) || st.done) tracked.delete(st);
+      if ((!st.phases && !st.waiting && !activeTool(st)) || st.done) tracked.delete(st);
     }
   }
 
@@ -153,7 +182,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
 
   function tick(st: LiveState): void {
     if (!st.el.isConnected) { stopClock(st); tracked.delete(st); return; }
-    if ((!st.phases && !st.waiting) || st.done || st.rest || st.restingCard || deps.isHostHidden() || document.hidden) {
+    if ((!st.phases && !st.waiting && !activeTool(st)) || st.done || st.rest || st.restingCard || deps.isHostHidden() || document.hidden) {
       stopClock(st);
       return;
     }
@@ -178,7 +207,8 @@ export function createLiveArea(deps: LiveAreaDeps) {
     }
     const cap = st.el.querySelector<HTMLElement>(".live-capsule-body");
     if (cap && runningSecs) cap.dataset.elapsed = runningSecs;
-    if (!anyRunning) {
+    updateDetail(st, list.at(-1));
+    if (!anyRunning && !activeTool(st)) {
       stopClock(st);
       tracked.delete(st);
     }
@@ -265,6 +295,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
       }
     }
     slot.dataset.elapsed = elapsed;
+    updateDetail(st, terminal ?? (all.at(-1)?.kind === "phase" ? all.at(-1) as PhaseEntry : undefined));
     const key = `work|${isErr ? 1 : 0}|${isQuiet ? 1 : 0}|${isRunning ? 1 : 0}|${iconHtml}|${text}`;
     if (st.capsuleKey === key) return;
     st.capsuleKey = key;
@@ -585,7 +616,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
         el.innerHTML = `<div class="live-area paned no-card">` +
           `<div class="live-shell">` +
           `<div class="live-head">` +
-          `<div class="live-head-main"><div class="live-capsule-body" hidden></div></div>` +
+          `<div class="live-head-main"><div class="live-capsule-body" hidden></div><span class="live-elapsed"></span></div>` +
           `</div></div>` +
           `<div class="live-card glass" data-open-reasoning=""><div class="live-pane live-tools"></div></div></div>`;
       }

@@ -4,6 +4,7 @@
 import type { AgentRecord, PinTree, Triggers } from "@agentix/protocol";
 import { useSyncExternalStore } from "react";
 import { makeTextAnnotation, type AnnotationSource, type DraftAnnotation } from "../chat/annotations";
+import { draftStore } from "../chat/draft-store";
 import type { ChatItem } from "../chat/types";
 
 export type Route = { name: "waiting" | "channels" | "wiki" } | { name: "chat"; id: string };
@@ -39,6 +40,7 @@ export interface ShellSession {
   updated?: number;
   unreadAt?: number;
   readAt?: number;
+  manualUnread?: boolean;
   backgroundTasks?: ShellBackgroundTask[];
   artifacts?: Record<string, unknown>[];
   progress?: Record<string, unknown> | null;
@@ -129,19 +131,45 @@ export const S = {
   detail: null as DetailState | null,
   drafts: new Map<string, DraftEntry>(),
   composerFocusTick: 0,
+  connection: "" as "" | "offline" | "reconnecting" | "stalled",
+  canContinue: false,
+  below: null as { badge: string; count: number } | null,
+  find: null as { query: string; index: number; total: number; hasOlder: boolean } | null,
 };
 
 export const draftKey = (r: Route = S.route): string => (r.name === "chat" ? `chat:${r.id}` : r.name);
 
+const storage = (key: string) => draftStore<DraftEntry>(S.person?.id || "", key, "composer");
+const loadedDrafts = new Set<string>();
+function restoreDraft(key: string) {
+  if (!loadedDrafts.has(key) && key.startsWith("chat:")) {
+    loadedDrafts.add(key);
+    const stored = storage(key).read();
+    if (stored && typeof stored.text === "string" && Array.isArray(stored.annotations) &&
+        stored.annotations.every(a => typeof a?.source?.label === "string" && typeof a.source.kind === "string" &&
+          typeof a.id === "string" && typeof a.note === "string" && typeof a.excerpt === "string")) {
+      S.drafts.set(key, stored);
+    }
+  }
+  return S.drafts.get(key);
+}
+
 export function moveDraft(from: string, to: string) {
-  const draft = S.drafts.get(`chat:${from}`);
+  const draft = restoreDraft(`chat:${from}`);
   if (!draft || from === to) return;
-  S.drafts.delete(`chat:${from}`);
-  if (!S.drafts.has(`chat:${to}`)) S.drafts.set(`chat:${to}`, draft);
+  // The promoted ID can already have another tab's copy in local storage.
+  // Keep this tab's in-flight follow-up and any quotes together.
+  if (!S.drafts.has(`chat:${to}`)) {
+    loadedDrafts.add(`chat:${to}`);
+    S.drafts.delete(`chat:${from}`);
+    S.drafts.set(`chat:${to}`, draft);
+    storage(`chat:${to}`).write(draft);
+    storage(`chat:${from}`).write();
+  }
 }
 
 export function getDraft(r: Route = S.route): DraftEntry {
-  return S.drafts.get(draftKey(r)) || { text: "", annotations: [] };
+  return restoreDraft(draftKey(r)) || { text: "", annotations: [] };
 }
 
 export function setDraft(next: Partial<DraftEntry>, r: Route = S.route) {
@@ -153,6 +181,7 @@ export function setDraft(next: Partial<DraftEntry>, r: Route = S.route) {
   };
   if (!merged.text && !merged.annotations.length) S.drafts.delete(k);
   else S.drafts.set(k, merged);
+  storage(k).write(S.drafts.get(k));
   changed();
 }
 

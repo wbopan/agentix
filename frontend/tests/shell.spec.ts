@@ -886,3 +886,116 @@ test("Agent Detail renders thinking uncollapsed and gives raw tool output half-s
   expect(wideMetrics.colScrollTop).toBe(0);
   expect(wideMetrics.headDelta).toBe(0);
 });
+
+test("web drafts survive reload with quotes and prompt recall restores the typed message", async ({ page }) => {
+  const id = await newConversation("Earlier request");
+  await signIn(page, "#/chat/" + id);
+  const draft = page.locator("#draft");
+  await expect(chatFrame(page).locator(".block-user").first()).toBeVisible();
+  await draft.fill("Work in progress");
+  await draft.press("Home");
+  await draft.press("ArrowUp");
+  await expect(draft).toHaveValue("Earlier request");
+  await draft.press("ArrowDown");
+  await expect(draft).toHaveValue("Work in progress");
+  await chatFrame(page).locator("body").evaluate(() => {
+    window.webkit!.messageHandlers!.swarm.postMessage({ action: "composerQuote", text: "Part of the plan" });
+  });
+  await expect(page.locator(".composer-quote-text")).toHaveText("Part of the plan");
+  await page.reload();
+  await expect(draft).toHaveValue("Work in progress");
+  await expect(page.locator(".composer-quote-text")).toHaveText("Part of the plan");
+});
+
+test("a long draft expands in place and recalling an earlier request never replaces it on disk", async ({ page }) => {
+  const id = await newConversation("Earlier message");
+  await signIn(page, "#/chat/" + id);
+  await expect(chatFrame(page).locator(".block-user").first()).toBeVisible();
+  const draft = page.locator("#draft");
+  const message = Array.from({ length: 80 }, (_, i) => "Line " + i).join("\n");
+  await draft.fill(message);
+  const height = await draft.evaluate(el => el.clientHeight);
+  await page.getByRole("button", { name: "Expand message" }).click();
+  await expect(draft).toBeFocused();
+  expect(await draft.evaluate(el => el.clientHeight)).toBeGreaterThan(height);
+  await expect(page.locator("#send")).toBeInViewport();
+  await draft.press("Escape");
+  expect(await draft.evaluate(el => el.clientHeight)).toBe(height);
+  await draft.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 0));
+  await draft.press("ArrowUp");
+  await expect(draft).toHaveValue("Earlier message");
+  await page.reload();
+  await expect(draft).toHaveValue(message);
+  await draft.fill("Queue this");
+  await draft.press("Control+Enter");
+  await expect.poll(() => hub.seen.filter(r => r.path === "/v1/sessions/" + id + "/messages").at(-1)?.body)
+    .toMatchObject({ text: "Queue this", invert: true });
+});
+
+test("offline recovery uses the real feed, retains drafts and supports retry when the list fails", async ({ page, context }) => {
+  const id = await newConversation("Connection check");
+  await signIn(page, "#/chat/" + id);
+  const frame = chatFrame(page);
+  await expect(frame.getByText("Connection check").first()).toBeVisible();
+  const draft = page.locator("#draft");
+  await draft.fill("Retain this");
+  const pill = frame.locator("#conn-pill");
+  await context.setOffline(true);
+  await expect(pill).toHaveText("Offline");
+  let fail = true;
+  await page.route("**/v1/sessions", route => fail ? route.abort() : route.continue());
+  await context.setOffline(false);
+  const retry = pill.getByRole("button", { name: "Retry" });
+  await expect(retry).toBeVisible();
+  fail = false;
+  await retry.click();
+  await expect(pill).toBeHidden();
+  await expect(draft).toHaveValue("Retain this");
+  await expect(frame.getByText("Connection check").first()).toBeVisible();
+  hub.emit({ type: "items", session: id, remove: [], upsert: [
+    { id: "online", ord: 50, kind: "agent", ts: 120, text: "Feed resumed" },
+  ] });
+  await expect(frame.getByText("Feed resumed")).toBeVisible();
+});
+
+test("in-chat Find and Jump to latest work with replies arriving over the Hub stream", async ({ page }) => {
+  const id = await newConversation("Review changes");
+  const messages = Array.from({ length: 24 }, (_, n) => ({
+    id: id + "-reply-" + n, ord: 5 + n, kind: "agent", text: "Paragraph **number** " + n, ts: 50 + n,
+  }));
+  hub.sessions.get(id)!.items.push(...messages);
+  await signIn(page, "#/chat/" + id);
+  const frame = chatFrame(page);
+  await expect(frame.locator("#root:not(.arriving) .agent-body").last()).toHaveText("Paragraph number 23");
+  await page.locator("#draft").fill("Do not replace me");
+  await page.keyboard.press("Control+Shift+f");
+  const find = page.locator("#find-text");
+  await expect(find).toBeFocused();
+  await find.fill("paragraph number");
+  const count = page.locator(".chat-find [role=status]");
+  await expect(count).toHaveText("1 / 24");
+  await find.press("Enter");
+  await expect(count).toHaveText("2 / 24");
+  await find.press("Shift+Enter");
+  await expect(count).toHaveText("1 / 24");
+  await find.press("Escape");
+  await expect(find).toHaveCount(0);
+  await expect(page.locator("#find")).toBeFocused();
+  await expect(frame.locator(".agent-body").first()).toBeInViewport();
+  const upsert = [1, 2].map(n => ({ id: "new-" + n, ord: 40 + n, kind: "agent", text: "Incoming " + n, ts: 100 + n }));
+  hub.emit({ type: "items", session: id, upsert, remove: [] });
+  const jump = page.getByRole("button", { name: "Jump to latest" });
+  await expect(jump).toHaveText("2");
+  const reads = () => hub.seen.filter(r => r.method === "POST" && r.path === "/v1/sessions/" + id + "/read");
+  expect(reads()).toHaveLength(0);
+  await jump.click();
+  await expect(frame.getByText("Incoming 2")).toBeInViewport();
+  await expect.poll(reads).toHaveLength(1);
+  await expect(jump).toHaveCount(0);
+  await expect(page.locator("#draft")).toHaveValue("Do not replace me");
+  await page.locator("#find").click();
+  await find.fill("Incoming");
+  await expect(count).toHaveText("1 / 2");
+  await page.evaluate(() => { location.hash = "#/channels"; });
+  await expect(find).toHaveCount(0);
+});

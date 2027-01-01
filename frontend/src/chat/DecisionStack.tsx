@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { DecisionAnswer, LiveDecision } from "@agentix/protocol";
 import { InteractiveCard, type CardRenderCtx } from "./Cards";
 import { FoldingCard } from "./FoldingCard";
-import { L, sameOriginFetchUrl } from "./format";
+import { draftStore } from "./draft-store";
+import { formatCardRelative, L, sameOriginFetchUrl } from "./format";
 import type { ChatBlock } from "./types";
 
 const path = (id: string) => sameOriginFetchUrl("/v1/decisions/" + id);
@@ -34,8 +35,8 @@ function subscribeStandalone() {
 async function answer(ctx: CardRenderCtx, id: string, input: DecisionAnswer) {
   const payload = JSON.stringify(input);
   if (location.protocol !== "swarm:") {
-    const res = await fetch(path(id), { method: "POST", headers: { "Content-Type": "application/json" }, body: payload });
-    if (!res.ok) throw new Error("Decision answer rejected");
+    const res = await fetch(path(id), { method: "POST", headers: { "Content-Type": "application/json" }, body: payload, signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error(res.status >= 400 && res.status < 500 ? "Rejected" : "Unconfirmed");
     return;
   }
   // WebKit can drop POST bodies for custom schemes. Send through the native host.
@@ -56,38 +57,79 @@ async function answer(ctx: CardRenderCtx, id: string, input: DecisionAnswer) {
   });
 }
 
-function Decision({ d, ctx }: { d: LiveDecision; ctx: CardRenderCtx }) {
+function Decision({ d, ctx, ts, previous }: {
+  d: LiveDecision; ctx: CardRenderCtx; ts?: number; previous?: string;
+}) {
+  const store = draftStore<string>(ctx.draftScope, ctx.sessionId, "decision", d.message_id);
+  const [earlier] = useState(() => previous && draftStore<string>(ctx.draftScope, ctx.sessionId, "decision", previous).read());
+  const [deferred, defer] = useState(false);
   const [expanded, expand] = useState(false);
-  const [draft, edit] = useState("");
+  const [draft, edit] = useState(() => { const saved = store.read(); return typeof saved === "string" ? saved : ""; });
   const [busy, pending] = useState(false);
-  const [failed, fail] = useState(false);
+  const sending = useRef(false);
+  const [failed, fail] = useState<"rejected" | "unknown" | null>(null);
   const [showAnswer, reveal] = useState(false);
   const { lang } = ctx;
   const options = d.card_design.options ?? [];
   const open = d.status === "open" || (d.status === "withdrawn" && expanded);
   const ref = d.answer_message_id;
+  useEffect(() => {
+    if (d.status !== "open" && d.status !== "withdrawn" && d.status !== "revised") store.write();
+    // A polling response can arrive while an answer is still in flight.
+    if (!sending.current) pending(false);
+  }, [d]);
+  const custom = draft.trim();
+  const tooLong = new TextEncoder().encode(custom).length > 8192;
+  const text = (value: string, interactive = true) =>
+    <span dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(value, { interactive }) }} />;
   const quote = useRef<HTMLQuoteElement>(null);
   useEffect(() => {
     if (showAnswer) quote.current?.scrollIntoView({ block: "nearest" });
   }, [showAnswer]);
   const submit = async (input: DecisionAnswer) => {
+    if (busy || sending.current) return;
+    ctx.onReply();
+    sending.current = true;
     pending(true);
-    fail(false);
+    fail(null);
     try {
       await answer(ctx, d.message_id, input);
-    } catch {
-      fail(true);
+      store.write();
+    } catch (error) {
+      fail(error instanceof Error && error.message === "Rejected" ? "rejected" : "unknown");
     } finally {
+      // Stay locked until a fresh view confirms whether the reply landed.
+      sending.current = false;
       window.dispatchEvent(new CustomEvent("decisionChanged", { detail: d.message_id }));
-      pending(false);
     }
   };
   const markdown = (text: string) => <div className="icard-section-body md" dangerouslySetInnerHTML={{ __html: window.SwarmMarkdown.render(text) }} />;
   const label = d.chose == null ? L(lang, "Answered in chat", "已在聊天中回复") : options[d.chose]?.label;
   const withdrawn = d.status === "withdrawn";
-  return <FoldingCard open={open} trackFold={ctx.trackFold} className="icard decision live-decision" data-card-msg={d.message_id}>
-    <div className="icard-date-eyebrow">@{d.owner}</div>
-    {open ? <>
+  return <FoldingCard open={open && !deferred} trackFold={ctx.trackFold} className="icard decision live-decision" data-card-msg={d.message_id}
+    onKeyDown={e => {
+      if (e.nativeEvent.isComposing || e.repeat || !open || deferred || busy) return;
+      if (e.target instanceof HTMLTextAreaElement) {
+        if (e.key === "Escape") e.target.blur();
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && custom && !tooLong) {
+          e.preventDefault();
+          e.stopPropagation();
+          void submit({ text: custom });
+        }
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>(".icard-radio")];
+      const i = buttons.indexOf(e.target as HTMLButtonElement);
+      const next = /^[1-4]$/.test(e.key) ? Number(e.key) - 1 :
+        e.key === "ArrowDown" ? i + 1 : e.key === "ArrowUp" ? i - 1 : -1;
+      if (buttons[next]) { e.preventDefault(); buttons[next].focus(); }
+    }}>
+    <div className="icard-date-eyebrow decision-meta"><span dangerouslySetInnerHTML={{ __html: ctx.ownerHtml(d.owner) }} />
+      {open && previous && <span>{L(lang, "Updated", "已更新")}</span>}
+      {open && ts && Date.now() / 1000 - ts > 60 ? <time title={new Date(ts * 1000).toLocaleString()}>{formatCardRelative(ts * 1000, lang)}</time> : null}
+    </div>
+    {open && deferred ? <strong className="decision-preview">{text(d.question)}</strong> : open ? <>
       {d.card.blocks.map((b, i) => "text" in b && typeof b.text === "string" ?
         <div key={i} className={b.type === "context" ? "icard-sub" : b.text === d.question ? "decision-question" : ""}>
           {markdown(b.text)}
@@ -98,24 +140,37 @@ function Decision({ d, ctx }: { d: LiveDecision; ctx: CardRenderCtx }) {
           disabled={busy} onClick={() => submit({ chose: i })}>
           <span className="icard-decision-key">{String.fromCharCode(65 + i)}</span>
           <span className="icard-radio-content">
-            <span className="icard-radio-head"><span className="icard-radio-label">{o.label}</span>
+            <span className="icard-radio-head"><span className="icard-radio-label">{text(o.label, false)}</span>
               {o.id === d.card_design.pick_button_id && <span className="icard-rec-pill">{L(lang, "Recommended", "推荐")}</span>}
             </span>
-            {o.line && <span className="icard-radio-conseq">{o.line}</span>}
+            {o.line && <span className="icard-radio-conseq">{text(o.line, false)}</span>}
             {(["pro", "con", "warn"] as const).map((kind, j) => o[kind] &&
-              <span key={kind} className={`icard-note-tag kind-${kind}`}>{["+", "−", "!"][j]} {o[kind]}</span>)}
+              <span key={kind} className={`icard-note-tag kind-${kind}`}>{["+", "−", "!"][j]} {text(o[kind], false)}</span>)}
           </span>
         </button>)}
       </div>
+      {typeof earlier === "string" && earlier && !draft && <details className="decision-previous">
+        <summary>{L(lang, "Unsent reply to the previous question", "上一版问题的未发送回复")}</summary>
+        <blockquote>{earlier}</blockquote>
+        {d.allow_custom_reply && <button className="icard-btn default" disabled={busy}
+          onClick={() => { edit(earlier); store.write(earlier); }}>{L(lang, "Use this reply", "使用此回复")}</button>}
+      </details>}
       {d.allow_custom_reply && <div className="icard-actions">
-        <textarea rows={1} placeholder={L(lang, "Write a reply", "自定义回复")} value={draft}
-          onChange={e => edit(e.target.value)} disabled={busy} />
-        <button type="button" className="icard-btn primary" disabled={busy || !draft.trim()}
+        <textarea rows={1} aria-label={L(lang, "Write a reply", "自定义回复")} placeholder={L(lang, "Write a reply", "自定义回复")} value={draft}
+          onChange={e => { edit(e.target.value); store.write(e.target.value || undefined); }} disabled={busy} />
+        <button type="button" data-card-submit="" className="icard-btn primary" disabled={busy || tooLong || !custom}
           onClick={() => submit({ text: draft.trim() })}>{L(lang, "Send", "发送")}</button>
       </div>}
-      {failed && <span role="alert">{L(lang, "Could not confirm reply. Check the card and try again.", "未能确认回复，请核对卡片后重试。")}</span>}
+      {tooLong && <span role="alert">{L(lang, "Maximum 8192 UTF-8 bytes", "回复不能超过 8192 字节")}</span>}
+      {failed && <span role="alert">{failed === "rejected" ? L(lang, "Reply rejected. Check the options.", "回复未被接受，请核对选项。") :
+        L(lang, "Could not confirm reply. Check the card before trying again.", "未能确认回复，请核对卡片后重试。")}</span>}
     </> : <>
-      <strong>{d.question}</strong>
+      <details className="decision-receipt">
+        <summary>{text(d.question, false)}</summary>
+        {options.map((o, i) => <div key={o.id}>{i === d.chose ? "✓ " : ""}{text(o.label)}</div>)}
+        {d.answer_text && !showAnswer && <div>{d.answer_text}</div>}
+        {d.status === "revised" && draft && <blockquote>{draft}</blockquote>}
+      </details>
       {withdrawn ? <button type="button" className="icard-btn default" onClick={() => expand(true)}>
         {L(lang, "Withdrawn. Answer anyway", "已撤回，仍要回答")}
       </button> : d.status === "revised" ? <span>{L(lang, "Superseded", "已被新版替代")} {d.revised_by}</span> :
@@ -130,6 +185,9 @@ function Decision({ d, ctx }: { d: LiveDecision; ctx: CardRenderCtx }) {
           {showAnswer && <blockquote ref={quote} data-answer-ref={ref}>{d.answer_text}</blockquote>}
         </div>}
     </>}
+    {open && <button className="decision-later" type="button" aria-expanded={!deferred} disabled={busy} onClick={() => defer(!deferred)}>
+      {deferred ? L(lang, "Resume", "继续回答") : L(lang, "Not now", "稍后回答")}
+    </button>}
   </FoldingCard>;
 }
 
@@ -154,6 +212,7 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
   const [failed, fail] = useState(false);
   const [attempt, retry] = useState(0);
   const container = useRef<HTMLDivElement>(null);
+  const revisions = useRef(new Map<string, string>());
   const id = block.msgId!;
   // Re-read revised projections without remounting sibling reply editors.
   const sources = block.decisionIds!.join(",");
@@ -176,6 +235,15 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
         const next: LiveDecision[] = await res.json();
         if (disposed || request !== controller) return;
         if (!Array.isArray(next)) throw new Error();
+        for (const [i, card] of next.entries()) {
+          const prior = current?.[i];
+          // The server replaces the ID of a revised question in the same
+          // projection slot. Offer the old text separately, never submit it.
+          if (prior && current?.length === next.length && prior.owner === card.owner &&
+              !next.some(d => d.message_id === prior.message_id) && !current.some(d => d.message_id === card.message_id)) {
+            revisions.current.set(card.message_id, prior.message_id);
+          }
+        }
         current = next;
         setCards(next);
         fail(!next.length && !block.card);
@@ -241,7 +309,7 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
   return <>
     {daySep && <div className="time-sep">{daySep}</div>}
     <div className="decision-stack" ref={container}>
-      {cards?.map(d => <Decision key={d.message_id} d={d} ctx={ctx} />)}
+      {cards?.map(d => <Decision key={d.message_id} d={d} ctx={ctx} ts={block.item?.ts} previous={revisions.current.get(d.message_id)} />)}
       {cards?.length === 0 && block.card && <InteractiveCard block={block} ctx={ctx} />}
       {failed ? <div role="alert">
         {L(ctx.lang, "Decision unavailable", "暂时无法读取决策")}{" "}

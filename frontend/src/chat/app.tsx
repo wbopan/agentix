@@ -11,6 +11,9 @@ import type { WidgetRenderCtx } from "./WidgetCard";
 import { attachTranscriptEvents } from "./events";
 import { lookSig, normalizeItem } from "./format";
 import { createGestureController } from "./gestures";
+import { createMarkdownTools } from "./markdown-tools";
+import { createChatFind } from "./find";
+import { createUnread } from "./unread";
 import { createHoverController } from "./hover";
 import { RootSurface } from "./RootSurface";
 import { createLiveArea, type LiveAreaController } from "./live";
@@ -46,6 +49,8 @@ import "../fileview/main";
   const nativeHandler = window.webkit?.messageHandlers?.swarm || null;
 
   function postToSwift(message: Record<string, unknown>): void {
+    if (message.action === "arrived") unread.schedule();
+    if (message.action === "send" || message.action === "answer") unread.sent();
     if (nativeHandler) {
       nativeHandler.postMessage(message);
     } else {
@@ -181,21 +186,34 @@ import "../fileview/main";
     scheduleChatRender: () => reconciler?.scheduleChatRender(),
   });
 
+  let draftScope = "";
+  let editPending = false;
+  let readTracking = false;
+  // Owner is a structured board ID, even when the name lookup has not
+  // completed. Keep its handle legible until a display name is available.
+  const ownerHtml = (id: string) => {
+    const ref = agents.agentRef(id, false);
+    return ref ? agents.agentChipHtml(ref, ref.label === ref.id ? esc("@" + ref.id) : null) : "";
+  };
   const cardCtx = (): CardRenderCtx => ({
+    ownerHtml,
     trackFold: scroll.trackCardFold,
+    draftScope, sessionId: appState.sessionId || "",
     lang: appState.lang,
     agentTextHtml: agents.agentTextHtml,
     sym,
     resolveMediaUrl,
     cachedImgDims,
     attSingleBox,
-    localCardChoices, postToSwift,
+    localCardChoices, postToSwift, onReply: () => unread.sent(),
   });
 
   const widgetCtx = (): WidgetRenderCtx => ({
     trackFold: scroll.trackCardFold,
+    draftScope, sessionId: appState.sessionId || "",
     lang: appState.lang,
     platform: appState.platform,
+    ownerHtml,
     effectiveTheme,
     registerWidgetFrame,
     unregisterWidgetFrame,
@@ -237,7 +255,13 @@ import "../fileview/main";
     return pendingTrayCtrl.render(
       items,
       animate,
-      { sym, resolveMediaUrl, userTextHtml: agents.userTextHtml },
+      {
+        sym, resolveMediaUrl, userTextHtml: agents.userTextHtml,
+        latestReply: items.length ? appState.itemsOrder.reduce((ts, it) =>
+          !it.live && (it.kind === "agent" || it.tool?.name === "user_message" && it.tool.status === "done")
+            ? Math.max(ts, it.ts) : ts, 0) : 0,
+        edit: editPending && !appState.readOnly ? id => postToSwift({ action: "editPending", id, itemId: id, sessionId: appState.sessionId }) : undefined,
+      },
       reduceMotion.matches,
     );
   };
@@ -282,9 +306,18 @@ import "../fileview/main";
     renderPendingTray,
     clearPendingTray,
     postToSwift,
-    onTranscriptUpdated: () => hoverCtrl?.refresh(),
+    onTranscriptUpdated: () => {
+      hoverCtrl?.refresh();
+      tools.enhance(root, appState.lang);
+      unread.update();
+      queueMicrotask(unread.land);
+      find.refresh();
+    },
   });
 
+  const tools = createMarkdownTools(scroll, widgetCtx().onCopy);
+  const find = createChatFind(appState, reconciler, scroll, postToSwift);
+  const unread = createUnread(appState, reconciler, scroll, postToSwift);
   const gestures = createGestureController({
     root,
     dock,
@@ -370,6 +403,10 @@ import "../fileview/main";
     hideSelectionPill();
     hideContextMenu();
     hoverCtrl.clear();
+    tools.close();
+    unread.reset();
+    find.clear();
+    delete window.ChatFind;
     syncNativeSelectionState(false);
     resetReplyGestures();
   }
@@ -389,10 +426,28 @@ import "../fileview/main";
   });
 
   // ---- Swift -> JS Message Router ------------------------------------------
-  function renderConnection(text: string): void {
+  function renderConnection(value: unknown): void {
+    const data = value && typeof value === "object" ? value as Record<string, unknown> : null;
+    const state = data?.state;
+    const text = typeof value === "string" ? value : state === "offline" ? "Offline" :
+      state === "stalled" ? "Cannot reach Hub" : state === "authFailed" ? "Sign in required" :
+      state === "reconnecting" ? "Reconnecting…" : "";
     appState.linkDown = Boolean(text);
     if (!connPill) return;
-    if (text && connPill.textContent !== text) connPill.textContent = text;
+    const action = (label: string, action: string) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = label;
+      btn.onclick = () => postToSwift({ action, sessionId: appState.sessionId });
+      connPill.append(btn);
+    };
+    if (text) {
+      connPill.replaceChildren(document.createTextNode(text));
+      if (state === "stalled") {
+        action("Retry", "retryConnection");
+        if (data?.canSwitchRoute === true) action(String(data.alternateLabel || "Switch route"), "switchRoute");
+      } else if (state === "authFailed") action("Settings", "openSettings");
+    }
     window.SwarmMotion?.present(connPill, Boolean(text), "pill", { speed: CHAT_MOTION_SPEED });
   }
 
@@ -425,7 +480,7 @@ import "../fileview/main";
     if ("progress" in msg) appState.progress = (msg.progress as ProgressState) || null;
     if ("liveSummary" in msg) appState.liveSummary = (msg.liveSummary as AppState["liveSummary"]) || null;
     if (Array.isArray(msg.backgroundTasks)) appState.backgroundTasks = msg.backgroundTasks;
-    if (typeof msg.connection === "string") renderConnection(msg.connection);
+    if ("connection" in msg) renderConnection(msg.connection);
 
     if (typeof msg.state === "string") {
       appState.loading = msg.state === "loading";
@@ -460,10 +515,10 @@ import "../fileview/main";
         break;
       }
       case "submitQueue": {
-        const qInput = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>("[data-q-text]");
-        const btn = qInput?.closest<HTMLElement>(".question-card")?.querySelector<HTMLButtonElement>("[data-q-submit]");
-        if (btn && !btn.disabled) btn.click();
-        else if (!qInput) postToSwift({ action: "composerKey", key: "queue" });
+        const field = document.activeElement?.closest("textarea, input");
+        const card = field?.closest(".question-card, .live-decision, .widget-draft");
+        if (card) card.querySelector<HTMLButtonElement>("[data-q-submit], [data-card-submit]")?.click();
+        else postToSwift({ action: "composerKey", key: "queue" });
         break;
       }
       case "continueTurn": scroll.continueTurn(); break;
@@ -489,6 +544,9 @@ import "../fileview/main";
 
     switch (msg.type) {
       case "init":
+        editPending = msg.editPending === true;
+        readTracking = msg.readTracking === true;
+        if (typeof msg.draftScope === "string") draftScope = msg.draftScope;
         appState.platform = msg.platform === "mac" ? "mac" : "ios";
         appState.lang = msg.lang === "zh" ? "zh" : "en";
         document.documentElement.dataset.platform = appState.platform;
@@ -516,6 +574,7 @@ import "../fileview/main";
       case "setTheme": applyTheme(String(msg.theme || "auto")); break;
       case "setWindowActive":
         document.documentElement.classList.toggle("window-blurred", !Boolean(msg.active));
+        unread.schedule();
         break;
       case "setHidden": {
         const nextHidden = Boolean(msg.hidden);
@@ -523,6 +582,7 @@ import "../fileview/main";
         hostHidden = nextHidden;
         document.documentElement.classList.toggle("host-hidden", hostHidden);
         liveArea.setHidden(hostHidden);
+        unread.schedule();
         if (hostHidden) hideSelectionPill();
         break;
       }
@@ -532,7 +592,7 @@ import "../fileview/main";
         if (appState.screen === "chat") reconciler.renderChat({});
         break;
       case "dock": scroll.receiveDock(msg); break;
-      case "composerSent": scroll.markUserSending(); break;
+      case "composerSent": unread.sent(); scroll.markUserSending(); break;
       case "inset":
         if (typeof msg.top === "number") {
           appState.insetTop = msg.top;
@@ -575,6 +635,11 @@ import "../fileview/main";
         const promoted = Boolean(appState.screen === "chat" && promotedFrom && appState.sessionId === promotedFrom && sid && sid !== promotedFrom);
         const hadVisibleChat = appState.screen === "chat" && reconciler.blockNodes.size > 0 && !root.classList.contains("arriving");
         const changed = (appState.screen !== "chat" || appState.sessionId !== sid) && !promoted;
+        if (changed || promoted) {
+          tools.close();
+          unread.reset();
+          find.clear();
+        }
         if (changed) reloadSessionImgDims();
         if (changed || promoted) agents.agentLabelsMissed();
         delete document.documentElement.dataset.mode;
@@ -582,6 +647,7 @@ import "../fileview/main";
         appState.artifactKey = "";
         appState.artifact = null;
         appState.screen = "chat";
+        window.ChatFind = find.api;
         if (dock) dock.hidden = false;
         delete root.dataset.pane;
         appState.sessionId = sid;
@@ -627,6 +693,8 @@ import "../fileview/main";
           syncNativeSelectionState(false);
         }
 
+        if (typeof msg.unreadBoundary === "number") unread.setBoundary(msg.unreadBoundary, changed || !hadVisibleChat);
+        else if (readTracking || msg.readTracking === true) unread.setBoundary();
         const prevFirst = appState.itemsOrder[0] ? appState.itemsOrder[0].id : null;
         patchBatch += 1;
         if (promoted && promotedFrom) {
@@ -677,6 +745,7 @@ import "../fileview/main";
             scroll.arrive(nativeCover);
           }
         }
+        unread.land();
         break;
       }
 
@@ -694,6 +763,7 @@ import "../fileview/main";
         const checkArtifacts = Array.isArray(msg.artifacts);
         const prevHasOlder = appState.hasOlder;
         const prevLoading = appState.loading;
+        const prevRefreshing = appState.refreshing;
         const prevError = appState.error;
         const prevWorking = appState.working;
         const prevReadOnly = appState.readOnly;
@@ -727,9 +797,11 @@ import "../fileview/main";
         const prepended = reconciler.olderAbove(prevFirst, nextFirst);
 
         const nextLook = checkLook ? lookSig(appState.look) : "";
-        const transcriptDirty = hasRemove || hasUpsert ||
+        if (typeof msg.unreadBoundary === "number") unread.setBoundary(msg.unreadBoundary, false);
+        const transcriptDirty = hasRemove || hasUpsert || typeof msg.unreadBoundary === "number" ||
           appState.hasOlder !== prevHasOlder ||
           appState.loading !== prevLoading ||
+          appState.refreshing !== prevRefreshing ||
           appState.error !== prevError ||
           appState.working !== prevWorking ||
           appState.readOnly !== prevReadOnly ||
@@ -753,6 +825,14 @@ import "../fileview/main";
   window.SwarmChat = {
     receive,
     trackpad,
+    supportsConnectionActions: true,
+    scrollToItem: find.scrollToItem,
+    setUnreadBoundary(ts, land = true) {
+      if (ts === undefined) unread.reset();
+      unread.setBoundary(ts, land);
+      unread.update();
+      unread.land();
+    },
     setArtifact: (msg: Record<string, unknown>) => receive({ type: "setArtifact", ...msg }),
     setFile: (msg: Record<string, unknown>) => receive({ type: "setFile", ...msg }),
     fileCommand: (msg: Record<string, unknown>) => receive({ type: "fileCommand", ...msg }),

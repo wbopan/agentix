@@ -30,7 +30,7 @@ export const toChat = (msg: Record<string, unknown>) => {
 
 export const platform = () => (narrow() ? "ios" : "mac");
 const chatLang = () => (S.person && S.person.lang === "zh" ? "zh" : "en");
-export const chatInit = () => ({ type: "init", platform: platform(), lang: chatLang(), phone: narrow(), hardwareKeyboard: !touch() });
+export const chatInit = () => ({ type: "init", readTracking: true, draftScope: S.person?.id, platform: platform(), lang: chatLang(), phone: narrow(), hardwareKeyboard: !touch() });
 
 // The app's `Item` for the page (`ChatWebHost.serializeItem`).
 const media = (u: unknown) => (typeof u === "string" && u.startsWith("/") ? location.origin + u : u);
@@ -69,6 +69,7 @@ export function serializeItem(raw: unknown): Record<string, unknown> {
 
 export function sessionMeta(st: ShellSession) {
   return {
+    connection: S.connection ? { state: S.connection } : "",
     title: plain(st.title),
     working: !!st.working,
     state: { working: !!st.working, question: st.question || null, canSend: st.canSend !== false },
@@ -84,14 +85,18 @@ export function sessionMeta(st: ShellSession) {
 
 const items = (chat: Chat) => [...chat.items.values()].map(serializeItem);
 
+const readBoundary = (s: ShellSession) => (s.unreadAt || 0) > (s.readAt || 0) ? s.readAt || 0 : undefined;
+
 export async function openChat(id: string, again?: boolean) {
   if (!again && S.chat && S.chat.id === id && S.chat.loaded) {
-    toChat({ type: "setSession", sessionId: id, items: items(S.chat), hasOlder: S.chat.hasOlder, ...sessionMeta(S.chat.state) });
+    toChat({ type: "setSession", sessionId: id, items: items(S.chat), unreadBoundary: readBoundary(S.chat.state), hasOlder: S.chat.hasOlder, ...sessionMeta(S.chat.state) });
     return;
   }
+  const previous = again && S.chat?.id === id && S.chat.loaded ? S.chat : null;
   const chat: Chat = { id, items: new Map(), state: S.sessions.get(id) || { id, title: "" }, hasOlder: false, oldestId: null, loaded: false, seq: 0 };
   S.chat = chat;
-  toChat({ type: "setSession", sessionId: id, items: [], loading: true, ...sessionMeta(chat.state) });
+  if (previous) toChat({ type: "patch", sessionId: id, refreshing: true });
+  else toChat({ type: "setSession", sessionId: id, items: [], loading: true, ...sessionMeta(chat.state) });
   changed();
   try {
     const d = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(id)}?limit=80`);
@@ -104,14 +109,16 @@ export async function openChat(id: string, again?: boolean) {
     chat.loaded = true;
     for (const it of s.items || []) chat.items.set(it.id, it);
     toChat({
-      type: "setSession", sessionId: id, loading: false, hasOlder: chat.hasOlder, items: items(chat),
+      type: "setSession", sessionId: id, loading: false, refreshing: false, unreadBoundary: readBoundary(chat.state), hasOlder: chat.hasOlder, items: items(chat),
       artifacts: s.artifacts || [], progress: s.progress || null, liveSummary: s.liveSummary || null,
       ...sessionMeta(chat.state),
     });
     changed();
-    if ((s.unreadAt || 0) > (s.readAt || 0)) api("POST", `/v1/sessions/${encodeURIComponent(id)}/read`, {}).catch(() => {});
   } catch (e) {
-    if (S.chat === chat) toChat({ type: "patch", sessionId: id, loading: false, error: (e as Error).message });
+    if (S.chat !== chat) return;
+    if (previous) S.chat = previous;
+    toChat({ type: "patch", sessionId: id, loading: false, refreshing: false, error: (e as Error).message });
+    changed();
   }
 }
 
@@ -235,7 +242,6 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
   let artifacts: Record<string, unknown>[] = [];
   let progress: Record<string, unknown> | null = null;
   let liveSummary: Record<string, unknown> | null = null;
-  let unread = false;
 
   try {
     const page = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(newId)}?limit=80`);
@@ -256,7 +262,6 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
     artifacts = s.artifacts || [];
     progress = s.progress || null;
     liveSummary = s.liveSummary || null;
-    unread = (s.unreadAt || 0) > (s.readAt || 0);
   } catch (_) {
     nextChat = {
       id: newId,
@@ -288,6 +293,7 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
       type: "setSession",
       sessionId: newId,
       promotedFrom,
+      unreadBoundary: readBoundary(nextChat.state),
       loading: false,
       hasOlder: nextChat.hasOlder,
       items: items(nextChat),
@@ -299,7 +305,6 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
     if (S.detail?.open && S.detail.sessionId === from) {
       openAgentDetail(newId, S.detail.tab);
     }
-    if (unread) api("POST", `/v1/sessions/${encodeURIComponent(newId)}/read`, {}).catch(() => {});
   } else if (oldChat && localItem) {
     oldChat.items.delete(localItem.id);
   }

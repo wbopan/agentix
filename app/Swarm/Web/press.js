@@ -21,9 +21,9 @@
     ".live-card", ".pop-item", ".bpanel-row[data-open-board-msg]", ".msg-context-menu [role=menuitem]",
   ].join(",");
   const DIM = [
-    ".md-copy-btn", ".md-carousel-btn", ".md-carousel-dot",
+    ".md-tools button", ".md-copy-btn", ".md-carousel-btn", ".md-carousel-dot",
     ".msg-hover-btn", ".sel-pill-btn",
-    ".pending-retry", ".pending-discard", ".empty-retry",
+    ".pending-edit", ".pending-retry", ".pending-discard", ".conn-pill button", ".empty-retry",
     ".user-media-tile", ".pending-media-tile", ".member-ref", ".md a", ".board-who[role=link]", "[data-open-member]",
   ].join(",");
 
@@ -275,9 +275,11 @@
         // touchUpInside after a wander: WebKit only clicks on a still tap, so click when it does not.
         const el = s.el;
         let clicked = false;
-        const mark = () => { clicked = true; };
-        el.addEventListener("click", mark, { once: true, capture: true });
-        setTimeout(() => { el.removeEventListener("click", mark, true); if (!clicked && isInteractive(el)) el.click(); }, 60);
+        // A host can consume the native click before it reaches the button.
+        // Observe it at the window so the fallback never dispatches it twice.
+        const mark = (event) => { if (el.contains(event.target)) clicked = true; };
+        window.addEventListener("click", mark, true);
+        setTimeout(() => { window.removeEventListener("click", mark, true); if (!clicked && isInteractive(el)) el.click(); }, 60);
       }
       settle(s);
       run();

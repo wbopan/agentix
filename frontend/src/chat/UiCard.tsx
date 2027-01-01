@@ -1,14 +1,16 @@
 // Managed-style React 19 renderer for declarative `<ui-card>` AST trees.
 // All typography, spacing, light/dark colors, and SVG figures are owned by Agentix's stylesheet.
-import { Fragment, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { formatClock, L, type Lang } from "./format";
 import {
   normalizeUiAccent, normalizeUiTone, parseUiAction, parseUiBool, parseUiInlineText,
   parseUiNum, type UiAction, type UiNode,
 } from "./ui-card-parser";
+import { FoldingCard, type TrackCardFold } from "./FoldingCard";
 import type { CardReceipt } from "./types";
 
 export interface UiCardHostCallbacks {
+  trackFold: TrackCardFold;
   lang: Lang;
   msgId: string;
   receipt?: CardReceipt | null;
@@ -122,7 +124,8 @@ function hasExplicitActionHost(node: UiNode): boolean {
   return node.children.some((c) => hasExplicitActionHost(c));
 }
 
-function UiChart({ node }: { node: UiNode }) {
+function UiChart({ node, lang }: { node: UiNode; lang: Lang }) {
+  const [index, select] = useState<number>();
   const points = node.children.filter((c) => c.tag === "ui-point");
   if (!points.length) return null;
   const nums = points.map((p) => parseUiNum(p.attrs.value) ?? 0);
@@ -133,6 +136,30 @@ function UiChart({ node }: { node: UiNode }) {
   const markLabel = node.attrs.marklabel || "";
   const caption = node.attrs.caption || "";
   const summary = node.attrs.summary || "";
+  const point = index == null ? undefined : points[index];
+  const readout = point && <span className="uic-chart-readout" role="status">
+    {point.attrs.label} {point.attrs.value}
+  </span>;
+  const inspect = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = (e.clientX - rect.left) / rect.width;
+    const nearest = kind === "line" ? Math.round((x * 320 - 14) / 292 * (points.length - 1)) : Math.floor(x * points.length);
+    select(Math.max(0, Math.min(points.length - 1, nearest)));
+  };
+  const interactions = {
+    tabIndex: 0,
+    onPointerMove: inspect, onPointerDown: inspect,
+    onPointerLeave: (e: React.PointerEvent) => { if (e.pointerType !== "touch") select(undefined); },
+    onPointerCancel: () => select(undefined), onBlur: () => select(undefined),
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key === "Escape") select(undefined);
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      select(e.key === "ArrowLeft" ? Math.max(0, (index ?? points.length) - 1) :
+        Math.min(points.length - 1, (index ?? -1) + 1));
+    },
+    "aria-description": L(lang, "Use left and right arrows to inspect values", "按左右方向键查看数值"),
+  };
 
   if (kind === "line") {
     const w = 320;
@@ -157,7 +184,8 @@ function UiChart({ node }: { node: UiNode }) {
     const markY = markVal !== null ? padTop + (1 - (markVal - min) / span) * innerH : null;
 
     return (
-      <div className={`uic-chart is-line size-${size}`} role="img" aria-label={summary || caption || "Line chart"}>
+      <div className={`uic-chart is-line size-${size}`} {...interactions} role="group" aria-label={summary || caption || "Line chart"}>
+        {readout}
         <svg className="uic-chart-svg" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
           {markY !== null ? (
             <line x1={padX} y1={markY} x2={w - padX} y2={markY} className="uic-chart-mark-line" />
@@ -169,8 +197,8 @@ function UiChart({ node }: { node: UiNode }) {
             const show = c.p.attrs.show || "";
             return (
               <g key={i}>
-                {isNow || show ? (
-                  <circle cx={c.x} cy={c.y} r={isNow ? 4 : 2.8} className={`uic-chart-dot${isNow ? " is-now" : ""}`} />
+                {isNow || show || index === i ? (
+                  <circle cx={c.x} cy={c.y} r={index === i ? 5 : isNow ? 4 : 2.8} className={`uic-chart-dot${isNow || index === i ? " is-now" : ""}`} />
                 ) : null}
               </g>
             );
@@ -202,7 +230,8 @@ function UiChart({ node }: { node: UiNode }) {
   const markPct = markVal !== null && markVal >= 0 ? Math.min(100, Math.max(0, (markVal / maxData) * 100)) : null;
 
   return (
-    <div className={`uic-chart is-bars size-${size}`} role="img" aria-label={summary || caption || "Bar chart"}>
+    <div className={`uic-chart is-bars size-${size}`} {...interactions} role="group" aria-label={summary || caption || "Bar chart"}>
+      {readout}
       <div className="uic-bars-plot">
         {markPct !== null ? (
           <div className="uic-bars-mark" style={{ bottom: `${markPct}%` }}>
@@ -216,7 +245,7 @@ function UiChart({ node }: { node: UiNode }) {
           const isNow = parseUiBool(p.attrs.now);
           const show = p.attrs.show || "";
           return (
-            <div key={i} className={`uic-bar-col${isNow ? " is-now" : ""}`}>
+            <div key={i} className={`uic-bar-col${isNow ? " is-now" : ""}${index === i ? " inspecting" : ""}`}>
               {show ? <span className="uic-bar-show" style={{ bottom: `calc(${barPct}% + 4px)` }}>{show}</span> : null}
               <div className={`uic-bar-fill${val === 0 ? " is-zero" : ""}`} style={{ height: val === 0 ? "2px" : `${barPct}%` }} />
             </div>
@@ -318,6 +347,18 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
   const [checklistPicks, setChecklistPicks] = useState<Record<string, string[]>>(initialState.checklists);
   const [copiedKey, setCopiedKey] = useState<string>("");
   const [pendingPrompt, setPendingPrompt] = useState<string>("");
+  const confirm = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!pendingPrompt || !confirm.current) return;
+    const trigger = document.activeElement;
+    confirm.current.focus({ preventScroll: true });
+    confirm.current.scrollIntoView({ block: "nearest" });
+    return () => {
+      if (trigger instanceof HTMLButtonElement && trigger.isConnected && document.activeElement === document.body) {
+        trigger.focus({ preventScroll: true });
+      }
+    };
+  }, [pendingPrompt]);
 
   const selectionMap = useMemo(() => {
     const out: Record<string, string> = { ...groupPicks };
@@ -562,7 +603,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         );
       }
       case "ui-chart":
-        return <UiChart key={key} node={node} />;
+        return <UiChart key={key} node={node} lang={host.lang} />;
       case "ui-meter":
         return <UiMeter key={key} node={node} />;
       case "ui-bar": {
@@ -888,11 +929,22 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
   };
 
   return (
-    <div className="uic-card" data-accent={accent} data-widget-msg={host.msgId}>
+    <FoldingCard open={!host.receipt} trackFold={host.trackFold} className="uic-card" data-accent={accent} data-widget-msg={host.msgId}>
       {root.children.map((child, idx) => renderNode(child, `r.${idx}`))}
       {host.receipt && !initialState.hasActionHost ? renderReceipt("r.receipt") : null}
       {pendingPrompt ? (
-        <div className="widget-confirm" role="region" aria-label={L(host.lang, "Confirm message", "确认发送消息")}>
+        <div className="widget-confirm" role="region" tabIndex={-1}
+          ref={confirm}
+          onKeyDown={e => {
+            if (e.nativeEvent.isComposing || e.repeat) return;
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setPendingPrompt("");
+            } else if (e.key === "Enter" && e.target === e.currentTarget) {
+              e.preventDefault();
+              e.currentTarget.querySelector<HTMLButtonElement>(".primary")?.click();
+            }
+          }} aria-label={L(host.lang, "Confirm message", "确认发送消息")}>
           <div className="widget-confirm-text">{pendingPrompt}</div>
           <div className="widget-confirm-actions">
             <button type="button" className="widget-confirm-btn" onClick={() => setPendingPrompt("")}>
@@ -908,6 +960,6 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
           </div>
         </div>
       ) : null}
-    </div>
+    </FoldingCard>
   );
 }

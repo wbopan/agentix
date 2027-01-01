@@ -1,7 +1,7 @@
 // Shared HTML/glyph utilities, agent mention resolution, user text rendering, board formatting,
 // and persistent image dimension caching for the chat page.
 import type { Atom } from "../markdown/source";
-import { boardBody, boardWho, FENCE_RE, mentionsIn, sameOriginFetchUrl } from "./format";
+import { boardBody, boardWho, FENCE_RE, L, mentionsIn, sameOriginFetchUrl } from "./format";
 import type { AgentRef, AppState, BoardPost, MediaAttachment, MemberLook } from "./types";
 
 export const esc = (s: unknown): string => window.SwarmMarkdown.escapeHtml(String(s ?? ""));
@@ -248,6 +248,24 @@ export function createAgentHelpers(deps: {
   onLooksChanged: () => void;
 }): AgentHelpers {
   const { appState, openQuoteFolds, onLooksChanged } = deps;
+
+  // Resolve on hover because a state-only patch updates badge corners without
+  // replacing the selected Markdown or the enclosing React portal.
+  document.addEventListener("pointerover", e => {
+    if (e.pointerType === "touch" || !(e.target instanceof Element)) return;
+    const chip = e.target.closest<HTMLElement>(".member-ref[data-open-member]");
+    if (!chip || document.documentElement.matches(".hover-suspended,.has-selection,.is-selecting")) return;
+    const ref = agentRef(chip.dataset.openMember, false);
+    if (!ref?.known) return;
+    const lang = appState.lang;
+    const phase = ref.look.state;
+    const status = phase === "asking" ? L(lang, "Needs input", "等待回复") :
+      phase === "working" ? L(lang, "Working", "处理中") :
+      phase === "failed" ? L(lang, "Failed", "失败") :
+      phase === "waiting" ? L(lang, "Waiting", "等待中") :
+      phase === "idle" || phase === "still" ? L(lang, "Idle", "空闲") : "";
+    chip.title = ["@" + ref.id, status, ref.look.unread ? L(lang, "Unread", "未读") : ""].filter(Boolean).join("\n");
+  });
 
   function cloneHtml(size: number): string {
     const look = appState.look;

@@ -310,6 +310,7 @@ export interface ChatBlock {
   card?: Record<string, unknown>;
   decisionIds?: string[];
   newestDecision?: boolean;
+  newerMessages?: boolean;
   cardDesign?: Record<string, unknown> | null;
   widget?: WidgetPayload | null;
   widgetFallback?: string;

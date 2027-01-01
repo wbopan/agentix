@@ -11,6 +11,9 @@ import type { TrackCardFold } from "./FoldingCard";
 
 export interface WidgetRenderCtx {
   trackFold: TrackCardFold;
+  draftScope: string;
+  sessionId: string;
+  ownerHtml: (id: string) => string;
   lang: Lang;
   platform: string;
   effectiveTheme: () => "light" | "dark";
@@ -136,7 +139,7 @@ export function WidgetBlock({ block, ctx, daySep }: { block: ChatBlock; ctx: Wid
 
   if (widget?.type === "draft") return <>
     {daySep ? <div className="time-sep">{daySep}</div> : null}
-    <DraftCard trackFold={ctx.trackFold} key={msgId} id={msgId} lang={ctx.lang} fallback={block.widgetFallback} />
+    <DraftCard ctx={ctx} key={msgId} id={msgId} newer={block.newerMessages} fallback={block.widgetFallback} />
   </>;
   if (!widget || !code) return null;
 
@@ -160,6 +163,7 @@ export function WidgetBlock({ block, ctx, daySep }: { block: ChatBlock; ctx: Wid
           root={parsedUiCard.root}
           host={{
             lang: ctx.lang,
+            trackFold: ctx.trackFold,
             msgId,
             receipt: block.receipt,
             fallbackTs: block.item?.ts,

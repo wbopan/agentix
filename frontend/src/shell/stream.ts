@@ -32,26 +32,54 @@ let pinger = 0;
 let reconnectTimer = 0;
 let resetTimer = 0;
 let reconnectDelay = 1000;
+let reloading = false;
 
 function scheduleReconnect() {
-  if (reconnectTimer || stream) return;
+  if (reconnectTimer || stream || reloading) return;
+  if (!navigator.onLine) return setConnection("offline");
+  setConnection(reconnectDelay === 1000 && S.connection !== "stalled" ? "reconnecting" : "stalled");
   const wait = reconnectDelay;
   reconnectDelay = Math.min(reconnectDelay * 2, 30000);
-  reconnectTimer = window.setTimeout(() => {
-    reconnectTimer = 0;
-    loadList()
-      .then(() => {
-        setConnection("");
-        connect();
-        if (S.chat) openChat(S.chat.id, true);
-      })
-      .catch(() => scheduleReconnect());
-  }, wait);
+  reconnectTimer = window.setTimeout(retryConnection, wait);
 }
+
+export async function retryConnection() {
+  if (reloading || stream) return;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = 0;
+  if (!navigator.onLine) return setConnection("offline");
+  reloading = true;
+  setConnection("reconnecting");
+  try {
+    await loadList();
+    if (!navigator.onLine) return;
+    connect();
+    // The list watermark may have skipped changes during the outage.
+    const chat = routeChat();
+    if (chat) void openChat(chat.id, true);
+    else S.chat = null;
+  } catch {
+    setConnection(navigator.onLine ? "stalled" : "offline");
+  } finally {
+    reloading = false;
+    if (!stream) scheduleReconnect();
+  }
+}
+
+window.addEventListener("offline", () => {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = 0;
+  clearInterval(pinger);
+  stream?.close();
+  stream = null;
+  setConnection("offline");
+});
+window.addEventListener("online", retryConnection);
 
 export function connect() {
   clearTimeout(reconnectTimer);
   reconnectTimer = 0;
+  if (!navigator.onLine) return setConnection("offline");
   if (stream) stream.close();
   clearInterval(pinger);
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
@@ -59,16 +87,16 @@ export function connect() {
   stream = ws;
   let pending = "";
   ws.onmessage = (m) => {
-    if (typeof m.data !== "string" || m.data === "pong") return;
+    if (stream !== ws || typeof m.data !== "string" || m.data === "pong") return;
     let frame: FeedFrame;
     try { frame = JSON.parse(m.data) as FeedFrame; } catch (_) { return; }
     if (frame.h !== undefined) {
       if (frame.h === 200) {
         reconnectDelay = 1000;
-        // A reconnect reloads the list watermark and may skip changes during the outage.
+        setConnection("");
         toChat({ type: "decisionChanged" });
-      }
-      return void setConnection(frame.h === 200 ? "" : "Reconnecting");
+      } else ws.close();
+      return;
     }
     if (typeof frame.e !== "string") return;
     const blocks = (pending + frame.e).split("\n\n");
@@ -82,19 +110,21 @@ export function connect() {
     }
   };
   ws.onopen = () => {
-    reconnectDelay = 1000;
+    if (stream !== ws) return;
     pinger = window.setInterval(() => { try { ws.send("ping"); } catch (_) { /* closing */ } }, 25000);
   };
   ws.onclose = () => {
     if (stream !== ws) return;
     clearInterval(pinger);
     stream = null;
-    setConnection("Reconnecting");
     scheduleReconnect();
   };
 }
 
-function setConnection(text: string) { if (S.chat) toChat({ type: "patch", sessionId: S.chat.id, connection: text }); }
+function setConnection(state: typeof S.connection) {
+  S.connection = state;
+  if (S.chat) toChat({ type: "patch", sessionId: S.chat.id, connection: state ? { state } : "" });
+}
 
 function event(e: StreamEvent) {
   if (e.type !== "reset" && typeof e.seq === "number" && e.seq > S.seq) S.seq = e.seq;

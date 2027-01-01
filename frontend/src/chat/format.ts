@@ -424,6 +424,18 @@ export function isPendingUserItem(item: StepLike | null | undefined): boolean {
   );
 }
 
+export function userHistory(items: ChatItem[]): string[] {
+  const out: string[] = [];
+  for (let i = items.length - 1; i >= 0 && out.length < 50; i -= 1) {
+    const it = items[i];
+    if (it.kind !== "user" || !it.text) continue;
+    const t = String(it.text).trim();
+    if (!t || (out.length && out[out.length - 1] === t)) continue;
+    out.push(t);
+  }
+  return out;
+}
+
 export function pendingKind(item: StepLike): "failed" | "queued" | "sending" {
   if (item.local === "failed") return "failed";
   if (item.queued) return "queued";

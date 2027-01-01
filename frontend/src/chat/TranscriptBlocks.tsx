@@ -508,7 +508,7 @@ function EventBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
       {sep ? <div className="time-sep">{sep}</div> : null}
       <div className={`chat-event ev-${safeEv}${isBoundary ? " is-boundary" : ""}`} data-event-kind={safeEv} title={tip}>
         {isBoundary ? <span className="ev-rule" aria-hidden="true" /> : null}
-        {core}
+        {isBoundary ? <button type="button" className="boundary-details" data-inspect-steps="1">{core}</button> : core}
         {isBoundary ? <span className="ev-rule" aria-hidden="true" /> : null}
       </div>
     </>
@@ -703,13 +703,19 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
     case "failure": {
       const count = (block.items && block.items.length) || 1;
       const conn = Boolean(block.item?.conn);
+      const text = block.item?.text || "";
+      const long = !conn && (text.length > 180 || text.includes("\n"));
       return (
         <div className={`block-failure${conn ? " conn" : ""}`}>
           <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: sym(conn ? "cloud_off" : "error", 16) }} />
           <span className="block-failure-text">
-            {conn ? connText() : block.item?.text || ""}
+            {conn ? connText() : long ? <details><summary>{text.split("\n")[0].slice(0, 160)}…</summary>
+              <div className="failure-body">{text}</div></details> : text}
             {count > 1 ? <> <span className="block-failure-count">×{count}</span></> : null}
           </span>
+          {(long || conn) && <button type="button" className="failure-details" data-inspect-steps="1">
+            {LBase(appState.lang, "Details", "详情")}
+          </button>}
         </div>
       );
     }

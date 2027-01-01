@@ -173,7 +173,7 @@ export function extractUnitText(unit: HTMLElement): string {
   }
   const clone = unit.cloneNode(true) as HTMLElement;
   if (unit.tagName === "LI") clone.querySelectorAll("ul, ol").forEach((n) => n.remove());
-  clone.querySelectorAll(".md-code-head, .md-carousel-nav, .embed-expand-btn").forEach((n) => n.remove());
+  clone.querySelectorAll(".md-code-head, .md-tools, .md-carousel-nav, .embed-expand-btn").forEach((n) => n.remove());
   return trimSelectionText(plainText(clone));
 }
 
@@ -677,8 +677,17 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
     }
   }
 
-  function isMacChat(): boolean {
-    return (deps.getPlatform() === "mac" || document.documentElement.dataset.platform === "mac") &&
+  // Keep hit geometry current across reflow and wheel tails, but reveal it
+  // only after intentional pointer travel. Synthetic touch hover never opts in.
+  let lock: { x: number; y: number; radius: number } | undefined;
+  const html = document.documentElement;
+  function suppress(radius: number, x = lastPointerX, y = lastPointerY) {
+    lock = { x, y, radius };
+    html.classList.add("hover-suspended");
+    clearAim();
+  }
+  function isPointerChat(): boolean {
+    return (deps.getPlatform() === "mac" || html.dataset.platform === "mac" || html.dataset.pointerHover === "1") &&
       deps.getScreen() === "chat";
   }
 
@@ -702,7 +711,7 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
   }
 
   function syncFromPointer(): void {
-    if (!isMacChat()) {
+    if (!isPointerChat()) {
       if (highlightedUnit && !highlightedUnit.isConnected) clearHighlight();
       return;
     }
@@ -798,17 +807,21 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
   }
 
   function refresh(): void {
-    syncFromPointer();
+    if (!lock) syncFromPointer();
   }
 
   function handlePointerMove(e: PointerEvent): void {
-    if (e.pointerType === "touch") return;
+    if (e.pointerType === "touch" || deps.getScreen() !== "chat") return;
+    if (lock && Math.hypot(e.clientX - lock.x, e.clientY - lock.y) < lock.radius) return;
+    lock = undefined;
+    html.classList.remove("hover-suspended");
+    if (e.pointerType === "mouse" && html.dataset.platform === "ios") html.dataset.pointerHover = "1";
     const prevX = lastPointerX;
     const hadPrev = hasPointer;
     lastPointerX = e.clientX;
     lastPointerY = e.clientY;
     hasPointer = true;
-    if (!isMacChat()) return;
+    if (!isPointerChat()) return;
     const docEl = document.documentElement;
     if (docEl.classList.contains("is-selecting") || docEl.classList.contains("has-selection")) {
       clearAim();
@@ -906,7 +919,7 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
     clear();
   });
   root.addEventListener("focusin", (e) => {
-    if (!isMacChat()) return;
+    if (!isPointerChat()) return;
     const t = e.target as HTMLElement | null;
     // Reposition only for keyboard focus (`:focus-visible`), never for mouse pointerdown focus
     // which could move the button before pointerup/click fires.
@@ -923,8 +936,24 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
     const userBubble = bar.closest<HTMLElement>(".user-bubble");
     if (userBubble) positionUserBubble(userBubble);
   });
+  root.addEventListener("pointerdown", e => {
+    if (e.pointerType !== "touch") return;
+    delete html.dataset.pointerHover;
+    hasPointer = false;
+    clear();
+    suppress(2, e.clientX, e.clientY);
+  }, true);
+  root.addEventListener("contextmenu", e => suppress(6, e.clientX, e.clientY), true);
+  // Keep the logical Reply/Copy target current after a wheel gesture, without
+  // measuring passing bubbles during momentum or showing the bar at rest.
+  let wheelEnd = 0;
   window.addEventListener("scroll", () => {
-    syncFromPointer();
+    if (!hasPointer) return;
+    if (!lock) suppress(2);
+    clearTimeout(wheelEnd);
+    wheelEnd = window.setTimeout(() => {
+      if (hasPointer && lock?.radius === 2) syncFromPointer();
+    }, 44);
   }, { passive: true });
   window.addEventListener("resize", () => {
     refresh();

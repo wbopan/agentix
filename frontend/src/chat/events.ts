@@ -189,6 +189,11 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
   root.addEventListener("click", (e) => {
     const target = e.target as HTMLElement;
 
+    const details = target.closest<HTMLElement>("[data-inspect-steps]");
+    if (details) {
+      deps.openLiveAvatarMenu(details, "steps");
+      return;
+    }
     const copyBtn = target.closest<HTMLElement>("[data-copy-code]");
     if (copyBtn) {
       const codeEl = copyBtn.closest<HTMLElement>(".md-code")?.querySelector<HTMLElement>("pre code");

@@ -356,6 +356,12 @@ export function createReconciler(deps: ReconcilerDeps) {
         appState.working,
         sendTracker.trackSend(appState.itemsOrder),
       );
+      let laterMessage = false;
+      for (let i = blocks.length - 1; i >= 0; i--) {
+        const b = blocks[i];
+        if (b.widget?.type === "draft") b.newerMessages = laterMessage;
+        if (["agent", "user", "card", "widget"].includes(b.type)) laterMessage = true;
+      }
       const previous = lastBlocks;
       lastBlocks = blocks;
       scroll.composer.setCanContinue(latestTurnFailed(appState, blocks));
