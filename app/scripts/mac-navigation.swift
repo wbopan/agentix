@@ -393,6 +393,10 @@ struct NavigationCheck {
         let voiceFile = directory.appendingPathComponent("voice.json")
         let voiceStore = DraftStore(file: voiceFile)
         voiceStore.register(host)
+        model.drafts.publish("previous account", for: "second", from: two.rootHost)
+        precondition(host.composer?.text.isEmpty == true, "A previous draft store modified a reassigned editor")
+        model.drafts.publish("", for: "second", from: two.rootHost)
+        print("Draft store changes isolate reused editors")
         host.onAction = { [weak host] action in
             if case .draftChanged(let session, let text) = action {
                 voiceStore.publish(text, for: session, from: host)

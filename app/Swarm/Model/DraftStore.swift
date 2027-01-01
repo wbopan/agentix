@@ -8,6 +8,10 @@ final class DraftStore {
     private let file: URL
     private let editors = NSHashTable<ChatWebHost>.weakObjects()
     func register(_ editor: ChatWebHost) {
+        guard editor.draftStore !== self else { return }
+        // A window can outlive its Hub. The old store must stop updating
+        // the editor even when the new Hub reuses a session ID.
+        editor.draftStore?.editors.remove(editor)
         editors.add(editor)
         editor.draftStore = self
     }
