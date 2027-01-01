@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { expect } from "@playwright/test";
 import { test } from "./fixtures";
 import { assert, webkitPage, solidPng } from "./helpers";
 
@@ -195,6 +196,12 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   assert(macMetrics.attSub === "block" && macMetrics.attImgSrc.includes("/v1/fs/abs/artifacts/compare-mac.png?thumb=1") && macMetrics.hasHoverBar,
     `inline image / two-line doc card / hover bar mismatch: ${JSON.stringify(macMetrics)}`);
 
+  // A native scroll back to the earlier attachments releases the bottom
+  // anchor before the browser tries to click a tile above the viewport.
+  await expect(page.locator("#root:not(.arriving)")).toBeVisible();
+  await page.mouse.move(8, 400);
+  await page.mouse.wheel(0, -2000);
+  await expect(page.locator(".att-media-tile[data-att-media-idx]")).toBeInViewport({ ratio: 1 });
   // Click inline image attached_output -> posts previewImage with full-resolution URL (no thumb=1)
   await page.click(".att-media-tile[data-att-media-idx]");
   const imgAct = await page.evaluate(() => window.__posted.find((m) => m.action === "previewImage"));
@@ -213,6 +220,8 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   assert(fileAct && fileAct.path === "/abs/docs/notes/duet-messaging-spec.md", `file output click failed: ${JSON.stringify(fileAct)}`);
 
   // Click card primary button -> in-place receipt + exact wire message
+  await page.mouse.wheel(0, 2000);
+  await expect(page.locator('.icard-btn[data-icard-action="merge_ship"]')).toBeInViewport({ ratio: 1 });
   await page.click('.icard-btn[data-icard-action="merge_ship"]');
   await flush();
   const afterPress = await page.evaluate(() => ({
