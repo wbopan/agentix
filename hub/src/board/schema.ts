@@ -142,7 +142,10 @@ CREATE TABLE IF NOT EXISTS subscriptions (agent TEXT NOT NULL, channel TEXT NOT 
 CREATE INDEX IF NOT EXISTS subscriptions_channel ON subscriptions (channel, sender);
 CREATE TABLE IF NOT EXISTS steps (agent TEXT NOT NULL, step INTEGER NOT NULL, role TEXT NOT NULL, tool TEXT, text TEXT NOT NULL, ts INTEGER NOT NULL, key TEXT, tool_io TEXT, turn_start INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (agent, step)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS steps_key ON steps (agent, key) WHERE key IS NOT NULL;
-CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, text TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, private_wake INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS inbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, text TEXT NOT NULL,
+  message_id TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, private_wake INTEGER NOT NULL DEFAULT 0,
+  trigger_id TEXT NOT NULL DEFAULT '', resume TEXT);
 CREATE TABLE IF NOT EXISTS seen (agent TEXT NOT NULL, channel TEXT NOT NULL, PRIMARY KEY (agent, channel)) WITHOUT ROWID;
 -- Posts written for later (the post tool's at), sent by due() when their time comes.
 CREATE TABLE IF NOT EXISTS later (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, recipients TEXT NOT NULL, at INTEGER NOT NULL, replace_key TEXT, private_wake INTEGER NOT NULL DEFAULT 0);

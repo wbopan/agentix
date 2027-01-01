@@ -5,6 +5,25 @@ import { Board } from "../src/board";
 import { SCHEMA } from "../src/board/schema";
 import { sqlOver } from "../src/node-db";
 
+it("keeps queued messages distinct from restart notices on fresh and upgraded boards", () => {
+  for (const legacy of [false, true]) {
+    const db = new DatabaseSync(":memory:");
+    try {
+      if (legacy) db.exec(`CREATE TABLE inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL,
+        text TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, private_wake INTEGER NOT NULL DEFAULT 0)`);
+      else db.exec(SCHEMA);
+      db.exec("INSERT INTO inbox (agent, text, ts) VALUES ('a', 'queued', 1)");
+      const sql = sqlOver(db);
+      const open = () => new Board(sql, { connected: () => false, send: () => false, transaction: sql.transaction });
+      if (legacy) open();
+      const queue = () => db.prepare("SELECT text, trigger_id, resume FROM inbox").all();
+      expect(queue()).toEqual([{ text: "queued", trigger_id: "", resume: null }]);
+      open();
+      expect(queue()).toEqual([{ text: "queued", trigger_id: "", resume: null }]);
+    } finally { db.close(); }
+  }
+});
+
 it.each(["fresh", "legacy"])("reopens a %s board without rewriting data or losing index entries", kind => {
   const db = new DatabaseSync(":memory:");
   const sql = sqlOver(db);

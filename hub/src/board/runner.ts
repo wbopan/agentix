@@ -128,15 +128,14 @@ export function resumeNotice(reason: "runner_restart" | "agy_restart", attempt: 
   );
 }
 
-/** Handles a turn cut short by a runner/machine restart or an engine (`agy restarted`) crash.
- *  Manually stopped turns are never resumed; exceeding AUTO_RESUME_MAX within AUTO_RESUME_WINDOW
- *  stops auto-resuming, records a visible error, and bounces back only to `turn_targets`. */
+/** Retain the trigger only while resuming an interrupted turn. Otherwise a
+ *  subsequent direct chat could overwrite its cancellation or failure. */
 export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart" | "agy_restart"): boolean {
   b.sql.exec("UPDATE agents SET working = 0, stopped_at = 0, turn_message_id = '' WHERE name = ?", a.name);
   if (Number(a.stopped_at) > 0) {
     finishTrigger(b, activeTrigger(a), "cancelled");
     b.finishChat(a.name);
-    b.sql.exec("UPDATE agents SET turn_targets = '[]' WHERE name = ?", a.name);
+    b.sql.exec("UPDATE agents SET taken = NULL, turn_targets = '[]', turn_outcome = 'stopped' WHERE name = ?", a.name);
     return false;
   }
   const now = b.now();
@@ -144,7 +143,7 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
   const limit = b.policies.autoResumeMax;
   if (recent.length >= limit) {
     finishTrigger(b, activeTrigger(a), "interrupted");
-    b.sql.exec("UPDATE agents SET turn_outcome = 'failed', resumes = ? WHERE name = ?", JSON.stringify(recent), a.name);
+    b.sql.exec("UPDATE agents SET taken = NULL, turn_outcome = 'failed', resumes = ? WHERE name = ?", JSON.stringify(recent), a.name);
     const why = reason === "agy_restart" ? say("引擎进程重启", "an engine restart") : say("机器或服务重启", "a machine or service restart");
     const msg = limit === 0 ? say(
       `回合因${why}中断，自动续跑已关闭。请检查当前进度后手动继续。`,

@@ -243,6 +243,34 @@ it.each(["private reminder", "CI", "webhook", "scheduled post", "system"])(
       .toEqual(shouldReport ? [{ name: "parent" }] : []);
   });
 
+it.each([["stop", 2], ["limit", 3], ["disabled", 1]] as const)("keeps a webhook's terminal status after a direct reply following %s", async (action, restarts) => {
+  const b = host.hub.board;
+  addPeer("parent");
+  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+  b.policies.autoResumeMax = action === "disabled" ? 0 : 2;
+  const { engine, wake, wakes } = await runner();
+  await deliverInput("webhook");
+  for (let i = 0; i < restarts; ++i) {
+    const turn = await wake(i);
+    if (i > 0) expect(turn.by).toBe("runner");
+    if (action === "stop" && i === 1) {
+      expect((await request("/api/agents/" + agent + "/stop", "POST", {})).status).toBe(200);
+    }
+    engine.receive({ type: "turn_end", agent, turn: turn.turn, stop: "error", error: "agy restarted" });
+  }
+  const status = action === "stop" ? "cancelled" : "interrupted";
+  const result = () => b.one("SELECT last_status FROM webhooks")?.last_status;
+  expect(result()).toBe(status);
+  expect(b.agent(agent)).toMatchObject({ working: 0, taken: null, turn_outcome: action === "stop" ? "stopped" : "failed" });
+  expect(wakes.filter(w => w.agent === agent)).toHaveLength(restarts);
+  engine.receive({ type: "own_turn", session_id: session });
+  expect(b.call(b.agent(agent)!, "send_message", { text: "Reply", last_message: true, notify: false }).isError).toBe(false);
+  engine.receive({ type: "own_end", session_id: session, stop: "end_turn" });
+  expect(result()).toBe(status);
+  expect(b.all("SELECT name FROM posts JOIN mentions USING(seq) WHERE sender=?", SYSTEM))
+    .toEqual(action === "stop" ? [] : [{ name: "parent" }]);
+});
+
 it.each(["retry", "delete", "direct turn", "reconnect", "replace session"])("keeps a rejected restart notice separate from a consumed webhook on %s", async action => {
   const b = host.hub.board;
   addPeer("parent");
