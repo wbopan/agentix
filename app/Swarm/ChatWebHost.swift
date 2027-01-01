@@ -370,8 +370,17 @@ final class ChatWebHost {
     var readVisit = ReadVisit()
     var otherRouteTitle: String?
     lazy var finder = DocumentFind(host: self)
+    // Only the arrival of a transcript needs to wake pending navigation.
+    // Keep all other WebKit state out of SwiftUI's dependency graph.
+    @MainActor @Observable private final class Presentation {
+        var session: String?
+    }
+    private let presentation = Presentation()
     /// Set only after the transcript is laid out, never for the delayed spinner.
-    var presentedSession: String?
+    var presentedSession: String? {
+        get { presentation.session }
+        set { presentation.session = newValue }
+    }
     var onTranscriptReady: (() -> Void)?
     /// Called when the WebContent process recovers after a termination and reaches `ready`.
     var onReloadReady: (() -> Void)?

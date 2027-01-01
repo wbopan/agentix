@@ -1,5 +1,6 @@
 // Link against the unsigned Debug app with scripts/mac-navigation.sh.
 import AppKit
+import os
 import SwiftUI
 import WebKit
 import AgentixCore
@@ -182,9 +183,18 @@ struct NavigationCheck {
                         peers: [], peerStates: [:], peerLookFor: { _ in fatalError("Unexpected peer") },
                         hasOlder: false, draft: "")
         }
+        let arrived = OSAllocatedUnfairLock(initialState: false)
+        let before = withObservationTracking {
+            host.presentedSession
+        } onChange: {
+            arrived.withLock { $0 = true }
+        }
+        precondition(before == nil)
         try await waitUntil("the real transcripts did not mount") {
             host.presentedSession == "second" && two.rootHost.presentedSession == "second"
         }
+        precondition(arrived.withLock { $0 }, "Pending navigation missed the first WebKit transcript")
+        print("Cold navigation received the transcript arrival event")
         precondition(one.activeFinder === host.finder)
         one.activeFinder?.show()
         try await waitUntil("native Find did not mount") { findField(in: a.contentView!) != nil }

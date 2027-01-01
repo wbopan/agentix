@@ -380,13 +380,19 @@ struct ChatView: View {
         nav.togglePane()
     }
 
+    /// A search or a link can arrive before the first transcript, especially
+    /// on cold launch. Wait for WebKit's arrival event, independent of load time.
+    private var presentedTarget: MessageTarget? {
+        guard let target = nav.keys.messageTarget, target.session == sessionID,
+              host.presentedSession == sessionID else { return nil }
+        return target
+    }
+
     private var chat: some View {
         ChatWebView(host: host)
             .modifier(FindOverlay(host: host, identity: sessionID))
-            .task(id: nav.keys.messageTarget?.session == sessionID ? nav.keys.messageTarget : nil) {
-                if let target = nav.keys.messageTarget, target.session == sessionID {
-                    await revealMessage(target)
-                }
+            .task(id: presentedTarget) {
+                if let presentedTarget { await revealMessage(presentedTarget) }
             }
             .background(Color.paper.ignoresSafeArea())
             .sheet(item: $selectedStep) { item in
@@ -921,24 +927,15 @@ struct ChatView: View {
         defer {
             if !Task.isCancelled, nav.keys.messageTarget == target { nav.keys.messageTarget = nil }
         }
-        // Wait for the actual transcript, including a cold WebKit mount. Never inject a link
-        // into the script or send the jump to a host now showing a different conversation.
-        var remainingPages = 8
-        var canJump = false
-        var itemID = target.item
-        for _ in 0..<100 {
-            guard !Task.isCancelled, nav.keys.messageTarget == target else { return }
-            if host.isReady, host.presentedSession == sessionID, let detail {
-                if !canJump {
-                    // A legacy page cannot land on a message. Skip all history requests in that case.
-                    let result = await jumpToItem(target.item)
-                    guard let result else { break }
-                    if result { return }
-                    canJump = true
-                    guard !Task.isCancelled, nav.keys.messageTarget == target,
-                          host.presentedSession == sessionID else { return }
-                }
-                let channel = model.hostKey(for: sessionID)
+        // Older renderers cannot land on a message. Avoid paging through
+        // history in that case and offer a text search when we have a query.
+        if let found = await jumpToItem(target.item) {
+            if found { return }
+            var itemID = target.item
+            let channel = model.hostKey(for: sessionID)
+            var remainingPages = 8
+            while let detail {
+                guard !Task.isCancelled, presentedTarget == target else { return }
                 if let i = detail.items.firstIndex(where: { target.matches($0, in: channel) }) {
                     itemID = detail.items[i].id
                     shown = max(shown, detail.items.count - i)
@@ -950,19 +947,16 @@ struct ChatView: View {
                 let before = detail.oldestId
                 await model.loadOlder(sessionID)
                 if model.details[sessionID]?.oldestId == before { break }
-                continue
             }
-            try? await Task.sleep(for: .milliseconds(80))
+            for _ in 0..<12 {
+                guard !Task.isCancelled, presentedTarget == target else { return }
+                let found = await jumpToItem(target.item, fallback: itemID)
+                if found == true { return }
+                if found == nil { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
         }
-        for _ in 0..<12 where canJump {
-            guard !Task.isCancelled, nav.keys.messageTarget == target,
-                  host.presentedSession == sessionID else { return }
-            let found = await jumpToItem(target.item, fallback: itemID)
-            if found == true { return }
-            if found == nil { break }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        guard !Task.isCancelled, nav.keys.messageTarget == target else { return }
+        guard !Task.isCancelled, presentedTarget == target else { return }
         if let term = target.query?.trimmingCharacters(in: .whitespacesAndNewlines), !term.isEmpty,
            host.presentedSession == sessionID {
             host.finder.show()

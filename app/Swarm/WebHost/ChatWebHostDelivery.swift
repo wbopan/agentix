@@ -307,6 +307,7 @@ extension ChatWebHost {
 
     func handleProcessTerminated() {
         ready = false
+        presentedSession = nil
         sentIcons = hasUserScriptIcons
         lastVoiceDraftsSignature = nil
         needsFullResync = true
