@@ -11,7 +11,7 @@ final class DocumentFind {
     private var revision = 0
     private var usedWebKit = false
     var query = "" {
-        didSet { if query != oldValue { run("find") } }
+        didSet { if visible, query != oldValue { run("find") } }
     }
 
     init(host: ChatWebHost) { self.host = host }

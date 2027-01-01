@@ -15,6 +15,13 @@ struct ThreadsView: View {
     @State private var query = ""
     @State private var contentHits: [SearchHit] = []
     @State private var contentSearching = false
+    @State private var searchFailed = false
+    @State private var searchAttempt = 0
+
+    private struct SearchRequest: Hashable {
+        let term: String
+        let attempt: Int
+    }
     /// Every board agent, pinned or not, so a search finds one by its name or task title.
     @State private var boardAgents: [BoardAgent] = []
     @Environment(Nav.self) private var nav
@@ -91,22 +98,23 @@ struct ThreadsView: View {
             .searchable(text: $query)
 #endif
             .searchFocused($searching)
-            .task(id: query) {
+            .task(id: SearchRequest(term: query, attempt: searchAttempt)) {
+                contentHits = []
+                searchFailed = false
                 let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard trimmed.count >= 2 else {
-                    contentHits = []
                     contentSearching = false
                     return
                 }
                 contentSearching = true
-                defer { contentSearching = false }
+                defer { if !Task.isCancelled { contentSearching = false } }
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled else { return }
                 do {
                     let hits = try await model.api.searchSessions(trimmed, limit: 20)
                     if !Task.isCancelled { contentHits = hits }
                 } catch {
-                    if !Task.isCancelled { contentHits = [] }
+                    if !Task.isCancelled { searchFailed = true }
                 }
             }
             .onChange(of: nav.keys.searchFocus) { _, _ in searching = true }
@@ -209,7 +217,9 @@ struct ThreadsView: View {
         let localIDs = Set(rows.map(\.id) + [model.homeSessionID].compactMap { $0 })
         let nameHits = searchingNow ? agentHits(excluding: localIDs) : []
         let shownIDs = localIDs.union(nameHits.map(\.id))
-        let remoteHits = searchingNow ? contentHits.filter { !shownIDs.contains($0.id) } : []
+        let remoteHits = searchingNow ? contentHits.filter {
+            ($0.sourceId != nil && $0.source != "title") || !shownIDs.contains($0.id)
+        } : []
         let hostOfSelection = selection.flatMap { model.hostSessionID(of: $0) }
         let editing = isReordering
         let listSig = ListAnimationSignature(
@@ -223,7 +233,7 @@ struct ThreadsView: View {
             if !model.loadedOnce, model.lastError == nil { return .loading }
             if model.loadedOnce, model.sessions.isEmpty, !searchingNow { return .empty }
             if model.lastError != nil, !model.connected, model.sessions.isEmpty { return .disconnected }
-            if searchingNow, rows.isEmpty, nameHits.isEmpty, remoteHits.isEmpty {
+            if searchingNow, !searchFailed, rows.isEmpty, nameHits.isEmpty, remoteHits.isEmpty {
                 return contentSearching ? .searching : .noResults
             }
             return .none
@@ -431,9 +441,6 @@ struct ThreadsView: View {
                         SearchHitRow(hit: hit, query: query, selected: hit.id == selection) {
                             guard !nav.isIgnoringDrawerTap else { return }
                             open(hit.id)
-                            if let item = hit.sourceId, hit.source != "title" {
-                                nav.keys.messageTarget = MessageTarget(session: nav.resolvedSessionID(hit.id), item: item)
-                            }
                         }
                         .modifier(RowChrome(sidebar: sidebar))
                         .contextMenu { AgentMenu(id: hit.id) }
@@ -444,14 +451,22 @@ struct ThreadsView: View {
                 }
             }
 
-            if !remoteHits.isEmpty {
+            if searchingNow && (searchFailed || !remoteHits.isEmpty) {
                 Section {
+                    if searchFailed {
+                        Button {
+                            searchAttempt += 1
+                        } label: {
+                            Label("Retry Message Search", systemImage: "arrow.clockwise")
+                        }
+                        .modifier(RowChrome(sidebar: sidebar))
+                    }
                     ForEach(remoteHits) { hit in
                         SearchHitRow(hit: hit, query: query, selected: hit.id == selection) {
                             guard !nav.isIgnoringDrawerTap else { return }
                             open(hit.id)
                             if let item = hit.sourceId, hit.source != "title" {
-                                nav.keys.messageTarget = MessageTarget(session: nav.resolvedSessionID(hit.id), item: item)
+                                nav.keys.messageTarget = MessageTarget(session: nav.resolvedSessionID(hit.id), item: item, query: query)
                             }
                         }
                         .modifier(RowChrome(sidebar: sidebar))
@@ -1143,17 +1158,9 @@ struct SidebarRow<Items: View>: View {
     }
 }
 
-/// A full-text match returned by `/v1/search`, shown under Messages below instant local pin matches.
-private struct SearchHitRow: View {
-    @Environment(AppModel.self) private var model
-    let hit: SearchHit
-    let query: String
-    let selected: Bool
-    let open: () -> Void
-    @State private var hovering = false
-
-    private var highlightedSnippet: AttributedString {
-        let clean = plain(hit.snippet)
+enum SearchSnippet {
+    static func highlight(_ snippet: String, query: String, size: CGFloat) -> AttributedString {
+        let clean = plain(snippet)
         var attr = AttributedString(clean)
         let terms = query.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(whereSeparator: \.isWhitespace)
@@ -1163,16 +1170,27 @@ private struct SearchHitRow: View {
             var cursor = clean.startIndex
             while cursor < clean.endIndex,
                   let r = clean.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: cursor..<clean.endIndex) {
+                guard r.upperBound > cursor else { break }
                 if let lo = AttributedString.Index(r.lowerBound, within: attr),
                    let hi = AttributedString.Index(r.upperBound, within: attr) {
                     attr[lo..<hi].foregroundColor = Color.accentColor
-                    attr[lo..<hi].font = .system(size: RowMetrics.searchSnippetFont, weight: .semibold)
+                    attr[lo..<hi].font = .system(size: size, weight: .semibold)
                 }
                 cursor = r.upperBound
             }
         }
         return attr
     }
+}
+
+/// A full-text match returned by `/v1/search`, shown under Messages below instant local pin matches.
+private struct SearchHitRow: View {
+    @Environment(AppModel.self) private var model
+    let hit: SearchHit
+    let query: String
+    let selected: Bool
+    let open: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         let isArchived = model.archivedSessions.contains(hit.id)
@@ -1207,7 +1225,7 @@ private struct SearchHitRow: View {
                         }
                     }
                     if !hit.snippet.isEmpty {
-                        Text(highlightedSnippet)
+                        Text(SearchSnippet.highlight(hit.snippet, query: query, size: RowMetrics.searchSnippetFont))
                             .font(.system(size: RowMetrics.searchSnippetFont))
                             .foregroundStyle(Color.ink2)
                             .lineLimit(2)

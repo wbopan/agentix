@@ -1646,6 +1646,7 @@ final class Nav {
     /// Select an agent from any surface. History and explicit Open in Main restore a
     /// specific column and bypass selection. Only switching main chats swaps saved layouts.
     func open(_ id: String) {
+        keys.messageTarget = nil
         let target = resolvedSessionID(id)
         guard !target.isEmpty else { return }
         let model = appModel
@@ -1865,6 +1866,7 @@ final class Nav {
     }
 
     func openPage(_ p: Page) {
+        keys.messageTarget = nil
         keys.memberCycle = nil
         paneTransitionAnimated = false
         withoutAnimation {

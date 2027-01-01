@@ -62,6 +62,7 @@ struct AgentMenu: View {
         if nav.active == id || nav.paneMember == id {
             out.append(Action(title: "Find in Chat", icon: "magnifyingglass") {
                 let inPane = nav.paneMember == id
+                if !inPane && nav.showThreads { nav.showThreads = false }
                 nav.keys.paneFocused = inPane
                 (inPane ? nav.loadedPaneHost : nav.rootHost)?.finder.show()
             })

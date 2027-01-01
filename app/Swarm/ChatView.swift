@@ -921,7 +921,7 @@ struct ChatView: View {
         for _ in 0..<100 {
             guard !Task.isCancelled, nav.keys.messageTarget == target else { return }
             if host.isReady, host.presentedSession == sessionID, let detail {
-                if let i = detail.items.firstIndex(where: { $0.id == target.item }) {
+                if let i = detail.items.firstIndex(where: target.matches) {
                     shown = max(shown, detail.items.count - i)
                     syncHost(forceFull: false)
                     break
@@ -950,7 +950,15 @@ struct ChatView: View {
             if found == nil { break }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        if !Task.isCancelled, nav.keys.messageTarget == target { nav.keys.feedback.show("Message unavailable") }
+        guard !Task.isCancelled, nav.keys.messageTarget == target else { return }
+        if let term = target.query?.trimmingCharacters(in: .whitespacesAndNewlines), !term.isEmpty,
+           host.presentedSession == sessionID {
+            host.finder.show()
+            host.finder.query = term
+            nav.keys.feedback.show("Exact message unavailable. Showing text matches.")
+        } else {
+            nav.keys.feedback.show("Message unavailable")
+        }
     }
 
     // MARK: JS -> Swift action handling

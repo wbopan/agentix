@@ -147,11 +147,12 @@ struct CommandCenter: View {
         for hit in matches {
             if let i = positions[hit.id] {
                 result[i].detail = hit.snippet
-                result[i].message = hit.sourceId
+                result[i].message = hit.source == "title" ? nil : hit.sourceId
             } else {
                 positions[hit.id] = result.count
                 result.append(Row(id: hit.id, kind: .agent, title: hit.title, detail: hit.snippet,
-                                  mark: .conversation(hit.id), archived: index.archived.contains(hit.id), message: hit.sourceId))
+                                  mark: .conversation(hit.id), archived: index.archived.contains(hit.id),
+                                  message: hit.source == "title" ? nil : hit.sourceId))
             }
         }
         return result
@@ -390,9 +391,8 @@ struct CommandCenter: View {
                     Text("Couldn’t search messages").font(.caption).foregroundStyle(Color.ink2).padding(.bottom, 8)
                 }
 #if os(macOS)
-                if rows.indices.contains(picked), case .agent = rows[picked].kind {
-                    Text("⌘↩ Open in New Window     ⇥ Actions")
-                        .font(.caption).foregroundStyle(Color.ink2).padding(.bottom, 8)
+                if stack.isEmpty && !(searchFailed && matchedQuery == bodyQuery) {
+                    Text(footerHint(rows)).font(.caption).foregroundStyle(Color.ink2).padding(.bottom, 8)
                 }
 #endif
             } else if !isInput, !query.isEmpty {
@@ -441,12 +441,26 @@ struct CommandCenter: View {
         }
     }
 
+#if os(macOS)
+    private func footerHint(_ rows: [Row]) -> String {
+        if !bodyQuery.isEmpty && matchedQuery != bodyQuery { return "Searching messages…" }
+        if rows.indices.contains(picked) {
+            switch rows[picked].kind {
+            case .agent: return "⌘↩ Open in New Window     ⇥ Actions"
+            case .command(let command) where Page(rawValue: command.id) != nil: return "⌘↩ Open in New Window"
+            default: break
+            }
+        }
+        return "↩ Run Command"
+    }
+#endif
+
     private func list(_ rows: [Row]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                        let button = Button { picked = i; submit(rows) } label: { RowView(row: row, selected: i == picked) }
+                        let button = Button { picked = i; submit(rows) } label: { RowView(row: row, selected: i == picked, term: bodyQuery) }
                             .buttonStyle(.plain)
                             .id(row.id)
                         if case .command(let command) = row.kind, command.id == Cmd.archive.id {
@@ -469,6 +483,7 @@ struct CommandCenter: View {
         @Environment(AppModel.self) private var model
         let row: Row
         let selected: Bool
+        let term: String
 
         var body: some View {
             HStack(spacing: 10) {
@@ -491,7 +506,12 @@ struct CommandCenter: View {
                 .frame(width: 22, height: 22)
                 Text(row.title).font(.ui(size: 15)).lineLimit(1)
                 if let detail = row.detail {
-                    model.agentText(detail, size: 13).font(.ui(size: 13)).foregroundStyle(Color.ink2).lineLimit(1).agentSpans()
+                    if row.message != nil, !detail.contains("@") {
+                        Text(SearchSnippet.highlight(detail, query: term, size: 13))
+                            .font(.ui(size: 13)).foregroundStyle(Color.ink2).lineLimit(1)
+                    } else {
+                        model.agentText(detail, size: 13).font(.ui(size: 13)).foregroundStyle(Color.ink2).lineLimit(1).agentSpans()
+                    }
                 }
                 Spacer(minLength: 8)
                 if row.archived {
@@ -554,7 +574,7 @@ struct CommandCenter: View {
         case .agent:
             close()
             nav.open(row.id)
-            nav.keys.messageTarget = row.message.map { MessageTarget(session: nav.resolvedSessionID(row.id), item: $0) }
+            nav.keys.messageTarget = row.message.map { MessageTarget(session: nav.resolvedSessionID(row.id), item: $0, query: bodyQuery) }
         case .command(let command):
             RecentUse.note(row.id)
             let ctx = context

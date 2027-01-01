@@ -23,7 +23,17 @@ struct WindowLaunch: Codable, Hashable {
 struct MessageTarget: Equatable {
     let session: String
     let item: String
+    var query: String? = nil
     let request = UUID()
+
+    func matches(_ candidate: Item) -> Bool {
+        if candidate.id == item || candidate.messageId == item { return true }
+        if let channel = candidate.channel, let seq = candidate.seq, item == "\(channel)#\(seq)" { return true }
+        if case .object(let message)? = candidate.tool?.msg {
+            return message["head_id"] == .string(item)
+        }
+        return false
+    }
 }
 
 extension Nav {
