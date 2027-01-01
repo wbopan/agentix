@@ -22,12 +22,25 @@ struct NavigationCheck {
         try drafts(dir)
         receipts()
         pinMoves()
+        channelNumbers()
         try await occludedChats()
         try await windows(dir)
         try await documents()
         try await sidebar()
         try await pdf()
         try await wikiWindow()
+    }
+
+    static func channelNumbers() {
+        var ids = ChannelPostIDs()
+        ids.select("current")
+        ids.include([.init(channel: "current", seq: 629, n: 315), .init(channel: "current", seq: 315, n: 158)])
+        precondition(ids.rows[315] == 629)
+        ids.select("other")
+        ids.include([.init(channel: "other", seq: 630, n: 315), .init(channel: "current", seq: 629, n: 315)])
+        ids.select("other")
+        ids.include([.init(channel: "other", seq: 50, n: 25)])
+        precondition(ids.rows == [315: 630, 25: 50])
     }
 
     static func wikiWindow() async throws {

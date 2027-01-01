@@ -185,7 +185,7 @@ struct API {
     }
 
     /// Decodes JSON off the main actor when payloads are non-trivial, keeping scrolling and typing smooth.
-    private nonisolated static func decode<T: Decodable & Sendable>(_ type: T.Type, from data: Data) async throws -> T {
+    nonisolated static func decode<T: Decodable & Sendable>(_ type: T.Type, from data: Data) async throws -> T {
         if data.count >= 8192 {
             return try await Task.detached(priority: .userInitiated) {
                 try makeDecoder().decode(type, from: data)

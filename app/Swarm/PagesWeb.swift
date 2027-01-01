@@ -75,6 +75,7 @@ final class PageWebHost {
     /// How far the native toolbar reaches over the page, for a page that runs up under it.
     @ObservationIgnored private var top: CGFloat = 0
     @ObservationIgnored private var ready = false
+    @ObservationIgnored private var postIDs = ChannelPostIDs()
     @ObservationIgnored private var queue: [String] = []
     @ObservationIgnored private let page: String
     @ObservationIgnored private var tab: String
@@ -232,12 +233,14 @@ final class PageWebHost {
     /// Use the timeline's own scrolling and selection so the diagram stays in
     /// sync. Each new first row can request another page. A different selection
     /// cancels this task and navigating away tears down the page.
-    func revealPost(_ seq: Int) async -> Bool {
+    func revealPost(_ number: Int, in channel: String) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(8)
         var oldest = ""
         while !Task.isCancelled, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled, ready else { continue }
+            guard !Task.isCancelled, ready, postIDs.channel == channel, !postIDs.rows.isEmpty else { continue }
+            let seq = postIDs.rows[number]
+            if seq == nil, let first = postIDs.rows.keys.min(), first <= number { return false }
             let result: String = await withCheckedContinuation { done in
                 webView.callAsyncJavaScript("""
                     const timeline = document.getElementById('timeline');
@@ -250,15 +253,13 @@ final class PageWebHost {
                     }
                     const first = timeline.querySelector('article.post')?.dataset.seq;
                     if (!first) return '';
-                    if (Number(first) < Number(seq)) return 'missing';
-                    if (first !== oldest) timeline.scrollTop = 0;
+                    if (!seq && first !== oldest) timeline.scrollTop = 0;
                     return first;
-                    """, arguments: ["seq": String(seq), "oldest": oldest], in: nil, in: .page) { response in
+                    """, arguments: ["seq": seq.map(String.init) ?? "", "oldest": oldest], in: nil, in: .page) { response in
                     done.resume(returning: (try? response.get()) as? String ?? "")
                 }
             }
             if result == "found" { return true }
-            if result == "missing" { return false }
             oldest = result
         }
         return false
@@ -304,6 +305,9 @@ final class PageWebHost {
                 let text = (try? JSONSerialization.data(withJSONObject: answer)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
                 reply(id, 200, text)
             }
+        case "channels":
+            postIDs.select(body["selected"] as? String ?? "")
+            onMessage?(body)
         default:
             onMessage?(body)
         }
@@ -324,6 +328,10 @@ final class PageWebHost {
                     text = String(decoding: data, as: UTF8.self)
                 default:
                     let data = try await api.data(path)
+                    if page == "channels", path.hasPrefix("/api/posts?"), !postIDs.channel.isEmpty,
+                       let rows = try? await API.decode([ChannelPostIDs.Row].self, from: data) {
+                        postIDs.include(rows)
+                    }
                     if body?["as"] as? String == "dataURL" {
                         let url = "data:image/png;base64," + data.base64EncodedString()
                         text = String(decoding: try JSONSerialization.data(withJSONObject: [url]), as: UTF8.self)
@@ -510,6 +518,32 @@ struct MemoryView: View {
     }
 }
 
+/// Board links use the number within a channel. The timeline indexes the same
+/// posts by their global sequence. Retain only that mapping for the active feed,
+/// including pages fetched by scrolling, without another network request.
+struct ChannelPostIDs {
+    struct Row: Decodable, Sendable {
+        let channel: String
+        let seq: Int
+        let n: Int?
+    }
+
+    private(set) var channel = ""
+    private(set) var rows: [Int: Int] = [:]
+
+    mutating func select(_ name: String) {
+        guard channel != name else { return }
+        channel = name
+        rows.removeAll()
+    }
+
+    mutating func include(_ page: [Row]) {
+        for row in page where row.channel == channel {
+            rows[row.n ?? row.seq] = row.seq
+        }
+    }
+}
+
 /// A channel as the Channels page lists it for the menu.
 struct ChannelRow: Hashable {
     var name: String
@@ -655,9 +689,9 @@ struct ChannelsView: View {
             requestedPost = post
             nav.keys.pageLink = nil
         }
-        .task(id: requestedPost) {
+        .task(id: requestedPost.map { "\(channel)#\($0)" }) {
             guard let host, let requestedPost else { return }
-            let reached = await host.revealPost(requestedPost)
+            let reached = await host.revealPost(requestedPost, in: channel)
             guard !Task.isCancelled, self.requestedPost == requestedPost else { return }
             self.requestedPost = nil
             if !reached { nav.keys.feedback.show("Post unavailable in this channel") }

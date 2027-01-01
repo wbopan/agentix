@@ -33,9 +33,9 @@ public enum DeepLink: Equatable, Sendable {
         let id = String(parts.path.dropFirst())
         if host == "wiki", !id.isEmpty {
             guard parts.query == nil, parts.fragment == nil, id.hasSuffix(".md"),
-                  id.rangeOfCharacter(from: .controlCharacters.union(CharacterSet(charactersIn: "%?#\\"))) == nil,
+                  id.rangeOfCharacter(from: .controlCharacters.union(CharacterSet(charactersIn: "%?#\\:\""))) == nil,
                   id.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({
-                      !$0.isEmpty && $0 != "." && $0 != ".."
+                      !$0.isEmpty && !$0.hasPrefix(".")
                   }) else { return nil }
             self = .wikiFile(id)
             return
@@ -44,7 +44,7 @@ public enum DeepLink: Equatable, Sendable {
               id.rangeOfCharacter(from: .controlCharacters.union(.whitespacesAndNewlines)
                   .union(CharacterSet(charactersIn: "%?#\\"))) == nil else { return nil }
         if host == "channels", !id.isEmpty {
-            guard parts.query == nil else { return nil }
+            guard parts.query == nil, id.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_.-]{0,39}/) != nil else { return nil }
             if let fragment = parts.fragment {
                 guard let seq = Int(fragment), seq > 0, String(seq) == fragment else { return nil }
                 self = .channel(id, post: seq)

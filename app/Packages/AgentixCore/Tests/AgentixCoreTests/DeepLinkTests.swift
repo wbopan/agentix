@@ -26,7 +26,8 @@ struct DeepLinkTests {
         #expect(DeepLink(channel) == .channel("demo", post: 24))
         for raw in ["wiki//file.md", "wiki/topics/%2e%2e/file.md", "wiki/a%2Fb.md", "wiki/topics/file.md?create",
                     "wiki/file.md#1", "wiki/a%00.md", "wiki/.env", "channels/a/b", "channels/#1", "channels/a#0",
-                    "channels/a#-1", "channels/a#1.2", "channels/a#abc", "channels/a?msg=1"] {
+                    "wiki/.private/file.md", "wiki/topic%3Anote.md", "wiki/topic%22note.md", "channels/current!",
+                    "channels/_hidden", "channels/abcdefghijklmnopqrstuvwxyz01234567890abcd", "channels/a#-1", "channels/a#1.2", "channels/a#abc", "channels/a?msg=1"] {
             let url = try #require(URL(string: "agentix://" + raw))
             #expect(DeepLink(url) == nil)
         }
