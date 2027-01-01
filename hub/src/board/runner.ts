@@ -1,6 +1,7 @@
 // What runners report: hello, sessions, steps and the end of turns, and resuming turns a restart cut short.
 
 import type { HubMessage, BoardMessage, Hello, OwnEnd, TurnEnd } from "@agentix/protocol";
+import { carryUnread } from "./recycle";
 import { activeTrigger, finishTrigger, retryableTrigger } from "./triggers";
 import type { Board } from "./board";
 import { buildReplyGateBounce, extractSentAtMessageId, stripHiddenBlocks } from "../messages";
@@ -360,6 +361,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
         "UPDATE agents SET session_id = ?, context_used = 0, local_busy = 0, recycle_pending = '', messaging_active = 1 WHERE name = ?",
         m.session_id, a.name,
       );
+      if (a.session_id === recycledFrom) carryUnread(b, recycledFrom, m.session_id);
       b.step(a.name, "system", null, summary, `recycle:${recycledFrom}:${b.now()}`);
     } else {
       b.sql.exec(

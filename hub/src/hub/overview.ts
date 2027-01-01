@@ -40,7 +40,7 @@ import {
   scoreForInlineThumb,
   URL_RE,
 } from "./overview-helpers";
-import { liveBoard } from "./sessions";
+import { liveBoard, manualUnread } from "./sessions";
 
 /** Batch-fetches the latest titled board post per agent in one query (avoiding per-agent N+1). */
 function findLatestTitledPosts(h: Hub, agentNames: string[]): Map<string, { title: string; ts: number }> {
@@ -506,6 +506,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     }
   }
 
+  const markers = manualUnread(h);
   const schedules = scheduledRows(h.board);
   const wakesMap = h.board.upcomingWakes(schedules);
   for (const wake of wakesMap.values()) {
@@ -552,6 +553,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
 
     const sum = sid ? sessionSummary(h, sid) : null;
     const [unreadAt, readAt] = (sid ? resolveSessionUnread(sid, machine, liveUnread, sum, h.local) : null) ?? [0, 0];
+    const markedAt = sid ? markers.get(sid) : undefined;
     const rawUnread = unreadAt > readAt;
 
     const collected = await collectForAgent(h, {
@@ -620,7 +622,8 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
       : Math.max(createdSec, lastWorkSec ? Math.round(lastWorkSec) : 0, Number(sum?.updated) || 0);
 
     const unreadTs = unreadAt > 0 ? unreadAt : lastTs;
-    const freshUnread = rawUnread && unreadTs > 0 && (nowSec - unreadTs) <= expirySeconds;
+    const freshUnread = (rawUnread && unreadTs > 0 && (nowSec - unreadTs) <= expirySeconds)
+      || (markedAt != null && nowSec - markedAt / 1000 <= expirySeconds);
     const approvalTs = collected.latestPendingApprovalTs > 0 ? collected.latestPendingApprovalTs : lastTs;
     const freshApproval = collected.hasPendingApproval && approvalTs > 0 && (nowSec - approvalTs) <= expirySeconds;
 
@@ -665,6 +668,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
         last_ts: lastTs,
         last_work: lastWorkSec,
         unread: freshUnread,
+        ...(markedAt != null && { manual_unread: true }),
         next_wake: wake?.at ?? null,
         next_wake_title: wake?.title || null,
         working_detail: workingDetail,
@@ -730,7 +734,8 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     const sid = row.session_id ? String(row.session_id) : "";
     const machine = row.machine ? String(row.machine) : null;
     const [uAt, rAt] = (sid && resolveSessionUnread(sid, machine, liveUnread, h.local?.summary(sid) ?? importedBySid.get(sid), h.local)) || [0, 0];
-    if (uAt > rAt && (nowSec - uAt) <= expirySeconds) {
+    const markedAt = markers.get(sid);
+    if ((uAt > rAt && (nowSec - uAt) <= expirySeconds) || (markedAt != null && nowSec - markedAt / 1000 <= expirySeconds)) {
       unreadSessions.add(sid);
     }
     statuses?.set(row.name, classify(row, askingSet.has(sid), cardAgents.has(row.name), false,

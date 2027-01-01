@@ -87,6 +87,7 @@ export const PeerAgent = z.object({
   activity: z.string().optional(),
   parent_conversation: z.string().optional(),
   unread_at: z.number().optional(),
+  manual_unread: z.boolean().optional(),
   read_at: z.number().optional(),
 });
 export type PeerAgent = z.infer<typeof PeerAgent>;
@@ -184,6 +185,7 @@ export const OverviewTrack = z.object({
   last_ts: z.number(),
   last_work: z.number().nullable().optional(),
   unread: z.boolean(),
+  manual_unread: z.boolean().optional(),
   next_wake: z.number().nullable().optional(),
   next_wake_title: z.string().nullable().optional(),
   working_detail: z.string().nullable().optional(),

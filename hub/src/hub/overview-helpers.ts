@@ -304,6 +304,12 @@ export function findPendingCardAgents(h: Hub, agentNames: string[], nowMs: numbe
   const out = new Set<string>();
   if (!agentNames.length) return out;
   const minCreatedAt = nowMs - h.board.policies.overviewExpiryHours * 3600_000;
+  for (const r of h.board.all(`SELECT DISTINCT um.agent FROM user_messages um
+      WHERE um.agent IN (SELECT value FROM json_each(?)) AND um.created_at>=? AND um.widget!=''
+      AND CASE WHEN json_valid(um.widget) THEN json_extract(um.widget,'$.type') END='draft'
+      AND NOT EXISTS (SELECT 1 FROM draft_receipts r WHERE r.id=um.id)`, JSON.stringify(agentNames), minCreatedAt)) {
+    out.add(r.agent);
+  }
   for (const r of h.board.all(
     `SELECT um.agent, um.card, um.card_design
      FROM user_messages um

@@ -523,6 +523,7 @@ export class NotificationManager {
     let body: string;
     let subtitle: string | null;
     let notifKind: string;
+    let needsInput = false;
     if (stepKind === 17) {
       const rawErr = String(item.text || "").trim();
       body = !rawErr || rawErr === "出错" || rawErr === "Error" ? "The run stopped with an error." : cleanNotificationText(rawErr) || "The run stopped with an error.";
@@ -530,7 +531,14 @@ export class NotificationManager {
       notifKind = "error";
     } else if (stepKind === 132) {
       body = cleanNotificationText(messaging.userMessageText(item)) || "Finished";
-      subtitle = folderLabel(s.effectiveCwd);
+      const msg = item.tool?.msg;
+      const options = msg?.card_design?.options;
+      const draft = msg?.widget?.type === "draft" ? msg.widget : null;
+      const decision = Array.isArray(options) && options.length > 0;
+      needsInput = decision || !!draft;
+      subtitle = draft ? "Draft ready" : decision ? "Needs your decision" : folderLabel(s.effectiveCwd);
+      // Show the author-provided preview, never the editable draft body.
+      if (draft) body = cleanNotificationText(`${draft.recipient}: ${body}`);
       notifKind = "turn";
     } else {
       body = cleanNotificationText(String(item.text || "")) || "Finished";
@@ -543,9 +551,9 @@ export class NotificationManager {
       subtitle,
       body,
       thread_id: s.id,
-      category: "SWARM_REPLY",
+      category: needsInput ? "SWARM_QUESTION" : "SWARM_REPLY",
       message_id: stepKind === 132 ? item.tool?.msg?.head_id : undefined,
-      interruption_level: "active",
+      interruption_level: needsInput && policies.timeSensitiveQuestions ? "time-sensitive" : "active",
       collapse_id: `turn-${s.id}`,
       badge: null,
       user_info: { kind: notifKind, session_id: s.id, step_id: item.id, sender: this.sender(s) },

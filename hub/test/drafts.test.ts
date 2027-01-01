@@ -54,7 +54,7 @@ async function drafts() {
   };
 }
 
-it("filters live decision owners through the agents MCP tool", async () => {
+it("filters live decision and draft owners through the agents MCP tool", async () => {
   const f = await drafts();
   const list = async (status: string) => {
     const result = await f.call("agents", { status }, "peer");
@@ -69,6 +69,10 @@ it("filters live decision owners through the agents MCP tool", async () => {
   expect(await list("needs_input")).toContain(`@author: needs_input, open_decision: ${id}`);
   expect(await list("idle")).not.toContain("@author:");
   expect((await f.call("close_decision", { message_id: id })).isError).toBe(false);
+  expect(await list("needs_input")).not.toContain("@author:");
+  const draft = await f.create();
+  expect(await list("needs_input")).toContain("@author: needs_input");
+  expect((await f.request({ action: "cancel", id: draft })).status).toBe(200);
   expect(await list("needs_input")).not.toContain("@author:");
 });
 

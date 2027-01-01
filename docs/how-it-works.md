@@ -37,8 +37,9 @@ any other tool:
 | [`watch_ci`](github-ci.md) | Wake once on a GitHub Actions completion or failure for a PR or commit. |
 | `subscribe` | Overhear a channel or a sender without being addressed. |
 | `send_message` | Reply to the person in your own conversation. |
-| `request_decision` | Ask for one choice and explain your recommendation. |
+| `request_decision` | Ask for one choice, optionally with a recommendation. |
 | `close_decision` | Record an answer from chat or withdraw your own open card. |
+| `report_draft_result` | Record your own submitted draft's confirmed send outcome. |
 | `post_widget` | Add an inline visual with a text preview. |
 | `agents`, `read_conversation`, `update` | See who is on the board, read a peer's conversation, rename or stop one. |
 | `search_conversations` | Find messages and posts across active and archived conversations, or browse recent work. |
@@ -112,6 +113,11 @@ generates no chat notification. Closing with `no_reply_needed` or an interruptio
 A visible `send_message` marks the conversation unread unless you are viewing it. Setting `notify: false`
 skips the mobile alert. After you switch away, the native sidebar keeps the blue dot
 cleared until a newer reply arrives, even if the agent is still working.
+To flag a session for later, use `POST /v1/sessions/<id>/unread`. This sets `manual_unread`
+in the session list and detail without changing read timestamps, replaying alerts or adding a message.
+The flag follows the conversation across a recycle. A successful `POST /v1/sessions/<id>/read`
+clears the flag. A newer mark survives a read already in progress.
+
 Background wakes leave unread replies and scheduled alerts intact. If a pinned,
 unfolded agent archives itself in the same turn as its delivery, that reply can still alert once. The
 conversation stays archived and does not count toward the badge.
@@ -259,10 +265,30 @@ For outbound messages, use `post_widget` with a fixed destination and an editabl
 ```
 
 The subject is optional. The body accepts up to 8,192 UTF-8 bytes with LF line breaks.
-**Send** queues the edited message for the original agent to send once. The receipt
-confirms submission to that agent. Check its reply for actual delivery. **Cancel**
-closes the draft without starting a turn. The Node Hub records either action once,
-including across reloads and competing clients.
+To show the original message, include `reply_to` with `from`, `snippet` and optional `at`.
+This quote stays out of the outgoing message. A `paste_only: true` draft cannot be sent through the Hub.
+
+**Send** queues the reviewed message for the original agent to send once. **Cancel**
+closes it without starting a turn. The Hub records either action once across reloads and
+competing clients. Pending drafts appear under Needs Attention until submission,
+cancellation or the Overview expiry window. Archiving or killing the owner cancels a
+submission still waiting in its inbox.
+
+Clients can read a draft with `POST /v1/drafts` and `{"id":"msg_12","action":"read"}`.
+When `canEditSubject` is true, a `send` request can include `subject` alongside `body`.
+Omitting the field keeps the original subject. An empty string clears it.
+The receipt preserves the submitted subject and body. The destination is fixed.
+
+A receipt with `status: "submitted"` confirms the handoff to the agent. New submissions
+also have `delivery_status: "sending"` until the author calls `report_draft_result`
+with the draft's `message_id` and `status` of `sent` or `failed`. This field records the
+agent's report. The Hub has no direct access to the external provider's receipt.
+Leave uncertain results pending. Reporting never sends or retries a message.
+A second attempt requires a new draft and another user submission.
+
+Decision and draft alerts use the question category and follow the time-sensitive question
+setting. The draft preview shows the recipient and the agent's summary. Neither alert
+overrides `notify: false` or interrupts someone already viewing the conversation.
 
 ### Standalone HTML state and preview
 

@@ -19,6 +19,7 @@ CREATE INDEX IF NOT EXISTS ci_receipts_expiry ON ci_receipts (expires);
 
 // Defer references to messages until commit.
 const FEATURE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS manual_unread (session TEXT PRIMARY KEY, marked_at INTEGER NOT NULL, revision TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS draft_receipts (id TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS draft_delivery (
   id TEXT PRIMARY KEY REFERENCES draft_receipts(id) ON DELETE CASCADE,

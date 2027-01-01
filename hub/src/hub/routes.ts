@@ -204,7 +204,15 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
         forwardUrl.searchParams.set("also", sameMachine.join(","));
       }
     }
+    const marker = request.method === "POST" && parts[0] === "sessions" && parts.length === 3;
+    if (marker && parts[2] === "unread") return sessions.markUnread(h, parts[1]);
+    const revision = marker && parts[2] === "read"
+      ? h.board.one("SELECT revision FROM manual_unread WHERE session=?", parts[1])?.revision : null;
     const response = await sessions.one(h, request, parts[1], forwardUrl, copied);
+    if (revision && response.ok) {
+      h.board.sql.exec("DELETE FROM manual_unread WHERE session=? AND revision=?", parts[1], revision);
+      h.broadcastEvent({ type: "list" });
+    }
     if (request.method === "GET" && parts[0] === "sessions" && parts.length === 3 && parts[2] === "info" && response.ok) {
       const info = await objectOf(response);
       if (info) {

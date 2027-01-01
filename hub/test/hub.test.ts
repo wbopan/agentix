@@ -682,6 +682,35 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     expect(otherReqs).toEqual([]);
   });
 
+  it("preserves a newer unread mark across a delayed read and a failed read", async () => {
+    const { hub, connectRunner } = makeHub();
+    const sid = "S-RACE";
+    const prefix = `https://hub.test/v1/sessions/${sid}`;
+    const post = (action: string) => hub.fetch(new Request(`${prefix}/${action}`, { method: "POST" }));
+    const engine = connectRunner("local", {}, () => ({ body: {} }));
+    hub.board.adopt("local", { session_id: sid });
+    let started!: () => void, finish!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    engine.request = async (method, path) => {
+      if (path.endsWith("/read")) { started(); return pending; }
+      return Response.json({ session: { id: sid, items: [] } });
+    };
+    expect((await post("unread")).status).toBe(200);
+    const earlier = post("read");
+    await reading;
+    expect((await post("unread")).status).toBe(200);
+    finish(Response.json({ ok: true }));
+    expect((await earlier).status).toBe(200);
+    const detail = async () => (await hub.fetch(new Request(prefix))).json();
+    expect(await detail()).toMatchObject({ session: { manual_unread: true } });
+    engine.request = async (method, path) => path.endsWith("/read")
+      ? Response.json({ error: "unavailable" }, { status: 503 })
+      : Response.json({ session: { id: sid, items: [] } });
+    expect((await post("read")).status).toBe(503);
+    expect(await detail()).toMatchObject({ session: { manual_unread: true } });
+  });
+
   it("supports POST /v1/sessions/<id>/organize (pin/rename) and /read on offline Mirror sessions while another runner is online, emitting pins/list events", async () => {
     const { hub, connectRunner } = makeHub();
     connectRunner("cloud", {}, (req) => {
@@ -716,6 +745,22 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     expect(feedEvents.some((e) => e.includes('"type":"list"'))).toBe(true);
     list = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
     expect(list.sessions[1].read_at).toBeGreaterThanOrEqual(list.sessions[1].unread_at);
+
+    // The manual flag never rewinds a read watermark, even after repeated marks.
+    const session = "https://hub.test/v1/sessions/S-PONG";
+    const readAt = list.sessions[1].read_at;
+    for (let i = 0; i < 2; i++) {
+      const mark = await hub.fetch(new Request(session + "/unread", { method: "POST" }));
+      expect(mark.status).toBe(200);
+      expect(await mark.json()).toMatchObject({ ok: true, manual_unread: true });
+    }
+    list = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
+    expect(list.sessions[1]).toMatchObject({ manual_unread: true, read_at: readAt });
+    expect(await (await hub.fetch(new Request(session))).json()).toMatchObject({ session: { manual_unread: true } });
+    expect((await hub.fetch(new Request(session + "/read", { method: "POST" }))).status).toBe(200);
+    list = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
+    expect(list.sessions[1].manual_unread).toBe(false);
+    expect((await hub.fetch(new Request("https://hub.test/v1/sessions/missing/unread", { method: "POST" }))).status).toBe(404);
 
     // Unpin removes it from the sidebar.
     feedEvents.length = 0;

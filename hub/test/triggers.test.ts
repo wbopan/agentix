@@ -198,6 +198,19 @@ it("keeps a one-shot due during an undelivered manual run", async () => {
   });
 });
 
+it.each(["runner", "hub"])("carries a manual unread mark to the replacement session on %s recycle", async source => {
+  const b = host.hub.board;
+  b.sql.exec("UPDATE agents SET pin='toplevel' WHERE name=?", agent);
+  expect((await request("/v1/sessions/existing/unread", "POST")).status).toBe(200);
+  const marker = b.one("SELECT marked_at FROM manual_unread WHERE session=?", session);
+  if (source === "runner") b.receive("local", { type: "session", agent, session_id: "next", recycled_from: session });
+  else b.commitUserRecycle(agent, session, "next", "Resume");
+  expect(await (await request("/v1/sessions")).json()).toMatchObject({
+    sessions: [expect.objectContaining({ id: "next", manual_unread: true })],
+  });
+  expect(b.all("SELECT session, marked_at FROM manual_unread")).toEqual([{ session: "next", ...marker }]);
+});
+
 it("merges routine deadlines with posts in the session list and overview and removes paused entries", async () => {
   const b = host.hub.board;
   b.sql.exec("UPDATE agents SET pin='toplevel' WHERE name=?", agent);
@@ -279,4 +292,28 @@ it("escalates a failing routine once without copying private errors into the cha
     expect.objectContaining({ text: expect.stringContaining("paused after 3 consecutive failures") }),
   ]);
   expect(b.all("SELECT * FROM posts WHERE text LIKE '%Runner is handing off%'")).toEqual([]);
+});
+
+it("keeps drafts pending across unrelated replies until receipt or expiry", async () => {
+  const b = host.hub.board;
+  b.create("parent", { machine: "local", path: "." }, { engine: "codex", model: "default" }, "parent");
+  b.sql.exec("UPDATE agents SET session_id='parent-chat' WHERE name='parent'");
+  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+  const me = b.agent(agent)!;
+  const widget = { type: "draft", channel: "Email", recipient: "Team", body: "Draft" };
+  const create = () => b.call(me, "post_widget", { text: "Please review", widget }).text.match(/msg_\d+/)![0];
+  const track = async () => (await (await request("/v1/sessions/parent-chat/overview")).json() as { tracks: object[] }).tracks[0];
+  const id = create();
+  b.reserveUserChat(session, "Unrelated input");
+  expect(await track()).toMatchObject({ status: "needs_input", status_reason: "card" });
+  expect(boardSnapshot(b, me)).toContain(id);
+  expect((await request("/v1/drafts", "POST", { id, action: "cancel" })).status).toBe(200);
+  expect(await track()).toMatchObject({ status: "idle" });
+  expect(boardSnapshot(b, me)).not.toContain(id);
+  const old = create();
+  b.sql.exec("UPDATE user_messages SET created_at=1 WHERE id=?", old);
+  expect(await track()).toMatchObject({ status: "idle" });
+  const latest = create();
+  expect((await request("/v1/drafts", "POST", { id: latest, action: "send", body: "Edited" })).status).toBe(200);
+  expect(await track()).not.toMatchObject({ status: "needs_input" });
 });

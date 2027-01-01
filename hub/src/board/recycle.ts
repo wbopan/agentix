@@ -387,6 +387,13 @@ export function formatUpdateRecycleResult(b: Board, me: Row, agentName: string, 
   return `Updated ${agentName}: ${parts.join("; ")}.\n\n${b.record(b.agent(agentName)!, me)}`;
 }
 
+/** Keep a reminder attached to the conversation when its engine session is replaced.
+ *  A mark already made on the new session takes precedence. */
+export function carryUnread(b: Board, oldSid: string, newSid: string): void {
+  b.sql.exec("UPDATE OR IGNORE manual_unread SET session=? WHERE session=?", newSid, oldSid);
+  b.sql.exec("DELETE FROM manual_unread WHERE session=?", oldSid);
+}
+
 /** Commits a completed hub-initiated recycle once the runner has created `newSid`. */
 export function commitUserRecycle(
   b: Board,
@@ -408,6 +415,7 @@ export function commitUserRecycle(
     "UPDATE agents SET session_id = ?, context_used = 0, local_busy = 0, recycle_pending = '', messaging_active = 1, working = 2, stopped_at = 0, closed_turn = 0, closed_at = NULL, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ?, turn_message_id = ? WHERE name = ?",
     newSid, turnSource, messageId, agentName,
   );
+  carryUnread(b, oldSid, newSid);
   b.step(agentName, "system", null, summary, `recycle:${oldSid}:${b.now()}`);
   b.dress(a, machine, newSid);
   if (a.display_name) b.retitle(agentName);
