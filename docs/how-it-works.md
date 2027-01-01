@@ -76,8 +76,9 @@ Change the key whenever the provider, model or preprocessing changes, even if ve
 stay the same. Disk entries are keyed by that revision, visibility, path and filtered content.
 Search snippets do not subscribe a conversation to changes. Successful edits refresh its read cursor.
 When a resident page or a page read through a tool changes, the next prompt ends with a short
-`<memory_updates>` notice. The pinned system context stays unchanged. Reads through tools that hide
-file paths from the runner cannot be tracked.
+`<memory_updates>` notice. Each notice lists up to eight paths. Other changes carry over to later
+prompts. The pinned system context stays unchanged. Reads through tools that hide file paths from
+the runner cannot be tracked.
 
 Use `read_conversation(agent="worker", steps=[12, 15])` to inspect specific steps after a recycle.
 For new tool steps the hub keeps a compact command or path, a reported exit code when available, and up to

@@ -2,14 +2,14 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { HOME, STATE } from "../src/env/paths";
 import { seedWiki } from "../src/home/home";
 import { pinSessionResident, residentFiles } from "../src/home/wiki";
 import { searchWiki } from "../src/home/wiki-search";
 import { memoryUpdates, trackWikiRead } from "../src/home/wiki-updates";
 import { overlay } from "../src/overlay";
-import { setup } from "./cli-fixture";
+import { setup, wait } from "./cli-fixture";
 
 seedWiki(join(HOME, "personal-wiki"), {});
 
@@ -56,6 +56,35 @@ it("keeps snippet hits out of read cursors and advances only completed edits", a
   writeFileSync(file, "third");
   trackWikiRead("editor", { title: "Write", rawInput: { file_path: file }, status: "failed" });
   expect(memoryUpdates(HOME, STATE, "codex", "editor")?.text).toContain(path);
+});
+
+it("delivers every changed Wiki path once across bounded notices in the local runner", async () => {
+  const f = setup();
+  const root = join(f.home, "personal-wiki");
+  seedWiki(root, {});
+  const { e, sessionId } = await f.engine();
+  e.detach();
+  const paths = Array.from({ length: 10 }, (_, i) => "topics/page-" + i + ".md");
+  const locations = paths.map(path => ({ path: join(root, path) }));
+  for (const { path } of locations) writeFileSync(path, "before");
+  trackWikiRead(sessionId, { kind: "read", status: "completed", locations }, f.home, f.state);
+  for (const { path } of locations) writeFileSync(path, "changed contents");
+
+  const { post } = await f.runner();
+  const calls = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line))
+    .filter(c => c.params.sessionId === sessionId);
+  for (let i = 1; i <= 3; i++) {
+    const res = await post("/v1/sessions/" + sessionId + "/messages", { text: "turn " + i });
+    expect(res.status, f.output()).toBe(202);
+    await vi.waitFor(() => expect(calls().filter(c => c.method === "finished")).toHaveLength(i), wait);
+  }
+  const prompts = calls().filter(c => c.method === "session/prompt").map(c => JSON.stringify(c.params.prompt));
+  expect(prompts).toHaveLength(3);
+  expect(prompts[0]).toContain("and 2 more");
+  expect(prompts[0].match(/topics\/page-\d\.md/g)).toEqual(paths.slice(0, 8));
+  expect(prompts[1].match(/topics\/page-\d\.md/g)).toEqual(paths.slice(8));
+  expect(prompts[2]).not.toContain("<memory_updates>");
+  expect(prompts.join("")).not.toContain("changed contents");
 });
 
 it("keeps completed edits when a prompt acknowledges an earlier revision", () => {

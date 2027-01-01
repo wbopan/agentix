@@ -105,13 +105,15 @@ export function memoryUpdates(home: string, state: string, engine: WikiEngine, s
   }
   const names = Object.keys(changes);
   if (!names.length) return;
-  const shown = JSON.stringify(names.slice(0,8)).replace(/[<>&\u2028\u2029]/g, c => "\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"));
+  const shown = names.slice(0, 8);
+  const paths = JSON.stringify(shown).replace(/[<>&\u2028\u2029]/g, c => "\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"));
+  const remaining = names.length - shown.length;
   return {
-    text: `<memory_updates>Wiki changed. Re-read relevant files: ${shown}${names.length > 8 ? " and "+(names.length-8)+" more" : ""}</memory_updates>`,
+    text: `<memory_updates>Wiki changed. Re-read relevant files: ${paths}${remaining ? ` and ${remaining} more` : ""}</memory_updates>`,
     accepted() {
       // A tool may have read or edited the file while this prompt was in flight.
       const latest = readObject(file);
-      for (const name of names) if (latest[name] === before[name]) latest[name] = changes[name];
+      for (const name of shown) if (latest[name] === before[name]) latest[name] = changes[name];
       writeAtomic(file, JSON.stringify(latest), 0o600);
     },
   };
