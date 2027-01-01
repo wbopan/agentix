@@ -940,15 +940,16 @@ extension AppModel {
 
     /// Preserve the server's cascade when demoting a host. Send the new pin and its
     /// exact position together so other devices never see a temporary append.
-    func movePin(_ drop: SidebarFolds.Drop, in tree: SidebarFolds.Tree) async {
+    @discardableResult
+    func movePin(_ drop: SidebarFolds.Drop, in tree: SidebarFolds.Tree) async -> Bool {
         let generation = serverGeneration
         func stillCurrent() -> Bool {
             generation == serverGeneration && tree.top == topLevelPins.map(\.id) && tree.children == childrenByHostID.mapValues { $0.map(\.id) }
         }
-        guard stillCurrent(), let index = drop.order.firstIndex(of: drop.source) else { return }
+        guard stillCurrent(), let index = drop.order.firstIndex(of: drop.source) else { return false }
         let host = drop.hostID.map { hostKey(for: $0) } ?? "toplevel"
         if hostSessionID(of: drop.source) == drop.hostID {
-            guard await reorderPins(host: host, order: drop.order) else { return }
+            guard await reorderPins(host: host, order: drop.order) else { return false }
         } else {
             let siblings = drop.hostID.map { pinnedChildren(of: $0) } ?? topLevelPins
             let positions = siblings.map { $0.pinOrder ?? 0 }
@@ -956,14 +957,15 @@ extension AppModel {
             if position == nil {
                 // Normalize tied or exhausted ranks before moving, while every ID is
                 // still a sibling in the server's tree.
-                guard await reorderPins(host: host, order: siblings.map(\.id)), stillCurrent() else { return }
+                guard await reorderPins(host: host, order: siblings.map(\.id)), stillCurrent() else { return false }
                 position = Double(index) * 1000 + 500
             }
-            guard await setPin(drop.source, to: host, order: position) else { return }
+            guard await setPin(drop.source, to: host, order: position) else { return false }
         }
         if generation == serverGeneration, let id = drop.hostID, isFolded(id) {
             await setFolded(id, folded: false)
         }
+        return generation == serverGeneration
     }
 
     /// Reorders siblings within one pin level (`host == "toplevel"` or `"<host_agent_name>"`).

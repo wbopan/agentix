@@ -332,8 +332,7 @@ struct ThreadsView: View {
         hostOfSelection: String?,
         editing: Bool
     ) -> some View {
-        let tree = SidebarFolds.Tree(rows: rows.map(\.treeRow), top: model.topLevelPins.map(\.id),
-                                     children: model.childrenByHostID.mapValues { $0.map(\.id) })
+        let tree = model.pinTree(rows: rows.map(\.treeRow))
         let core = List {
             Section {
                 if let home = model.homeSession {
@@ -406,7 +405,7 @@ struct ThreadsView: View {
                             id: entry.id, tree: tree, folded: !entry.expanded, drag: drag,
                             commit: { drop in
                                 guard !searchingNow else { return }
-                                Task { await model.movePin(drop, in: tree) }
+                                nav.commitPinMove(drop, in: tree, model: model)
                             }
                         ), searching: searchingNow, editing: editing))
                         .modifier(RowChrome(sidebar: sidebar))
@@ -495,6 +494,7 @@ struct ThreadsView: View {
 }
 
 private struct PinRowChrome: ViewModifier {
+    @Environment(AppModel.self) private var model
     let surface: PinSurface
     let searching: Bool
     let editing: Bool
@@ -514,8 +514,26 @@ private struct PinRowChrome: ViewModifier {
         }
         .contextMenu {
             if !editing { AgentMenu(id: surface.id) }
+            if !searching, surface.tree.adjacentMove(surface.id, by: -1) != nil
+                || surface.tree.adjacentMove(surface.id, by: 1) != nil {
+                Menu("Move Pin", systemImage: "arrow.up.arrow.down") { moveButtons }
+            }
         }
+        .accessibilityActions { if !searching { moveButtons } }
 #if os(macOS)
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
+            guard !searching else { return .ignored }
+            if key.modifiers == .option && (key.key == .upArrow || key.key == .downArrow),
+               let drop = surface.tree.adjacentMove(surface.id, by: key.key == .upArrow ? -1 : 1) {
+                surface.commit(drop)
+                return .handled
+            }
+            guard key.modifiers.isEmpty, key.key == .leftArrow || key.key == .rightArrow,
+                  surface.tree.children[surface.id]?.isEmpty == false,
+                  surface.folded == (key.key == .rightArrow) else { return .ignored }
+            Task { await model.setFolded(surface.id, folded: key.key == .leftArrow) }
+            return .handled
+        }
         .modifier(MacPinDragTarget(surface: surface, enabled: !searching))
 #else
         .background {
@@ -537,6 +555,15 @@ private struct PinRowChrome: ViewModifier {
                 default: EmptyView()
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var moveButtons: some View {
+        if let up = surface.tree.adjacentMove(surface.id, by: -1) {
+            Button("Move Up", systemImage: "arrow.up") { surface.commit(up) }
+        }
+        if let down = surface.tree.adjacentMove(surface.id, by: 1) {
+            Button("Move Down", systemImage: "arrow.down") { surface.commit(down) }
         }
     }
 

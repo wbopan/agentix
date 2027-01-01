@@ -6,6 +6,64 @@ import AppKit
 import UIKit
 #endif
 
+extension SidebarFolds.Tree {
+    private func siblings(_ host: String?) -> [String] {
+        host.map { children[$0] ?? [] } ?? top
+    }
+
+    func adjacentMove(_ source: String, by delta: Int) -> SidebarFolds.Drop? {
+        guard let row = rows.first(where: { $0.id == source }) else { return nil }
+        var order = siblings(row.parent)
+        guard let index = order.firstIndex(of: source), order.indices.contains(index + delta) else { return nil }
+        let neighbor = order[index + delta]
+        order.swapAt(index, index + delta)
+        return .init(source: source, hostID: row.parent, order: order,
+                     marker: delta < 0 ? .before(neighbor) : .after(neighbor))
+    }
+
+    /// A single inverse drop can restore an exact sibling order or move a leaf back
+    /// to its former parent. Demoting a group promotes its children on the Hub, so
+    /// that multi-row operation has no safe single-drop inverse.
+    func inverse(_ drop: SidebarFolds.Drop, after next: Self) -> SidebarFolds.Drop? {
+        guard let row = rows.first(where: { $0.id == drop.source }),
+              next.siblings(drop.hostID) == drop.order else { return nil }
+        let original = siblings(row.parent)
+        if row.parent != drop.hostID {
+            guard children[drop.source]?.isEmpty != false,
+                  next.siblings(row.parent) == original.filter({ $0 != drop.source }) else { return nil }
+        }
+        return .init(source: row.id, hostID: row.parent, order: original, marker: .highlight(row.id))
+    }
+}
+
+extension AppModel {
+    func pinTree(rows: [SidebarFolds.TreeRow] = []) -> SidebarFolds.Tree {
+        .init(rows: rows, top: topLevelPins.map(\.id), children: childrenByHostID.mapValues { $0.map(\.id) })
+    }
+}
+
+extension Nav {
+    func commitPinMove(_ drop: SidebarFolds.Drop, in tree: SidebarFolds.Tree, model: AppModel) {
+        let generation = model.serverGeneration
+        Task { @MainActor [weak self] in
+            guard generation == model.serverGeneration, await model.movePin(drop, in: tree), let self else { return }
+            let after = model.pinTree()
+            guard let undo = tree.inverse(drop, after: after) else { return }
+            keys.feedback.offerUndo("Pin moved", name: "Move Pin", manager: keys.undo) { [weak self, weak model] in
+                guard let model, generation == model.serverGeneration else { return }
+                guard after == model.pinTree() else {
+                    self?.keys.feedback.show("Pins changed. Couldn’t undo the move.")
+                    return
+                }
+                Task { @MainActor in
+                    guard generation == model.serverGeneration else { return }
+                    await model.movePin(undo, in: after)
+                }
+            }
+        }
+    }
+}
+
 #if os(iOS)
 /// The list owns the session, so recycling the source cell while autoscrolling can't
 /// lose cancellation. Only this sidebar's own UIKit drag can produce a pin mutation.

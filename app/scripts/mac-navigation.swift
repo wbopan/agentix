@@ -17,6 +17,7 @@ struct NavigationCheck {
         MacWindows.configureApp()
         try drafts(dir)
         receipts()
+        pinMoves()
         try await windows(dir)
     }
 
@@ -80,6 +81,27 @@ struct NavigationCheck {
         scenes.remove("b")
         precondition(scenes.visible.isEmpty && scenes.focused == nil)
         print("Read boundaries, stale receipts and foreground scene selection passed")
+    }
+
+    static func pinMoves() {
+        let rows: [SidebarFolds.TreeRow] = [.top("a"), .child(id: "one", hostID: "a"),
+                                          .child(id: "two", hostID: "a"), .top("b")]
+        let original = SidebarFolds.Tree(rows: rows, top: ["a", "b"], children: ["a": ["one", "two"]])
+        precondition(original.adjacentMove("one", by: -1) == nil && original.adjacentMove("two", by: 1) == nil)
+        precondition(original.adjacentMove("home", by: 1) == nil)
+        let reordered = original.adjacentMove("one", by: 1)!
+        let after = SidebarFolds.Tree(rows: [], top: ["a", "b"], children: ["a": ["two", "one"]])
+        precondition(reordered.order == after.children["a"])
+        precondition(original.inverse(reordered, after: after)?.order == ["one", "two"])
+        precondition(original.inverse(reordered, after: original) == nil)
+        let moved = original.drop(source: "one", over: "b", fraction: 0.5, dx: 0)!
+        let nested = SidebarFolds.Tree(rows: [], top: ["a", "b"], children: ["a": ["two"], "b": ["one"]])
+        let undo = original.inverse(moved, after: nested)
+        precondition(undo?.hostID == "a" && undo?.order == ["one", "two"])
+        let cascade = original.drop(source: "a", over: "b", fraction: 0.5, dx: 0)!
+        let promoted = SidebarFolds.Tree(rows: [], top: ["b", "one", "two"], children: ["b": ["a"]])
+        precondition(original.inverse(cascade, after: promoted) == nil)
+        print("Pin ordering, leaf moves, stale snapshots and group promotion passed")
     }
 
     static func window(_ nav: Nav, model: AppModel) -> NSWindow {
