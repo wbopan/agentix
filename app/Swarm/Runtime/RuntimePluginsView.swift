@@ -111,10 +111,19 @@ struct RuntimePluginsView: View {
                     size: 29
                 )
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(plugin.display)
-                        .font(.body)
-                        .foregroundStyle(plugin.enabled ? .primary : Color.ink2)
-                        .lineLimit(1)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(plugin.display)
+                            .font(.body)
+                            .foregroundStyle(plugin.enabled ? .primary : Color.ink2)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let calls, calls > 0, let failures = plugin.fails {
+                            Text("\(RuntimeFormat.share(Double(failures) / Double(calls))) failed")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(failures > 0 ? Color.red : Color.ink2)
+                                .fixedSize()
+                        }
+                    }
                     HStack(spacing: 9) {
                         Text(subtitle)
                         if plugin.enabled && plugin.isServer {
@@ -123,12 +132,6 @@ struct RuntimePluginsView: View {
                     }
                     .font(.caption)
                     .foregroundStyle(Color.ink2)
-                }
-                Spacer(minLength: 8)
-                if let calls, calls > 0, let failures = plugin.fails {
-                    Text("\(RuntimeFormat.share(Double(failures) / Double(calls))) failed")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(failures > 0 ? Color.red : Color.ink2)
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
