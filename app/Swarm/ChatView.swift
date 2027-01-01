@@ -524,7 +524,10 @@ struct ChatView: View {
                 // Opening a chat puts the cursor in the composer wherever typing needs no on-screen
                 // keyboard (Mac, iPad or iPhone with a keyboard attached); on touch alone the keyboard
                 // would cover the transcript, so it waits for a tap.
-                if handlesCommands, HardwareKeyboard.isConnected, nav.keys.palette == nil, !host.finder.visible, UserDefaults.standard.string(forKey: "cycle") == nil {
+                if !inPane, nav.keys.sidebarKeyTarget == sessionID {
+                    nav.keys.sidebarKeyTarget = nil
+                } else if handlesCommands, HardwareKeyboard.isConnected, nav.keys.palette == nil,
+                          !host.finder.visible, UserDefaults.standard.string(forKey: "cycle") == nil {
                     host.sendCommand("focus")
                 }
                 await model.load(sessionID)

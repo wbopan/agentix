@@ -102,6 +102,86 @@ struct PinSurface {
     let commit: (SidebarFolds.Drop) -> Void
 }
 
+/// A SwiftUI List without a selection binding uses an NSOutlineView that eats
+/// arrow keys before row-level onKeyPress handlers. Own only this list's keys.
+struct MacPinKeys: NSViewRepresentable {
+    let nav: Nav
+    let model: AppModel
+    let tree: SidebarFolds.Tree
+    let open: (String) -> Void
+    let reader: ScrollViewProxy
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) { view.handle = handle }
+
+    final class Anchor: NSView {
+        let keys = MacKeyMonitor()
+        var handle: ((NSEvent) -> Bool)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            keys.stop()
+            guard let window else { return }
+            keys.window = window
+            keys.start { [weak self, weak window] event in
+                guard (123...126).contains(event.keyCode), let self,
+                      let list = window?.firstResponder as? NSTableView, list.editedRow < 0,
+                      !isHiddenOrHasHiddenAncestor, !MacKeyMonitor.isMenuTracking else { return false }
+                let area = list.convert(list.visibleRect, to: self)
+                guard bounds.contains(CGPoint(x: area.midX, y: area.midY)) else { return false }
+                return handle?(event) == true
+            }
+        }
+    }
+
+    private func handle(_ event: NSEvent) -> Bool {
+        guard nav.keys.palette == nil else { return false }
+        let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        let rows = tree.rows
+        let current = nav.current
+        let highlighted = current.flatMap { id in
+            rows.contains(where: { $0.id == id }) ? id : model.hostSessionID(of: id) ?? id
+        }
+        let vertical = event.keyCode == 125 || event.keyCode == 126
+        let delta = event.keyCode == 125 ? 1 : -1
+        if flags == .option, vertical, let current, current == highlighted,
+           let move = tree.adjacentMove(current, by: delta) {
+            if !event.isARepeat { nav.commitPinMove(move, in: tree, model: model) }
+            return true
+        }
+        guard flags.isEmpty else { return false }
+        if vertical {
+            let ids = [model.homeSessionID].compactMap { $0 } + rows.map(\.id)
+            let index = highlighted.flatMap { ids.firstIndex(of: $0) }.map { $0 + delta }
+                ?? (delta > 0 ? ids.startIndex : ids.count - 1)
+            guard ids.indices.contains(index) else { return true }
+            visit(ids[index])
+            return true
+        }
+        guard let highlighted, let row = rows.first(where: { $0.id == highlighted }) else { return false }
+        let left = event.keyCode == 123
+        if left, let parent = row.parent {
+            visit(parent)
+        } else if let first = tree.children[highlighted]?.first {
+            if model.isFolded(highlighted) != left {
+                if !event.isARepeat { Task { await model.setFolded(highlighted, folded: left) } }
+            } else if !left {
+                visit(first)
+            }
+        }
+        return true
+    }
+
+    private func visit(_ id: String) {
+        guard id != nav.current else { return }
+        nav.keys.sidebarKeyTarget = id
+        open(id)
+        reader.scrollTo(id)
+    }
+}
+
 /// Makes a row draggable and a drop target for other pinned rows.
 struct MacPinDragTarget: ViewModifier {
     let surface: PinSurface

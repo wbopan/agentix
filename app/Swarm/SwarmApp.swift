@@ -1711,7 +1711,7 @@ final class Nav {
         // does not restart that task, so hand the keyboard to its mounted composer here.
         let selected = toPane ? loadedPaneHost : rootHost
         if let selected, let id = toPane ? paneMember : current,
-           selected.presentedSession == id, !selected.webView.containsFirstResponder,
+           selected.presentedSession == id, keys.sidebarKeyTarget != id, !selected.webView.containsFirstResponder,
            HardwareKeyboard.isConnected, keys.palette == nil {
             selected.sendCommand("focus")
         }
@@ -1845,6 +1845,7 @@ final class Nav {
     /// drawer in one frame instead of sliding it back.
     private func selectMain(_ id: String) {
         let target = resolvedSessionID(id)
+        if keys.sidebarKeyTarget != target { keys.sidebarKeyTarget = nil }
         keys.memberCycle = nil
         keys.paneFocused = false
         if split && paneCoversMain && showPane && target == current {

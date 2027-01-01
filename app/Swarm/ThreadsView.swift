@@ -361,6 +361,9 @@ struct ThreadsView: View {
                         guard !editing, !nav.isIgnoringDrawerTap else { return }
                         open(home.id)
                     }, fold: nil) { AgentMenu(id: home.id) }
+#if os(macOS)
+                    .id(home.id)
+#endif
                     .modifier(RowChrome(sidebar: sidebar))
                     .deleteDisabled(true)
                     .moveDisabled(true)
@@ -507,7 +510,13 @@ struct ThreadsView: View {
                 }
             }
 #else
-        core
+        ScrollViewReader { reader in
+            core.background {
+                if sidebar, !searchingNow, !searching {
+                    MacPinKeys(nav: nav, model: model, tree: tree, open: open, reader: reader)
+                }
+            }
+        }
 #endif
     }
 

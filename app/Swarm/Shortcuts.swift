@@ -657,6 +657,8 @@ final class Keys {
     }
     /// Whether the split sidebar column is currently mounted on screen (for accurate ⌘B in `.automatic`).
     var sidebarVisible = false
+    /// A keyboard selection should keep the pin list focused through the chat swap.
+    @ObservationIgnored var sidebarKeyTarget: String?
     /// Whether the iOS/iPadOS sidebar pin list is currently in native drag-to-reorder edit mode.
     var reorderingSidebar = false
     var palette: PaletteRequest?

@@ -54,7 +54,9 @@ mark it read or unread. ⇧⌘U toggles the current chat. ⌥⌘U jumps to the n
 unread chat in the visible pin order. ⌥⌘J looks for a conversation waiting for
 you, including peers of the current chat. Use **Move Pin** on a sidebar row
 to reorder it without dragging. Undo is available for sibling moves and for
-moving a single chat between groups.
+moving a single chat between groups. With the Mac pin list focused, ↑ and ↓
+visit visible chats. Use ← and → to collapse or expand a group, go to its
+parent or enter the first child. ⌥↑ and ⌥↓ move a pin among its siblings.
 
 ### Drafts and attachments
 

@@ -22,6 +22,65 @@ struct NavigationCheck {
         pinMoves()
         try await windows(dir)
         try await documents()
+        try await sidebar()
+    }
+
+    static func sidebar() async throws {
+        let model = AppModel(), nav = Nav()
+        model.sessions = [
+            SessionSummary(id: "host", title: "Host", working: false, waitingOnYou: false,
+                           pin: "toplevel", updated: 1, preview: ""),
+            SessionSummary(id: "child", title: "Child", working: false, waitingOnYou: false,
+                           pin: "host", updated: 2, preview: "")
+        ]
+        model.loadedOnce = true
+        let panel = window(nav, model: model)
+        defer { panel.close() }
+        nav.open("host")
+        let list = NSHostingView(rootView: ThreadsView(open: { nav.open($0) }, sidebar: true)
+            .environment(model).environment(nav))
+        list.frame = panel.contentView!.frame
+        panel.contentView = list
+        func table(_ view: NSView) -> NSTableView? {
+            if let view = view as? NSTableView { return view }
+            for subview in view.subviews {
+                if let match = table(subview) { return match }
+            }
+            return nil
+        }
+        try await waitUntil("The native pin list did not mount") { (table(list)?.numberOfRows ?? 0) >= 5 }
+        let tree = table(list)!
+        precondition(panel.makeFirstResponder(tree) && panel.firstResponder === tree)
+        func press(_ code: UInt16, _ arrow: Int) {
+            let chars = String(UnicodeScalar(arrow)!)
+            let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function],
+                timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: chars,
+                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
+            NSApp.sendEvent(key)
+        }
+        precondition(nav.current == "host")
+        press(125, NSDownArrowFunctionKey)
+        try await Task.sleep(for: .milliseconds(320))
+        precondition(nav.current == "child", "Down did not visit the visible pinned child")
+        precondition(panel.firstResponder === tree, "Moving down took focus out of the sidebar")
+        press(126, NSUpArrowFunctionKey)
+        try await Task.sleep(for: .milliseconds(320))
+        precondition(nav.current == "host", "Up did not return to the parent pin")
+        press(124, NSRightArrowFunctionKey)
+        try await Task.sleep(for: .milliseconds(150))
+        precondition(nav.current == "child", "Right did not enter the expanded group")
+        press(123, NSLeftArrowFunctionKey)
+        try await Task.sleep(for: .milliseconds(150))
+        precondition(nav.current == "host", "Left did not return to the parent pin")
+        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 260, height: 50))
+        editor.string = "One\nTwo"
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        list.addSubview(editor)
+        precondition(panel.makeFirstResponder(editor))
+        press(125, NSDownArrowFunctionKey)
+        try await Task.sleep(for: .milliseconds(150))
+        precondition(nav.current == "host" && editor.selectedRange().location >= 4)
+        print("Focused sidebar arrows, parent and child traversal and editor isolation passed")
     }
 
     static func documents() async throws {
