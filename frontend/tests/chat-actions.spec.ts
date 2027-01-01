@@ -315,6 +315,36 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     });
   }
 
+  test("holding Return never confirms a retry or discards edits @gate", async ({ page }) => {
+    const actions: string[] = [];
+    await page.route("**/v1/drafts", route => {
+      actions.push(route.request().postDataJSON().action);
+      return route.fulfill({ json: { ...draft, status: actions.includes("cancel") ? "cancelled" : "open" } });
+    });
+    const pending = { id: "local", kind: "user", local: "failed", text: "Review", ts: 75, ord: 0 };
+    await visit(page, [pending, ...draftItems]);
+    const card = page.locator(".widget-draft");
+    await card.locator("textarea").fill("Keep my edit");
+    const buttons = [
+      [page.locator(".pending-retry"), "Send anyway"],
+      [page.locator(".pending-discard"), "Delete"],
+      [card.getByRole("button", { name: /Cancel|Discard edits/ }), "Discard edits?"],
+    ] as const;
+    for (const [button, question] of buttons) {
+      await button.focus();
+      await page.keyboard.down("Enter");
+      await expect(button).toHaveText(question);
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      expect.soft(await button.allTextContents()).toEqual([question]);
+      await page.keyboard.press("Escape");
+      await expect.soft(button).not.toHaveText(question);
+    }
+    expect.soft(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "retry" || m.action === "discard"))).toEqual([]);
+    expect.soft(actions).toEqual(["read"]);
+    await expect(card.locator("textarea")).toHaveValue("Keep my edit");
+  });
+
   test("a copy-only reply keeps its context and closes separately from copying", async ({ page }) => {
     const actions: string[] = [];
     await page.route("**/v1/drafts", route => {

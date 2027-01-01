@@ -11,6 +11,7 @@ export interface PendingTrayHelpers {
   latestReply: number;
   membersKey: string;
   agentNames: (text: string) => string;
+  postToSwift: (message: Record<string, unknown>) => void;
   edit?: (id: string) => void;
   sym: (name: string, size?: number) => string;
   resolveMediaUrl: (url: string) => string;
@@ -23,17 +24,22 @@ interface PendingCardEntry {
   animateIn: boolean;
 }
 
-function PendingCard({ entry, helpers }: { entry: PendingCardEntry; helpers: PendingTrayHelpers }) {
+type Confirmation = { entry: PendingCardEntry; action: "retry" | "discard" };
+type PendingAction = Confirmation["action"] | "edit";
+
+function overtaken(item: ChatItem, helpers: PendingTrayHelpers) {
+  return item.ts > 0 && helpers.latestReply > item.ts;
+}
+
+function PendingCard({ entry, helpers, armed, act }: {
+  entry: PendingCardEntry;
+  helpers: PendingTrayHelpers;
+  armed?: Confirmation["action"];
+  act: (action: PendingAction) => void;
+}) {
   const { item, animateIn } = entry;
   const kind = pendingKind(item);
-  const overtaken = item.ts > 0 && helpers.latestReply > item.ts;
-  const [confirmedAt, confirm] = useState(0);
-  const armed = overtaken && confirmedAt === helpers.latestReply;
-  useEffect(() => {
-    if (!armed) return;
-    const timer = setTimeout(() => confirm(0), 4000);
-    return () => clearTimeout(timer);
-  }, [armed]);
+  const newer = overtaken(item, helpers);
   const ref = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -111,25 +117,27 @@ function PendingCard({ entry, helpers }: { entry: PendingCardEntry; helpers: Pen
         </div>
         {kind === "failed" ? (
           <>
-          {overtaken && <span className="draft-meta" role="status">New replies arrived after this message.</span>}
-          <div className="pending-failed-bar">
-            <span className="pending-failed-label">
-              <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: helpers.sym("error", 14) }} />
-              <span>Not sent</span>
-            </span>
-            <div className="pending-failed-actions">
-              {helpers.edit && <button type="button" className="pending-edit" onClick={() => helpers.edit?.(item.id)}>Edit</button>}
-              <button className="pending-retry" type="button" data-retry={overtaken && !armed ? undefined : item.id}
-                onClick={e => {
-                  if (overtaken && !armed) {
-                    e.stopPropagation();
-                    confirm(helpers.latestReply);
-                  }
-                }}>{armed ? "Send anyway" : "Retry"}</button>
-              <button className="pending-discard" type="button" data-discard={item.id} aria-label="Delete"
-                dangerouslySetInnerHTML={{ __html: helpers.sym("close", 15) }} />
+            {newer && <span className="draft-meta" role="status">New replies arrived after this message.</span>}
+            <div className="pending-failed-bar">
+              <span className="pending-failed-label">
+                <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: helpers.sym("error", 14) }} />
+                <span>Not sent</span>
+              </span>
+              {helpers.edit && <button type="button" className="pending-edit" onClick={() => act("edit")}>Edit</button>}
+              <div className="pending-failed-actions">
+                <span data-reserve={newer ? "Send anyway" : "Retry"}>
+                  <button className="pending-retry" type="button" data-retry={newer && armed !== "retry" ? undefined : item.id}
+                    onClick={() => act("retry")}>{armed === "retry" ? "Send anyway" : "Retry"}</button>
+                </span>
+                <span data-reserve="Delete">
+                  <button className={armed === "discard" ? "pending-discard armed" : "pending-discard"} type="button"
+                    data-discard={item.id} data-armed={armed === "discard" ? "1" : undefined}
+                    aria-label={armed === "discard" ? "Confirm delete" : "Delete"} onClick={() => act("discard")}>
+                    {armed === "discard" ? "Delete" : <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: helpers.sym("close", 15) }} />}
+                  </button>
+                </span>
+              </div>
             </div>
-          </div>
           </>
         ) : null}
       </div>
@@ -139,6 +147,38 @@ function PendingCard({ entry, helpers }: { entry: PendingCardEntry; helpers: Pen
 
 function PendingList({ entries, helpers, scrollToEnd }: { entries: PendingCardEntry[]; helpers: PendingTrayHelpers; scrollToEnd: boolean }) {
   const listRef = useRef<HTMLDivElement>(null);
+  const [confirmation, confirm] = useState<Confirmation>();
+  // A React key can survive a local-to-server ID change. Only confirm the
+  // exact entry the reader acted on, and only one action across the tray.
+  const armed = (entry: PendingCardEntry) => confirmation?.entry === entry ? confirmation.action : undefined;
+  function act(entry: PendingCardEntry, action: PendingAction) {
+    const { item } = entry;
+    if (action === "edit") {
+      confirm(undefined);
+      return helpers.edit?.(item.id);
+    }
+    if (armed(entry) !== action && (action === "discard" || overtaken(item, helpers))) {
+      confirm({ entry, action });
+      if (action === "discard") helpers.postToSwift({ action: "haptic", style: "warning" });
+      return;
+    }
+    confirm(undefined);
+    if (action === "discard") helpers.postToSwift({ action: "haptic", style: "interrupt" });
+    helpers.postToSwift({ action, itemId: item.id });
+  }
+
+  useEffect(() => {
+    if (!confirmation) return;
+    const cancel = () => confirm(undefined);
+    const timer = setTimeout(cancel, confirmation.action === "discard" ? 3000 : 4000);
+    window.addEventListener("chatHidden", cancel);
+    document.addEventListener("visibilitychange", cancel);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("chatHidden", cancel);
+      document.removeEventListener("visibilitychange", cancel);
+    };
+  }, [confirmation]);
 
   useLayoutEffect(() => {
     const el = listRef.current;
@@ -149,12 +189,17 @@ function PendingList({ entries, helpers, scrollToEnd }: { entries: PendingCardEn
       el.classList.add("scrollable");
       el.scrollTop = scrollToEnd ? el.scrollHeight : prevTop;
     }
-  });
+  }, [entries, scrollToEnd]);
 
   return (
-    <div className="pending-list" ref={listRef}>
+    <div className="pending-list" ref={listRef} onKeyDown={event => {
+      if (event.key === "Escape" && confirmation && entries.includes(confirmation.entry)) {
+        event.stopPropagation();
+        confirm(undefined);
+      }
+    }}>
       {entries.map((entry) => (
-        <PendingCard key={entry.key} entry={entry} helpers={helpers} />
+        <PendingCard key={entry.key} entry={entry} helpers={helpers} armed={armed(entry)} act={action => act(entry, action)} />
       ))}
     </div>
   );

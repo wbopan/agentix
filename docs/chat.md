@@ -42,6 +42,11 @@ Escape restores your draft. Ctrl/Command + Enter queues a message. Selecting a
 suggested reply sends it separately and leaves the text and quotes in the
 composer. Option/Alt-click inserts the suggestion instead.
 
+If a message fails to send and newer replies arrive, **Retry** asks you to
+confirm before resending. **Delete** also takes two presses. Switching actions
+cancels the previous confirmation. Hosts that support editing failed messages
+offer **Edit** to put the message back in the composer.
+
 Known members appear by name in cards. Select a linked name to open that chat.
 Inside a button the name is part of the label. Copying or sending the text
 keeps the original mention.

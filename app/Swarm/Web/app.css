@@ -4393,7 +4393,6 @@ html[data-platform="ios"] .sel-pill-btn {
   padding: 4px;
   cursor: pointer;
 }
-.pending-failed-bar { flex-wrap: wrap; }
 .pending-surface .draft-meta { color: var(--ink2); font-size: var(--font-sub); }
 .conn-pill[hidden] { display: none; }
 
@@ -4602,9 +4601,11 @@ html[data-platform="mac"] .pending-surface { padding: 9.5px 15px; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 10px;
   padding-top: 2px;
 }
+.pending-edit { min-height: 30px; font-size: var(--font-sub); font-weight: 500; }
 .pending-failed-label {
   display: inline-flex;
   align-items: center;
@@ -4617,9 +4618,27 @@ html[data-platform="mac"] .pending-surface { padding: 9.5px 15px; }
 .pending-failed-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 10px;
   flex: none;
 }
+/* Reserve both confirmation labels, so neither action moves under a finger. */
+.pending-failed-actions > span {
+  display: grid;
+  place-items: center end;
+  font-size: var(--font-sub);
+  font-weight: 500;
+}
+.pending-failed-actions > span::before {
+  content: attr(data-reserve);
+  visibility: hidden;
+  white-space: nowrap;
+  padding-inline: 12px;
+}
+.pending-failed-actions > span::before, .pending-failed-actions button { grid-area: 1 / 1; }
 .pending-retry {
   position: relative;
   display: inline-flex;

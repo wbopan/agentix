@@ -38,10 +38,6 @@ export interface EventsDeps {
   showContextMenu: (x: number, y: number, text: string, sel: string, turn: ChatBlock | null) => void;
 }
 
-interface ArmedButton extends HTMLElement {
-  _origHtml?: string;
-}
-
 function previewRectOf(el: HTMLElement | null): { x: number; y: number; w: number; h: number } | undefined {
   if (!el) return undefined;
   const r = el.getBoundingClientRect();
@@ -60,45 +56,6 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     openFolds, openQuoteFolds, localCardReceipts, localCardChoices,
     dismissedQuickReplies, boardMessages, postToSwift,
   } = deps;
-
-  let armedDiscardBtn: ArmedButton | null = null;
-  let armedDiscardTimer = 0;
-
-  function disarmDiscard(btn?: ArmedButton | null): void {
-    const target = btn || armedDiscardBtn;
-    if (!target) return;
-    if (target === armedDiscardBtn) {
-      window.clearTimeout(armedDiscardTimer);
-      armedDiscardTimer = 0;
-      armedDiscardBtn = null;
-    }
-    if (target.dataset.armed) {
-      delete target.dataset.armed;
-      target.classList.remove("armed");
-      if (typeof target._origHtml === "string") target.innerHTML = target._origHtml;
-      target.setAttribute("aria-label", "Discard");
-    }
-  }
-
-  function handleDiscardClick(btn: ArmedButton): void {
-    if (!btn || !btn.dataset.discard) return;
-    if (btn.dataset.armed === "1") {
-      const id = btn.dataset.discard;
-      disarmDiscard(btn);
-      postToSwift({ action: "haptic", style: "interrupt" });
-      postToSwift({ action: "discard", itemId: id });
-      return;
-    }
-    disarmDiscard();
-    armedDiscardBtn = btn;
-    btn._origHtml = btn.innerHTML;
-    btn.dataset.armed = "1";
-    btn.classList.add("armed");
-    btn.textContent = "Delete";
-    btn.setAttribute("aria-label", "Confirm delete");
-    postToSwift({ action: "haptic", style: "warning" });
-    armedDiscardTimer = window.setTimeout(() => disarmDiscard(btn), 3000);
-  }
 
   root.addEventListener("pointerover", e => {
     const time = e.target;
@@ -551,17 +508,6 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       return;
     }
 
-    const retryBtn = target.closest<HTMLElement>("[data-retry]");
-    if (retryBtn) {
-      postToSwift({ action: "retry", itemId: retryBtn.dataset.retry });
-      return;
-    }
-    const discardBtn = target.closest<ArmedButton>("[data-discard]");
-    if (discardBtn) {
-      handleDiscardClick(discardBtn);
-      return;
-    }
-
     const retryLoadBtn = target.closest<HTMLElement>("[data-retry-load]");
     if (retryLoadBtn) {
       postToSwift({ action: "retryLoad" });
@@ -578,19 +524,6 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
   if (pendingTray) {
     pendingTray.addEventListener("click", (e) => {
       const target = e.target as HTMLElement;
-      const retryBtn = target.closest<HTMLElement>("[data-retry]");
-      if (retryBtn) {
-        e.stopPropagation();
-        disarmDiscard();
-        postToSwift({ action: "retry", itemId: retryBtn.dataset.retry });
-        return;
-      }
-      const discardBtn = target.closest<ArmedButton>("[data-discard]");
-      if (discardBtn) {
-        e.stopPropagation();
-        handleDiscardClick(discardBtn);
-        return;
-      }
       const mediaBtn = target.closest<HTMLElement>("[data-media-idx]");
       if (mediaBtn) {
         const grid = mediaBtn.closest<HTMLElement>("[data-media-urls]");

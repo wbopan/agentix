@@ -258,7 +258,7 @@ import "../fileview/main";
       items,
       animate,
       {
-        sym, resolveMediaUrl, userTextHtml: agents.userTextHtml,
+        sym, resolveMediaUrl, postToSwift, userTextHtml: agents.userTextHtml,
         agentNames: agents.agentNames, membersKey: items.length ? agents.membersKey() : "",
         latestReply: items.length ? appState.itemsOrder.reduce((ts, it) =>
           !it.live && (it.kind === "agent" || it.tool?.name === "user_message" && it.tool.status === "done")
@@ -330,7 +330,14 @@ import "../fileview/main";
   });
   root.addEventListener("toggle", find.refresh, true);
   window.addEventListener("keydown", e => {
-    if (e.isComposing || e.defaultPrevented || e.altKey || e.ctrlKey || e.shiftKey || appState.screen !== "chat") return;
+    if (e.isComposing || e.defaultPrevented || appState.screen !== "chat") return;
+    // A held Return must not click a button again after it changes to a confirmation.
+    if (e.repeat && e.key === "Enter" && e.target instanceof HTMLButtonElement &&
+        e.target.closest(".pending-failed-actions, .widget-confirm-actions")) {
+      e.preventDefault();
+      return;
+    }
+    if (e.altKey || e.ctrlKey || e.shiftKey) return;
     if (e.target !== document.body && e.target !== root && e.target !== document.documentElement) return;
     if (window.getSelection()?.isCollapsed === false) return;
     const start = e.key === "Home" || (e.metaKey && e.key === "ArrowUp");

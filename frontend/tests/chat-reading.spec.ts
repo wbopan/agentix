@@ -751,6 +751,75 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await expect(page.locator(".conn-pill:visible")).toHaveCount(0);
   });
 
+  phone("a second tap stays on the same pending action when its label changes @gate", async ({ page }) => {
+    const pending = { id: "local", kind: "user", local: "failed", text: "Prepare the release notes.", ts: 75, ord: 0 };
+    await page.goto("/index.html?demo=none");
+    await receive(page, { type: "init", platform: "ios", phone: true, lang: "en", editPending: true });
+    await receive(page, { type: "dock", height: 96, keyboard: 0, panel: [18, 357, 80] });
+    await receive(page, { type: "setSession", sessionId: "chat", state: "idle", items: [pending, items[1]] });
+    await expect(page.locator("#root:not(.arriving)")).toBeVisible();
+    const buttons = page.locator(".pending-failed-bar button");
+    await expect(buttons).toHaveCount(3);
+    const centers = await buttons.evaluateAll(nodes => nodes.map(el => {
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }));
+    const sent = () => page.evaluate(() => window.__swarmSent.filter(m => m.action === "retry" || m.action === "discard"));
+    const expected: { action: string; itemId: string }[] = [];
+    for (const [index, action, label] of [[1, "retry", "Send anyway"], [2, "discard", "Delete"]] as const) {
+      const { x, y } = centers[index];
+      await page.touchscreen.tap(x, y);
+      await expect(buttons.nth(index)).toHaveText(label);
+      expect(await sent()).toEqual(expected);
+      expect(await buttons.evaluateAll((nodes, points) => nodes.every((el, i) =>
+        el.contains(document.elementFromPoint(points[i].x, points[i].y))), centers)).toBe(true);
+      await page.touchscreen.tap(x, y);
+      expected.push({ action, itemId: "local" });
+      expect(await sent()).toEqual(expected);
+    }
+  });
+  phone("retry and delete cannot confirm each other or a replacement message @gate", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    const pending = { id: "first", kind: "user", local: "failed", text: "Review the release notes.", ts: 75, ord: 0 };
+    await page.goto("/index.html?demo=none");
+    await receive(page, { type: "init", platform: "ios", phone: true, lang: "en", editPending: true });
+    await receive(page, { type: "dock", height: 96, keyboard: 0, panel: [18, 284, 80] });
+    await receive(page, { type: "setSession", sessionId: "chat", state: "idle", items: [pending, items[1]] });
+    await expect(page.locator("#root:not(.arriving)")).toBeVisible();
+    const tray = page.locator("#pending-tray .pending-card");
+    const retry = tray.locator(".pending-retry"), discard = tray.locator(".pending-discard");
+    const actions = () => page.evaluate(() => window.__swarmSent.filter(m => m.action === "retry" || m.action === "discard"));
+    await retry.tap();
+    await expect(retry).toHaveText("Send anyway");
+    await discard.tap();
+    await expect(discard).toHaveAccessibleName("Confirm delete");
+    expect.soft(await retry.textContent()).toBe("Retry");
+    expect.soft(await tray.evaluate(el => {
+      const card = el.getBoundingClientRect();
+      return [...el.querySelectorAll("button")].every(button => {
+        const r = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return r.left >= card.left && r.right <= card.right && button.contains(hit);
+      });
+    })).toBe(true);
+    await retry.tap();
+    expect.soft(await actions()).toEqual([]);
+    expect.soft(await discard.getAttribute("data-armed")).toBeNull();
+    await discard.tap();
+    await expect(discard).toHaveAccessibleName("Confirm delete");
+    // A server identifier can replace the local one without replaying the entrance.
+    await receive(page, { type: "patch", sessionId: "chat", remove: ["first"], upsert: [{ ...pending, id: "next" }] });
+    await expect(tray).toHaveAttribute("data-pending-id", "next");
+    await discard.tap();
+    expect.soft(await actions()).toEqual([]);
+    await receive(page, { type: "setHidden", hidden: true });
+    await receive(page, { type: "setHidden", hidden: false });
+    await expect(discard).toHaveAccessibleName("Delete");
+    await discard.tap();
+    expect(await actions()).toEqual([]);
+    await discard.tap();
+    expect(await actions()).toEqual([{ action: "discard", itemId: "next" }]);
+  });
   test("a failed message overtaken by replies requires an explicit retry and edit support", async ({ page }) => {
     const pending = { id: "pending", kind: "user", local: "failed", text: "Review", ts: 75, ord: 0 };
     await open(page, { items: [pending, items[1]] });
