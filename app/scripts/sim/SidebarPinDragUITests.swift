@@ -161,6 +161,14 @@ final class SidebarPinDragUITests: XCTestCase {
         }
         XCTAssertTrue(progress.waitForExistence(timeout: 5) && progress.isHittable)
         if pad {
+            // With the software keyboard attached, the simulator delivers its first
+            // synthetic key without modifiers. Establish a hardware input session
+            // with a caret move, then exercise the shortcut on the empty composer.
+            let input = app.textViews["composer-input"].firstMatch
+            XCTAssertTrue(input.waitForExistence(timeout: 5) && input.isHittable)
+            input.tap()
+            app.typeKey(.leftArrow, modifierFlags: [])
+            XCTAssertEqual(input.value as? String ?? "", "")
             app.typeKey("a", modifierFlags: [.command, .shift])
         } else {
             // The live capsule opens Steps. The agent menu is now on the
