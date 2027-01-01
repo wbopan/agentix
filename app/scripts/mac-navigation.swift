@@ -1,0 +1,181 @@
+// Link against the unsigned Debug app with scripts/mac-navigation.sh.
+import AppKit
+import SwiftUI
+import AgentixCore
+@testable import Swarm
+
+@main @MainActor
+struct NavigationCheck {
+    static func main() async throws {
+        let dir = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let defaults = UserDefaults.standard
+        defaults.set(UUID().uuidString, forKey: "hubScope")
+        defaults.set("http://127.0.0.1:9", forKey: "base")
+        defaults.set("test-only", forKey: "token")
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        MacWindows.configureApp()
+        try drafts(dir)
+        receipts()
+        try await windows(dir)
+    }
+
+    static func drafts(_ directory: URL) throws {
+        let url = directory.appendingPathComponent("drafts.json")
+        let drafts = DraftStore(file: url)
+        drafts["one"] = "first"
+        drafts["two"] = "second"
+        drafts.migrate(from: "one", to: "two")
+        precondition(drafts.flush())
+        let restored = DraftStore(file: url)
+        precondition(!restored.hasDraft("one") && restored["two"] == "second\nfirst")
+        let first = restored.beginSend("two", text: "second\nfirst", hasAttachments: true)
+        let second = restored.beginSend("two", text: "confirmed", hasAttachments: false)
+        restored.resolve(second)
+        precondition(restored.recoverable("two").isEmpty && restored["two"] == nil)
+        restored["two"] = "newer input"
+        precondition(restored.flush())
+        let restarted = DraftStore(file: url)
+        precondition(restarted["two"] == "newer input")
+        precondition(restarted.recoverable("two").map(\.id) == [first])
+        precondition(restarted.recoverable("two").first?.hasAttachments == true)
+        restarted.resolve(first)
+        restarted["two"] = nil
+        precondition(DraftStore(file: url).isEmpty)
+
+        let broken = directory.appendingPathComponent("unreadable.json")
+        let source = Data("incomplete".utf8)
+        try source.write(to: broken, options: .withoutOverwriting)
+        let damaged = DraftStore(file: broken)
+        var failures = 0
+        damaged.onFailure = { failures += 1 }
+        damaged["one"] = "keep this"
+        precondition(!damaged.flush() && failures == 1)
+        let untouched = try Data(contentsOf: broken)
+        precondition(source == untouched)
+        print("Draft persistence, migration, interrupted sends and unreadable data passed")
+    }
+
+    static func receipts() {
+        var visit = ReadVisit()
+        let state = AppModel.ReadState(unreadAt: 10, readAt: 2)
+        precondition(visit.update("one", state: state, latestReply: 8, full: true) == 2)
+        precondition(!visit.accepts(session: "two", timestamp: 8, state: state))
+        precondition(!visit.accepts(session: "one", timestamp: 7, state: state))
+        precondition(visit.accepts(session: "one", timestamp: 8, state: state))
+        precondition(!visit.accepts(session: "one", timestamp: 8, state: .init(unreadAt: 11, readAt: 2)))
+        precondition(visit.update("two", state: nil, latestReply: nil, full: true) == nil)
+        precondition(visit.update("two", state: state, latestReply: 8, full: false) == 2)
+        precondition(visit.update("two", state: state, latestReply: 8, full: false) == nil)
+
+        var scenes = SceneSessions()
+        scenes.update("a", focus: "first", visible: ["first", "side"])
+        scenes.update("b", focus: "second", visible: ["second"])
+        scenes.activate("a", true)
+        scenes.activate("b", true)
+        precondition(scenes.visible == ["first", "side", "second"] && scenes.focused == "second")
+        scenes.activate("a", false)
+        scenes.update("a", focus: "background", visible: ["background"], interacted: true)
+        precondition(scenes.visible == ["second"] && scenes.focused == "second")
+        scenes.remove("b")
+        precondition(scenes.visible.isEmpty && scenes.focused == nil)
+        print("Read boundaries, stale receipts and foreground scene selection passed")
+    }
+
+    static func window(_ nav: Nav, model: AppModel) -> NSWindow {
+        let frame = NSRect(x: -24000, y: -24000, width: 820, height: 600)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        nav.appModel = model
+        nav.split = true
+        MacWindows.bind(window: window, nav: nav, model: model)
+        let root = NSHostingView(rootView: ChatWebView(host: nav.rootHost))
+        root.frame = NSRect(origin: .zero, size: frame.size)
+        window.contentView = root
+        window.setFrameOrigin(frame.origin)
+        window.orderBack(nil)
+        return window
+    }
+
+    static func windows(_ directory: URL) async throws {
+        let model = AppModel()
+        let one = Nav(), two = Nav()
+        let a = window(one, model: model), b = window(two, model: model)
+        defer { a.close(); b.close() }
+        precondition(MacWindows.nav(for: a) === one && MacWindows.nav(for: b) === two)
+        precondition(MacWindows.swipeController(for: a) != nil &&
+                     MacWindows.swipeController(for: a) !== MacWindows.swipeController(for: b))
+        precondition(WindowLaunch(session: "first") != WindowLaunch(session: "first"))
+        model.sessions = ["first", "second"].map {
+            SessionSummary(id: $0, title: $0, working: false, waitingOnYou: false,
+                           pin: "toplevel", updated: 1, preview: "")
+        }
+        one.open("first")
+        two.open("second")
+        one.open("peer")
+        precondition(one.current == "first" && one.paneMember == "peer" && two.current == "second")
+        precondition(one.detachablePane?.session == "peer")
+        one.paneCoversMain = true
+        precondition(one.windowVisibleSessionIDs == ["peer"])
+        one.paneCoversMain = false
+        one.open("second")
+        one.goBackMain()
+        precondition(one.current == "first" && two.current == "second" && !two.canGoBackMain)
+        one.goForwardMain()
+        precondition(one.current == "second" && two.current == "second")
+        print("Two AppKit windows, pane routing, history and swipe ownership passed")
+
+        let host = one.rootHost
+        host.setSession(sessionId: "second", title: "Second", state: "idle", working: false, loading: false,
+                        placeholder: "Reply", question: nil, error: nil, readOnly: false, readOnlyText: "",
+                        isWorker: false, model: nil, models: [],
+                        items: [Item(id: "m", ord: 1, kind: "user", text: "navigationfixture", ts: 10)],
+                        peers: [], peerStates: [:], peerLookFor: { _ in fatalError("Unexpected peer") },
+                        hasOlder: false, draft: "")
+        try await waitUntil("the real transcript did not mount") { host.presentedSession == "second" }
+        host.finder.show()
+        host.finder.query = "neverappearsinthisdocument"
+        try await waitUntil("missing text not reported") { host.finder.count == "0" }
+        host.finder.query = "navigationfixture"
+        try await waitUntil("visible message not found") { host.finder.count != "0" }
+        host.finder.close()
+        precondition(!host.finder.visible && host.finder.query.isEmpty)
+        print("Bundled WebKit transcript, missing and present Find matches passed")
+
+        let file = directory.appendingPathComponent("note.txt")
+        try Data("hello".utf8).write(to: file, options: .withoutOverwriting)
+        let batch = await ImagePrep.fileBatch([directory, file])
+        precondition(batch.files.count == 1 && batch.reasons.contains("Folders can’t be attached"))
+        let editor = host.composer!
+        let firstConfig = ComposerConfig(screen: .chat, sessionId: "first")
+        let secondConfig = ComposerConfig(screen: .chat, sessionId: "second")
+        editor.configure(firstConfig, draft: "editing")
+        precondition(!editor.restoreSend(text: "other", files: batch.files))
+        precondition(editor.text == "editing")
+        editor.clearDraft()
+        precondition(editor.restoreSend(text: "failed", files: batch.files))
+        precondition(editor.text == "failed" && editor.state.attachments.count == 1)
+        precondition(editor.addFiles(batch.files) == 0)
+        editor.configure(secondConfig, draft: "")
+        precondition(editor.state.attachments.isEmpty)
+        editor.configure(firstConfig, draft: "failed")
+        precondition(editor.state.attachments.count == 1)
+        editor.clearDraft()
+        editor.prepareFiles([file])
+        precondition(!editor.canSubmitAttachments([]))
+        editor.configure(secondConfig, draft: "")
+        precondition(editor.canRestoreSend)
+        MacWindows.closeWindowSafely(b)
+        precondition(!b.isVisible && a.isVisible && MacWindows.nav(for: a) === one)
+        print("Editor safety, attachment restoration, in-flight import guard and sibling window close passed")
+    }
+
+    static func waitUntil(_ failure: String, _ test: () -> Bool) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(15)
+        while !test() {
+            if clock.now >= deadline { fatalError(failure) }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+    }
+}
