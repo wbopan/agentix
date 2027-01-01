@@ -579,6 +579,10 @@ class RuntimeTest(unittest.TestCase):
                         'test','test','maintainer-session',0,?)""", (machine, int(time.time() * 1000)))
             db.execute("""INSERT INTO posts (channel,n,sender,text,ts)
                 VALUES ('memory-maintainer',1,'memory-maintainer','Ready',?)""", (int(time.time() * 1000),))
+            # No engine transcript in this fixture. The Hub reads unread state from the session summary.
+            db.execute("""INSERT INTO sessions (id,machine,summary,detail,archived,worker,sort,stamp)
+                VALUES ('maintainer-session',?,?,'{}',0,0,0,'')""",
+                       (machine, json.dumps({"unread_at": time.time()})))
         keep = self.start("runtime/keep.sh", "local")
         self.wait(keep, online)
         state = self.home / ".local/state/memory-maintainer/watch.json"
@@ -590,6 +594,9 @@ class RuntimeTest(unittest.TestCase):
                  json.dumps({"channel": "memory-maintainer", "to": ["memory-maintainer"],
                              "title": "Dream", "text": "Dream", "at": "2099-01-01T00:00:00Z"}))
         self.wait(keep, lambda: "maintainer-session" in json.loads(names.read_text())["wakes"])
+        listing = self.cli("agentix-board", "--session", "watch-memory", "agents", "--json",
+                           '{"channel":"memory-maintainer"}')
+        self.assertRegex(listing, r"- @memory-maintainer: ready, .*wakes itself at ")
         self.assertIn("Posted memory-maintainer#", self.cli("python3", "runtime/watch_memory.py", "--once"))
         self.assertEqual(json.loads(state.read_text())["pending"], {})
         history = self.cli("agentix-board", "--session", "test", "read", "--json", '{"channel":"memory-maintainer"}')

@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -304,12 +305,15 @@ def board(tool, **args):
 
 
 def deliver(data):
-    # Kill clears the maintainer's own Dream timer. Don't resurrect it.
-    listing = board("agents", channel=TARGET)
-    line = next((s for s in listing.splitlines() if s.startswith((f"- @{TARGET} ", f"- @{TARGET}:"))), None)
-    if line is None:
+    # Include archived records so a paused maintainer can be distinguished from a missing one.
+    listing = board("agents", channel=TARGET, all=True)
+    record = re.search(rf"^- @{TARGET}(?: \(.*?\))?: (.*)$", listing, re.MULTILINE)
+    if record is None:
         raise RuntimeError("cannot confirm maintainer status")
-    if "wakes itself at " not in line or ": idle," not in line:
+    # Only inspect the state fields before the brief title. "ready" is an unread reply.
+    # Kill clears the maintainer's own Dream timer. Don't resurrect it.
+    fields = record[1].partition(". ")[0].split(", ")
+    if fields[0] not in ("idle", "ready") or not fields[-1].startswith("wakes itself at "):
         return False
     receipt = board("post", **data)
     if not receipt.startswith(f"Posted {TARGET}#") or not any(

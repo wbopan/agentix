@@ -60,6 +60,22 @@ def _commit_as(
 
 
 class MemoryBatchTest(unittest.TestCase):
+    def test_delivery_status(self):
+        wake = "wakes itself at 2099-01-01 08:00"
+        receipt = "Posted memory-maintainer#2. @memory-maintainer was idle and is woken now."
+        for status in ("idle", "ready", "working", "needs_input", "failed", "archived", "unknown"):
+            for scheduled in (True, False):
+                with self.subTest(status=status, scheduled=scheduled):
+                    line = f"- @memory-maintainer (Wiki (daily)): {status}, pinned (toplevel)"
+                    if scheduled:
+                        line += f", {wake}"
+                    # A title or a different agent's timer must never authorize delivery.
+                    listing = f"- @memory-maintainer-old: idle, {wake}.\n{line}. Report: ready, {wake}."
+                    with mock.patch.object(watch_memory, "board", side_effect=[listing, receipt]) as board:
+                        allowed = scheduled and status in ("idle", "ready")
+                        self.assertEqual(watch_memory.deliver({}), allowed)
+                        self.assertEqual(board.call_count, 2 if allowed else 1)
+
     def test_policy_limits(self):
         pending = {"one": {"count": 2, "last": 100}}
         self.assertTrue(ready(pending, 100, size=2))
