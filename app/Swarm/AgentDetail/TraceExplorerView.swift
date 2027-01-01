@@ -168,7 +168,9 @@ struct TraceExplorerView: View {
             activeTurnID = turns.last?.id
         }
         .onChange(of: jump?.id) { _, _ in
+            if !splitMode { selectedItemID = nil }
             if let jump { navigate(jump, built: built, active: activeRunning) }
+            else { earlierSlot = nil }
         }
     }
 
@@ -181,7 +183,7 @@ struct TraceExplorerView: View {
             resetFilters()
             autoFollowLive = true
             activeTurnID = built.turns.last?.id
-            selectedItemID = (active ?? built.visibleItems.last)?.id
+            selectedItemID = splitMode ? (active ?? built.visibleItems.last)?.id : nil
             pendingScroll = .live
             return
         case .step(let id): target = id
@@ -245,7 +247,7 @@ struct TraceExplorerView: View {
                 eventsByID: eventsByID,
                 itemsByID: itemsByID,
                 currentTurn: currentTurn,
-                activeSelectionID: selectedItem?.id
+                activeSelectionID: splitMode ? selectedItem?.id : selectedItemID
             )
         }
         if splitMode {
@@ -285,6 +287,8 @@ struct TraceExplorerView: View {
         pendingScroll = .turn(target.id)
         if splitMode, let pick = target.steps.last(where: { filter.matches($0, query: query) }) {
             selectedItemID = pick.id
+        } else {
+            selectedItemID = nil
         }
     }
 
@@ -490,7 +494,7 @@ struct TraceExplorerView: View {
             }
         case .step(let turnID, let itemID, let slice):
             if let turn = turnsByID[turnID], let item = itemsByID[itemID] {
-                let isSelected = splitMode && item.id == activeSelectionID
+                let isSelected = item.id == activeSelectionID
                 let isCurrent = currentTurn?.id == turn.id
                 let content = stepRow(item, turn: turn, isSelected: isSelected)
                 Group {
@@ -508,12 +512,14 @@ struct TraceExplorerView: View {
                             content
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
                 .modifier(TurnCardSliceChrome(slice: slice, isCurrent: isCurrent))
             }
         case .exploration(let turnID, let ids, let expanded, let slice):
             if let first = ids.first {
+                let selected = !expanded && activeSelectionID.map(ids.contains) == true
                 Button {
                     autoFollowLive = false
                     if expanded { expandedRuns.remove(first) }
@@ -537,7 +543,8 @@ struct TraceExplorerView: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .background(!expanded && activeSelectionID.map(ids.contains) == true ? Color.pillFill : Color.clear)
+                .background(selected ? Color.pillFill : Color.clear)
+                .accessibilityAddTraits(selected ? .isSelected : [])
                 .modifier(TurnCardSliceChrome(slice: slice, isCurrent: currentTurn?.id == turnID))
             }
         case .thinkingFrontier(let turnID, let slice):
@@ -775,7 +782,7 @@ struct TraceExplorerView: View {
         let rowHeight: CGFloat = splitMode ? 39 : 42
 
         let rowFill: Color = {
-            if isSelected { return Color.pillFill }
+            if isSelected && splitMode { return Color.pillFill }
             switch role {
             case .user: return Color(platform: PlatformColor.userBubbleBg).opacity(0.78)
             case .reply: return Color.bubble.opacity(0.8)
@@ -788,6 +795,7 @@ struct TraceExplorerView: View {
 
         let rowStroke: Color = {
             if isSelected {
+                if !splitMode { return Color.accentColor.opacity(0.65) }
                 if role == .user { return Color.accentColor.opacity(0.45) }
                 if role == .live { return Color.accentColor.opacity(0.35) }
                 return Color.line.opacity(0.7)

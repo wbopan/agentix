@@ -127,6 +127,9 @@ struct AgentCardSheet: View {
                     selectedSlotIdx: $selectedSlotIdx,
                     onSelect: { jump = $0 }
                 )
+                .onChange(of: selectedSlotIdx) { _, index in
+                    if index == nil { jump = nil }
+                }
                 .padding(.horizontal, 14)
                 .padding(.top, 2)
                 .padding(.bottom, 8)

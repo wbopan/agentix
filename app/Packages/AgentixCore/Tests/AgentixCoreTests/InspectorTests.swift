@@ -352,6 +352,28 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(full, read.tool?.output)
     }
 
+    func testSearchMatchesTheLabelsInCompactToolHistory() {
+        var command = Item(id: "c", ord: 1, kind: "tool", tool: ToolInfo(
+            name: "Bash", status: "done", done: "Run on builder swift test",
+            act: ["Run on builder", "Run on builder"], detail: "swift test"
+        ))
+        XCTAssertTrue(TraceFilter.commands.matches(command, query: "builder swift"))
+        XCTAssertFalse(TraceFilter.edits.matches(command, query: "builder swift"))
+        command.tool?.done = nil
+        XCTAssertTrue(TraceFilter.all.matches(command, query: "Run on builder"))
+        XCTAssertTrue(TraceFilter.all.matches(command, query: "builder swift"))
+        command.tool?.status = "running"
+        command.tool?.doing = "Checking package manifests"
+        XCTAssertTrue(TraceFilter.all.matches(command, query: "checking package"))
+        command.tool?.status = "failed"
+        command.tool?.exit = 42
+        XCTAssertTrue(TraceFilter.errors.matches(command, query: "Exit 42"))
+        let file = Item(id: "f", ord: 2, kind: "tool", tool: ToolInfo(
+            name: "write_file", status: "done", artifact: ToolArtifact(name: "Build report", relPath: "out/report.html")
+        ))
+        XCTAssertTrue(TraceFilter.edits.matches(file, query: "out/report.html"))
+    }
+
     func testCadenceKeepsTimezoneAndIrregularIntervals() throws {
         let local = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
         XCTAssertEqual(RoutineScheduleFormat.cadence("*/5 * * * *"), "Every 5 min")

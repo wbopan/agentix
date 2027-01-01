@@ -283,9 +283,13 @@ public enum TraceFilter: String, CaseIterable, Sendable {
         func found(_ text: String?) -> Bool { text?.localizedCaseInsensitiveContains(query) == true }
         let t = item.tool
         let fields: [String?] = [item.body, item.sender, item.title, item.channel, item.cite, t?.name, t?.command,
-                                 t?.cwd, t?.summary, t?.detail, t?.post, t?.member, t?.args, t?.output]
+                                 t?.cwd, t?.summary, t?.detail, t?.post, t?.member, t?.verb, t?.doing, t?.done,
+                                 t?.artifact?.name, t?.artifact?.relPath, t?.args, t?.output]
         if fields.contains(where: found) { return true }
-        // Compact history can keep structured messages without the original arguments or output.
+        // Compact history can keep the rendered action and structured messages without
+        // the original arguments or output. Match phrases spanning the action and detail.
+        if let t, let actions = t.act, actions.contains(where: { found($0 + " " + (t.detail ?? "")) }) { return true }
+        if let exit = TraceWireProperties.remoteOutput(for: item)?.exit ?? t?.exit, found("Exit \(exit)") { return true }
         if found(item.userMessageText) { return true }
         return t?.posts?.contains { found($0.agent) || found($0.title) || found($0.text) } == true
     }
