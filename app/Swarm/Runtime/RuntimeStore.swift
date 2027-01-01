@@ -224,7 +224,8 @@ final class RuntimeStore {
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             let resp = try decoder.decode(RuntimePluginCheckResponse.self, from: data)
             guard !Task.isCancelled else { return nil }
-            if let ck = resp.check {
+            if var ck = resp.check {
+                ck.fromSingleCheck = true
                 if let idx = plugins?.firstIndex(where: { $0.name == name }) {
                     plugins?[idx].record(ck)
                 }

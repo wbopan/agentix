@@ -99,12 +99,24 @@ struct RuntimePluginCheck: Decodable, Hashable, Sendable {
     var tool: String?
     var text: String?
     var error: String?
+    var fromSingleCheck = false
+
+    private enum CodingKeys: String, CodingKey {
+        case ts, ok, secs, tool, text, error
+    }
 
     /// The Hub uses the check timestamp to reconcile responses from different machines.
     /// A repeated response for the same probe must not add another tick.
     func isNewer(than other: Self?) -> Bool {
         guard let other else { return true }
         return (ts ?? 0) > (other.ts ?? 0)
+    }
+
+    /// A POST reports one probe. A GET for that same probe also includes
+    /// checks that other clients ran before it.
+    func replacesHistory(of other: Self?) -> Bool {
+        isNewer(than: other) ||
+            (ts != nil && ts == other?.ts && !fromSingleCheck && other?.fromSingleCheck == true)
     }
 }
 
@@ -166,10 +178,11 @@ struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
 
     mutating func mergeChecks(_ latest: RuntimePluginCheck?, history: [Bool?]?) {
         guard let latest else { return }
-        if latest.isNewer(than: check) {
+        if let check, latest.ts == check.ts, history == nil { return }
+        if latest.replacesHistory(of: check) {
             check = latest
             recent = history
-        } else if let ts = latest.ts, ts == check?.ts, let history {
+        } else if !latest.fromSingleCheck, let ts = latest.ts, ts == check?.ts, let history {
             // Both endpoints report the same rolling day, oldest first. With
             // an unchanged last probe, expired checks drop from the front.
             if let recent {
@@ -180,15 +193,15 @@ struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
     }
 
     mutating func synchronizeChecks(with detail: inout RuntimePluginDetail) {
-        if let check, check.isNewer(than: detail.check) {
-            detail.record(check)
+        if let check, detail.record(check) {
             // A list refresh may include several probes since the last detail
             // read. Use its complete strip until the full records arrive.
             if let recent, detail.checks?.map({ $0?.ok }) != recent { detail.checks = nil }
             return
         }
         mergeChecks(detail.check, history: detail.checks?.map { $0?.ok })
-        guard let checks = detail.checks, let recent, recent.count < checks.count else { return }
+        guard check?.fromSingleCheck == false, let checks = detail.checks,
+              let recent, recent.count < checks.count else { return }
         let window = checks.suffix(recent.count)
         if window.map({ $0?.ok }) == recent { detail.checks = Array(window) }
     }
@@ -234,10 +247,12 @@ struct RuntimePluginDetail: Decodable, Sendable {
     var checks: [RuntimePluginCheck?]?
     var tools: [RuntimePluginTool]?
 
-    mutating func record(_ result: RuntimePluginCheck) {
-        guard result.isNewer(than: check) else { return }
+    @discardableResult
+    mutating func record(_ result: RuntimePluginCheck) -> Bool {
+        guard result.replacesHistory(of: check) else { return false }
+        if result.isNewer(than: check) { checks?.append(result) }
         check = result
-        checks?.append(result)
+        return true
     }
 }
 
