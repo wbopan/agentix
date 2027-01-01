@@ -180,6 +180,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var activity = AppActivityState(isMac: true)
 #else
     @ObservationIgnored private var activity = AppActivityState(isMac: false)
+    @ObservationIgnored private var scenes = SceneSessions()
 #endif
     @ObservationIgnored private var lastInteractionAt = Date()
     @ObservationIgnored private var activeSessionID: String?
@@ -647,9 +648,26 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         guard let windowID, !windowID.isEmpty else { return true }
         return Self.queryVisibleWindowOrder().contains(windowID)
 #else
-        return true
+        guard let windowID, windowID != AppActivityState.primaryWindowID else { return true }
+        return scenes.isActive(windowID)
 #endif
     }
+
+#if os(iOS)
+    var activeSceneID: String? { scenes.front }
+
+    func setSceneActive(_ id: String, active: Bool) {
+        scenes.activate(id, active)
+        projectScenes()
+        activeSessionID = activity.effectiveSession(visibleWindowOrder: [])
+        recomputePresence(immediate: true)
+    }
+
+    private func projectScenes() {
+        activity.setFocusedSession(scenes.focused)
+        activity.setVisibleSessions(scenes.visible)
+    }
+#endif
 
     private func dispatchNotificationResponse(
         actionID: String,
@@ -898,9 +916,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
     func updateWindowState(windowID: String, focusedSession: String?, visibleSessions: Set<String>) {
         let previousEffective = activeSessionID
+#if os(macOS)
         activity.setFocusedSession(focusedSession, forWindow: windowID)
         activity.setVisibleSessions(visibleSessions, forWindow: windowID)
-#if os(macOS)
         let visibleIDs = Self.queryVisibleWindowOrder()
         let nextEffective = activity.effectiveSession(visibleWindowOrder: visibleIDs)
         let appActive = Self.queryMacAppIsActive()
@@ -914,6 +932,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         activity.macHasVisibleWindow = hasWindow
         recomputePresence(immediate: true)
 #else
+        scenes.update(windowID, focus: focusedSession, visible: visibleSessions)
+        projectScenes()
         let nextEffective = activity.effectiveSession(visibleWindowOrder: [])
         guard previousEffective != nextEffective else { return }
         activeSessionID = nextEffective
@@ -922,10 +942,12 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func removeWindow(_ windowID: String) {
-        activity.removeWindow(windowID)
 #if os(macOS)
+        activity.removeWindow(windowID)
         syncMacActivityState()
 #else
+        scenes.remove(windowID)
+        projectScenes()
         activeSessionID = activity.effectiveSession(visibleWindowOrder: [])
         recomputePresence(immediate: true)
 #endif
@@ -983,11 +1005,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             needsRecompute = true
         }
 #else
-        let resolvedWindowID = windowID ?? AppActivityState.primaryWindowID
-        activity.setFocusedSession(activeSession, forWindow: resolvedWindowID)
-        if let visibleSessions {
-            activity.setVisibleSessions(visibleSessions, forWindow: resolvedWindowID)
-        }
+        let resolvedWindowID = windowID ?? scenes.front ?? AppActivityState.primaryWindowID
+        scenes.update(resolvedWindowID, focus: activeSession, visible: visibleSessions, interacted: true)
+        projectScenes()
         let nextEffective = activity.effectiveSession(visibleWindowOrder: [])
         if activeSessionID != nextEffective {
             activeSessionID = nextEffective
@@ -1131,6 +1151,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
     func resetForServerSwitch() {
         pendingRoute = nil
+#if os(iOS)
+        scenes = SceneSessions()
+#endif
         activity.focusedSessions.removeAll()
         activity.visibleSessions.removeAll()
         activeSessionID = nil

@@ -6,7 +6,7 @@ import Foundation
 @MainActor
 final class DraftStore {
     private let file: URL
-    private let editors = NSHashTable<ChatWebHost>.weakObjects
+    private let editors = NSHashTable<ChatWebHost>.weakObjects()
     func register(_ editor: ChatWebHost) { editors.add(editor) }
 
     func flushEditors() {

@@ -165,19 +165,21 @@ final class Nav {
 #if os(macOS)
     /// Stable ID of the `NSWindow` hosting this `RootView`, used to scope focus & read-ack per window.
     var macWindowID: String?
+#else
+    let sceneID = UUID().uuidString
 #endif
     var presenceWindowID: String? {
 #if os(macOS)
         macWindowID
 #else
-        AppActivityState.primaryWindowID
+        sceneID
 #endif
     }
     /// Every conversation currently shown inside this window (main column + open split pane).
     var windowVisibleSessionIDs: Set<String> {
         guard page == nil else { return [] }
         var out: Set<String> = []
-        if let current, !current.isEmpty { out.insert(current) }
+        if let current, !current.isEmpty, !mainChatCovered { out.insert(current) }
         if (split ? showPane : drawer == .swarm), let member = paneMember, !member.isEmpty {
             out.insert(member)
         }
@@ -500,7 +502,13 @@ final class Nav {
         }
     }
     /// A restored full-width pane would hide the newly selected conversation.
-    var paneCoversMain = false
+    var paneCoversMain = false {
+        didSet { if paneCoversMain != oldValue { syncPaneHostVisibility() } }
+    }
+
+    private var mainChatCovered: Bool {
+        split ? (showPane && paneCoversMain) : drawer != .none
+    }
 
     /// Closes the content subpage: back to the peer it was opened from, or the Overview.
     func closeContent() {
@@ -714,7 +722,7 @@ final class Nav {
             _artifactHost?.inner.setHidden(true, resignFocus: false)
             return
         }
-        rootHost.setHidden(page != nil)
+        rootHost.setHidden(page != nil || mainChatCovered)
 
         let paneVisible: Bool
         var visiblePanes: [Pane] = []
@@ -2826,6 +2834,8 @@ struct RootView: View {
             if let route, NotificationManager.shared.pendingRoute?.id == route.id {
 #if os(macOS)
                 if let front = MacWindows.chatWindows.first, let owner = MacWindows.nav(for: front), owner !== nav { return }
+#else
+                if let front = NotificationManager.shared.activeSceneID, front != nav.sceneID { return }
 #endif
                 handleNotificationRoute(route)
             }
@@ -2862,6 +2872,8 @@ struct RootView: View {
                 NotificationManager.shared.removeWindow(wid)
             }
         }
+#else
+        .onDisappear { NotificationManager.shared.removeWindow(nav.sceneID) }
 #endif
         .onChange(of: model.connected) { _, connected in Trace.log("connected", ["connected": connected]) }
         .onChange(of: nav.focusedSessionID) { _, focused in Trace.log("focus_chat", ["session": focused ?? ""]) }
@@ -2902,12 +2914,12 @@ struct RootView: View {
         guard let wid = nav.macWindowID else { return }
         NotificationManager.shared.updateWindowState(
             windowID: wid,
-            focusedSession: focused,
+            focusedSession: focused.flatMap { nav.windowVisibleSessionIDs.contains($0) ? $0 : nil },
             visibleSessions: nav.windowVisibleSessionIDs
         )
 #else
         NotificationManager.shared.updateWindowState(
-            windowID: AppActivityState.primaryWindowID,
+            windowID: nav.sceneID,
             focusedSession: focused,
             visibleSessions: nav.windowVisibleSessionIDs
         )

@@ -10,7 +10,8 @@ struct KeyboardShortcutsSheet: View {
                 ForEach(AppCommand.Group.allCases, id: \.rawValue) { group in
                     let commands = Cmd.all.filter { command in
 #if !os(macOS)
-                        if [Cmd.newWindow.id, Cmd.detach.id].contains(command.id) { return false }
+                        if [Cmd.newWindow.id, Cmd.detach.id].contains(command.id),
+                           Idiom.current != .pad || !UIApplication.shared.supportsMultipleScenes { return false }
 #endif
                         return command.group == group && command.glyphs != nil
                             && (search.isEmpty || command.title.localizedCaseInsensitiveContains(search)

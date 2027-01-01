@@ -75,6 +75,7 @@ struct WindowRoutes: ViewModifier {
     let nav: Nav
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.settingsOpener) private var settings
     @State private var pending: DeepLink?
     @State private var launched = false
@@ -85,8 +86,17 @@ struct WindowRoutes: ViewModifier {
                 nav.appModel = model
 #if os(macOS)
                 nav.keys.openWindow = { [openWindow] target in openWindow(id: MacWindows.mainWindowID, value: target) }
+#else
+                if Idiom.current == .pad && UIApplication.shared.supportsMultipleScenes {
+                    nav.keys.openWindow = { [openWindow] target in openWindow(id: "main", value: target) }
+                }
 #endif
             }
+#if os(iOS)
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                NotificationManager.shared.setSceneActive(nav.sceneID, active: phase == .active)
+            }
+#endif
             .onOpenURL { url in
                 guard let link = DeepLink(url, endpoints: model.endpoints) else { return }
                 pending = link

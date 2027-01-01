@@ -632,7 +632,7 @@ final class Keys {
     var draftReview: DraftReview?
     var messageTarget: MessageTarget?
     let feedback = ToastCenter()
-    @ObservationIgnored var openWindow: ((WindowLaunch) -> Void)?
+    var openWindow: ((WindowLaunch) -> Void)?
     var signal: Signal<ChatCommand>?
     @ObservationIgnored var dismissPreview: DismissAction?
     @ObservationIgnored var homeAfterPreview = false
@@ -1510,10 +1510,15 @@ struct SwarmCommands: Commands {
         }
 #endif
         CommandGroup(replacing: .newItem) {
+            item(Cmd.goToEverything)
 #if os(macOS)
             item(Cmd.newWindow)
+#else
+            if Idiom.current == .pad && UIApplication.shared.supportsMultipleScenes {
+                item(Cmd.newWindow)
+                item(Cmd.detach)
+            }
 #endif
-            item(Cmd.goToEverything)
             item(Cmd.commandCenter)
             item(Cmd.searchMessages)
             item(Cmd.showCommands)
