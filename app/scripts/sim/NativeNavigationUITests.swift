@@ -1,0 +1,73 @@
+import Foundation
+import XCTest
+
+/// Run against the same loopback services as the default simulator suite.
+@MainActor
+final class NativeNavigationUITests: XCTestCase {
+    private func launch() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let base = ProcessInfo.processInfo.environment["SIM_BASE_URL"] ?? "http://127.0.0.1:41180"
+        app.launchArguments = ["-base", base, "-token", "mock", "-noNotifyPrompt", "YES",
+                               "-hubScope", UUID().uuidString, "-open", "chat-demo-1"]
+        app.launch()
+        waitForMessage("All checks passed and ready to ship", in: app)
+        return app
+    }
+
+    private func waitForMessage(_ text: String, in app: XCUIApplication) {
+        let message = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 30), "Missing transcript text: \(text)")
+    }
+
+    func testDraftRecoveryAndExpansion() {
+        let app = launch()
+        let field = app.textViews["composer-input"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15))
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        let draft = (1...14).map { "Line \($0)" }.joined(separator: "\n")
+        field.typeText(draft)
+        let add = app.buttons["Add photos or files"].firstMatch
+        add.tap()
+        let expand = app.buttons["Expand Composer"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        let collapsed = field.frame.height
+        expand.tap()
+        XCTAssertTrue(expand.waitForNonExistence(timeout: 5))
+        XCTAssertGreaterThan(field.frame.height, collapsed)
+        XCTAssertEqual(field.value as? String, draft)
+        app.terminate()
+        app.launch()
+        waitForMessage("All checks passed and ready to ship", in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 15))
+        XCTAssertEqual(field.value as? String, draft)
+        XCTAssertTrue(app.buttons["Send"].firstMatch.isEnabled)
+    }
+
+    func testNavigationLinksAndFind() throws {
+        let app = launch()
+        let menu = app.buttons["More Actions"].firstMatch
+        if menu.exists && menu.isHittable {
+            menu.tap()
+        } else {
+            app.buttons["Release Checklist"].firstMatch.press(forDuration: 0.8)
+        }
+        let find = app.buttons["Find in Chat"].firstMatch
+        XCTAssertTrue(find.waitForExistence(timeout: 5))
+        find.tap()
+        let search = app.textFields["Find"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.typeText("missingfixtureword")
+        XCTAssertTrue(app.staticTexts["0"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Close Find"].firstMatch.tap()
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+        app.open(try XCTUnwrap(URL(string: "agentix://chat/chat-demo-2?msg=c2-1")))
+        waitForMessage("Wide Markdown tables stay scrollable", in: app)
+        app.open(try XCTUnwrap(URL(string: "agentix://settings/voice")))
+        let shortcuts = app.buttons["Keyboard Shortcuts…"].firstMatch
+        XCTAssertTrue(shortcuts.waitForExistence(timeout: 12))
+        shortcuts.tap()
+        XCTAssertTrue(app.navigationBars["Keyboard Shortcuts"].firstMatch.waitForExistence(timeout: 5))
+    }
+}
