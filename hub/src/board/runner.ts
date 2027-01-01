@@ -2,7 +2,7 @@
 
 import type { HubMessage, BoardMessage, Hello, OwnEnd, TurnEnd } from "@agentix/protocol";
 import { carryUnread } from "./recycle";
-import { activeTrigger, finishTrigger, retryableTrigger } from "./triggers";
+import { activeTrigger, finishTrigger, reportToSpawner, retryableTrigger } from "./triggers";
 import type { Board } from "./board";
 import { buildReplyGateBounce, extractSentAtMessageId, stripHiddenBlocks } from "../messages";
 import { cut, person, say } from "../text";
@@ -33,8 +33,9 @@ export function maybeNudgeUnclosedTurn(b: Board, a: Row, stop: string): boolean 
   const lastErr = String(a.turn_last_send_err || "").trim();
   const kind = lastErr ? "reply_errored" : outcome === "interim_sent" ? "interim_sent" : "silent_turn";
   const bounce = buildReplyGateBounce(kind, person.name, lastErr);
-  // Clear `taken` before sending the bounce so an undelivered bounce never rewinds already-consumed posts/inbox.
-  b.sql.exec("UPDATE agents SET taken = NULL WHERE name = ?", a.name);
+  // The original input is consumed. Carry only its failure routing into the
+  // board reminder, including private events that must still notify the spawner.
+  const reminderSource = source === "self" && reportToSpawner(a) ? "board" : source;
   const sent = b.link.send(String(a.machine), {
     type: "send", agent: a.name, turn: Number(a.turn) + 1, engine: a.engine, cwd: a.cwd, model: a.model,
     ...(a.repo ? { repo: a.repo } : {}),
@@ -42,8 +43,8 @@ export function maybeNudgeUnclosedTurn(b: Board, a: Row, stop: string): boolean 
   });
   if (!sent) return false;
   b.sql.exec(
-    "UPDATE agents SET working = 1, turn = turn + 1, stopped_at = 0, taken = NULL, closed_turn = 0, closed_at = NULL, turn_nudge_count = ?, turn_last_send_err = '' WHERE name = ?",
-    nudges + 1, a.name,
+    "UPDATE agents SET working = 1, turn = turn + 1, stopped_at = 0, taken = NULL, closed_turn = 0, closed_at = NULL, turn_nudge_count = ?, turn_last_send_err = '', turn_source = ?, turn_targets = ? WHERE name = ?",
+    nudges + 1, reminderSource, a.turn_targets, a.name,
   );
   b.step(String(a.name), "system", null, bounce, null);
   return true;
@@ -322,9 +323,8 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       } else {
         b.sql.exec("UPDATE agents SET working = 0, turn_message_id = '', stopped_at = 0, retries = 0, retry_at = 0, taken = NULL, turn_targets = '[]', recycle_pending = '' WHERE name = ?", a.name);
         recordTurnStats(b, String(a.name), m);
-        const fresh = b.agent(a.name)!;
         if (m.stop !== "error" && m.stop !== "cancelled") {
-          nudged = maybeNudgeUnclosedTurn(b, fresh, String(m.stop ?? "end_turn"));
+          nudged = maybeNudgeUnclosedTurn(b, a, String(m.stop ?? "end_turn"));
         } else {
           b.sql.exec("UPDATE agents SET turn_outcome = ? WHERE name = ?", m.stop === "cancelled" ? "stopped" : "failed", a.name);
           if (m.stop === "error") {
@@ -504,9 +504,8 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
     } else {
       b.sql.exec("UPDATE agents SET working = 0, turn_message_id = '', stopped_at = 0, taken = NULL, turn_targets = '[]', recycle_pending = '' WHERE name = ?", a.name);
       recordTurnStats(b, String(a.name), m);
-      const fresh = b.agent(a.name)!;
       if (m.stop !== "cancelled") {
-        const nudged = maybeNudgeUnclosedTurn(b, fresh, String(m.stop ?? "end_turn"));
+        const nudged = maybeNudgeUnclosedTurn(b, a, String(m.stop ?? "end_turn"));
         if (nudged) return;
         b.finishChat(a.name);
       } else {

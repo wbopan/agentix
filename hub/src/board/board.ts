@@ -667,8 +667,8 @@ export class Board {
       }
     }
     this.sql.exec(
-      "UPDATE agents SET working = 1, turn = turn + 1, last_error = '', delivered = ?, stopped_at = 0, closed_turn = 0, closed_at = NULL, turn_targets = ?, turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ?, turn_message_id = ? WHERE name = ?",
-      delivered, resume?.targets ?? JSON.stringify(turnTargets), turnSource, resume?.message ?? triggerId, name,
+      "UPDATE agents SET working = 1, turn = turn + 1, last_error = '', delivered = ?, stopped_at = 0, closed_turn = 0, closed_at = NULL, turn_targets = ?, turn_outcome = 'pending', turn_nudge_count = ?, turn_last_send_err = '', turn_source = ?, turn_message_id = ? WHERE name = ?",
+      delivered, resume?.targets ?? JSON.stringify(turnTargets), resume?.nudges ?? 0, turnSource, resume?.message ?? triggerId, name,
     );
     const resend = Number(a.retries) > 0 && this.one("SELECT text FROM steps WHERE agent = ? AND role = 'user' ORDER BY step DESC LIMIT 1", name)?.text === text;
     if (!resend) this.step(name, "user", null, text, null);

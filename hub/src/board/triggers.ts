@@ -242,6 +242,7 @@ interface Resume {
   source: string;
   message: string;
   targets: string;
+  nudges: number;
   report: boolean;
   text: string;
   trigger: string;
@@ -263,7 +264,7 @@ export function inputs(b: Board, a: Row): Inputs {
   const empty = { direct: [], privateWake: false, ciWake: false };
   if (interrupted) return { ...empty, resume: {
     text: interrupted.text, session: a.session_id, source: a.turn_source, message: a.turn_message_id,
-    targets: a.turn_targets, report: reportToSpawner(a), trigger: activeTrigger(a),
+    targets: a.turn_targets, nudges: a.turn_nudge_count, report: reportToSpawner(a), trigger: activeTrigger(a),
   } };
   const inbox: Row[] = [];
   for (const row of b.all("SELECT id, text, message_id, private_wake, trigger_id, resume FROM inbox WHERE agent = ? ORDER BY id", name)) {

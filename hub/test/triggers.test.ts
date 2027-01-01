@@ -247,6 +247,51 @@ async function deliverInput(kind: string) {
   }
 }
 
+async function replyCheck(kind: string) {
+  const b = host.hub.board;
+  addPeer("parent");
+  addPeer("requester");
+  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+  const peer = await runner();
+  if (kind === "peer") b.post("requester", agent, "Review", "Review changes", [agent]);
+  else await deliverInput(kind);
+  const first = await peer.wake(0);
+  peer.engine.receive({ type: "turn_end", agent, turn: first.turn, stop: "end_turn" });
+  const check = await peer.wake(1);
+  expect(check.text).toContain("[System check]");
+  expect(b.agent(agent)).toMatchObject({ taken: null, turn_nudge_count: 1 });
+  return { ...peer, check };
+}
+
+it.each(["peer", "webhook", "private reminder", "CI", "system", "scheduled post"])(
+  "keeps the failure destination of a %s when a reply check is refused", async kind => {
+    const b = host.hub.board;
+    const { check, end } = await replyCheck(kind);
+    await end(check.turn, true);
+    const to = kind === "peer" ? "requester" : kind === "system" || kind === "scheduled post" ? "" : "parent";
+    expect(b.all("SELECT name FROM posts JOIN mentions USING(seq) WHERE sender=? AND name!=?", SYSTEM, agent))
+      .toEqual(to ? [{ name: to }] : []);
+    expect(b.all("SELECT * FROM inbox")).toEqual([]);
+    if (kind === "webhook") expect(b.one("SELECT last_status FROM webhooks")?.last_status).toBe("ok");
+  });
+
+it.each(["error", "end_turn"])("keeps the reply reminder limit and requester across a restart ending in %s", async stop => {
+  const b = host.hub.board;
+  const { engine, wake, wakes, check, end } = await replyCheck("peer");
+  engine.receive({ type: "turn_end", agent, turn: check.turn, stop: "error", error: "agy restarted" });
+  const resume = await wake(2);
+  await end(resume.turn, true);
+  b.sql.exec("UPDATE agents SET retry_at=1 WHERE name=?", agent);
+  b.due();
+  const retry = await wake(3);
+  expect(retry).toMatchObject({ by: "runner", text: resume.text });
+  engine.receive({ type: "turn_end", agent, turn: retry.turn, stop });
+  expect(wakes.filter(w => w.agent === agent)).toHaveLength(4);
+  expect(b.all("SELECT name FROM posts JOIN mentions USING(seq) WHERE sender=?", SYSTEM))
+    .toEqual(stop === "error" ? [{ name: "requester" }] : []);
+  expect(b.agent(agent)).toMatchObject({ working: 0, turn_nudge_count: 1, turn_outcome: stop === "error" ? "failed" : "not_given" });
+});
+
 it.each(["private reminder", "CI", "webhook"])("still reports a failed %s to the spawner", async kind => {
   const b = host.hub.board;
   addPeer("parent");

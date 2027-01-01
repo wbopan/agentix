@@ -408,6 +408,8 @@ questions and cards. The status filter includes older matches. Open decision IDs
 private reminders, webhooks and CI inputs with no peer requester, the active agent that
 spawned the conversation receives the report. A repeated completion cannot end a newer turn.
 Failures while processing system reports, subscription wakes or scheduled channel posts stay quiet.
+When several posts arrive together, only direct requests determine who receives a failure report.
+Reply reminders keep that destination and count toward the same limit across restarts.
 Routines report through the pause mechanism below.
 A reply from a followed conversation can include the time of the user's last message in that
 conversation. This timestamp is context only.
