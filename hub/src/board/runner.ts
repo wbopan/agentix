@@ -80,6 +80,14 @@ export function parseResumes(raw: unknown, now: number): number[] {
 
 export function restoreTaken(b: Board, agent: string, raw: unknown): void {
   const t = JSON.parse(String(raw));
+  // Preserve only the restart notice and its delivery context. The original
+  // input may have triggered external actions before the interruption.
+  if (t.resume) {
+    const { text, trigger, ...context } = t.resume;
+    b.sql.exec("INSERT INTO inbox (agent, text, ts, private_wake, trigger_id, resume) VALUES (?, ?, ?, 1, ?, ?)",
+      agent, text, b.now(), trigger, JSON.stringify(context));
+    return;
+  }
   b.sql.exec("UPDATE agents SET delivered = ? WHERE name = ?", t.delivered, agent);
   if (t.chatIds?.length) {
     const pending = new Set<number>(JSON.parse(b.agent(agent)!.pending_chat));
@@ -448,7 +456,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
     // Routine delivery failures count toward the breaker. Accepted events and
     // breaker notices still need delivery when the runner refused the turn.
     if (m.stop === "error" && m.undelivered && a.taken && (!trigger || retryableTrigger(b, trigger))) {
-      b.sql.exec("UPDATE agents SET working = 0, turn_message_id = '', stopped_at = 0, recycle_pending = '' WHERE name = ?", a.name);
+      b.sql.exec("UPDATE agents SET working = 0, taken = NULL, turn_message_id = '', stopped_at = 0, recycle_pending = '' WHERE name = ?", a.name);
       restoreTaken(b, a.name, a.taken);
       const retries = Number(a.retries) + 1;
       const error = cut(String(m.error ?? "unknown error"), 300);

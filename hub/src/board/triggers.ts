@@ -95,6 +95,7 @@ export function reportToSpawner(a: Row): boolean {
   if (a.turn_source === "sub" || a.turn_source === "system") return false;
   if (a.turn_source !== "self") return true;
   const taken = a.taken && JSON.parse(a.taken);
+  if (taken?.resume) return taken.resume.report;
   return !!taken?.inbox?.length && (!taken.trigger_id || taken.trigger_id.startsWith("h_"));
 }
 
@@ -236,9 +237,48 @@ export function deliveryFailed(b: Board, input: Row) {
   })?.();
 }
 
-export function inputs(b: Board, name: string) {
-  // Deliver direct input first. CI and scheduled wakes must not inherit a user's message id.
-  const inbox = b.all("SELECT id, text, message_id, private_wake, trigger_id FROM inbox WHERE agent = ? ORDER BY id", name);
+interface Resume {
+  session: string;
+  source: string;
+  message: string;
+  targets: string;
+  report: boolean;
+  text: string;
+  trigger: string;
+}
+
+interface Inputs {
+  direct: Row[];
+  privateWake: boolean;
+  ciWake: boolean;
+  resume?: Resume;
+  retryId?: number;
+}
+
+export function inputs(b: Board, a: Row): Inputs {
+  // Resume the interrupted turn in its original session before starting new work.
+  const name = a.name;
+  const interrupted = a.session_id && b.one(`SELECT text FROM steps WHERE agent = ? AND key LIKE 'resume:%'
+    AND step = (SELECT max(step) FROM steps WHERE agent = ?)`, name, name);
+  const empty = { direct: [], privateWake: false, ciWake: false };
+  if (interrupted) return { ...empty, resume: {
+    text: interrupted.text, session: a.session_id, source: a.turn_source, message: a.turn_message_id,
+    targets: a.turn_targets, report: reportToSpawner(a), trigger: activeTrigger(a),
+  } };
+  const inbox: Row[] = [];
+  for (const row of b.all("SELECT id, text, message_id, private_wake, trigger_id, resume FROM inbox WHERE agent = ? ORDER BY id", name)) {
+    if (!row.resume) {
+      inbox.push(row);
+      continue;
+    }
+    const context = JSON.parse(row.resume);
+    if (context.session === a.session_id) return {
+      ...empty, retryId: row.id, resume: { ...context, text: row.text, trigger: row.trigger_id },
+    };
+    b.sql.exec("DELETE FROM inbox WHERE id=?", row.id);
+    finishTrigger(b, row.trigger_id, "cancelled");
+  }
+  // CI and scheduled wakes must not inherit a user's message id.
   const nonTimers = inbox.filter(d => !d.private_wake);
   const input = nonTimers.filter(d => !String(d.text).startsWith(CI_PREFIX));
   const privateWake = inbox.length > 0 && !nonTimers.length;

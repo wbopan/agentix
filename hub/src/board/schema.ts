@@ -244,6 +244,7 @@ export function migrate(sql: Sql, now = Date.now()): void {
   addCol("webhooks", "title", "TEXT NOT NULL DEFAULT ''");
   addCol("webhooks", "last_status", "TEXT");
   addCol("inbox", "trigger_id", "TEXT NOT NULL DEFAULT ''");
+  addCol("inbox", "resume", "TEXT");
   addCol("inbox", "private_wake", "INTEGER NOT NULL DEFAULT 0");
   addCol("inbox", "message_id", "TEXT NOT NULL DEFAULT ''");
   sql.exec("CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq)");

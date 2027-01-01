@@ -200,21 +200,126 @@ it("preserves a real requester when its post arrives with a system notice", asyn
     .toEqual([{ name: agent }, { name: "sender" }]);
 });
 
-it.each(["private reminder", "CI", "webhook"])("still reports a failed %s to the spawner", async kind => {
+async function deliverInput(kind: string) {
   const b = host.hub.board;
-  addPeer("parent");
-  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
-  const { wake, end } = await runner();
   if (kind === "webhook") {
     const hook = await (await request("/v1/webhooks", "POST", { agent })).json() as { id: string; token: string };
     expect((await request("/v1/hooks/" + hook.id, "POST", "build", hook.token)).status).toBe(202);
+  } else if (kind === "scheduled post") {
+    b.post(agent, agent, "Timer", "Check back", [agent], true);
+  } else if (kind === "system") {
+    b.post(SYSTEM, agent, "Notice", "Previous failure", [agent], false, undefined, "direct");
   } else {
     b.sql.exec("INSERT INTO inbox(agent,text,ts,private_wake) VALUES(?,?,?,?)",
       agent, kind === "CI" ? CI_PREFIX + "build" : "Check back", b.now(), Number(kind !== "CI"));
     b.pump(agent);
   }
+}
+
+it.each(["private reminder", "CI", "webhook"])("still reports a failed %s to the spawner", async kind => {
+  const b = host.hub.board;
+  addPeer("parent");
+  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+  const { wake, end } = await runner();
+  await deliverInput(kind);
   await end((await wake(0)).turn);
   expect(b.all("SELECT name FROM posts JOIN mentions USING(seq) WHERE sender=?", SYSTEM)).toEqual([{ name: "parent" }]);
+});
+
+it.each(["private reminder", "CI", "webhook", "scheduled post", "system"])(
+  "preserves the failure destination of a %s after an engine restart", async kind => {
+    const b = host.hub.board;
+    addPeer("parent");
+    b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+    const { engine, wake, end } = await runner();
+    await deliverInput(kind);
+    const first = await wake(0);
+    engine.receive({ type: "turn_end", agent, turn: first.turn, stop: "error", error: "agy restarted" });
+    const resumed = await wake(1);
+    expect(resumed.by).toBe("runner");
+    await end(resumed.turn);
+    const shouldReport = kind !== "scheduled post" && kind !== "system";
+    expect(b.all("SELECT name FROM posts JOIN mentions USING(seq) WHERE sender=? AND name='parent'", SYSTEM))
+      .toEqual(shouldReport ? [{ name: "parent" }] : []);
+  });
+
+it.each(["retry", "delete", "direct turn", "reconnect", "replace session"])("keeps a rejected restart notice separate from a consumed webhook on %s", async action => {
+  const b = host.hub.board;
+  addPeer("parent");
+  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+  let peer = await runner();
+  const { engine, wakes, wake, end } = peer;
+  const hook = await (await request("/v1/webhooks", "POST", { agent })).json() as { id: string; token: string };
+  expect((await request("/v1/hooks/" + hook.id, "POST", "already consumed", hook.token)).status).toBe(202);
+  const first = await wake(0);
+  expect(first.text).toContain("already consumed");
+  engine.receive({ type: "turn_end", agent, turn: first.turn, stop: "error", error: "agy restarted" });
+  const resumed = await wake(1);
+  expect(resumed.text).not.toContain("already consumed");
+  await end(resumed.turn, true);
+  expect(b.agent(agent)!.retry_at).toBeGreaterThan(0);
+  if (action === "delete") expect((await request("/v1/webhooks/" + hook.id, "DELETE")).status).toBe(200);
+  if (action === "replace session") engine.receive({ type: "session", agent, session_id: "next", recycled_from: session });
+  if (action === "direct turn") {
+    engine.receive({ type: "own_turn", session_id: session });
+    expect(b.call(b.agent(agent)!, "send_message", { text: "Reply", last_message: true, notify: false }).isError).toBe(false);
+    engine.receive({ type: "own_end", session_id: session, stop: "end_turn" });
+    expect(b.one("SELECT last_status FROM webhooks")?.last_status).toBeNull();
+  } else {
+    b.sql.exec("UPDATE agents SET retry_at=1 WHERE name=?", agent);
+    if (action === "reconnect") {
+      await host.close();
+      host = start({ data, host: "127.0.0.1", port: 0, token: "management" });
+      await once(host.server, "listening");
+      peer = await runner();
+    } else b.due();
+  }
+  if (action === "delete" || action === "replace session") {
+    if (action === "replace session") expect(b.one("SELECT last_status FROM webhooks")?.last_status).toBe("cancelled");
+    expect(b.all("SELECT * FROM inbox")).toEqual([]);
+    expect(wakes).toHaveLength(2);
+    expect(b.agent(agent)).toMatchObject({ retries: 0, working: 0 });
+    return;
+  }
+  const retry = await peer.wake(action === "reconnect" ? 0 : 2);
+  expect(retry).toMatchObject({ text: resumed.text, by: "runner", session_id: session });
+  await peer.end(retry.turn);
+  const current = host.hub.board;
+  expect(current.one("SELECT last_status FROM webhooks")?.last_status).toBe("error");
+  expect(current.all("SELECT name FROM posts JOIN mentions USING(seq) WHERE sender=?", SYSTEM)).toEqual([{ name: "parent" }]);
+  expect(current.all("SELECT * FROM inbox")).toEqual([]);
+});
+
+it.each(["user", "peer"])("keeps the original %s request separate when retrying a restart notice", async kind => {
+  const b = host.hub.board;
+  addPeer("parent");
+  addPeer("sender");
+  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+  const { engine, wake, end } = await runner();
+  if (kind === "user") b.say(agent, "Original input");
+  else b.post("sender", agent, "Task", "Original input", [agent]);
+  const first = await wake(0);
+  engine.receive({ type: "turn_end", agent, turn: first.turn, stop: "error", error: "agy restarted" });
+  const interrupted = await wake(1);
+  await end(interrupted.turn, true);
+  b.say(agent, "New input");
+  b.sql.exec("UPDATE agents SET retry_at=1 WHERE name=?", agent);
+  b.due();
+  const retry = await wake(2);
+  expect(retry.text).toBe(interrupted.text);
+  expect(retry.text).not.toContain("Original input");
+  expect(retry.text).not.toContain("New input");
+  expect(b.agent(agent)).toMatchObject({
+    turn_source: kind === "user" ? "person" : "board",
+    turn_message_id: kind === "user" ? agent + "#1" : "",
+  });
+  await end(retry.turn);
+  expect(b.all("SELECT name FROM posts JOIN mentions USING(seq) WHERE sender=?", SYSTEM))
+    .toEqual([{ name: kind === "user" ? "parent" : "sender" }]);
+  expect((await wake(4)).text).toBe("New input");
+  expect(engine.turns.map(turn => turn.session_id))
+    .toEqual([session, session, session, kind === "user" ? "parent" : "sender", session]);
+  expect(b.agent(agent)).toMatchObject({ turn_source: "person", turn_message_id: agent + "#2" });
 });
 
 it.each(["event", "alert"])("retries an undelivered %s with its private trigger identity", async kind => {

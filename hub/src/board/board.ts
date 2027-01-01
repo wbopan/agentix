@@ -466,12 +466,10 @@ export class Board {
     if (!a || a.archived_at || a.working || this.userRecycling.has(name) || !this.link.connected(a.machine)) return;
     // Backing off after an undelivered turn: due() sends it again when the time comes.
     if (Number(a.retry_at) > this.now()) return;
-    const { direct, privateWake, ciWake } = triggers.inputs(this, name);
+    const { direct, privateWake, ciWake, resume, retryId } = triggers.inputs(this, a);
     // An agent moved to another engine has no conversation there yet: its first turn starts with the handoff.
     const handoff = a.session_id ? null : this.one("SELECT text FROM steps WHERE agent = ? AND key LIKE 'move:%' AND step = (SELECT max(step) FROM steps WHERE agent = ?)", name, name)?.text as string | undefined;
-    // A turn cut short by a restart: resume it before anything new arrives.
-    const resumed = handoff || !a.session_id ? undefined : this.one("SELECT text FROM steps WHERE agent = ? AND key LIKE 'resume:%' AND step = (SELECT max(step) FROM steps WHERE agent = ?)", name, name)?.text as string | undefined;
-    const intro = handoff ? recycle.handoff(this, a, handoff) : resumed;
+    const intro = handoff ? recycle.handoff(this, a, handoff) : resume?.text;
     let text: string;
     let delivered: number = a.delivered;
     const prevSubs = this.subsOf(name);
@@ -479,8 +477,7 @@ export class Board {
     const pending = new Set<number>(JSON.parse(a.pending_chat));
     let chatIds: number[] = [];
     let subUpdates: { channel: string; sender: string; remove?: boolean; since?: number; chatSince?: number; wakes?: string }[] = [];
-    // null means preserve existing turn_targets (when auto-resuming an interrupted turn).
-    let turnTargets: TurnTarget[] | null = [];
+    const turnTargets: TurnTarget[] = [];
     let turnSource = "board";
     let directIsSystem = false;
     let directMessageId = "";
@@ -491,8 +488,7 @@ export class Board {
     let fallbackText = "";
     if (intro) {
       text = intro;
-      turnSource = resumed ? String(a.turn_source || "board") : "board";
-      if (resumed) turnTargets = null;
+      turnSource = resume?.source || "board";
     } else if (direct.length) {
       text = direct.map((d) => d.text).join("\n\n");
       if (privateWake) {
@@ -525,7 +521,11 @@ export class Board {
       const due = this.duePosts(name, Number(a.delivered) || 0, prevSubs);
       const chat = nextChat(this, name, prevSubs, pending);
       chatIds = chat.map(p => p.seq);
-      if (!due.length && !chat.length) return;
+      if (!due.length && !chat.length) {
+        // A queued trigger may have been deleted during delivery backoff.
+        if (a.retries) this.sql.exec("UPDATE agents SET retries=0, retry_at=0, turn_outcome='stopped' WHERE name=?", name);
+        return;
+      }
       const batch = due.slice(0, PAGE);
       if (batch.length) delivered = Math.max(delivered, batch[batch.length - 1].seq);
       batch.push(...chat);
@@ -615,7 +615,7 @@ export class Board {
         fallbackText = text;
       }
     }
-    const trigger = resumed ? triggers.activeTrigger(a) : !intro && direct[0]?.trigger_id;
+    const trigger = resume ? resume.trigger : !intro && direct[0]?.trigger_id;
     if (trigger && (!a.session_id || home.reserved(this, a))) return;
     const sendText = triggerRecycle
       ? (wrapRecycleHandoff
@@ -623,7 +623,7 @@ export class Board {
         : `${recycle.handoff(this, a, recycleSummary, { silent: true })}\n\n---\n\n${text}`)
       : text;
     // The `fresh` ablation: work from the board starts on a new conversation (the runner reports its id as usual).
-    const fresh = !trigger && ablation.has("fresh") && !resumed && !(direct.length && !directIsSystem && !intro);
+    const fresh = !trigger && ablation.has("fresh") && !resume && !(direct.length && !directIsSystem && !intro);
     const firstHome = home.reserved(this, a);
     const homeInstruction = firstHome && home.homeRole();
     const startNewSession = fresh || triggerRecycle || !a.session_id || firstHome;
@@ -636,7 +636,7 @@ export class Board {
       ...(directMessageId ? { message_id: directMessageId } : {}),
       ...(triggerRecycle && a.session_id ? { recycle_from: a.session_id, fallback_text: fallbackText } : {}),
       ...(startNewSession && a.display_name ? { title: a.display_name } : {}),
-      by: resumed ? "runner" : direct.length && !directIsSystem && !intro ? null : "board",
+      by: resume ? "runner" : direct.length && !directIsSystem && !intro ? null : "board",
     });
     if (!sent && trigger && !intro) triggers.deliveryFailed(this, direct[0]);
     if (!sent) return;
@@ -645,6 +645,7 @@ export class Board {
       this.sql.exec("UPDATE agents SET recycle_pending = ? WHERE name = ?", recycleSummary, name);
     }
     const taken = {
+      resume,
       ...(trigger ? { trigger_id: trigger } : {}),
       delivered: a.delivered,
       subs: takenSubs,
@@ -656,8 +657,8 @@ export class Board {
       for (const id of chatIds) pending.delete(id);
       this.sql.exec("UPDATE agents SET pending_chat = ? WHERE name = ?", JSON.stringify([...pending]), name);
     }
-    if (intro) {}  // what was due stays due: it comes in the next turn
-    else if (direct.length) this.sql.exec("DELETE FROM inbox WHERE agent = ? AND id IN (SELECT value FROM json_each(?))", name, JSON.stringify(direct.map(d => d.id)));
+    if (retryId) this.sql.exec("DELETE FROM inbox WHERE id=?", retryId);
+    else if (!intro && direct.length) this.sql.exec("DELETE FROM inbox WHERE agent = ? AND id IN (SELECT value FROM json_each(?))", name, JSON.stringify(direct.map(d => d.id)));
     else {
       for (const u of subUpdates) {
         if (u.remove) this.sql.exec("DELETE FROM subscriptions WHERE agent = ? AND channel = ? AND sender = ?", name, u.channel, u.sender);
@@ -667,7 +668,7 @@ export class Board {
     }
     this.sql.exec(
       "UPDATE agents SET working = 1, turn = turn + 1, last_error = '', delivered = ?, stopped_at = 0, closed_turn = 0, closed_at = NULL, turn_targets = ?, turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ?, turn_message_id = ? WHERE name = ?",
-      delivered, turnTargets === null ? a.turn_targets : JSON.stringify(turnTargets), turnSource, resumed ? a.turn_message_id : triggerId, name,
+      delivered, resume?.targets ?? JSON.stringify(turnTargets), turnSource, resume?.message ?? triggerId, name,
     );
     const resend = Number(a.retries) > 0 && this.one("SELECT text FROM steps WHERE agent = ? AND role = 'user' ORDER BY step DESC LIMIT 1", name)?.text === text;
     if (!resend) this.step(name, "user", null, text, null);

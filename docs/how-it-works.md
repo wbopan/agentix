@@ -329,6 +329,8 @@ turn active and queues new messages on disk, even in immediate mode. A quiet gap
 does not release the next board turn. Messages resume when the turn finishes or a successful
 reply leaves only background work.
 Messages accepted during session loading stay queued across an in-place restart.
+If the engine declines the prompt to resume an interrupted turn, the Hub retries the resume notice
+in the original session. It keeps the failure recipients and leaves the original input consumed.
 Updated hosts report the last prompt they accepted per
 session, so the runner can recover if an acknowledgement was lost. For messages sent into a running turn,
 the next runner checks whether the engine injected each message or requested a separate prompt.
