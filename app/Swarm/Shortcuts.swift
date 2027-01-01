@@ -1799,20 +1799,20 @@ struct KeyboardHost: ViewModifier {
                 StepSheet(step: step).modifier(PreviewShortcut(nav: nav)).environment(model)
             }
 #endif
-            .overlay(alignment: .top) {
+            .overlay(alignment: nav.showThreads ? .bottom : .top) {
                 if let notice = keys.archiveUndo, keys.palette == nil {
                     ArchiveUndoToast(
                         title: notice.snapshot.title,
                         onUndo: { nav.triggerToastUndo(notice, model: model) },
                         onDismiss: { keys.invalidateArchiveUndo(token: notice.token) }
                     )
-                    .padding(.top, archiveUndoTopPadding)
+                    .padding(nav.showThreads ? .bottom : .top, feedbackInset)
                     .transition(reduceMotion
                         ? .opacity
-                        : .move(edge: .top).combined(with: .opacity))
+                        : .move(edge: nav.showThreads ? .bottom : .top).combined(with: .opacity))
                 } else if let notice = keys.feedback.first, keys.palette == nil {
                     ChatToast(center: keys.feedback, notice: notice)
-                        .padding(.top, archiveUndoTopPadding)
+                        .padding(nav.showThreads ? .bottom : .top, feedbackInset)
                         .transition(.opacity)
                 }
             }
@@ -2021,11 +2021,12 @@ struct KeyboardHost: ViewModifier {
     }
 #endif
 
-    private var archiveUndoTopPadding: CGFloat {
+    private var feedbackInset: CGFloat {
 #if os(macOS)
         10
 #else
-        nav.split ? 58 : 54
+        // Leave the first pinned rows reachable while the phone drawer is open.
+        nav.showThreads ? 66 : (nav.split ? 58 : 54)
 #endif
     }
 

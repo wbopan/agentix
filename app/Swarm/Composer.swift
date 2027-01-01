@@ -22,6 +22,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     weak var feedback: ToastCenter?
     var attachmentLoads = 0
     var draftRevision = 0
+    var queuedDictationRevision: Int?
+    var isStoppingDictation: Bool { voice.phase == .finalizing && voice.finishMode == "stop" }
     private(set) var page = ComposerPageState()
     /// The keyboard is docked under the composer (iPhone and iPad): the sides and foot tighten.
     var keyboardUp = false {
@@ -2125,6 +2127,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     private func exitVoice(finalText: String?, scrollToCaret: Int? = nil, animateVoiceTransition: Bool = true) {
+        queuedDictationRevision = nil
         voice.phase = .idle
         voice.hold = false
         voice.zone = .send
@@ -2303,11 +2306,16 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             syncFieldHeight(animated: true)
         case "finalizing":
             guard voice.phase != .idle else { return }
+            if voice.phase == .recording, msg["mode"] as? String == "stop" {
+                feedback?.show("Recording interrupted. Finishing dictation…")
+            }
             voice.phase = .finalizing
             if let mode = msg["mode"] as? String, mode == "send" || mode == "stop" { voice.finishMode = mode }
             renderVoice()
         case "final":
-            let ack = { if let id = msg["draftId"] as? String { self.onEvent?(.voiceDelivered(id)) } }
+            defer {
+                if let id = msg["draftId"] as? String { onEvent?(.voiceDelivered(id)) }
+            }
             let finalText = ((msg["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if voice.phase == .idle {
                 // A recording that outlived its composer, transcribed from the device's copy.
@@ -2326,22 +2334,24 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                     }
                     scheduleDraftSync()
                 }
-                ack()
                 return
             }
-            ack()
+            if finalText.isEmpty { feedback?.show("No speech detected") }
             let mode = (msg["mode"] as? String).flatMap { $0 == "send" || $0 == "stop" ? $0 : nil } ?? voice.finishMode
             let pre = voice.preDraft, before = voice.preBefore, after = voice.preAfter
             let editAfter = voice.editAfter
             if !finalText.isEmpty, let path = msg["audioPath"] as? String { voiceRecordings.append(path) }
-            if mode == "send" {
+            let queue = mode == "stop" && queuedDictationRevision == draftRevision && !isHidden
+            if mode == "send" || queue {
                 if finalText.isEmpty {
                     exitVoice(restore: true)
                     return
                 }
                 let combined = Self.insertVoiceText(before, after, finalText).text
                 exitVoice(finalText: combined, animateVoiceTransition: false)
-                submit("steer")
+                // A blocked submission (e.g. an import still in progress) remains a draft.
+                scheduleDraftSync()
+                submit(queue ? "queue" : "steer")
                 return
             }
             let (combined, caret) = finalText.isEmpty ? (pre, (before as NSString).length) : Self.insertVoiceText(before, after, finalText)

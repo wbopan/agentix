@@ -211,11 +211,55 @@ struct NavigationCheck {
         model.drafts.resolve(send)
         print("Cross-window draft updates, conflict protection and clearing on send passed")
 
+        let recordings = VoiceDrafts.shared
+        let recording = recordings.begin(chat: "second")
+        recordings.endCapture(recording)
+        recordings.handOver(recording, result: .init(text: "Voice note", audioPath: nil))
+        let voiceFile = directory.appendingPathComponent("voice.json")
+        let voiceStore = DraftStore(file: voiceFile)
+        voiceStore.register(host)
+        host.onAction = { [weak host] action in
+            if case .draftChanged(let session, let text) = action {
+                voiceStore.publish(text, for: session, from: host)
+            }
+        }
+        host.composer?.handleVoiceEvent(["kind": "final", "text": "Voice note", "draftId": recording])
+        precondition(DraftStore(file: voiceFile)["second"] == "Voice note")
+        precondition(voiceStore.insertedRecordings.isEmpty)
+        model.drafts.register(host)
+        print("Dictated text is on disk immediately after the composer acknowledges it")
+
+        // Check the native bridge's dispatch boundary without opening a microphone.
+        let editor = host.composer!
+        var requests: [(String, String)] = []
+        host.onAction = { action in
+            if case .send(let text, let mode, _) = action { requests.append((text, mode)) }
+        }
+        func queueWhileFinishing() {
+            editor.clearDraft()
+            editor.state.voicePhase = .recording
+            editor.handleVoiceEvent(["kind": "finalizing", "mode": "stop"])
+            host.sendCommand("submitQueue")
+            precondition(editor.queuedDictationRevision == editor.draftRevision)
+        }
+        queueWhileFinishing()
+        editor.handleVoiceEvent(["kind": "final", "mode": "stop", "text": "Final transcript"])
+        precondition(requests.count == 1 && requests[0] == ("Final transcript", "queue"))
+        queueWhileFinishing()
+        editor.handleVoiceEvent(["kind": "final", "mode": "stop", "text": ""])
+        precondition(requests.count == 1 && editor.queuedDictationRevision == nil)
+        queueWhileFinishing()
+        host.setHidden(true)
+        host.setHidden(false)
+        editor.handleVoiceEvent(["kind": "final", "mode": "stop", "text": "Keep as draft"])
+        precondition(requests.count == 1 && editor.text == "Keep as draft")
+        host.onAction = nil
+        print("Explicit queue, empty transcription and hidden composer checks passed")
+
         let file = directory.appendingPathComponent("note.txt")
         try Data("hello".utf8).write(to: file, options: .withoutOverwriting)
         let batch = await ImagePrep.fileBatch([directory, file])
         precondition(batch.files.count == 1 && batch.reasons.contains("Folders can’t be attached"))
-        let editor = host.composer!
         let firstConfig = ComposerConfig(screen: .chat, sessionId: "first")
         let secondConfig = ComposerConfig(screen: .chat, sessionId: "second")
         let region = DraftAnnotation(kind: .region, source: .init(kind: "pdf", label: "Notes"),

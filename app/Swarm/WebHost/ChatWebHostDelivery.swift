@@ -114,6 +114,15 @@ extension ChatWebHost {
             case "submitSteer": composer.submit("steer"); return
             case "clearDraft": composer.clearDraft(); return
             case "submitQueue":
+                // Only an explicit Queue command can attach to a pending transcript.
+                // Return by itself still stops recording for editing.
+                if composer.isStoppingDictation, !isHidden, !webView.domOwnsKey {
+                    if !composer.config.readOnly {
+                        composer.queuedDictationRevision = composer.draftRevision
+                        composer.feedback?.show("Waiting for dictation to queue the message")
+                    }
+                    return
+                }
                 // A question's free-form field in the page takes ⌘⏎ first (app.js hands it back otherwise).
                 if composer.isEditing { composer.submit("queue"); return }
             default: break
@@ -255,7 +264,7 @@ extension ChatWebHost {
         let store = VoiceDrafts.shared
         if voiceController?.isActive != true {
             for d in store.readyToInsert(chat: chat) {
-                guard let text = d.text else { continue }
+                guard let text = d.text, draftStore?.insertedRecordings.contains(d.id) != true else { continue }
                 store.handOver(d.id, result: .init(text: text, audioPath: d.audioPath))
                 var event: [String: Any] = ["type": "voice", "kind": "final", "text": text, "mode": "stop", "draftId": d.id]
                 if let path = d.audioPath { event["audioPath"] = path }

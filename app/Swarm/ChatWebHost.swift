@@ -358,6 +358,7 @@ final class ChatWebHost {
     /// Every agent's name and mark for the page's chips (`Mentions.labels`).
     var mentionProvider: (() async -> Data)?
     var onAction: ((WebAction) -> Void)?
+    weak var draftStore: DraftStore?
     /// Optional delivery handler for text annotations on composerless hosts (`FileViewer`,
     /// `ArtifactPaneView`) that reports whether the annotation was actually accepted by the target
     /// composer so the inline Reply box never dismisses on a failed delivery.
@@ -805,6 +806,7 @@ final class ChatWebHost {
         guard isHidden != hidden else { return }
         isHidden = hidden
         if hidden {
+            composer?.queuedDictationRevision = nil
             webView.domOwnsKey = false
             selectionAnchor.clear()
 #if os(macOS)
@@ -1357,7 +1359,9 @@ final class ChatWebHost {
                 Task { await VoiceDrafts.shared.transcribe(id) }
             }
         case .voiceDelivered(let id):
-            VoiceDrafts.shared.delivered(id)
+            guard onAction != nil, let draftStore else { return }
+            flushDraft()
+            draftStore.acceptRecording(id)
         case .mentioned(let name, let session):
             Mentions.picked(name, session: session)
         case .layout(let animated):

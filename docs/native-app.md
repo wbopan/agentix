@@ -57,7 +57,9 @@ A pencil beside a chat indicates an unfinished draft. The app saves unsent
 text locally, including when you close the window. Other windows showing the
 same chat pick up edits when their text still matches the previous draft.
 For long drafts, choose **+ → Expand Composer**. Attachments stay in memory
-and may need to be added again after a restart.
+and may need to be added again after a restart. If you stop dictation and
+press ⌘Return while it finishes, the app queues the final text. Switching
+away from the chat cancels that request. Return alone stops dictation for editing.
 
 If the app closes before delivery is confirmed, select **Review Unconfirmed
 Messages** in the chat menu. Check the transcript before copying the text

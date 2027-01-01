@@ -7,7 +7,27 @@ import Foundation
 final class DraftStore {
     private let file: URL
     private let editors = NSHashTable<ChatWebHost>.weakObjects()
-    func register(_ editor: ChatWebHost) { editors.add(editor) }
+    func register(_ editor: ChatWebHost) {
+        editors.add(editor)
+        editor.draftStore = self
+    }
+
+    // Keep the recording until its text (or an unconfirmed send) is on disk.
+    // A protected or full volume must not cause the same recording to be
+    // inserted repeatedly while another window is showing the conversation.
+    private(set) var insertedRecordings = Set<String>()
+
+    func acceptRecording(_ id: String) {
+        insertedRecordings.insert(id)
+        flush()
+    }
+
+    private func releaseRecordings() {
+        guard !insertedRecordings.isEmpty else { return }
+        let recorded = insertedRecordings
+        insertedRecordings.removeAll()
+        for id in recorded { VoiceDrafts.shared.delivered(id) }
+    }
 
     func flushEditors() {
         for editor in editors.allObjects { editor.flushDraft() }
@@ -154,7 +174,10 @@ final class DraftStore {
         pending?.cancel()
         pending = nil
         guard !unreadable else { return false }
-        guard dirty else { return true }
+        guard dirty else {
+            releaseRecordings()
+            return true
+        }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
@@ -166,6 +189,7 @@ final class DraftStore {
 #endif
             dirty = false
             reportedFailure = false
+            releaseRecordings()
             return true
         } catch {
             reportFailure()

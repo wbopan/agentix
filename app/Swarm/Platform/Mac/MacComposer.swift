@@ -21,6 +21,8 @@ final class ComposerView: NSView {
     weak var feedback: ToastCenter?
     var attachmentLoads = 0
     var draftRevision = 0
+    var queuedDictationRevision: Int?
+    var isStoppingDictation: Bool { state.voicePhase == .finalizing && state.voiceFinishMode == "stop" }
     private(set) var page = ComposerPageState()
     let state = MacComposerState()
     var draftUndoManager: UndoManager? { state.textView?.undoManager ?? undoManager }
@@ -546,6 +548,9 @@ final class ComposerView: NSView {
             relayout(animated: true)
         case "finalizing":
             guard state.voicePhase != .idle else { return }
+            if state.voicePhase == .recording, msg["mode"] as? String == "stop" {
+                feedback?.show("Recording interrupted. Finishing dictation…")
+            }
             state.animateTransitions = canMove
             state.voicePhase = .finalizing
             if let mode = msg["mode"] as? String, mode == "send" || mode == "stop" { state.voiceFinishMode = mode }
@@ -557,7 +562,9 @@ final class ComposerView: NSView {
                 animateVoiceTransition: canMove
             )
         case "final":
-            let ack = { if let id = msg["draftId"] as? String { self.onEvent?(.voiceDelivered(id)) } }
+            defer {
+                if let id = msg["draftId"] as? String { onEvent?(.voiceDelivered(id)) }
+            }
             let finalText = ((msg["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if state.voicePhase == .idle {
                 if !finalText.isEmpty {
@@ -574,22 +581,24 @@ final class ComposerView: NSView {
                     relayout(animated: canAnimate)
                     scheduleDraftSync()
                 }
-                ack()
                 return
             }
-            ack()
+            if finalText.isEmpty { feedback?.show("No speech detected") }
             let mode = (msg["mode"] as? String).flatMap { $0 == "send" || $0 == "stop" ? $0 : nil } ?? state.voiceFinishMode
             let pre = state.voicePreDraft, before = state.voicePreBefore, after = state.voicePreAfter
             let editAfter = state.voiceEditAfter
             if !finalText.isEmpty, let path = msg["audioPath"] as? String { voiceRecordings.append(path) }
-            if mode == "send" {
+            let queue = mode == "stop" && queuedDictationRevision == draftRevision && !isHidden
+            if mode == "send" || queue {
                 if finalText.isEmpty {
                     exitVoice(restore: true)
                     return
                 }
                 let combined = Self.insertVoiceText(before, after, finalText).text
                 exitVoice(finalText: combined, animateVoiceTransition: false)
-                submit("steer")
+                // A blocked submission (e.g. an import still in progress) remains a draft.
+                scheduleDraftSync()
+                submit(queue ? "queue" : "steer")
                 return
             }
             let (combined, caret) = finalText.isEmpty ? (pre, (before as NSString).length) : Self.insertVoiceText(before, after, finalText)
@@ -1260,6 +1269,7 @@ final class ComposerView: NSView {
     }
 
     private func exitVoice(finalText: String?, scrollToCaret: Int? = nil, animateVoiceTransition: Bool = true) {
+        queuedDictationRevision = nil
         let shouldAnimate = canMove
         state.animateTransitions = shouldAnimate
         state.voicePhase = .idle
