@@ -626,7 +626,7 @@ function BoardBlock({ block, env }: { block: ChatBlock; env: BlockRenderEnv }) {
   );
 }
 
-function AskedBlock({ item }: { item: ChatItem }) {
+function AskedBlock({ item, agents }: { item: ChatItem; agents: AgentHelpers }) {
   let questions: { question?: string }[] = [];
   try {
     const parsed = JSON.parse(item.tool?.args || "{}") as { questions?: { question?: string }[] };
@@ -641,13 +641,13 @@ function AskedBlock({ item }: { item: ChatItem }) {
     ? questions.map((q, i) => ({ title: q.question || "", answer: answers[i + 1] || "" }))
     : [{ title: "", answer: item.tool?.output || "" }];
   return (
-    <AnsweredCard
+    <AnsweredCard agents={agents}
       rows={rows.map((r) => ({ title: r.title, answer: String(r.answer || "").replace(/\(recommended\)\s*/gi, "").trim() }))}
     />
   );
 }
 
-function ChecklistBlock({ block }: { block: ChatBlock }) {
+function ChecklistBlock({ block, agents }: { block: ChatBlock; agents: AgentHelpers }) {
   const steps = Array.isArray(block.steps) ? (block.steps as ToolStep[]) : [];
   return (
     <button className={`checklist${block.joined ? " joined" : ""}`} type="button" data-open-reasoning={block.turn || ""}>
@@ -657,7 +657,7 @@ function ChecklistBlock({ block }: { block: ChatBlock }) {
         return (
           <div key={i} className={`check-row ${status}`}>
             <span className="live-icon" dangerouslySetInnerHTML={{ __html: statusGlyph(CHECK_GLYPHS[status], null) }} />
-            <span className={`check-title${moving ? " shimmer" : ""}`}>{st.title}</span>
+            <span className={`check-title${moving ? " shimmer" : ""}`}>{agents.agentNames(st.title)}</span>
           </div>
         );
       })}
@@ -696,7 +696,7 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
       </>;
     }
     case "quick-replies":
-      return <QuickReplies block={block} state={appState} />;
+      return <QuickReplies block={block} state={appState} agents={env.agents} />;
     case "board":
       return <BoardBlock block={block} env={env} />;
     case "event":
@@ -723,11 +723,11 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
       );
     }
     case "asked":
-      return block.item ? <AskedBlock item={block.item} /> : null;
+      return block.item ? <AskedBlock item={block.item} agents={env.agents} /> : null;
     case "artifact":
       return <ArtifactCard block={block} sessionId={appState.sessionId || ""} sym={sym} />;
     case "checklist":
-      return <ChecklistBlock block={block} />;
+      return <ChecklistBlock block={block} agents={env.agents} />;
     case "meta":
     case "live":
     default:

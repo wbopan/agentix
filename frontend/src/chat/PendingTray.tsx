@@ -9,6 +9,8 @@ import type { ChatItem, MediaAttachment } from "./types";
 
 export interface PendingTrayHelpers {
   latestReply: number;
+  membersKey: string;
+  agentNames: (text: string) => string;
   edit?: (id: string) => void;
   sym: (name: string, size?: number) => string;
   resolveMediaUrl: (url: string) => string;
@@ -76,7 +78,7 @@ function PendingCard({ entry, helpers }: { entry: PendingCardEntry; helpers: Pen
               <div className="pending-quote">
                 <span className="pending-quote-bar" />
                 <span className="pending-quote-icon" dangerouslySetInnerHTML={{ __html: helpers.sym("reply", 12) }} />
-                <span className="pending-quote-text">{pendingQuotePreview}</span>
+                <span className="pending-quote-text">{helpers.agentNames(pendingQuotePreview)}</span>
               </div>
             ) : null}
             {images.length > 0 ? (
@@ -255,7 +257,7 @@ export class PendingTrayController {
     if (!this.trayEl) return false;
     if (!items.length) return this.clear(animate, reduceMotion);
 
-    const sig = `${helpers.latestReply}|${!!helpers.edit}|` + items.map((it) => {
+    const sig = `${helpers.latestReply}|${!!helpers.edit}|${helpers.membersKey}|` + items.map((it) => {
       const k = pendingKind(it);
       return `${it.id}|${it.ts}|${k}|${it.text || ""}|${JSON.stringify(it.media || [])}|${JSON.stringify(it.attachments || [])}`;
     }).join("\u0001");

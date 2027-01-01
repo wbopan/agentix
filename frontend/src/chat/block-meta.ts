@@ -165,14 +165,15 @@ export function blockSignature(
     return `out:${day}|${JSON.stringify(block.outputs || [])}`;
   }
   if (block.type === "quick-replies") {
-    return `qr:${block.key || ""}|${readOnly || deps.quickRepliesDisabled ? 1 : 0}|${deps.fillReply ? 1 : 0}|${(block.replies || []).join("\x01")}`;
+    const replies = (block.replies || []).join("\x01");
+    return `qr:${block.key || ""}|${readOnly || deps.quickRepliesDisabled ? 1 : 0}|${deps.fillReply ? 1 : 0}|${replies}|${relevantMembersKey(replies, false)}`;
   }
   if (block.type === "board") {
     return `b:${membersKey()}|` +
       (block.rows || []).map((r) => `${r.post.id}:${r.post.dir}:${r.post.seq || ""}:${r.post.done ? 1 : 0}:${(r.post.text || "").length}`).join(";");
   }
   if (block.type === "asked" && block.item) {
-    return `q:${block.item.tool?.output || ""}`;
+    return `q:${block.item.tool?.args || ""}|${block.item.tool?.output || ""}|${membersKey()}`;
   }
   if (block.type === "artifact") {
     const a = block.artifact;
@@ -181,7 +182,8 @@ export function blockSignature(
   }
   if (block.type === "checklist") {
     const steps = Array.isArray(block.steps) ? block.steps : [];
-    return `cl:${block.live ? 1 : 0}|${block.joined ? 1 : 0}|${block.turn || ""}|` + steps.map((st) => `${st.status}:${st.title}`).join(";");
+    const titles = steps.map((st) => `${st.status}:${st.title}`).join(";");
+    return `cl:${block.live ? 1 : 0}|${block.joined ? 1 : 0}|${block.turn || ""}|${titles}|${relevantMembersKey(titles, true)}`;
   }
   if (block.type === "meta") {
     return `m:${block.from}|${block.pending ? 1 : 0}|${block.steps}|${block.ts}|${Math.round(block.secs || 0)}|${block.md ? 1 : 0}`;

@@ -202,6 +202,7 @@ import "../fileview/main";
     draftScope, sessionId: appState.sessionId || "",
     lang: appState.lang,
     agentTextHtml: agents.agentTextHtml,
+    agentNames: agents.agentNames,
     sym,
     resolveMediaUrl,
     cachedImgDims,
@@ -216,6 +217,7 @@ import "../fileview/main";
     lang: appState.lang,
     platform: appState.platform,
     agentTextHtml: agents.agentTextHtml,
+    agentNames: agents.agentNames,
     ownerHtml,
     effectiveTheme,
     registerWidgetFrame,
@@ -257,6 +259,7 @@ import "../fileview/main";
       animate,
       {
         sym, resolveMediaUrl, userTextHtml: agents.userTextHtml,
+        agentNames: agents.agentNames, membersKey: items.length ? agents.membersKey() : "",
         latestReply: items.length ? appState.itemsOrder.reduce((ts, it) =>
           !it.live && (it.kind === "agent" || it.tool?.name === "user_message" && it.tool.status === "done")
             ? Math.max(ts, it.ts) : ts, 0) : 0,
@@ -334,6 +337,7 @@ import "../fileview/main";
     const end = e.key === "End" || (e.metaKey && e.key === "ArrowDown");
     if (!start && !end) return;
     e.preventDefault();
+    unread.cancelLanding();
     if (start) scroll.jumpTo(0);
     else scroll.scrollToBottom(!reduceMotion.matches);
   });
@@ -556,6 +560,7 @@ import "../fileview/main";
       }
       case "continueTurn": scroll.continueTurn(); break;
       case "scrollToBottom":
+        unread.cancelLanding();
         scroll.setBelowUnread(false);
         scroll.scrollToBottom(!reduceMotion.matches);
         scroll.syncBackBottom();

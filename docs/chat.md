@@ -4,10 +4,12 @@
 
 On hosts that track reading position, **New** marks the first unread reply in the
 loaded history. If the unread replies fit on screen, chat opens at the bottom.
-Otherwise it opens at the divider. The marker stays in place as you read.
+Otherwise it opens at the divider. Chat checks again as cards load unless
+you've already moved to another message. The marker stays in place as you read.
 Reaching the last reply in an active window or sending a reply acknowledges
 the conversation. Visible decisions and drafts must load before the read timer
-starts. An explicit unread mark from another device stays in place
+starts. Opening the sidebar over the chat on a phone pauses that timer.
+An explicit unread mark from another device stays in place
 while you read. Scrolling through earlier messages keeps new replies below
 you. Use **Jump to latest** to catch up.
 
@@ -39,6 +41,10 @@ In the browser, Up at the start of the message field recalls an earlier request.
 Escape restores your draft. Ctrl/Command + Enter queues a message. Selecting a
 suggested reply sends it separately and leaves the text and quotes in the
 composer. Option/Alt-click inserts the suggestion instead.
+
+Known members appear by name in cards. Select a linked name to open that chat.
+Inside a button the name is part of the label. Copying or sending the text
+keeps the original mention.
 
 On a decision card, **Not now** keeps the question open. **Resume** brings back
 the choices and your unsent reply. Arrow keys and number keys move focus between

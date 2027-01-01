@@ -462,7 +462,9 @@ export function createScrollController(deps: ScrollDeps) {
       }
     }
     for (const fold of folds.values()) fold.advance(now);
-    const dt = Math.min(250, Math.max(0, now - loopLast));
+    // The exponential glide cannot overshoot. Count the full interval when
+    // layout stalls the main thread while a large reply finishes unfolding.
+    const dt = Math.max(0, now - loopLast);
     loopLast = now;
     holdPin(now, holdFloor(now));
     easeFloor(now);

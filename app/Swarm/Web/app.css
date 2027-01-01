@@ -6294,11 +6294,16 @@ mark.fv-find-hit.cur {
 .icard-radio-label, .icard-receipt-left > span, .decision-meta > span { min-width: 0; }
 :is(.uic-btn, .icard-btn, .uic-chip):has(.member-ref) { min-width: 0; max-width: 100%; white-space: normal; padding-block: 5px; }
 :is(.uic-btn, .icard-btn, .uic-chip) > span:has(.member-ref) { min-width: 0; }
-:is(.icard, .uic-card, .widget-draft) .member-ref {
+:is(.icard, .uic-card, .widget-draft, .question-card, .qr-chip) .member-ref {
   display: inline-flex; box-sizing: border-box; max-width: 100%;
   vertical-align: middle; white-space: normal; overflow-wrap: anywhere; text-align: left;
 }
-:is(.icard, .uic-card, .widget-draft) .member-ref-icon { flex: none; margin-top: .1em; }
+:is(.icard, .uic-card, .widget-draft, .question-card, .qr-chip) .member-ref-icon { flex: none; margin-top: .1em; }
+:is(.uic-badge, .qr-chip):has(.member-ref) { max-width: 100%; white-space: normal; }
+:is(.uic-badge, .qr-chip):has(.member-ref) > span { min-width: 0; }
+:is(.uic-header > .uic-badge, .uic-kv-v, .uic-legend-val, .uic-item-val, .uic-total-v, .uic-level-val):has(.member-ref) {
+  max-width: 60%; min-width: 0; white-space: normal; overflow-wrap: anywhere;
+}
 .decision-later { align-self: flex-end; color: var(--ink2); padding: 4px; }
 .decision-receipt summary { font-weight: 600; }
 .decision-receipt[open] > div { margin-top: 6px; color: var(--ink2); }

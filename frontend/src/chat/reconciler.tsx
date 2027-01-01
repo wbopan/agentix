@@ -74,6 +74,7 @@ export function createReconciler(deps: ReconcilerDeps) {
   let portalSeq = 0;
   let pendingRenderRaf = 0;
   let answered: AnsweredQuestionState | null = null;
+  let questionMembers = "";
   let lastStaggerTurn = { headId: "", nextStartAt: 0 };
   let deferPortalFlush = false;
 
@@ -698,26 +699,29 @@ export function createReconciler(deps: ReconcilerDeps) {
       const qSlot = transcriptEl!.querySelector<HTMLElement>("[data-slot='question']")!;
       let popQuestionSlot = false;
       let qMorphFrom: { rect: DOMRect; radius: string } | null = null;
+      const people = appState.question || answered ? agents.membersKey() : "";
+      const namesChanged = questionMembers !== people;
+      questionMembers = people;
       if (appState.question && !(answered && answered.done && answered.id === appState.question.id)) {
         const q = appState.question;
         const wasHidden = qSlot.hidden;
         window.SwarmMotion?.present(qSlot, true, "fade", { animate: false });
-        if (qSlot.dataset.qid !== q.id || qSlot.dataset.answered) {
+        if (qSlot.dataset.qid !== q.id || qSlot.dataset.answered || namesChanged) {
           delete qSlot.dataset.answered;
           qSlot.dataset.qid = q.id;
-          portals.set("slot:question", qSlot, <LiveQuestionCard key={q.id} q={q} sym={sym} onSend={sendQuestion} />);
+          portals.set("slot:question", qSlot, <LiveQuestionCard key={q.id} q={q} agents={agents} sym={sym} onSend={sendQuestion} />);
           if (wasHidden && patchAnimate && !reduceMotion.matches && !document.hidden) {
             popQuestionSlot = true;
           }
         }
       } else if (!appState.question && answered && !answered.done && qSlot.dataset.qid === answered.id) {
-        if (!qSlot.dataset.answered) {
+        if (!qSlot.dataset.answered || namesChanged) {
           const oldCard = qSlot.querySelector<HTMLElement>(".question-card");
-          if (patchAnimate && oldCard && !qSlot.hidden) {
+          if (patchAnimate && oldCard && !qSlot.hidden && !qSlot.dataset.answered) {
             qMorphFrom = { rect: oldCard.getBoundingClientRect(), radius: getComputedStyle(oldCard).borderRadius };
           }
           qSlot.dataset.answered = "1";
-          portals.set("slot:question", qSlot, <AnsweredCard rows={answered.rows} />);
+          portals.set("slot:question", qSlot, <AnsweredCard rows={answered.rows} agents={agents} />);
         }
       } else {
         const wasShown = !qSlot.hidden;

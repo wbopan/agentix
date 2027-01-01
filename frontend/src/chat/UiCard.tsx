@@ -2,6 +2,7 @@
 // All typography, spacing, light/dark colors, and SVG figures are owned by Agentix's stylesheet.
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { AgentHelpers } from "./agents";
+import { cardText } from "./Cards";
 import type { CopyText } from "./clipboard";
 import { formatClock, L, type Lang } from "./format";
 import {
@@ -13,6 +14,7 @@ import type { CardReceipt } from "./types";
 
 export interface UiCardHostCallbacks {
   agentTextHtml: AgentHelpers["agentTextHtml"];
+  agentNames: AgentHelpers["agentNames"];
   trackFold: TrackCardFold;
   lang: Lang;
   msgId: string;
@@ -113,7 +115,7 @@ function hasExplicitActionHost(node: UiNode): boolean {
   return node.children.some((c) => hasExplicitActionHost(c));
 }
 
-function UiChart({ node, lang }: { node: UiNode; lang: Lang }) {
+function UiChart({ node, lang, names }: { node: UiNode; lang: Lang; names: AgentHelpers["agentNames"] }) {
   const [index, select] = useState<number>();
   const points = node.children.filter((c) => c.tag === "ui-point");
   if (!points.length) return null;
@@ -122,12 +124,12 @@ function UiChart({ node, lang }: { node: UiNode; lang: Lang }) {
   const kind = hasNegative || (node.attrs.kind || "").toLowerCase() === "line" ? "line" : "bars";
   const size = ["sm", "md", "lg"].includes((node.attrs.size || "").toLowerCase()) ? node.attrs.size.toLowerCase() : "md";
   const markVal = parseUiNum(node.attrs.mark);
-  const markLabel = node.attrs.marklabel || "";
-  const caption = node.attrs.caption || "";
-  const summary = node.attrs.summary || "";
+  const markLabel = names(node.attrs.marklabel);
+  const caption = names(node.attrs.caption);
+  const summary = names(node.attrs.summary);
   const point = index == null ? undefined : points[index];
   const readout = point && <span className="uic-chart-readout" role="status">
-    {point.attrs.label} {point.attrs.value}
+    {names(point.attrs.label)} {names(point.attrs.value)}
   </span>;
   const inspect = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -183,7 +185,7 @@ function UiChart({ node, lang }: { node: UiNode; lang: Lang }) {
           <path d={linePath} className="uic-chart-line" />
           {coords.map((c, i) => {
             const isNow = parseUiBool(c.p.attrs.now);
-            const show = c.p.attrs.show || "";
+            const show = names(c.p.attrs.show);
             return (
               <g key={i}>
                 {isNow || show || index === i ? (
@@ -196,11 +198,11 @@ function UiChart({ node, lang }: { node: UiNode; lang: Lang }) {
         <div className="uic-chart-labels">
           {coords.map((c, i) => {
             const isNow = parseUiBool(c.p.attrs.now);
-            const show = c.p.attrs.show || "";
+            const show = names(c.p.attrs.show);
             return (
               <div key={i} className={`uic-chart-lbl-col${isNow ? " is-now" : ""}`}>
                 {show ? <span className="uic-chart-show-inline">{show}</span> : null}
-                <span>{c.p.attrs.label || ""}</span>
+                <span>{names(c.p.attrs.label)}</span>
               </div>
             );
           })}
@@ -232,7 +234,7 @@ function UiChart({ node, lang }: { node: UiNode; lang: Lang }) {
           const pct = Math.min(100, (val / maxData) * 100);
           const barPct = val === 0 ? 0 : Math.max(6, pct);
           const isNow = parseUiBool(p.attrs.now);
-          const show = p.attrs.show || "";
+          const show = names(p.attrs.show);
           return (
             <div key={i} className={`uic-bar-col${isNow ? " is-now" : ""}${index === i ? " inspecting" : ""}`}>
               {show ? <span className="uic-bar-show" style={{ bottom: `calc(${barPct}% + 4px)` }}>{show}</span> : null}
@@ -244,7 +246,7 @@ function UiChart({ node, lang }: { node: UiNode; lang: Lang }) {
       <div className="uic-bars-labels">
         {points.map((p, i) => {
           const isNow = parseUiBool(p.attrs.now);
-          return <span key={i} className={`uic-bar-lbl${isNow ? " is-now" : ""}`}>{p.attrs.label || ""}</span>;
+          return <span key={i} className={`uic-bar-lbl${isNow ? " is-now" : ""}`}>{names(p.attrs.label)}</span>;
         })}
       </div>
       {caption ? <div className="uic-chart-cap">{caption}</div> : null}
@@ -252,12 +254,12 @@ function UiChart({ node, lang }: { node: UiNode; lang: Lang }) {
   );
 }
 
-function UiMeter({ node }: { node: UiNode }) {
+function UiMeter({ node, names }: { node: UiNode; names: AgentHelpers["agentNames"] }) {
   const kind = (node.attrs.kind || "bar").toLowerCase() === "ring" ? "ring" : "bar";
   const size = ["sm", "md", "lg"].includes((node.attrs.size || "").toLowerCase()) ? node.attrs.size.toLowerCase() : "md";
   const segs = node.children.filter((c) => c.tag === "ui-seg");
-  const label = node.attrs.label || "";
-  const caption = node.attrs.caption || "";
+  const label = names(node.attrs.label);
+  const caption = names(node.attrs.caption);
   const tone = normalizeUiTone(node.attrs.tone) || "accent";
 
   if (kind === "ring") {
@@ -269,7 +271,7 @@ function UiMeter({ node }: { node: UiNode }) {
     const r = (dim - stroke) / 2;
     const circ = 2 * Math.PI * r;
     const dash = (pct / 100) * circ;
-    const center = node.attrs.center || `${Math.round(pct)}%`;
+    const center = names(node.attrs.center) || `${Math.round(pct)}%`;
     return (
       <div className={`uic-ring-wrap size-${size}`} role="img" aria-label={label || `${center}`}>
         <div className="uic-ring-box" style={{ width: dim, height: dim }}>
@@ -299,7 +301,7 @@ function UiMeter({ node }: { node: UiNode }) {
             const widthPct = (v / total) * 100;
             return (
               <div key={i} className={`uic-seg tone-${sTone}`} style={{ width: `${widthPct}%` }}
-                title={s.attrs.label || undefined} />
+                title={names(s.attrs.label) || undefined} />
             );
           })}
         </div>
@@ -382,10 +384,8 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
     }
   };
 
-  // The shared renderer escapes prose before inserting a known member.
-  // Inside a button the name is a label, never a second activation target.
-  const memberText = (text: string, interactive = true) => text.includes("@")
-    ? <span dangerouslySetInnerHTML={{ __html: host.agentTextHtml(text, { interactive }) }} /> : text;
+  const names = host.agentNames;
+  const memberText = cardText(host);
   const inline = (text: string, interactive = true) => parseUiInlineText(text).map((seg, i) => {
     if (seg.kind === "br") return <br key={i} />;
     const content = memberText(seg.text, interactive);
@@ -398,7 +398,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
       case "ui-header": {
         const tone = normalizeUiTone(a.tone) || "neutral";
         const iconEl = a.icon ? <span className="uic-header-ico"><UiIcon name={a.icon} size={16} /></span> : null;
-        const initEl = !iconEl && a.initials ? <span className="uic-avatar">{initialsFrom(a.initials)}</span> : null;
+        const initEl = !iconEl && a.initials ? <span className="uic-avatar">{initialsFrom(names(a.initials))}</span> : null;
         return (
           <div key={key} className="uic-header">
             {iconEl || initEl}
@@ -406,7 +406,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
               {a.title ? <div className="uic-title">{inline(a.title)}</div> : null}
               {a.sub ? <div className="uic-sub">{inline(a.sub)}</div> : null}
             </div>
-            {a.badge ? <span className={`uic-badge tone-${tone}`}>{a.badge}</span> : null}
+            {a.badge ? <span className={`uic-badge tone-${tone}`}>{memberText(a.badge)}</span> : null}
           </div>
         );
       }
@@ -414,8 +414,8 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         return (
           <div key={key} className="uic-date">
             <div className="uic-date-leaf">
-              <span className="uic-date-top">{a.top || ""}</span>
-              <span className="uic-date-n">{a.n || ""}</span>
+              <span className="uic-date-top">{names(a.top)}</span>
+              <span className="uic-date-n">{names(a.n)}</span>
             </div>
             <div className="uic-header-text">
               {a.title ? <div className="uic-title">{inline(a.title)}</div> : null}
@@ -429,7 +429,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         return (
           <div key={key} className={`uic-topline${tint ? ` has-tint tint-${tint}` : ""}`}>
             {a.over ? <div className="uic-topline-over">{inline(a.over)}</div> : null}
-            {a.value ? <div className="uic-topline-val">{a.value}</div> : null}
+            {a.value ? <div className="uic-topline-val">{memberText(a.value)}</div> : null}
             {a.label ? <div className="uic-topline-lbl">{inline(a.label)}</div> : null}
             {a.delta ? <div className={`uic-topline-delta${tone ? ` tone-${tone}` : ""}`}>{inline(a.delta)}</div> : null}
           </div>
@@ -446,7 +446,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
       }
       case "ui-badge": {
         const tone = normalizeUiTone(a.tone) || "neutral";
-        return node.text ? <span key={key} className={`uic-badge tone-${tone}`}>{node.text}</span> : null;
+        return node.text ? <span key={key} className={`uic-badge tone-${tone}`}>{memberText(node.text)}</span> : null;
       }
       case "ui-context": {
         const content = a.text || node.text || "";
@@ -500,8 +500,8 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         const tone = normalizeUiTone(a.tone);
         return (
           <div key={key} className="uic-fact">
-            {a.label ? <span className="uic-fact-lbl">{a.label}</span> : null}
-            {a.value ? <span className={`uic-fact-val${tone ? ` tone-${tone}` : ""}`}>{a.value}</span> : null}
+            {a.label ? <span className="uic-fact-lbl">{memberText(a.label)}</span> : null}
+            {a.value ? <span className={`uic-fact-val${tone ? ` tone-${tone}` : ""}`}>{memberText(a.value)}</span> : null}
           </div>
         );
       }
@@ -510,7 +510,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         return (
           <div key={key} className="uic-kv">
             <span className="uic-kv-k">{inline(a.label || "")}</span>
-            <span className={`uic-kv-v${tone ? ` tone-${tone}` : ""}`}>{a.value || ""}</span>
+            <span className={`uic-kv-v${tone ? ` tone-${tone}` : ""}`}>{memberText(a.value)}</span>
           </div>
         );
       }
@@ -518,8 +518,8 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         const tone = normalizeUiTone(a.tone);
         return (
           <div key={key} className="uic-total">
-            <span className="uic-total-k">{a.label || ""}</span>
-            <span className={`uic-total-v${tone ? ` tone-${tone}` : ""}`}>{a.value || ""}</span>
+            <span className="uic-total-k">{memberText(a.label)}</span>
+            <span className={`uic-total-v${tone ? ` tone-${tone}` : ""}`}>{memberText(a.value)}</span>
           </div>
         );
       }
@@ -528,9 +528,9 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         const action = parseUiAction(a.action, selectionMap);
         const isCopied = copiedKey === key;
         const lead = a.n
-          ? <span className={`uic-rank${a.n === "1" ? " is-first" : ""}`}>{a.n}</span>
+          ? <span className={`uic-rank${a.n === "1" ? " is-first" : ""}`}>{names(a.n)}</span>
           : a.initials
-            ? <span className="uic-avatar sm">{initialsFrom(a.initials)}</span>
+            ? <span className="uic-avatar sm">{initialsFrom(names(a.initials))}</span>
             : a.icon
               ? <span className="uic-item-ico"><UiIcon name={a.icon} size={15} /></span>
               : null;
@@ -544,7 +544,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
             {isCopied ? (
               <span className="uic-badge tone-positive">{L(host.lang, "Copied", "已复制")}</span>
             ) : a.value ? (
-              <span className={`uic-item-val${tone ? ` tone-${tone}` : ""}`}>{a.value}</span>
+              <span className={`uic-item-val${tone ? ` tone-${tone}` : ""}`}>{memberText(a.value, !action)}</span>
             ) : null}
           </>
         );
@@ -565,7 +565,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
           <div key={key} className="uic-legend">
             <span className={`uic-legend-dot tone-${tone}`} />
             <span className="uic-legend-lbl">{inline(a.label || "")}</span>
-            <span className="uic-legend-val">{a.value || a.share || ""}</span>
+            <span className="uic-legend-val">{memberText(a.value || a.share)}</span>
           </div>
         );
       }
@@ -573,12 +573,12 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         const isNow = parseUiBool(a.now);
         return (
           <div key={key} className={`uic-track${isNow ? " is-now" : ""}`}>
-            {a.n ? <span className="uic-track-n">{a.n}</span> : null}
+            {a.n ? <span className="uic-track-n">{names(a.n)}</span> : null}
             <div className="uic-item-body">
               <div className="uic-item-title">{memberText(a.title || "")}</div>
               {a.by ? <div className="uic-item-sub">{memberText(a.by)}</div> : null}
             </div>
-            {a.length ? <span className="uic-track-len">{a.length}</span> : null}
+            {a.length ? <span className="uic-track-len">{names(a.length)}</span> : null}
           </div>
         );
       }
@@ -589,9 +589,10 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
             <div className="uic-face-stack">
               {faces.map((f, i) => {
                 const fTone = normalizeUiAccent(f.attrs.tone);
+                const name = names(f.attrs.name);
                 return (
-                  <span key={i} className={`uic-face-chip face-${fTone}`} title={f.attrs.name || undefined}>
-                    {initialsFrom(f.attrs.name || "?")}
+                  <span key={i} className={`uic-face-chip face-${fTone}`} title={name || undefined}>
+                    {initialsFrom(name || "?")}
                   </span>
                 );
               })}
@@ -601,9 +602,9 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         );
       }
       case "ui-chart":
-        return <UiChart key={key} node={node} lang={host.lang} />;
+        return <UiChart key={key} node={node} lang={host.lang} names={names} />;
       case "ui-meter":
-        return <UiMeter key={key} node={node} />;
+        return <UiMeter key={key} node={node} names={names} />;
       case "ui-bar": {
         const amount = Math.max(0, parseUiNum(a.amount) ?? 0);
         const max = Math.max(1, parseUiNum(a.max) ?? 100);
@@ -614,8 +615,8 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         return (
           <div key={key} className="uic-level-bar">
             <div className="uic-level-head">
-              <span className="uic-level-lbl">{a.label || ""}</span>
-              <span className={`uic-level-val${tone ? ` tone-${tone}` : ""}`}>{a.value || `${Math.round(pct)}%`}</span>
+              <span className="uic-level-lbl">{memberText(a.label)}</span>
+              <span className={`uic-level-val${tone ? ` tone-${tone}` : ""}`}>{memberText(a.value) || `${Math.round(pct)}%`}</span>
             </div>
             <div className="uic-progress-track">
               <div className="uic-progress-fill tone-accent" style={{ width: `${pct}%` }} />
@@ -644,11 +645,11 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
                   strokeLinecap="round" transform={`rotate(-90 ${dim / 2} ${dim / 2})`}
                   className={`uic-ring-fill tone-${tone}`} />
               </svg>
-              <span className="uic-ring-center lg">{a.value || "0"}</span>
+              <span className="uic-ring-center lg">{names(a.value) || "0"}</span>
             </div>
             <div className="uic-score-meta">
-              <div className="uic-score-val">{a.value || "0"}<span className="uic-score-max"> / {a.max || "100"}</span></div>
-              {a.caption ? <div className="uic-score-cap">{a.caption}</div> : null}
+              <div className="uic-score-val">{names(a.value) || "0"}<span className="uic-score-max"> / {names(a.max) || "100"}</span></div>
+              {a.caption ? <div className="uic-score-cap">{memberText(a.caption)}</div> : null}
             </div>
           </div>
         );
@@ -662,7 +663,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         const tone = normalizeUiTone(a.tone) || "accent";
         return (
           <div key={key} className="uic-goal">
-            {a.value ? <div className="uic-goal-val">{a.value}</div> : null}
+            {a.value ? <div className="uic-goal-val">{memberText(a.value)}</div> : null}
             <div className="uic-progress-track lg">
               <div className={`uic-progress-fill tone-${tone}`} style={{ width: `${pct}%` }} />
               {markPct !== null ? <span className="uic-mark-tick" style={{ left: `${markPct}%` }} /> : null}
@@ -682,15 +683,15 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
               const st = ["done", "now", "next", "plan"].includes((ea.state || "").toLowerCase()) ? ea.state.toLowerCase() : "next";
               return (
                 <div key={i} className={`uic-event state-${st}`}>
-                  {hasAt ? <span className="uic-event-at">{ea.at || ""}</span> : null}
+                  {hasAt ? <span className="uic-event-at">{names(ea.at)}</span> : null}
                   <div className="uic-event-rail">
-                    {ea.n ? <span className="uic-event-num">{ea.n}</span> : <span className="uic-event-dot" />}
+                    {ea.n ? <span className="uic-event-num">{names(ea.n)}</span> : <span className="uic-event-dot" />}
                     {i < events.length - 1 ? <span className="uic-event-line" /> : null}
                   </div>
                   <div className="uic-event-body">
                     <div className="uic-event-head">
                       <span className="uic-event-title">{inline(ea.title || "")}</span>
-                      {ea.time ? <span className="uic-event-time">{ea.time}</span> : null}
+                      {ea.time ? <span className="uic-event-time">{names(ea.time)}</span> : null}
                     </div>
                     {ea.sub ? <div className="uic-event-sub">{inline(ea.sub)}</div> : null}
                   </div>
@@ -711,14 +712,14 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
               const dot = ["fill", "outline", "off"].includes((da.dot || "").toLowerCase()) ? da.dot.toLowerCase() : "";
               return (
                 <div key={i} className={`uic-day${isNow ? " is-now" : ""}`}>
-                  <span className="uic-day-lbl">{da.label || ""}</span>
+                  <span className="uic-day-lbl">{names(da.label)}</span>
                   {da.icon ? (
                     <span className="uic-day-ico"><UiIcon name={da.icon} size={16} /></span>
                   ) : dot ? (
                     <span className={`uic-day-dot dot-${dot}`} />
                   ) : null}
-                  {da.value ? <span className="uic-day-val">{da.value}</span> : null}
-                  {da.sub ? <span className="uic-day-sub">{da.sub}</span> : null}
+                  {da.value ? <span className="uic-day-val">{names(da.value)}</span> : null}
+                  {da.sub ? <span className="uic-day-sub">{names(da.sub)}</span> : null}
                 </div>
               );
             })}
@@ -730,20 +731,20 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         const total = segs.reduce((acc, s) => acc + Math.max(0, parseUiNum(s.attrs.value) ?? 0), 0) || 1;
         return (
           <div key={key} className="uic-daybar">
-            {a.label ? <div className="uic-daybar-lbl">{a.label}</div> : null}
+            {a.label ? <div className="uic-daybar-lbl">{memberText(a.label)}</div> : null}
             <div className="uic-seg-track lg">
               {segs.map((s, i) => {
                 const v = Math.max(0, parseUiNum(s.attrs.value) ?? 0);
                 const off = parseUiBool(s.attrs.off);
                 const sTone = off ? "faint" : (normalizeUiTone(s.attrs.tone) || "accent");
-                return <div key={i} className={`uic-seg tone-${sTone}`} style={{ width: `${(v / total) * 100}%` }} title={s.attrs.label || undefined} />;
+                return <div key={i} className={`uic-seg tone-${sTone}`} style={{ width: `${(v / total) * 100}%` }} title={names(s.attrs.label) || undefined} />;
               })}
             </div>
             {a.from || a.mid || a.to ? (
               <div className="uic-daybar-ticks">
-                <span>{a.from || ""}</span>
-                <span>{a.mid || ""}</span>
-                <span>{a.to || ""}</span>
+                <span>{names(a.from)}</span>
+                <span>{names(a.mid)}</span>
+                <span>{names(a.to)}</span>
               </div>
             ) : null}
           </div>
@@ -754,8 +755,8 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         return (
           <div key={key} className={`uic-route${isNames ? " is-names" : ""}`}>
             <div className="uic-route-end">
-              <div className="uic-route-code">{a.from || ""}</div>
-              {a.fromsub ? <div className="uic-route-sub">{a.fromsub}</div> : null}
+              <div className="uic-route-code">{names(a.from)}</div>
+              {a.fromsub ? <div className="uic-route-sub">{names(a.fromsub)}</div> : null}
             </div>
             <div className="uic-route-mid">
               <div className="uic-route-rail">
@@ -765,11 +766,11 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
                 <span className="uic-route-dash" />
                 <span className="uic-route-dot" />
               </div>
-              {a.note ? <div className="uic-route-note">{a.note}</div> : null}
+              {a.note ? <div className="uic-route-note">{names(a.note)}</div> : null}
             </div>
             <div className="uic-route-end right">
-              <div className="uic-route-code">{a.to || ""}</div>
-              {a.tosub ? <div className="uic-route-sub">{a.tosub}</div> : null}
+              <div className="uic-route-code">{names(a.to)}</div>
+              {a.tosub ? <div className="uic-route-sub">{names(a.tosub)}</div> : null}
             </div>
           </div>
         );
@@ -780,16 +781,16 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         return (
           <div key={key} className="uic-versus">
             <div className="uic-vs-side">
-              <div className={`uic-vs-name${homeTone ? ` tone-${homeTone}` : ""}`}>{a.home || ""}</div>
-              {a.homesub ? <div className="uic-vs-sub">{a.homesub}</div> : null}
+              <div className={`uic-vs-name${homeTone ? ` tone-${homeTone}` : ""}`}>{names(a.home)}</div>
+              {a.homesub ? <div className="uic-vs-sub">{names(a.homesub)}</div> : null}
             </div>
             <div className="uic-vs-center">
-              {a.score ? <div className="uic-vs-score">{a.score}</div> : null}
-              {a.note ? <div className="uic-vs-note">{a.note}</div> : null}
+              {a.score ? <div className="uic-vs-score">{names(a.score)}</div> : null}
+              {a.note ? <div className="uic-vs-note">{names(a.note)}</div> : null}
             </div>
             <div className="uic-vs-side right">
-              <div className={`uic-vs-name${awayTone ? ` tone-${awayTone}` : ""}`}>{a.away || ""}</div>
-              {a.awaysub ? <div className="uic-vs-sub">{a.awaysub}</div> : null}
+              <div className={`uic-vs-name${awayTone ? ` tone-${awayTone}` : ""}`}>{names(a.away)}</div>
+              {a.awaysub ? <div className="uic-vs-sub">{names(a.awaysub)}</div> : null}
             </div>
           </div>
         );
@@ -802,7 +803,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         return (
           <div key={key} className="uic-group">
             {a.label ? <div className="uic-group-lbl">{memberText(a.label)}</div> : null}
-            <div className="uic-chips" role="radiogroup" aria-label={a.label || name}>
+            <div className="uic-chips" role="radiogroup" aria-label={names(a.label || name)}>
               {opts.map((opt, i) => {
                 const val = opt.attrs.value || opt.text;
                 const active = current === val;

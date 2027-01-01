@@ -18,10 +18,28 @@ const reads = (page: Page) => page.evaluate(() => window.__swarmSent.filter(m =>
 const copied = (page: Page) => page.evaluate(() => window.__swarmSent.filter(m => m.action === "copyText").at(-1)?.text);
 const fence = (lang: string, text: string) => ["```" + lang, text, "```"].join("\n");
 base.describe.configure({ mode: "default" });
-base.use({ viewport: { width: 920, height: 620 } });
 for (const browserName of ["chromium", "webkit"] as const) base.describe(browserName, () => {
-  const test = base.extend({ browserName });
-  const west = base.extend({ browserName, timezoneId: "America/Los_Angeles" });
+  const test = base.extend({ browserName, viewport: { width: 920, height: 620 } });
+  const west = test.extend({ timezoneId: "America/Los_Angeles" });
+  test("a long frame during table layout catches up without replaying the entrance @gate", async ({ page }) => {
+    await page.clock.install();
+    await open(page);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 2000));
+    const gap = () => page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY);
+    expect(Math.abs(await gap())).toBeLessThanOrEqual(2);
+    const text = "| Step | Result |\n|---|---|\n" +
+      Array.from({ length: 25 }, (_, i) => `| ${i} | Ready |`).join("\n");
+    await receive(page, { type: "patch", sessionId: "chat",
+      upsert: [{ id: "table", ord: 25, ts: 125, kind: "agent", text }] });
+    // Let the compositor finish the entrance while the page misses its frames.
+    await page.clock.runFor(16);
+    await expect(page.locator(".md-table-wrap tbody tr")).toHaveCount(25);
+    await page.waitForTimeout(850);
+    expect(await gap()).toBeGreaterThan(300);
+    await page.clock.fastForward(850);
+    expect(Math.abs(await gap())).toBeLessThanOrEqual(2);
+    await page.clock.resume();
+  });
   west("local clock hints honor the date and leave code, links and ambiguous zones alone", async ({ page }) => {
     await page.clock.setFixedTime(new Date("2027-01-15T12:00:00Z"));
     const text = "Winter **2027-01-02 17:30 UTC**. Summer 2027-07-02 17:30 UTC. Check 1:30 HKT.\n\n" +
@@ -283,6 +301,7 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
   });
 
   phone("a trailing checklist link can be tapped at its center on a narrow phone @gate", async ({ page }) => {
+    expect(page.viewportSize()).toEqual({ width: 393, height: 852 });
     await page.goto("/index.html?demo=none");
     await receive(page, { type: "init", platform: "ios", phone: true, lang: "en" });
     await receive(page, { type: "dock", height: 120, keyboard: 0, panel: [23, 347, 112] });

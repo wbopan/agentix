@@ -247,6 +247,7 @@ export const useShell = () => useSyncExternalStore(subscribe, () => version);
 
 export const narrow = () => window.matchMedia("(max-width: 799px)").matches;
 export const touch = () => window.matchMedia("(pointer: coarse)").matches;
+export const chatCovered = () => S.route.name !== "chat" || S.drawer || !!S.lightbox || !!S.detail?.open;
 
 // The open chat when the route shows it.
 export const routeChat = (): Chat | null => {

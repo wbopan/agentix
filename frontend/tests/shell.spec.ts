@@ -602,6 +602,39 @@ test("on a phone the agents are a drawer @gate", async ({ page }) => {
   await expect(page.locator("#bar-title")).toHaveText("Phone drawer");
 });
 
+test("a drawer opened before chat loads delays read receipts until it closes @gate", async ({ page }) => {
+  const safari = await webkit.launch();
+  try {
+    for (const tab of [page, await safari.newPage()]) {
+      const id = await newConversation("Open the drawer");
+      const reads = () => hub.seen.filter(r => r.method === "POST" && r.path === "/v1/sessions/" + id + "/read");
+      await tab.setViewportSize({ width: 393, height: 832 });
+      await tab.context().addCookies([{ name: "agentix_web", value: hub.token, url: hub.url }]);
+      let release!: () => void;
+      const hold = new Promise<void>(resolve => { release = resolve; });
+      await tab.route("**/app/index.html", async route => { await hold; await route.continue(); });
+      try {
+        const loading = tab.waitForRequest("**/app/index.html");
+        await tab.goto(hub.url + "/#/chat/" + id, { waitUntil: "domcontentloaded" });
+        await loading;
+        await tab.getByRole("button", { name: "Show navigation" }).click();
+        await expect(tab.locator("#scrim")).toBeVisible();
+      } finally { release(); }
+      const frame = chatFrame(tab);
+      await expect(frame.locator("#root:not(.arriving) .user-text")).toContainText("Open the drawer");
+      hub.emit({ type: "items", session: id, remove: [], upsert: [
+        { id: id + "-reply", ord: 2, kind: "agent", text: "Behind the drawer", ts: Date.now() / 1000 },
+      ] });
+      await expect(frame.getByText("Behind the drawer")).toBeAttached();
+      await tab.waitForTimeout(900);
+      expect.soft(reads()).toHaveLength(0);
+      await tab.locator("#scrim").click({ position: { x: 380, y: 200 } });
+      await expect(frame.getByText("Behind the drawer")).toBeInViewport();
+      await expect.poll(reads).toHaveLength(1);
+    }
+  } finally { await safari.close(); }
+});
+
 test("previewImage blocks HTML/javascript URLs and opens safe images in the inline lightbox @gate", async ({ page }) => {
   const id = await newConversation("Lightbox chat");
   await signIn(page, `#/chat/${id}`);

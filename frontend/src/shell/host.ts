@@ -8,7 +8,7 @@ import { loadBoard } from "./data";
 import { closeAgentDetail, openAgentDetail } from "./detail";
 import { api, apiCamel, pageApi } from "./hub";
 import { agentLabels, looksFor } from "./looks";
-import { addPendingAnnotation, changed, getDraft, routeChat, S, setDraft, type Frame, type PageName, type Route } from "./store";
+import { addPendingAnnotation, changed, chatCovered, getDraft, routeChat, S, setDraft, type Frame, type PageName, type Route } from "./store";
 import { platform } from "./chat";
 import { retryConnection } from "./stream";
 
@@ -44,7 +44,7 @@ function parseRoute(): Route {
 // each same-origin page, since keyboard events don't bubble out of frames.
 export function openFind() {
   const find = S.frames.get("chat")?.win?.ChatFind;
-  if (S.route.name !== "chat" || !find || S.lightbox || S.detail?.open) return;
+  if (!find || chatCovered()) return;
   const field = document.getElementById("find-text") as HTMLInputElement | null;
   if (field) {
     field.select();
@@ -81,8 +81,8 @@ export function go() {
     S.frames.get("chat")?.win?.ChatFind?.findClear();
   }
   S.route = parseRoute();
-  toChat({ type: "setHidden", hidden: S.route.name !== "chat" });
   S.drawer = false;
+  toChat({ type: "setHidden", hidden: chatCovered() });
   const frame = frameFor(pageOf(S.route));
   if (frame.ready) show();
   changed();
@@ -137,8 +137,8 @@ function chatMessage(f: Frame, m: ChatAction) {
       break;
     }
     case "markReadReached": {
-      const chat = S.chat;
-      if (!chat || chat.id !== m.sessionId || S.route.name !== "chat" || S.route.id !== chat.id || document.hidden) return;
+      const chat = routeChat();
+      if (!chat || chat.id !== m.sessionId || chatCovered() || document.hidden) return;
       if (chat.state.manualUnread || S.sessions.get(chat.id)?.manualUnread) return;
       apiCamel<{ readAt?: number }>("POST", `/v1/sessions/${encodeURIComponent(chat.id)}/read`, {}).then(res => {
         const listed = S.sessions.get(chat.id);
@@ -152,6 +152,8 @@ function chatMessage(f: Frame, m: ChatAction) {
     case "ready":
       f.ready = true;
       f.win?.SwarmChat?.receive(chatInit());
+      // A drawer or detail view may have opened before the frame could receive updates.
+      f.win?.SwarmChat?.receive({ type: "setHidden", hidden: chatCovered() });
       f.win?.SwarmChat?.receive({ type: "setWindowActive", active: document.hasFocus() });
       f.win?.SwarmChat?.receive({ type: "inset", top: 0, bottom: 0 });
       if (S.route.name === "chat") show();

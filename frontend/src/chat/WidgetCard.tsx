@@ -17,6 +17,7 @@ export interface WidgetRenderCtx {
   sessionId: string;
   ownerHtml: (id: string) => string;
   agentTextHtml: AgentHelpers["agentTextHtml"];
+  agentNames: AgentHelpers["agentNames"];
   lang: Lang;
   platform: string;
   effectiveTheme: () => "light" | "dark";
@@ -167,6 +168,7 @@ export function WidgetBlock({ block, ctx, daySep }: { block: ChatBlock; ctx: Wid
           host={{
             lang: ctx.lang,
             agentTextHtml: ctx.agentTextHtml,
+            agentNames: ctx.agentNames,
             trackFold: ctx.trackFold,
             msgId,
             receipt: block.receipt,

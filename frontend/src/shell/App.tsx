@@ -12,7 +12,7 @@ import { recycle, send, setModel, toChat } from "./chat";
 import { openAgentDetail } from "./detail";
 import { homeShortcut, openFind, pageOf, PAGES } from "./host";
 import { lookOf, stateOf } from "./looks";
-import { changed, getDraft, removePendingAnnotation, routeChat, S, setDraft, touch, updatePendingAnnotationNote, useShell } from "./store";
+import { changed, chatCovered, getDraft, removePendingAnnotation, routeChat, S, setDraft, touch, updatePendingAnnotationNote, useShell } from "./store";
 
 const Icon = ({ children }: { children: ReactNode }) => <svg viewBox="0 0 24 24" aria-hidden="true">{children}</svg>;
 const Mark = ({ html, className }: { html: string; className: string }) => <span className={className} dangerouslySetInnerHTML={{ __html: html }} />;
@@ -455,7 +455,7 @@ function Lightbox() {
 
 export function App() {
   useShell();
-  const covered = S.route.name !== "chat" || S.drawer || !!S.lightbox || !!S.detail?.open;
+  const covered = chatCovered();
   useLayoutEffect(() => { toChat({ type: "setHidden", hidden: covered }); }, [covered]);
   useEffect(() => { document.body.classList.toggle("drawer-open", S.drawer); });
   return (

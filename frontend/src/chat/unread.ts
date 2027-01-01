@@ -27,6 +27,13 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
   const tailSize = new ResizeObserver(schedule);
   // A loaded card can be the same height as its placeholder.
   const cardReady = new MutationObserver(schedule);
+  // Observe the initial unread range independently of the visible tail.
+  // A card can grow past the viewport before the first visibility check.
+  const landingReady = new MutationObserver(land);
+  function cancelLanding() {
+    landingReady.disconnect();
+    pendingLanding = false;
+  }
   function pause() {
     clearTimeout(timer);
     timer = 0;
@@ -41,7 +48,7 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
     replies = [];
     tracking = false;
     since = acknowledged = undefined;
-    pendingLanding = false;
+    cancelLanding();
     scroll.setUnreadCount(0);
   }
   function active() {
@@ -81,6 +88,7 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
   function check() {
     frame = 0;
     if (!replies.length || replies.at(-1)!.ts <= (acknowledged ?? 0)) return;
+    if (pendingLanding && !scroll.isStickToBottom()) cancelLanding();
     if (!visible()) {
       pause();
       const bottom = innerHeight - scroll.dockState.covers;
@@ -144,13 +152,26 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
   }
   function land() {
     if (!pendingLanding || !marker.isConnected || state.loading || state.refreshing) return;
-    pendingLanding = false;
+    if (!scroll.isStickToBottom()) return cancelLanding();
+    landingReady.disconnect();
     const y = marker.getBoundingClientRect().top + scrollY - scroll.getSafeTop() - 16;
     if (scroll.contentHeight() - innerHeight > Math.max(0, y) + 1) {
       scroll.jumpTo(y);
       scroll.setBelowUnread(true);
       scroll.syncBackBottom();
+    } else {
+      // A short placeholder doesn't tell us whether the whole reply fits.
+      let waiting = false;
+      for (const { el } of replies) {
+        const card = el.querySelector("[data-read-pending]");
+        if (card) {
+          landingReady.observe(card, { attributeFilter: ["data-read-pending"] });
+          waiting = true;
+        }
+      }
+      if (waiting) return;
     }
+    pendingLanding = false;
     schedule();
   }
   function setBoundary(ts?: number, landOnOpen = true) {
@@ -168,14 +189,14 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
   document.addEventListener("toggle", schedule, true);
   new ResizeObserver(schedule).observe(document.body);
   return {
-    reset, setBoundary, update, land, schedule,
+    reset, setBoundary, update, land, schedule, cancelLanding,
     sent() {
       if (!tracking || !active()) return;
       acknowledge();
       pause();
       marker.remove();
       since = undefined;
-      pendingLanding = false;
+      cancelLanding();
       replies = [];
       scroll.setUnreadCount(0);
     },

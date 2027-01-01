@@ -28,9 +28,63 @@ const decision = {
 };
 
 base.describe.configure({ mode: "default" });
-base.use({ viewport: { width: 560, height: 840 } });
 for (const browserName of ["chromium", "webkit"] as const) base.describe(browserName, () => {
-  const test = base.extend({ browserName });
+  const test = base.extend({ browserName, viewport: { width: 560, height: 840 } });
+  const phone = base.extend({ browserName, viewport: { width: 393, height: 680 }, hasTouch: true, isMobile: true });
+
+  for (const scenario of ["long", "short", "navigated", "end", "immediate"] as const) {
+    phone("opening an unread decision respects its loaded height and the reader: " + scenario + " @gate", async ({ page }) => {
+      const text = scenario === "short" ? "Brief" : "Many lines of background. ".repeat(35).trim();
+      const card = { blocks: [...decision.card.blocks, { type: "context", text }] };
+      const history = Array.from({ length: 15 }, (_, i) => ({
+        id: "history-" + i, kind: "user", text: "Earlier request " + i, ord: i, ts: i + 1,
+      }));
+      const items = [...history, { ...tool({ bubbles: [], decision_ids: ["msg_1"] }), ord: 16 }];
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      await page.route("**/v1/decisions/msg_1", async route => {
+        if (scenario !== "immediate") await held;
+        await route.fulfill({ json: [{ ...decision, card }] });
+      });
+      const marker = page.locator(".unread-sep");
+      const reads = () => page.evaluate(() => window.__swarmSent.filter(m => m.action === "markReadReached").map(m => m.ts));
+      const position = () => page.evaluate(() => scrollY);
+      await page.goto("/index.html?demo=none");
+      expect(page.viewportSize()).toEqual({ width: 393, height: 680 });
+      await page.evaluate(items => {
+        window.SwarmChat!.receive({ type: "init", platform: "ios", phone: true });
+        window.SwarmChat!.receive({ type: "setSession", sessionId: "trial", state: "idle", items, unreadBoundary: 99 });
+      }, items);
+      let top = 0;
+      try {
+        await expect(page.locator("#root:not(.arriving)")).toBeVisible();
+        if (scenario !== "immediate") {
+          await expect(marker).toBeInViewport();
+          await expect(page.locator(".decision-stack [role=status]")).toBeVisible();
+          if (scenario === "navigated") {
+            const initial = await position();
+            expect(await page.evaluate(() => window.SwarmChat!.scrollToItem!("history-1", false))).toBe(true);
+            top = await position();
+            expect(top).toBeLessThan(initial);
+          } else if (scenario === "end") await page.keyboard.press("End");
+          await page.waitForTimeout(850);
+          expect(await reads()).toEqual([]);
+        }
+      } finally { release(); }
+      const lastChoice = page.locator(".live-decision .icard-radio").last();
+      await expect(lastChoice).toBeVisible();
+      if (scenario !== "short" && scenario !== "end") {
+        await page.waitForTimeout(1050);
+        expect.soft(await reads()).toEqual([]);
+        if (scenario === "navigated") expect(Math.abs(await position() - top)).toBeLessThan(2);
+        else await expect(marker).toBeInViewport();
+        await expect(lastChoice).not.toBeInViewport();
+        await page.evaluate(() => window.SwarmChat!.receive({ type: "command", name: "scrollToBottom" }));
+      }
+      await expect(lastChoice).toBeInViewport();
+      await expect.poll(reads).toEqual([100]);
+    });
+  }
 
   test("suggestions respect blocked composers and only insert on supported hosts", async ({ page }) => {
     const items = [tool({ suggested_replies: ["Review first", "Send this"] })];
@@ -449,6 +503,117 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await card.getByRole("button", { name: "Ask Reviewer" }).click();
     await expect(card.getByRole("region", { name: "Confirm message" })).toContainText("Ask @peer");
     expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "openMember").map(m => m.sessionId))).toEqual(["review"]);
+  });
+
+  test("card badges, facts, values and captions resolve people without changing action data @gate", async ({ page }) => {
+    const widget_code = '<ui-card><ui-header title="Ask @peer" badge="@peer"/><ui-badge>@peer</ui-badge>' +
+      '<ui-fact label="Lead" value="@peer"/><ui-kv label="Owner" value="@peer"/>' +
+      '<ui-item title="Review" value="@peer"/><ui-item title="Copy" value="@peer" action="copy: Notify @peer"/>' +
+      '<ui-total label="Notify" value="@peer"/><ui-faces names="@peer"><ui-face name="@peer"/></ui-faces>' +
+      '<ui-chart caption="Results for @peer"><ui-point label="@peer" value="3"/></ui-chart>' +
+      '<ui-route from="@peer" to="@unknown" names="true"/><ui-versus home="@peer" away="Guest"/></ui-card>';
+    await visit(page, [tool({ widget: { type: "ui-card", widget_code } })]);
+    const card = page.locator(".uic-card");
+    await expect(card.locator(".uic-title")).toHaveText("Ask Reviewer");
+    expect(await card.innerText()).not.toContain("@peer");
+    await expect(card.locator(".uic-badge .member-ref")).toHaveText(["Reviewer", "Reviewer"]);
+    await expect(card.locator(".uic-fact-val .member-ref, .uic-kv-v .member-ref, .uic-item-val .member-ref"))
+      .toHaveText(["Reviewer", "Reviewer", "Reviewer", "Reviewer"]);
+    await expect(card.locator(".uic-route")).toContainText("@unknown");
+    await expect(card.locator(".uic-face-chip")).toHaveAttribute("title", "Reviewer");
+    await expect(card.locator(".uic-chart")).toHaveAccessibleName("Results for Reviewer");
+    await expect(card.locator("button [role=link]")).toHaveCount(0);
+    await card.locator(".uic-kv-v").getByRole("link", { name: "Reviewer" }).click();
+    await card.getByRole("button", { name: "Copy Reviewer" }).click();
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "openMember").map(m => m.sessionId))).toEqual(["review"]);
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "copyText").map(m => m.text))).toEqual(["Notify @peer"]);
+  });
+
+  phone("badges and trailing values keep both the label and the named person visible @gate", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 760 });
+    const widget_code = '<ui-card><ui-header title="Assigned" badge="@peer"/><ui-badge>@peer</ui-badge>' +
+      '<ui-fact label="Lead" value="@peer"/><ui-kv label="Owner" value="@peer"/>' +
+      '<ui-item title="Review" value="@peer"/><ui-total label="Notify" value="@peer"/></ui-card>';
+    await visit(page, [tool({ widget: { type: "ui-card", widget_code } })]);
+    await page.evaluate(() => window.SwarmChat!.receive({ type: "init", platform: "ios", phone: true }));
+    const label = "Release planning and verification team";
+    await page.evaluate(members => window.SwarmChat!.receive({ type: "patch", members }),
+      [members[0], { ...members[1], label }]);
+    const people = page.locator(".uic-card .member-ref");
+    await expect(people).toHaveText(Array(6).fill(label));
+    const spills = await page.locator(".uic-card, .uic-card .member-ref, .uic-card .uic-item-title, .uic-card .uic-kv-k, .uic-card .uic-title")
+      .evaluateAll(nodes => nodes.filter(el => {
+        const rect = el.getBoundingClientRect();
+        const card = el.closest(".uic-card")!.getBoundingClientRect();
+        return rect.left < card.left - 1 || rect.right > card.right + 1 || rect.right > innerWidth ||
+          el.scrollWidth > el.clientWidth + 1 || rect.width === 0;
+      }).map(el => el.className));
+    expect(spills).toEqual([]);
+  });
+
+  test("compact card fields and reply chips resolve names while sending original text @gate", async ({ page }) => {
+    const card = { blocks: [
+      { type: "fields", fields: [{ label: "@peer", value: "Member" }] },
+      { type: "columns", columns: [{ label: "Owner", value: "@peer" }, { label: "@peer", value: "Assigned" }] },
+      { type: "table", headers: ["@peer", "Status"], rows: [["@peer", "Active"]] },
+      { type: "progress", label: "Ask @peer", value: 16 },
+    ] };
+    await visit(page, [tool({ card, suggested_replies: ["Ask @peer"] })]);
+    const chip = page.locator(".qr-chip");
+    await expect(page.locator(".icard-col-val").first()).toHaveText("Reviewer");
+    await expect(page.locator(".icard")).not.toContainText("@peer");
+    await expect(chip).toHaveText("Ask Reviewer");
+    await expect(chip.getByRole("link")).toHaveCount(0);
+    const label = "Planning <Team> & Review";
+    await page.evaluate(members => window.SwarmChat!.receive({ type: "patch", members }),
+      [members[0], { ...members[1], label }]);
+    await expect(page.locator(".icard-table td").first()).toHaveText(label);
+    await expect(chip).toHaveText("Ask " + label);
+    await expect(page.locator("team")).toHaveCount(0);
+    await chip.click();
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "send").map(m => m.text))).toEqual(["Ask @peer"]);
+  });
+
+  test("question choices keep IDs and typed answers through a member rename", async ({ page }) => {
+    const question = { id: "question", questions: [
+      { key: "reviewer", title: "Ask @peer?", options: [{ id: "select", name: "Ask @peer" }], other: "reason" },
+    ] };
+    await visit(page, [tool({})]);
+    await page.evaluate(question => window.SwarmChat!.receive({ type: "patch", question }), question);
+    const card = page.locator(".question-card.live");
+    await expect(card.locator(".question-title")).toHaveText("Ask Reviewer?");
+    const pick = card.locator(".question-opt");
+    await expect(pick.getByRole("link")).toHaveCount(0);
+    await pick.click();
+    await card.locator("textarea").fill("Discuss with @peer");
+    await page.evaluate(members => window.SwarmChat!.receive({ type: "patch", members }),
+      [members[0], { ...members[1], label: "Editor" }]);
+    await expect(pick.locator(".question-opt-name")).toHaveText("Ask Editor");
+    await expect(pick).toHaveAccessibleName("Ask Editor");
+    await expect(pick.locator(".question-mark .sym")).toHaveText("radio_button_checked");
+    await expect(pick).toHaveAttribute("aria-pressed", "true");
+    await expect(card.locator("textarea")).toHaveValue("Discuss with @peer");
+    await card.getByRole("button", { name: "Submit" }).click();
+    const replies = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "answer").map(m => m.payload));
+    expect(replies).toEqual([JSON.stringify({ answers: { reviewer: "select", reason: "Discuss with @peer" } })]);
+    await page.evaluate(() => window.SwarmChat!.receive({ type: "patch", question: null }));
+    await expect(page.locator(".question-card.answered .question-answer")).toHaveText("Ask Editor, Discuss with Editor");
+  });
+
+  test("pending quotes and completed checklists update when a member becomes known", async ({ page }) => {
+    const pending = { id: "pending", kind: "user", local: "failed", text: "> Ask @worker\n\nReview @worker", ts: 75, ord: 0 };
+    const plan = { id: "steps", ord: 1, ts: 76, kind: "tool", tool: { name: "update_steps", status: "done",
+      steps: [{ title: "Ask @worker", status: "completed" }] } };
+    await visit(page, [pending, plan, { ...tool({}), id: "final", ord: 2 }]);
+    const quote = page.locator(".pending-quote-text"), check = page.locator(".check-title");
+    await expect(quote).toHaveText("Ask @worker");
+    await expect(check).toHaveText("Ask @worker");
+    await page.evaluate(members => window.SwarmChat!.receive({ type: "patch", members }),
+      [...members, { ...members[1], name: "worker", label: "Editor" }]);
+    await expect(quote).toHaveText("Ask Editor");
+    await expect(check).toHaveText("Ask Editor");
+    await expect(check.getByRole("link")).toHaveCount(0);
+    await expect(page.locator(".pending-text")).toContainText("Editor");
   });
 
   test("long member names fit decision choices, prose and buttons at phone width @gate", async ({ page }) => {

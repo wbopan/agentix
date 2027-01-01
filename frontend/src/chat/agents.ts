@@ -249,6 +249,7 @@ export interface AgentHelpers {
   agentRef: (token: string | undefined, byLabel?: boolean) => AgentRef | null;
   agentChipHtml: (ref: AgentRef, labelHtml?: string | null, markHtml?: string, extraClass?: string) => string;
   agentTextHtml: (text: string, opts?: { interactive?: boolean }) => string;
+  agentNames: (text?: string) => string;
   membersKey: () => string;
   refreshMemberHints: () => void;
   relevantMembersKey: (text: string | undefined, requireBacktick: boolean) => string;
@@ -389,19 +390,28 @@ export function createAgentHelpers(deps: {
       `${markHtml || memberMarkHtml(ref.look)}<span class="member-ref-name">${name}</span></span>`;
   }
 
-  function agentTextHtml(text: string, { interactive = true } = {}): string {
+  function formatMentions(src: string, text: (s: string) => string, mention: (ref: AgentRef) => string): string {
+    if (!src.includes("@")) return text(src);
     let out = "";
     let last = 0;
-    const src = String(text || "");
     AGENT_ID_RE.lastIndex = 0;
     for (let m: RegExpExecArray | null; (m = AGENT_ID_RE.exec(src));) {
       const ref = agentRef(m[3], false);
       if (!ref?.known) continue;
       const at = m.index + m[1].length;
-      out += esc(src.slice(last, at)) + agentChipHtml(interactive ? ref : { ...ref, conv: "" });
+      out += text(src.slice(last, at)) + mention(ref);
       last = m.index + m[0].length;
     }
-    return out + esc(src.slice(last));
+    return out + text(src.slice(last));
+  }
+
+  function agentTextHtml(text: string, { interactive = true } = {}): string {
+    return formatMentions(String(text || ""), esc, ref => agentChipHtml(interactive ? ref : { ...ref, conv: "" }));
+  }
+
+  // Plain text for accessible names and compact figure labels.
+  function agentNames(text = ""): string {
+    return formatMentions(text, s => s, ref => ref.label);
   }
 
   window.SwarmMarkdown.mention = (id: string) => {
@@ -570,7 +580,7 @@ export function createAgentHelpers(deps: {
   loadAgentLabels();
 
   return {
-    cloneHtml, memberMarkHtml, agentRef, agentChipHtml, agentTextHtml,
+    cloneHtml, memberMarkHtml, agentRef, agentChipHtml, agentTextHtml, agentNames,
     membersKey, refreshMemberHints, relevantMembersKey, memberChipHtml, boardWhoHtml,
     renderUserSegment, userTextHtml, loadAgentLabels, agentLabelsMissed,
   };
