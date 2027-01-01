@@ -99,7 +99,11 @@ struct RuntimePluginCheck: Decodable, Hashable, Sendable {
     var tool: String?
     var text: String?
     var error: String?
-    var fromSingleCheck = false
+    // A check POST reports one result. Remember which part of its history
+    // came from the last full snapshot, even across multiple local retries.
+    private var snapshotBeforeAppend: Double?
+    private var confirmedThrough: Double { snapshotBeforeAppend ?? ts ?? 0 }
+    var hasLocalResults: Bool { snapshotBeforeAppend != nil }
 
     private enum CodingKeys: String, CodingKey {
         case ts, ok, secs, tool, text, error
@@ -112,11 +116,17 @@ struct RuntimePluginCheck: Decodable, Hashable, Sendable {
         return (ts ?? 0) > (other.ts ?? 0)
     }
 
-    /// A POST reports one probe. A GET for that same probe also includes
-    /// checks that other clients ran before it.
+    func appended(to previous: Self?) -> Self {
+        var result = self
+        result.snapshotBeforeAppend = previous?.confirmedThrough ?? 0
+        return result
+    }
+
+    /// Two reads can include the same local retry but different prior
+    /// checks from other clients. Prefer the more recent server history.
     func replacesHistory(of other: Self?) -> Bool {
-        isNewer(than: other) ||
-            (ts != nil && ts == other?.ts && !fromSingleCheck && other?.fromSingleCheck == true)
+        guard let other, let ts, ts == other.ts else { return isNewer(than: other) }
+        return confirmedThrough > other.confirmedThrough
     }
 }
 
@@ -172,7 +182,7 @@ struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
 
     mutating func record(_ result: RuntimePluginCheck) {
         guard result.isNewer(than: check) else { return }
-        check = result
+        check = result.appended(to: check)
         recent = (recent ?? []) + [result.ok]
     }
 
@@ -182,7 +192,7 @@ struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
         if latest.replacesHistory(of: check) {
             check = latest
             recent = history
-        } else if !latest.fromSingleCheck, let ts = latest.ts, ts == check?.ts, let history {
+        } else if !latest.hasLocalResults, let ts = latest.ts, ts == check?.ts, let history {
             // Both endpoints report the same rolling day, oldest first. With
             // an unchanged last probe, expired checks drop from the front.
             if let recent {
@@ -193,14 +203,16 @@ struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
     }
 
     mutating func synchronizeChecks(with detail: inout RuntimePluginDetail) {
-        if let check, detail.record(check) {
+        if let check, check.replacesHistory(of: detail.check) {
+            if check.isNewer(than: detail.check) { detail.checks?.append(check) }
+            detail.check = check
             // A list refresh may include several probes since the last detail
             // read. Use its complete strip until the full records arrive.
             if let recent, detail.checks?.map({ $0?.ok }) != recent { detail.checks = nil }
             return
         }
         mergeChecks(detail.check, history: detail.checks?.map { $0?.ok })
-        guard check?.fromSingleCheck == false, let checks = detail.checks,
+        guard check?.hasLocalResults == false, let checks = detail.checks,
               let recent, recent.count < checks.count else { return }
         let window = checks.suffix(recent.count)
         if window.map({ $0?.ok }) == recent { detail.checks = Array(window) }
@@ -247,12 +259,10 @@ struct RuntimePluginDetail: Decodable, Sendable {
     var checks: [RuntimePluginCheck?]?
     var tools: [RuntimePluginTool]?
 
-    @discardableResult
-    mutating func record(_ result: RuntimePluginCheck) -> Bool {
-        guard result.replacesHistory(of: check) else { return false }
-        if result.isNewer(than: check) { checks?.append(result) }
-        check = result
-        return true
+    mutating func record(_ result: RuntimePluginCheck) {
+        guard result.isNewer(than: check) else { return }
+        checks?.append(result)
+        check = result.appended(to: check)
     }
 }
 

@@ -29,7 +29,8 @@ final class RuntimeStore {
     var pluginDetails: [String: RuntimePluginDetail] = [:]
     var pluginDetailsFetched: [String: Date] = [:]
     var pluginDetailErrors: [String: String] = [:]
-    // The first detail read has no stored history to amend until its response arrives.
+    // Retain local checks only while a snapshot that might predate them is in flight.
+    @ObservationIgnored private var checksDuringListRead: [String: [RuntimePluginCheck]]?
     @ObservationIgnored private var checksDuringDetailRead: [String: [RuntimePluginCheck]] = [:]
     var checkingPlugins = Set<String>()
     var selectedPlugin: String?
@@ -167,11 +168,21 @@ final class RuntimeStore {
     }
 
     func loadPlugins(api: API) async {
+        guard !Task.isCancelled else { return }
+        let path = "/v1/plugins/overview"
         do {
-            let r: RuntimePluginsOverviewResponse = try await snapshot("/v1/plugins/overview", api: api)
+            checksDuringListRead = [:]
+            defer {
+                if latestRead[path] == nil { checksDuringListRead = nil }
+            }
+            let r: RuntimePluginsOverviewResponse = try await snapshot(path, api: api)
             pluginsFetched = .now
             let previous = Dictionary((plugins ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-            plugins = r.plugins.map { refreshedPlugin($0, replacing: previous[$0.name]) }
+            plugins = r.plugins.map { plugin in
+                var row = plugin
+                for result in checksDuringListRead?[row.name] ?? [] { row.record(result) }
+                return refreshedPlugin(row, replacing: previous[row.name])
+            }
             pluginsError = nil
             applyEnvPluginStates()
         } catch {
@@ -196,7 +207,7 @@ final class RuntimeStore {
             // A check can finish after the runner assembled the GET but before it arrived.
             // Reapply only newer probes, keeping the response's tools and prior history.
             for result in checksDuringDetailRead[name] ?? [] { d.record(result) }
-            if let previous = pluginDetails[name], previous.check?.isNewer(than: d.check) == true {
+            if let previous = pluginDetails[name], previous.check?.replacesHistory(of: d.check) == true {
                 d.check = previous.check
                 d.checks = previous.checks
             }
@@ -224,12 +235,12 @@ final class RuntimeStore {
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             let resp = try decoder.decode(RuntimePluginCheckResponse.self, from: data)
             guard !Task.isCancelled else { return nil }
-            if var ck = resp.check {
-                ck.fromSingleCheck = true
+            if let ck = resp.check {
                 if let idx = plugins?.firstIndex(where: { $0.name == name }) {
                     plugins?[idx].record(ck)
                 }
                 pluginDetails[name]?.record(ck)
+                checksDuringListRead?[name, default: []].append(ck)
                 checksDuringDetailRead[name]?.append(ck)
                 return ck.ok
             }
