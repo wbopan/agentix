@@ -35,7 +35,7 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
   for (const scenario of ["long", "short", "navigated", "end", "immediate"] as const) {
     phone("opening an unread decision respects its loaded height and the reader: " + scenario + " @gate", async ({ page }) => {
       const text = scenario === "short" ? "Brief" : "Many lines of background. ".repeat(35).trim();
-      const card = { blocks: [...decision.card.blocks, { type: "context", text }] };
+      const card = { blocks: [{ type: "section", text }, ...decision.card.blocks] };
       const history = Array.from({ length: 15 }, (_, i) => ({
         id: "history-" + i, kind: "user", text: "Earlier request " + i, ord: i, ts: i + 1,
       }));

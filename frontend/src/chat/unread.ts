@@ -71,7 +71,7 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
     if (!tail?.el.isConnected || !active()) return false;
     const rect = tail.el.getBoundingClientRect();
     const top = scroll.getSafeTop();
-    if (!rect.height || rect.bottom <= top || rect.bottom > innerHeight - scroll.dockState.covers + 1) return false;
+    if (!rect.height || rect.bottom <= top || rect.bottom > scroll.readableBottom() + 1) return false;
     // Wait for the visible part of the conversation, including cards above
     // a short final reply. Offscreen history may be loaded lazily.
     for (let i = replies.length - 1; i >= 0; i--) {
@@ -91,7 +91,7 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
     if (pendingLanding && !scroll.isStickToBottom()) cancelLanding();
     if (!visible()) {
       pause();
-      const bottom = innerHeight - scroll.dockState.covers;
+      const bottom = scroll.readableBottom();
       const ids = new Set<string>();
       for (let i = replies.length - 1; i >= 0 && replies[i].el.getBoundingClientRect().bottom > bottom + 1; i--) {
         ids.add(replies[i].id);

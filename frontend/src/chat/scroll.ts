@@ -211,9 +211,13 @@ export function createScrollController(deps: ScrollDeps) {
   }
   tellTrace();
 
+  function readableBottom(): number {
+    // The host reports the composer. The laid-out dock also includes the pending tray.
+    return Math.max(0, window.innerHeight - Math.max(dockState.covers, dockReported));
+  }
+
   function maxFloorHeight(): number {
-    const dockOcc = Math.max(dockState.covers, dockReported > 0 ? dockReported : 0);
-    const visible = Math.max(0, window.innerHeight - dockOcc);
+    const visible = readableBottom();
     // Always keep at least half of the visible transcript viewport above the dock/keyboard
     // occupied by real messages so a floor spacer can never push the entire list off-screen.
     return Math.max(0, Math.min(window.innerHeight * 0.45, visible * 0.45));
@@ -928,6 +932,7 @@ export function createScrollController(deps: ScrollDeps) {
     syncTopFade,
     getSafeTop,
     getSafeBottom,
+    readableBottom,
     hasHardwareKeyboard,
     setHardwareKeyboard,
     syncVisualViewport,

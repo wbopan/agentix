@@ -103,6 +103,41 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     expect(await reads(page)).toEqual([]);
     await expect.poll(() => reads(page)).toEqual([{ action: "markReadReached", sessionId: "chat", ts: 100 }]);
   });
+  test("pending messages above the composer reduce the area for reading and finding replies @gate", async ({ page }) => {
+    await page.setViewportSize({ width: 393, height: 740 });
+    await page.goto("/index.html?demo=none");
+    await receive(page, { type: "init", platform: "ios", phone: true, lang: "en" });
+    await receive(page, { type: "dock", height: 120, keyboard: 0, panel: [18, 357, 100] });
+    const pending = { id: "pending", ord: 0, ts: 95, kind: "user", local: "failed",
+      text: "Start with the release notes and ask another reviewer for feedback." };
+    const replies = items.map((it, i) => ({ ...it, ord: i + 1,
+      text: i === 12 ? "Unique target" : "This is the latest update for you." }));
+    await receive(page, { type: "setSession", sessionId: "chat", state: "idle", unreadBoundary: 99, items: [pending, ...replies] });
+    await expect(page.locator("#root:not(.arriving)")).toBeVisible();
+    const tray = page.locator(".pending-card");
+    await expect(tray).toBeVisible();
+    const tail = page.locator('[data-block-id="r24"] .agent-body');
+    const overlap = () => tail.evaluate(el => {
+      const a = el.getBoundingClientRect(), b = document.querySelector(".pending-card")!.getBoundingClientRect();
+      const x = (Math.max(a.left, b.left) + Math.min(a.right, b.right)) / 2, y = a.top + a.height / 2;
+      return { distance: y - (b.top + b.height / 2), covered: !!document.elementFromPoint(x, y)?.closest(".pending-card") };
+    });
+    await page.mouse.move(74, 130);
+    await page.mouse.wheel(0, Math.round((await overlap()).distance));
+    await expect.poll(async () => (await overlap()).covered).toBe(true);
+    await page.waitForTimeout(900);
+    expect((await overlap()).covered).toBe(true);
+    expect.soft(await reads(page)).toEqual([]);
+    const offset = await page.evaluate(() => {
+      window.ChatFind!.find("Unique target");
+      const match = ([...CSS.highlights.get("chat-find-active")!][0] as Range).getBoundingClientRect();
+      return match.top + match.height / 2 - document.querySelector(".pending-card")!.getBoundingClientRect().top / 2;
+    });
+    expect.soft(Math.abs(offset)).toBeLessThan(2);
+    await receive(page, { type: "command", name: "scrollToBottom" });
+    await expect.poll(async () => (await overlap()).covered).toBe(false);
+    await expect.poll(() => reads(page)).toEqual([{ action: "markReadReached", sessionId: "chat", ts: 124 }]);
+  });
   test("an already read chat tracks incoming replies without repositioning the reader", async ({ page }) => {
     await open(page, { readTracking: true });
     await expect(page.locator(".unread-sep")).toHaveCount(0);

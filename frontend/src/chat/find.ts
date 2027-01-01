@@ -63,7 +63,7 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
   }
   function jump(rect: DOMRect) {
     const top = scroll.getSafeTop();
-    const height = Math.max(0, innerHeight - scroll.dockState.covers - top);
+    const height = Math.max(0, scroll.readableBottom() - top);
     scroll.jumpTo(scrollY + rect.top - top - Math.max(12, (height - rect.height) / 2));
   }
   function show(move: boolean) {
