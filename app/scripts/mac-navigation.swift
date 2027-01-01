@@ -161,6 +161,14 @@ struct NavigationCheck {
         precondition(one.current == "first" && two.current == "second" && !two.canGoBackMain)
         one.goForwardMain()
         precondition(one.current == "second" && two.current == "second")
+        let prior = one.mainHistory.entries.firstIndex(of: .chat("first"))!
+        precondition(one.mainHistoryTitle(.chat("first")) == "first")
+        one.selectMainHistory(index: prior, entry: .chat("peer"))
+        precondition(one.current == "second", "A stale menu redirected the main chat")
+        one.selectMainHistory(index: prior, entry: .chat("first"))
+        precondition(one.current == "first" && two.current == "second" && one.canGoForwardMain)
+        one.goForwardMain()
+        precondition(one.current == "second" && !one.canGoForwardMain)
         print("Two AppKit windows, pane routing, history and swipe ownership passed")
 
         let host = one.rootHost

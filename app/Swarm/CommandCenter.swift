@@ -28,6 +28,12 @@ struct CommandCenter: View {
     @State private var caretToEndToken: Int
     @State private var picked = 0
     @State private var searchFailed = false
+    @State private var searchAttempt = 0
+
+    private struct BodySearch: Equatable {
+        var term: String
+        var attempt: Int
+    }
     @State private var matches: [SearchHit] = []
     @State private var matchedQuery = ""
 #if os(macOS)
@@ -89,6 +95,7 @@ struct CommandCenter: View {
         var archived = false
         var keys: String?
         var message: String?
+        var matchedAt: Double?
     }
 
     private enum Mark {
@@ -148,11 +155,13 @@ struct CommandCenter: View {
             if let i = positions[hit.id] {
                 result[i].detail = hit.snippet
                 result[i].message = hit.source == "title" ? nil : hit.sourceId
+                result[i].matchedAt = hit.source == "title" ? nil : hit.ts
             } else {
                 positions[hit.id] = result.count
                 result.append(Row(id: hit.id, kind: .agent, title: hit.title, detail: hit.snippet,
                                   mark: .conversation(hit.id), archived: index.archived.contains(hit.id),
-                                  message: hit.source == "title" ? nil : hit.sourceId))
+                                  message: hit.source == "title" ? nil : hit.sourceId,
+                                  matchedAt: hit.source == "title" ? nil : hit.ts))
             }
         }
         return result
@@ -348,7 +357,7 @@ struct CommandCenter: View {
             back(closing: true)
         }
 #endif
-        .task(id: bodyQuery) {
+        .task(id: BodySearch(term: bodyQuery, attempt: searchAttempt)) {
             let term = bodyQuery
             matchedQuery = ""
             searchFailed = false
@@ -366,6 +375,26 @@ struct CommandCenter: View {
             if case .pick? = stack.last, next.isEmpty { return }
             picked = 0
         }
+    }
+
+    private var failedQuery: Bool {
+        searchFailed && !bodyQuery.isEmpty && matchedQuery == bodyQuery
+    }
+
+    private var retrySearch: some View {
+        HStack {
+            Text("Couldn’t search messages").foregroundStyle(Color.ink2)
+            Button("Retry") {
+                searchAttempt &+= 1
+                focusToken &+= 1
+#if !os(macOS)
+                focused = true
+#endif
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Retry Message Search")
+        }
+        .font(.caption)
     }
 
     private func card(_ rows: [Row], maxList: CGFloat) -> some View {
@@ -387,21 +416,23 @@ struct CommandCenter: View {
                 Divider()
                 list(rows)
                     .frame(height: min(CGFloat(rows.count) * 40 + 12, maxList))
-                if searchFailed && matchedQuery == bodyQuery {
-                    Text("Couldn’t search messages").font(.caption).foregroundStyle(Color.ink2).padding(.bottom, 8)
-                }
+                if failedQuery { retrySearch.padding(.bottom, 8) }
 #if os(macOS)
-                if stack.isEmpty && !(searchFailed && matchedQuery == bodyQuery) {
+                if stack.isEmpty && !failedQuery {
                     Text(footerHint(rows)).font(.caption).foregroundStyle(Color.ink2).padding(.bottom, 8)
                 }
 #endif
             } else if !isInput, !query.isEmpty {
                 Divider()
-                Text(matchedQuery != bodyQuery ? "Searching…" : searchFailed ? "Couldn’t search messages" : "No Results")
-                    .font(.ui(size: 14))
-                    .foregroundStyle(Color.ink2)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
+                if failedQuery {
+                    retrySearch.padding(.vertical, 14)
+                } else {
+                    Text(matchedQuery != bodyQuery ? "Searching…" : "No Results")
+                        .font(.ui(size: 14))
+                        .foregroundStyle(Color.ink2)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                }
             }
         }
         .glassPanel(.rect(cornerRadius: Corner.card))
@@ -506,7 +537,7 @@ struct CommandCenter: View {
                 .frame(width: 22, height: 22)
                 Text(row.title).font(.ui(size: 15)).lineLimit(1)
                 if let detail = row.detail {
-                    if row.message != nil, !detail.contains("@") {
+                    if row.matchedAt != nil {
                         Text(SearchSnippet.highlight(detail, query: term, size: 13))
                             .font(.ui(size: 13)).foregroundStyle(Color.ink2).lineLimit(1)
                     } else {
@@ -514,6 +545,16 @@ struct CommandCenter: View {
                     }
                 }
                 Spacer(minLength: 8)
+                if let timestamp = row.matchedAt {
+                    HStack(spacing: 4) {
+                        Image(systemName: "text.bubble")
+                            .accessibilityLabel("Matching Message")
+                        if timestamp > 0 { Text(ago(timestamp)).monospacedDigit() }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Color.ink2)
+                    .fixedSize()
+                }
                 if row.archived {
                     Text("Archived")
                         .font(.ui(size: 11, weight: .medium))

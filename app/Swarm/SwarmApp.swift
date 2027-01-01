@@ -1994,6 +1994,15 @@ final class Nav {
         }
     }
 
+    func selectMainHistory(index: Int, entry: MainDestination) {
+        guard mainHistory.select(at: index, matching: entry) else { return }
+        applyMainDestination(entry, model: appModel)
+    }
+
+    func mainHistoryTitle(_ entry: MainDestination) -> String {
+        title(for: entry, model: appModel)
+    }
+
     func backMainTitle(model: AppModel? = nil) -> String? {
         mainHistory.peekBack().map { title(for: $0, model: model ?? appModel) }
     }

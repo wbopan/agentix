@@ -1460,6 +1460,27 @@ extension Nav {
 
 // MARK: Menu bar
 
+private struct MainHistoryMenu: View {
+    let nav: Nav
+
+    var body: some View {
+        let history = nav.mainHistory
+        Menu("Main History") {
+            ForEach(history.entries.indices.reversed(), id: \.self) { index in
+                let entry = history.entries[index]
+                Button {
+                    nav.selectMainHistory(index: index, entry: entry)
+                } label: {
+                    Label(nav.mainHistoryTitle(entry), systemImage: index == history.index ? "checkmark" :
+                            index < history.index ? "arrow.backward" : "arrow.forward")
+                }
+                .disabled(index == history.index)
+            }
+        }
+        .disabled(history.entries.count < 2)
+    }
+}
+
 struct SwarmCommands: Commands {
     let model: AppModel
     @FocusedValue(Nav.self) private var nav
@@ -1560,6 +1581,7 @@ struct SwarmCommands: Commands {
         CommandMenu("Chat") {
             item(Cmd.back)
             item(Cmd.forward)
+            if let nav { MainHistoryMenu(nav: nav) }
             item(Cmd.nextChat)
             item(Cmd.previousChat)
             Menu("Go to Chat") {

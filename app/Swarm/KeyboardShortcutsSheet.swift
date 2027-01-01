@@ -4,19 +4,45 @@ struct KeyboardShortcutsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
 
+    private var gestures: [(title: String, action: String)] {
+#if os(macOS)
+        let items = [
+            ("Dictate in an empty composer or reply", "Hold Space"),
+            ("Go back or forward", "Swipe with two fingers"),
+            ("Nest a pin", "Drag it onto a chat"),
+        ]
+#else
+        let items = [
+            ("Dictate", "Press and hold the composer"),
+            ("Nest a pin", "Drag its handle onto a chat in Reorder mode"),
+        ]
+#endif
+        return (items + [("Reply to a passage", "Select text")]).filter { matches([$0.0, $0.1, "Gestures"]) }
+    }
+
+    private func matches(_ words: [String]) -> Bool {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty || words.contains { $0.localizedStandardContains(term) }
+    }
+
+    private var commands: [AppCommand] {
+        Cmd.all.filter { command in
+#if !os(macOS)
+            if [Cmd.newWindow.id, Cmd.detach.id].contains(command.id),
+               Idiom.current != .pad || !UIApplication.shared.supportsMultipleScenes { return false }
+#endif
+            guard let glyphs = command.glyphs else { return false }
+            return matches([command.group.rawValue, command.title, glyphs] + command.zh)
+        }
+    }
+
     var body: some View {
+        let shortcuts = commands
+        let hints = gestures
         NavigationStack {
             List {
                 ForEach(AppCommand.Group.allCases, id: \.rawValue) { group in
-                    let commands = Cmd.all.filter { command in
-#if !os(macOS)
-                        if [Cmd.newWindow.id, Cmd.detach.id].contains(command.id),
-                           Idiom.current != .pad || !UIApplication.shared.supportsMultipleScenes { return false }
-#endif
-                        return command.group == group && command.glyphs != nil
-                            && (search.isEmpty || command.title.localizedCaseInsensitiveContains(search)
-                                || command.glyphs?.contains(search) == true)
-                    }
+                    let commands = shortcuts.filter { $0.group == group }
                     if !commands.isEmpty {
                         Section(group.rawValue) {
                             ForEach(commands) { command in
@@ -26,6 +52,18 @@ struct KeyboardShortcutsSheet: View {
                             }
                         }
                     }
+                }
+                if !hints.isEmpty {
+                    Section("Gestures") {
+                        ForEach(hints, id: \.title) { hint in
+                            LabeledContent(hint.title, value: hint.action)
+                        }
+                    }
+                }
+            }
+            .overlay {
+                if hints.isEmpty && shortcuts.isEmpty {
+                    ContentUnavailableView.search(text: search)
                 }
             }
             .searchable(text: $search)

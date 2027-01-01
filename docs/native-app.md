@@ -20,8 +20,9 @@ Choose **Open in Main** to move a conversation to the main column without pinnin
 On Mac and on iPads that support multiple scenes, use **Open in New Window** on
 an agent or press ⇧⌘N for a new window at Everything. Use ⌥⇧⌘O to open the side
 pane’s chat, file or artifact in a separate window. Each window keeps its own
-history. On Mac, press ⌘Return in Command Center to open the selected agent or
-page in a new window.
+history. Use **Chat → Main History** to return to a previous chat or page.
+The side pane has its own history in the Back button’s context menu.
+On Mac, press ⌘Return in Command Center to open the selected agent or page in a new window.
 
 Drag an empty part of the toolbar above the sidebar or chat to move the window.
 With title bar double-click set to Zoom, double-click there to resize or restore the window.
@@ -31,7 +32,9 @@ With title bar double-click set to Zoom, double-click there to resize or restore
 Press ⌘P for Command Center or ⌘K to search messages. Press ⌘F to search
 from the sidebar. The sidebar search field lets you narrow results to
 **Messages** or browse **Archived** conversations before typing.
-Both Command Center and sidebar search can show message snippets. A result with a message ID opens the matching message when available.
+Both Command Center and sidebar search show message snippets. If searching
+the Hub fails, you can retry while keeping local results. A result with a
+message ID opens the matching message when available.
 If an older transcript renderer cannot jump to that ID, the app offers text matches.
 
 Use **Find in Chat** in the conversation menu or ⇧⌘F to search the active

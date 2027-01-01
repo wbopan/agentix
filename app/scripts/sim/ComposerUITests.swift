@@ -194,8 +194,15 @@ final class ComposerUITests: XCTestCase {
             return
         }
         input.tap()
-        input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: sample.count))
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        app.typeKey("a", modifierFlags: .command)
+        app.typeText(XCUIKeyboardKey.delete.rawValue)
         XCTAssertTrue(voice.waitForExistence(timeout: 5), "clearing the draft must restore voice input")
+        XCTAssertFalse(app.buttons["Send"].exists)
+        XCTAssertEqual(input.value as? String ?? "", "")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(voice.waitForExistence(timeout: 25), "a cleared draft reappeared after relaunch")
         XCTAssertFalse(app.buttons["Send"].exists)
     }
 
