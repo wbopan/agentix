@@ -153,7 +153,13 @@ const DEFAULTS: Record<Family, Account> = {
 export interface AccountFiles { state?: string; home?: string }
 
 let cache: { key: string; accounts: Account[] } | null = null;
-const sig = (p: string) => { try { const s = statSync(p); return `${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return "-"; } };
+const sig = (p: string) => {
+  try {
+    // Most optional account files are absent. Avoid building an Error for each session in a board refresh.
+    const s = statSync(p, { throwIfNoEntry: false });
+    return s ? `${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}` : "-";
+  } catch { return "-"; }
+};
 
 export function accountsSignature(o: AccountFiles = {}): string {
   const state = o.state ?? STATE, home = o.home ?? HOME;
