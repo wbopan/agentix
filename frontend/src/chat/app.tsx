@@ -202,8 +202,8 @@ import "../fileview/main";
     const box = el.getBoundingClientRect();
     const top = scroll.getSafeTop() + 12;
     const bottom = scroll.readableBottom() - 12;
-    if (box.top < top || box.height > bottom - top) scroll.jumpTo(scrollY + box.top - top);
-    else if (box.bottom > bottom) scroll.jumpTo(scrollY + box.bottom - bottom);
+    if (box.top < top || box.height > bottom - top) scroll.jumpTo(scrollY + box.top - top, el);
+    else if (box.bottom > bottom) scroll.jumpTo(scrollY + box.bottom - bottom, el);
   };
   const cardCtx = (): CardRenderCtx => ({
     ownerHtml,

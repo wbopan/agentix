@@ -176,6 +176,45 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await expect.poll(position).toEqual([2, 2, "msg_2"]);
   });
 
+  for (const kind of ["Find", "item"] as const) {
+    test(kind + " navigation during a decision fold keeps the destination in view @gate", async ({ page }) => {
+      const card = { blocks: [{ type: "section", text: "Check this list first. ".repeat(5) }, ...decision.card.blocks] };
+      await page.route("**/v1/decisions/msg_1", route => route.fulfill({ json: [{ ...decision, card }] }));
+      const messages = Array.from({ length: 36 }, (_, i) => ({
+        id: "target-" + i, ord: i + 2, ts: 101 + i, kind: "user", text: "Later request " + i,
+      }));
+      await visit(page, [tool({ bubbles: [], decision_ids: ["msg_1"] }), ...messages]);
+      const defer = page.getByRole("button", { name: "Not now" });
+      await expect(defer).toBeVisible();
+      await page.keyboard.press("Home");
+      await expect(defer).toBeInViewport();
+      await page.waitForTimeout(720);
+      const text = page.getByText("Later request 18", { exact: true });
+      const target = page.locator(".user-bubble").filter({ has: text });
+      await expect(target).not.toBeInViewport();
+      const selected = await defer.evaluate(async (button, kind) => {
+        button.click();
+        await new Promise<number>(resolve => requestAnimationFrame(resolve));
+        const moving = document.querySelector(".live-decision")!.getAnimations().length;
+        const found = kind === "Find" ? window.ChatFind!.find("Later request 18").total === 1 :
+          window.SwarmChat!.scrollToItem!("target-18", false);
+        return { moving, found, y: scrollY };
+      }, kind);
+      expect(selected.found).toBe(true);
+      expect(selected.moving).toBeGreaterThan(0);
+      expect(selected.y).toBeGreaterThan(0);
+      await page.waitForTimeout(580);
+      await expect(target).toBeInViewport({ ratio: 1 });
+      const position = await text.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return { visible: rect.top >= 0 && rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight,
+          distance: Math.abs((rect.top + rect.bottom) / 2 - innerHeight / 2) };
+      });
+      expect(position.visible).toBe(true);
+      expect(position.distance).toBeLessThan(2);
+    });
+  }
+
   test("suggestions respect blocked composers and only insert on supported hosts", async ({ page }) => {
     const items = [tool({ suggested_replies: ["Review first", "Send this"] })];
     await visit(page, items);
@@ -494,6 +533,50 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await visit(page, draftItems, "separate");
     await expect(card.getByRole("status")).toContainText("Planner reported sending this message");
   });
+
+  for (const mode of ["shortcut", "host"] as const) {
+    phone("a draft reveals Undo and restores its subject above the composer: " + mode + " @gate", async ({ page }) => {
+      const requests: string[] = [];
+      await page.route("**/v1/drafts", route => {
+        requests.push(route.request().postDataJSON().action);
+        return route.fulfill({ json: { ...draft, canEditSubject: true,
+          reply_to: { from: "Teammate", snippet: "Can we move our weekly meeting to Friday? Please confirm the new time." },
+        } });
+      });
+      const later = Array.from({ length: 20 }, (_, i) => ({
+        id: "later-" + i, ord: i + 3, ts: 103 + i, kind: "user", text: "Update " + i,
+      }));
+      await page.emulateMedia({ reducedMotion: mode === "shortcut" ? "no-preference" : "reduce" });
+      await visit(page, [...draftItems, ...later]);
+      await page.evaluate(() => {
+        window.SwarmChat!.receive({ type: "init", platform: "ios", phone: true });
+        window.SwarmChat!.receive({ type: "dock", height: 390, settled: true });
+      });
+      const card = page.locator(".widget-draft");
+      const subject = card.getByRole("textbox", { name: "Subject" });
+      const undo = card.getByRole("button", { name: "Undo" });
+      const available = (el: Element) => {
+        const r = el.getBoundingClientRect();
+        return r.top >= 0 && r.bottom <= innerHeight - 390 && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      };
+      await expect(subject).toBeEnabled();
+      await page.keyboard.press("Home");
+      await expect.poll(() => subject.evaluate(available)).toBe(true);
+      await subject.fill("Reschedule");
+      if (mode === "shortcut") await subject.press("Meta+Enter");
+      else await page.evaluate(() => window.SwarmChat!.receive({ type: "command", name: "submitQueue" }));
+      await expect(undo).toBeFocused();
+      await page.waitForTimeout(450);
+      expect(await undo.evaluate(available)).toBe(true);
+      if (mode === "shortcut") await undo.tap();
+      else await page.keyboard.press("Escape");
+      await expect(subject).toBeFocused();
+      await expect(subject).toHaveValue("Reschedule");
+      await expect.poll(() => subject.evaluate(available)).toBe(true);
+      await page.waitForTimeout(3000);
+      expect(requests).toEqual(["read"]);
+    });
+  }
 
   test("an oversized draft stays editable and navigation cancels a pending submission", async ({ page }) => {
     const requests: string[] = [];

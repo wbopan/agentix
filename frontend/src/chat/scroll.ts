@@ -229,14 +229,14 @@ export function createScrollController(deps: ScrollDeps) {
     setFloor(Math.min(maxFloorHeight(), floorHeight() + delta));
   }
 
-  function pinBlock(): void {
+  function pinBlock(destination?: HTMLElement): void {
     if (pin?.readingFold && folds.size && !stickToBottom && pin.anchors[0].el.isConnected && !readerScrolling(performance.now())) return;
     pin = null;
     if (appState.screen !== "chat" || !deps.getTranscriptEl()) return;
     const anchors = deps.visiblePinAnchors(stickToBottom);
     if (anchors.length) {
       const readingFold = !stickToBottom && folds.size > 0;
-      if (readingFold) anchors[0] = readerFoldAnchor(anchors, folds);
+      if (readingFold) anchors[0] = destination ?? readerFoldAnchor(anchors, folds);
       pin = { anchors: anchors.map((el) => ({ el, top: layoutDocTop(el) })), y: window.scrollY, readingFold };
     }
   }
@@ -401,6 +401,22 @@ export function createScrollController(deps: ScrollDeps) {
     reportArrival(appState.sessionId);
   }
 
+  function resetReaderInput(): void {
+    lastReaderScroll = lastScrollKey = -1e9;
+    releasedAt = 0;
+    wheel.reset();
+  }
+
+  function startBottomJump(end: number, gap: number): void {
+    const jump: BottomJump = bottomJump = { start: performance.now(), end, gap, force: false };
+    window.setTimeout(() => {
+      if (bottomJump === jump) {
+        jump.force = true;
+        followNow(loopContent);
+      }
+    }, jumpMs + 16);
+  }
+
   function scrollToBottom(smooth: boolean): void {
     floorTotal = 0;
     setFloor(0);
@@ -408,21 +424,12 @@ export function createScrollController(deps: ScrollDeps) {
     stickToBottom = true;
     bottomJump = null;
     if (smooth) {
-      lastReaderScroll = -1e9;
-      wheel.reset();
-      lastScrollKey = -1e9;
-      releasedAt = 0;
+      resetReaderInput();
       const end = floorTotal - window.innerHeight;
-      const jump: BottomJump = bottomJump = { start: performance.now(), end, gap: end - window.scrollY, force: false };
+      startBottomJump(end, end - window.scrollY);
       if (loopRaf) cancelAnimationFrame(loopRaf);
       loopRaf = 0;
       followBottom();
-      window.setTimeout(() => {
-        if (bottomJump === jump) {
-          jump.force = true;
-          followNow(loopContent);
-        }
-      }, jumpMs + 16);
     } else {
       setScroll(Math.max(0, document.documentElement.scrollHeight - window.innerHeight));
     }
@@ -911,13 +918,14 @@ export function createScrollController(deps: ScrollDeps) {
     composer,
     dockState,
     distanceFromBottom,
-    jumpTo(y: number) {
+    jumpTo(y: number, destination?: HTMLElement) {
       bottomJump = null;
-      wheel.reset();
+      resetReaderInput();
       snapUntil = 0;
       setScroll(Math.max(0, y));
       stickToBottom = distanceFromBottom() < 1;
-      pinBlock();
+      pin = null; // A jump supersedes the position captured at the start of a fold.
+      pinBlock(destination);
       syncBackBottom();
     },
     setUnreadCount(count: number) {
@@ -961,15 +969,7 @@ export function createScrollController(deps: ScrollDeps) {
     scheduleNavSync,
     markUserSending,
     continueTurn,
-    triggerSendJump(end: number, gap: number) {
-      const jump: BottomJump = bottomJump = { start: performance.now(), end, gap, force: false };
-      window.setTimeout(() => {
-        if (bottomJump === jump) {
-          jump.force = true;
-          followNow(loopContent);
-        }
-      }, jumpMs + 16);
-    },
+    triggerSendJump: startBottomJump,
     isStickToBottom: () => stickToBottom,
     setStickToBottom: (v: boolean) => { stickToBottom = v; wheel.reset(); },
     isAutoScrolling: () => isAutoScrolling,

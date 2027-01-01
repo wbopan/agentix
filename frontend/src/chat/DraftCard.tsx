@@ -33,17 +33,29 @@ export function DraftCard({ id, ctx, fallback, newer }: {
   const timer = useRef(0);
   const undoButton = useRef<HTMLButtonElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const returnTo = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const submitting = useRef(false);
   const undo = () => {
     if (submitting.current) return;
     clearTimeout(timer.current);
     schedule(false);
-    requestAnimationFrame(() => editor.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => {
+      const field = returnTo.current?.isConnected ? returnTo.current : editor.current;
+      if (!field) return;
+      field.focus({ preventScroll: true });
+      ctx.revealCardTarget(field);
+    });
   };
   useLayoutEffect(() => () => clearTimeout(timer.current), [id]);
   useLayoutEffect(() => {
     if (!scheduled) return;
     undoButton.current?.focus({ preventScroll: true });
+    // A keyboard shortcut can start the countdown with its actions out of
+    // view. Wait for the folding card to take its initial reading anchor.
+    const reveal = requestAnimationFrame(() => {
+      const button = undoButton.current;
+      if (button && button === document.activeElement) ctx.revealCardTarget(button);
+    });
     // Background tabs can resume with expired timers. Cancel while
     // the Undo control is inaccessible and leave the edit in place.
     const pause = () => {
@@ -57,6 +69,7 @@ export function DraftCard({ id, ctx, fallback, newer }: {
     window.addEventListener("chatHidden", pause);
     const t = setInterval(() => remaining(n => Math.max(1, n - 1)), 1000);
     return () => {
+      cancelAnimationFrame(reveal);
       clearInterval(t);
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("pagehide", pause);
@@ -145,6 +158,9 @@ export function DraftCard({ id, ctx, fallback, newer }: {
   const canSend = open && !draft.paste_only && !busy && !failed && !scheduled && !tooLong && !badSubject && Boolean(body.trim());
   function send() {
     if (!canSend) return;
+    const field = document.activeElement;
+    returnTo.current = field instanceof HTMLInputElement && field.closest(".widget-draft")?.contains(editor.current)
+      ? field : editor.current;
     arm(false);
     remaining(3);
     schedule(true);

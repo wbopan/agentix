@@ -64,13 +64,13 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
     post({ action: "findResult", sessionId: state.sessionId, ...status });
     return status;
   }
-  function jump(rect: DOMRect) {
+  function jump(el: HTMLElement, rect = el.getBoundingClientRect()) {
     // A jump can be clamped to the current bottom while a card is loading.
     // The reader still chose this destination over the initial unread marker.
     onNavigate();
     const top = scroll.getSafeTop();
     const height = Math.max(0, scroll.readableBottom() - top);
-    scroll.jumpTo(scrollY + rect.top - top - Math.max(12, (height - rect.height) / 2));
+    scroll.jumpTo(scrollY + rect.top - top - Math.max(12, (height - rect.height) / 2), el);
   }
   function show(move: boolean) {
     const active = results[index];
@@ -94,7 +94,7 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
         const r = active.range.getBoundingClientRect(), box = detail.getBoundingClientRect();
         if (r.top < box.top || r.bottom > box.bottom) detail.scrollTop += r.top - box.top - 8;
       }
-      jump(active.range.getBoundingClientRect());
+      jump(el, active.range.getBoundingClientRect());
     }
     return report();
   }
@@ -178,7 +178,7 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
       ?? blocks.find(b => b.items?.some(it => it.id === id || it.messageId === id || it.message_id === id));
     const el = block && transcript.blockNodes.get(block.id)?.el;
     if (!el?.isConnected || !el.offsetHeight) return false;
-    jump(el.getBoundingClientRect());
+    jump(el);
     pulse?.cancel();
     if (highlight && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
       pulse = el.animate([{ backgroundColor: "color-mix(in srgb, var(--accent) 14%, transparent)" },

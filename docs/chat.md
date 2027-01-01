@@ -64,8 +64,9 @@ editing it, review the new wording before reusing your answer. Select the
 answer on a receipt to jump to the original reply. If that reply isn't in
 the loaded conversation, the receipt shows its text in place.
 
-On an [outbound draft](how-it-works.md#editable-drafts), **Send** starts a
-three-second countdown. **Undo** keeps the text for editing. Leaving the chat
+On an [outbound draft](how-it-works.md#editable-drafts), **Send** or
+Ctrl/Command + Enter starts a three-second countdown. Choose **Undo** or press
+Escape to return to the field you were editing. Leaving the chat
 during the countdown cancels it. **Send now** submits immediately. A submission
 receipt confirms that the agent got the request. Only a separate result from
 the agent reports whether it sent the message. **Copy** never submits it.
