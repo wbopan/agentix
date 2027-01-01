@@ -921,16 +921,10 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
       }
     }
     for (const row of schedules) {
-      let recipients: string[] = [];
-      try { recipients = JSON.parse(String(row.recipients)); } catch { continue; }
       const sender = String(row.sender ?? "").trim();
       const rowId = Number(row.id) || 0;
-      const seenTargets = new Set<string>();
-      for (const raw of recipients) {
-        const cleaned = String(raw).replace(/^@/, "").trim();
-        const resolved = h.board.find(cleaned)?.name ?? cleaned;
-        if (!ownedNames.has(resolved) || seenTargets.has(resolved)) continue;
-        seenTargets.add(resolved);
+      for (const resolved of row.targets) {
+        if (!ownedNames.has(resolved)) continue;
         const meta = agentMeta.get(resolved);
         scheduled.push({
           id: rowId,

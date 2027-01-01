@@ -55,21 +55,12 @@ export class Board {
     return new Set(this.all("SELECT agent FROM subscriptions UNION SELECT agent FROM ci_watches WHERE expires>?", this.now()).map((r) => String(r.agent)));
   }
 
-  /** Earliest upcoming scheduled wake (unix seconds + title) per recipient agent name. */
+  resolveRecipients(to: string[]): string[] {
+    return to.map(t => t.replace(/^@/, "").trim()).filter(Boolean).map(t => this.find(t)?.name ?? t);
+  }
+
   upcomingWakes(rows = triggers.scheduledRows(this)) {
-    const wakes = new Map<string, { at: number; title: string; text: string; self: boolean }>();
-    for (const row of rows) {
-      let recipients: string[] = [];
-      try { recipients = JSON.parse(String(row.recipients)); } catch { continue; }
-      for (const raw of recipients) {
-        const cleaned = String(raw).replace(/^@/, "").trim();
-        const name = this.find(cleaned)?.name ?? cleaned;
-        if (name && !wakes.has(name)) {
-          wakes.set(name, { at: Math.round(Number(row.at) / 1000), title: String(row.title ?? "").trim(), text: row.text, self: row.sender === name });
-        }
-      }
-    }
-    return wakes;
+    return triggers.upcomingWakes(rows);
   }
 
   agent(name: string): Row | undefined { return this.one("SELECT * FROM agents WHERE name = ?", name); }
@@ -207,7 +198,7 @@ export class Board {
     if (delivery === "silent") return { seq: n };
     const states: Record<string, string> = {};
     const wake: string[] = [];
-    const ids = to.map((t) => t.replace(/^@/, "").trim()).filter(Boolean).map((t) => this.find(t)?.name ?? t);
+    const ids = this.resolveRecipients(to);
     const explicit = new Set(ids);
     if (!directOnly && !channelOnly && ablation.has("broadcast")) {
       for (const r of this.all("SELECT agent FROM seen WHERE channel = ? AND agent NOT IN (?, ?) ORDER BY agent", channel, sender, person.id)) ids.push(String(r.agent));

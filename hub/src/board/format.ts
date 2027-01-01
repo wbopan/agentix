@@ -1,6 +1,7 @@
 // How posts, subscriptions and agents read in tool results and wake-ups.
 
 import type { Board } from "./board";
+import type { WakeLabel } from "./triggers";
 import { ablation } from "../ablation";
 import { person, stamp } from "../text";
 import { type CitedItem, type Row } from "./base";
@@ -11,8 +12,8 @@ export function formatSub(s: Row): string {
   return parts.length ? `${channel} (${parts.join(", ")})` : channel;
 }
 
-export function selfWakeAt(b: Board, a: Row): number | null {
-  return b.one("SELECT min(at) AS at FROM later WHERE sender = ? AND recipients LIKE ?", a.name, `%"${a.name}"%`)?.at as number | null;
+function wakeTime({ at, title }: WakeLabel): string {
+  return `${stamp(at * 1000)} UTC+8${title ? ` (${title})` : ""}`;
 }
 
 /** An agent as tools show it: a list item of two lines. */
@@ -51,7 +52,8 @@ export function line(b: Board, a: Row, me?: Row): string {
     subText,
     b.one("SELECT 1 FROM ci_watches WHERE agent=? AND expires>? LIMIT 1", a.name, b.now()) ? "watching CI" : "",
     quiet >= 30 ? `quiet for ${quiet >= 120 ? `${Math.floor(quiet / 60)} h` : `${quiet} min`}` : "",
-    wake ? `${wake.self ? "wakes itself" : "wakes"} at ${stamp(wake.at * 1000)} UTC+8${wake.title ? ` (${wake.title})` : ""}` : "",
+    wake && wake.kind !== "self" ? `${wake.kind === "routine" ? "routine" : "wakes"} at ${wakeTime(wake)}` : "",
+    wake?.selfPost ? `wakes itself at ${wakeTime(wake.selfPost)}` : "",
   ].filter(Boolean).join(", ");
   return `- @${a.name}${label ? ` (${label})` : ""}: ${state}.${a.brief_title ? ` ${a.brief_title}` : ""}`;
 }

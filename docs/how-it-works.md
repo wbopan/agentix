@@ -433,9 +433,10 @@ Both accept an optional `title`. Routines also support `update` and `run`. For e
 Use a five-field cron expression with an IANA time zone. New schedules default to the Hub's local
 time zone. Existing schedules keep theirs. Check `timezone` and `next_run_local` in the result.
 The `agents` tool and peer summaries in recycled conversations label upcoming wakes in UTC+8.
-The listing shows the earliest wake. For channel queries, `_meta["agentix/agents"]` reports
-`self_wake` when the agent has a scheduled post to itself, even if another wake comes first.
-A routine alone does not set this flag.
+The listing shows the earliest wake and labels routines separately. If a routine or another
+agent's post comes first, the listing also shows the next scheduled post to self as
+`wakes itself at`. Channel queries report that same self-post in `_meta["agentix/agents"]`
+as `self_wake: true`. A routine alone does not set this flag.
 For a one-shot, use `delay_minutes` (a positive integer) or `at` as an ISO timestamp with offset. HTTP also accepts Unix milliseconds. A one-shot disables
 itself when due. To rearm it, update both `at` and `enabled: true` or set a future time and then resume.
 Changing the time alone preserves the paused state. Wait for a pending run to finish before replacing its

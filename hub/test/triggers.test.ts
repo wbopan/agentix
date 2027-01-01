@@ -578,11 +578,19 @@ it("reports a scheduled self-post independently of the next wake in an MCP chann
       jsonrpc: "2.0", id: 1, method: "tools/call",
       params: { name: "agents", arguments: { channel: agent }, _meta: { "agentix/session_id": session } },
     });
-    expect(await res.json()).toMatchObject({ result: {
+    const { result } = await res.json() as { result: { content: { text: string }[] } };
+    expect(result).toMatchObject({
       isError: false,
       content: [{ text: expect.stringContaining("UTC+8 (" + title + ")") }],
       _meta: { "agentix/agents": { [agent]: { status: "idle", self_wake: selfWake } } },
-    } });
+    });
+    for (const text of [result.content[0].text, b.call(b.agent(agent)!, "agents", {}).text]) {
+      expect(text).toContain("UTC+8 (" + title + ")");
+      expect(text.match(/wakes itself at /g) ?? []).toHaveLength(Number(selfWake));
+      expect(text.includes("UTC+8 (Dream)")).toBe(selfWake);
+      expect(text).not.toContain("Private note");
+      if (selfWake) expect(text.indexOf("UTC+8 (" + title + ")")).toBeLessThan(text.indexOf("wakes itself at"));
+    }
   };
   await call("routines", { action: "create", title: "Review", text: "Private note", delay_minutes: 10 });
   await listing("Review", false);
@@ -596,9 +604,38 @@ it("reports a scheduled self-post independently of the next wake in an MCP chann
   await listing("Earlier", false);
 });
 
+it.each(["@" + agent, "Daily reviewer", session])("recognizes scheduled posts addressed by %s until delivery", async ref => {
+  const b = host.hub.board;
+  addPeer("peer");
+  b.sql.exec("UPDATE agents SET display_name='Daily reviewer', pin='toplevel' WHERE name=?", agent);
+  const me = b.agent(agent)!;
+  b.post(agent, agent, "Start", "Ready", []);
+  const at = new Date(Date.now() + 3600_000).toISOString();
+  const post = { channel: agent, to: [ref], at, title: "Review", text: "Check" };
+  expect(b.call(b.agent("peer")!, "post", { ...post, to: [ref, "DAILY REVIEWER"], title: "Peer timer" }).isError).toBe(false);
+  expect(boardSnapshot(b, me)).toContain("Peer timer");
+  expect(b.call(me, "post", post).isError).toBe(false);
+  expect(b.triggersFor(session).scheduledWakes).toMatchObject([
+    { title: "Peer timer", selfWake: false }, { title: "Review", selfWake: true },
+  ]);
+  expect(await (await request("/v1/sessions/existing/overview")).json()).toMatchObject({ scheduled: [
+    { title: "Peer timer", self_wake: false }, { title: "Review", self_wake: true },
+  ] });
+  const listing = () => b.call(me, "agents", { channel: agent });
+  expect(listing()._meta?.["agentix/agents"]).toMatchObject({ [agent]: { self_wake: true } });
+  expect(listing().text.match(/wakes itself at /g)).toHaveLength(1);
+  b.sql.exec("UPDATE later SET at=?", Date.now() - 1);
+  b.due();
+  expect(b.all("SELECT p.title, m.name FROM mentions m JOIN posts p ON m.seq=p.seq WHERE p.title IN ('Peer timer','Review') ORDER BY p.seq"))
+    .toEqual([{ title: "Peer timer", name: agent }, { title: "Review", name: agent }]);
+  expect(listing()._meta?.["agentix/agents"]).toMatchObject({ [agent]: { self_wake: false } });
+  expect(listing().text).not.toContain("wakes itself at");
+});
+
 it("labels the board time for a routine running in another time zone", async () => {
   const b = host.hub.board;
   addPeer("parent");
+  b.post(agent, agent, "Start", "Ready", []);
   b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
   const routine = await call("routines", {
     action: "create", title: "Check", text: "Queue", cron: "15 8 * * *", timezone: "America/New_York",
@@ -606,7 +643,13 @@ it("labels the board time for a routine running in another time zone", async () 
   expect(routine.next_run_local).toContain("08:15:00 America/New_York");
   const time = new Date(routine.next_run_at + 8 * 3600_000).toISOString().slice(0, 16).replace("T", " ") + " UTC+8";
   const parent = b.agent("parent")!;
-  expect(b.call(parent, "agents", {}).text).toContain("wakes itself at " + time);
+  const listing = () => b.call(parent, "agents", {}).text;
+  expect(listing()).toContain("routine at " + time + " (Check)");
+  expect(listing()).not.toContain("wakes itself at");
+  expect(b.call(b.agent(agent)!, "post", { channel: agent, to: [agent], title: "Self", text: "Review",
+    at: new Date(routine.next_run_at).toISOString() }).isError).toBe(false);
+  expect(listing()).toContain("routine at " + time + " (Check)");
+  expect(listing()).toContain("wakes itself at " + time + " (Self)");
   expect(boardSnapshot(b, parent)).toContain("[wake " + time + "]");
 });
 

@@ -697,7 +697,7 @@ export function createTools(b: Board) {
       // or a routine is the next wake shown in the listing.
       const members: Record<string, { status: string; self_wake: boolean }> = Object.create(null);
       const record = (a: Row) => {
-        if (channel) members[a.name] = { status: a.status, self_wake: Boolean(format.selfWakeAt(b, a)) };
+        if (channel) members[a.name] = { status: a.status, self_wake: Boolean(a.wake?.selfPost) };
         return b.record(a, me);
       };
       if (channel) {

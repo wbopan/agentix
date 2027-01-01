@@ -2,6 +2,7 @@
 
 import { reserved } from "./home";
 import type { Board } from "./board";
+import { scheduledRecipients } from "./triggers";
 import { ablation } from "../ablation";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
 import { person, sameEngineFamily, say, stamp } from "../text";
@@ -60,10 +61,7 @@ export function boardSnapshot(b: Board, a: Row): string {
   }
 
   const armedWakes = b.all("SELECT channel, title, sender, recipients, at, replace_key, private_wake FROM later WHERE at > ? ORDER BY at", now)
-    .filter((w) => {
-      if (String(w.sender) === name) return true;
-      try { return JSON.parse(String(w.recipients || "[]")).includes(name); } catch { return false; }
-    })
+    .filter(w => w.sender === name || scheduledRecipients(b, w.recipients).has(name))
     .slice(0, 8);
   if (armedWakes.length) {
     const lines = armedWakes.map((w) => {

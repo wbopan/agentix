@@ -2,6 +2,7 @@
 
 import { DecisionState } from "@agentix/protocol";
 import type { Board } from "./board";
+import { scheduledRecipients } from "./triggers";
 import { person, say } from "../text";
 import { LAST_STEP, RETIRED_PER_AGENT_MAX, SYSTEM, WORK, type PeerAgent, type Row } from "./base";
 
@@ -203,14 +204,8 @@ export function triggersFor(b: Board, sessionId: string): {
   const agentName = me ? String(me.name) : "";
   if (!agentName) return { scheduledWakes: [], subscriptions: [] };
   const scheduledWakes: { id: number; at: number; channel: string; title: string; sender: string; selfWake: boolean }[] = [];
-  for (const row of b.all("SELECT id, sender, channel, title, recipients, at FROM later WHERE at > ? ORDER BY at ASC", b.now())) {
-    let recipients: string[] = [];
-    try { recipients = JSON.parse(String(row.recipients)); } catch { continue; }
-    const matched = recipients.some((raw) => {
-      const cleaned = String(raw).replace(/^@/, "").trim();
-      return (b.find(cleaned)?.name ?? cleaned) === agentName;
-    });
-    if (!matched) continue;
+  for (const row of b.all("SELECT id, sender, channel, title, recipients, at FROM later WHERE at > ? ORDER BY at, id", b.now())) {
+    if (!scheduledRecipients(b, row.recipients).has(agentName)) continue;
     const sender = String(row.sender ?? "").trim();
     scheduledWakes.push({
       id: Number(row.id) || 0,

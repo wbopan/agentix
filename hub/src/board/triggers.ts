@@ -19,9 +19,20 @@ function next(cron: string, timezone: string, now: number): number {
   } catch { return refuse("Invalid cron or timezone"); }
 }
 
+export type WakeLabel = { at: number; title: string };
+type UpcomingWake = WakeLabel & { text: string; kind: "routine" | "peer" | "self"; selfPost?: WakeLabel };
+type ScheduledRow = Row & { targets: Set<string> };
+
+// Resolve aliases at read time, just as the board will do at delivery.
+export function scheduledRecipients(b: Board, raw: string): Set<string> {
+  let recipients: unknown;
+  try { recipients = JSON.parse(raw); } catch { return new Set(); }
+  return new Set(Array.isArray(recipients) ? b.resolveRecipients(recipients.map(String)) : []);
+}
+
 // Use negative ids for routine rows so existing clients can still key scheduled
 // entries by integer. Keep the private note out of public labels and previews.
-export function scheduledRows(b: Board): Row[] {
+export function scheduledRows(b: Board): ScheduledRow[] {
   const now = b.now();
   return b.all(`SELECT id,sender,channel,title,recipients,at,
       CASE WHEN private_wake=1 THEN '' ELSE substr(text,1,512) END AS text,
@@ -32,7 +43,25 @@ export function scheduledRows(b: Board): Row[] {
       json_array(r.agent),r.next_run_at,'',r.id,r.cron,r.timezone,r.consecutive_failures,r.last_status
     FROM routines r JOIN agents a ON a.name=r.agent
     WHERE r.enabled=1 AND r.next_run_at>? AND a.archived_at=0
-    ORDER BY at,id`, now, now);
+    ORDER BY at,id`, now, now).map(row => ({ ...row, targets: scheduledRecipients(b, row.recipients) }));
+}
+
+/** Earliest wake and earliest scheduled post to self per recipient, in Unix seconds. */
+export function upcomingWakes(rows: ScheduledRow[]) {
+  const wakes = new Map<string, UpcomingWake>();
+  for (const row of rows) {
+    const label = { at: Math.round(Number(row.at) / 1000), title: String(row.title ?? "").trim() };
+    for (const name of row.targets) {
+      const kind = row.routine_id ? "routine" : row.sender === name ? "self" : "peer";
+      let first = wakes.get(name);
+      if (!first) {
+        first = { ...label, text: row.text, kind };
+        wakes.set(name, first);
+      }
+      if (kind === "self") first.selfPost ??= label;
+    }
+  }
+  return wakes;
 }
 
 export function target(b: Board, name: string) {
