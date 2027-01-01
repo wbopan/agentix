@@ -25,6 +25,8 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
   // An entrance can start at zero height. In a short chat the body stays
   // viewport-sized throughout, so only the reply itself reports its growth.
   const tailSize = new ResizeObserver(schedule);
+  // A loaded card can be the same height as its placeholder.
+  const cardReady = new MutationObserver(schedule);
   function pause() {
     clearTimeout(timer);
     timer = 0;
@@ -32,6 +34,7 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
   function reset() {
     pause();
     tailSize.disconnect();
+    cardReady.disconnect();
     cancelAnimationFrame(frame);
     frame = 0;
     marker.remove();
@@ -51,15 +54,29 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
     if (!tail || tail.ts <= (acknowledged ?? 0) || !state.sessionId) return;
     acknowledged = tail.ts;
     tailSize.disconnect();
+    cardReady.disconnect();
     scroll.setUnreadCount(0);
     post({ action: "markReadReached", sessionId: state.sessionId, ts: tail.ts });
   }
   function visible() {
+    cardReady.disconnect();
     const tail = replies.at(-1);
     if (!tail?.el.isConnected || !active()) return false;
     const rect = tail.el.getBoundingClientRect();
-    return rect.height > 0 && rect.bottom > scroll.getSafeTop() &&
-      rect.bottom <= innerHeight - scroll.dockState.covers + 1;
+    const top = scroll.getSafeTop();
+    if (!rect.height || rect.bottom <= top || rect.bottom > innerHeight - scroll.dockState.covers + 1) return false;
+    // Wait for the visible part of the conversation, including cards above
+    // a short final reply. Offscreen history may be loaded lazily.
+    for (let i = replies.length - 1; i >= 0; i--) {
+      const el = replies[i].el;
+      if (el.getBoundingClientRect().bottom <= top) break;
+      const placeholder = el.querySelector("[data-read-pending]");
+      if (placeholder) {
+        cardReady.observe(placeholder, { attributeFilter: ["data-read-pending"] });
+        return false;
+      }
+    }
+    return true;
   }
   function check() {
     frame = 0;

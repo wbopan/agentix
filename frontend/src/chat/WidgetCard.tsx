@@ -1,6 +1,7 @@
 // React 19 renderer for `post_widget` transcript blocks (`ui-card` declarative cards and
 // sandboxed `visualize` HTML/SVG widgets with user-confirmed `sendPrompt` bridging).
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { AgentHelpers } from "./agents";
 import type { CopyText } from "./clipboard";
 import { L, type Lang } from "./format";
 import { parseUiCard } from "./ui-card-parser";
@@ -15,6 +16,7 @@ export interface WidgetRenderCtx {
   draftScope: string;
   sessionId: string;
   ownerHtml: (id: string) => string;
+  agentTextHtml: AgentHelpers["agentTextHtml"];
   lang: Lang;
   platform: string;
   effectiveTheme: () => "light" | "dark";
@@ -164,6 +166,7 @@ export function WidgetBlock({ block, ctx, daySep }: { block: ChatBlock; ctx: Wid
           root={parsedUiCard.root}
           host={{
             lang: ctx.lang,
+            agentTextHtml: ctx.agentTextHtml,
             trackFold: ctx.trackFold,
             msgId,
             receipt: block.receipt,

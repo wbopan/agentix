@@ -172,7 +172,7 @@ function Decision({ d, ctx, ts, previous }: {
       <details className="decision-receipt">
         <summary>{text(d.question, false)}</summary>
         {options.map((o, i) => <div key={o.id}>{i === d.chose ? "✓ " : ""}{text(o.label)}</div>)}
-        {d.answer_text && !showAnswer && <div>{d.answer_text}</div>}
+        {d.answer_text && !showAnswer && <div>{text(d.answer_text)}</div>}
         {d.status === "revised" && draft && <blockquote>{draft}</blockquote>}
       </details>
       {withdrawn ? <button type="button" className="icard-btn default" onClick={() => expand(true)}>
@@ -185,8 +185,8 @@ function Decision({ d, ctx, ts, previous }: {
             const target = document.querySelector<HTMLElement>(`[data-message-ref="${CSS.escape(ref)}"]`);
             if (target) target.scrollIntoView({ block: "center" });
             else reveal(!showAnswer);
-          }}>{label} {ref}</a>}
-          {showAnswer && <blockquote ref={quote} data-answer-ref={ref}>{d.answer_text}</blockquote>}
+          }}>{label && text(label, false)} {ref}</a>}
+          {showAnswer && <blockquote ref={quote} data-answer-ref={ref}>{d.answer_text && text(d.answer_text)}</blockquote>}
         </div>}
     </>}
     {open && <button className="decision-later" type="button" aria-expanded={!deferred} disabled={busy} onClick={() => defer(!deferred)}>
@@ -310,9 +310,10 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
       unsubscribe?.();
     };
   }, [id, sources, attempt]);
+  const waiting = !cards || (!cards.length && !block.card);
   return <>
     {daySep && <div className="time-sep">{daySep}</div>}
-    <div className="decision-stack" ref={container}>
+    <div className="decision-stack" ref={container} data-read-pending={waiting ? "" : undefined}>
       {cards?.map(d => <Decision key={d.message_id} d={d} ctx={ctx} ts={block.item?.ts} previous={revisions.current.get(d.message_id)} />)}
       {cards?.length === 0 && block.card && <InteractiveCard block={block} ctx={ctx} />}
       {failed ? <div role="alert">
@@ -320,7 +321,7 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
         <button type="button" className="icard-btn default" onClick={() => { fail(false); retry(n => n + 1); }}>
           {L(ctx.lang, "Retry", "重试")}
         </button>
-      </div> : (!cards || (!cards.length && !block.card)) && <span className="spinner sm" role="status" aria-label={L(ctx.lang, "Loading decision", "正在加载决策")} />}
+      </div> : waiting && <span className="spinner sm" role="status" aria-label={L(ctx.lang, "Loading decision", "正在加载决策")} />}
     </div>
   </>;
 }

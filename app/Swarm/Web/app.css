@@ -5474,6 +5474,17 @@ html[data-platform="mac"] {
   gap: 8px;
   font-size: var(--step-font);
 }
+/* Let a linked name move to the next line as a unit. Clipping the title
+   leaves the link's accessibility target outside the tappable area. */
+.live-tools .progress-row:has(.member-ref) {
+  height: auto;
+  min-height: var(--step-row);
+  align-items: flex-start;
+  padding-block: calc((var(--step-row) - 1.5em) / 2);
+}
+.progress-row:has(.member-ref) .progress-marks { height: 1.5em; }
+.progress-title:has(.member-ref) { white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.5; }
+.progress-title .member-ref { max-width: 100%; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
 .progress-marks { display: inline-flex; flex: none; min-width: var(--step-mark); justify-content: center; gap: 4px; align-items: center; }
 .progress-marks .glyph { width: var(--step-glyph); height: var(--step-glyph); }
 .progress-title { color: var(--ink); flex: 1; transition: color var(--t-standard) ease; }
@@ -6279,6 +6290,15 @@ mark.fv-find-hit.cur {
 .decision-previous summary { cursor: pointer; color: var(--ink2); font-size: var(--font-sub); }
 .decision-previous blockquote { margin: 8px 0; white-space: pre-wrap; }
 .decision-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* Fit the display name inside the control, even when it replaces a short handle. */
+.icard-radio-label, .icard-receipt-left > span, .decision-meta > span { min-width: 0; }
+:is(.uic-btn, .icard-btn, .uic-chip):has(.member-ref) { min-width: 0; max-width: 100%; white-space: normal; padding-block: 5px; }
+:is(.uic-btn, .icard-btn, .uic-chip) > span:has(.member-ref) { min-width: 0; }
+:is(.icard, .uic-card, .widget-draft) .member-ref {
+  display: inline-flex; box-sizing: border-box; max-width: 100%;
+  vertical-align: middle; white-space: normal; overflow-wrap: anywhere; text-align: left;
+}
+:is(.icard, .uic-card, .widget-draft) .member-ref-icon { flex: none; margin-top: .1em; }
 .decision-later { align-self: flex-end; color: var(--ink2); padding: 4px; }
 .decision-receipt summary { font-weight: 600; }
 .decision-receipt[open] > div { margin-top: 6px; color: var(--ink2); }

@@ -2,45 +2,42 @@
 // Until the host identifies its storage scope, keep edits in this page only.
 const fallback = new Map<string, unknown>();
 const lifetime = 30 * 86400000;
-export function draftStore<T>(scope: string, session: string, kind: string, id = "") {
+export function draftStore<T>(scope: string, session: string, kind: "composer" | "draft" | "decision", id = "") {
   const key = "chat-edit:" + JSON.stringify([scope, session, kind, id]);
-  const durable = Boolean(scope) || /^https?:$/.test(location.protocol);
+  // Card edits can be sent verbatim. Never fill another browser tab's
+  // answer or outbound draft from a shared copy, even after a quota error.
+  const web = /^https?:$/.test(location.protocol);
+  const stores: ("sessionStorage" | "localStorage")[] = !web ? (scope ? ["localStorage"] : []) :
+    kind === "composer" ? ["sessionStorage", "localStorage"] : ["sessionStorage"];
   return {
     read(): T | undefined {
       if (fallback.has(key)) return fallback.get(key) as T | undefined;
-      if (!durable) return;
-      for (const name of kind === "composer" ? ["sessionStorage", "localStorage"] as const : ["localStorage"] as const) {
+      for (const name of stores) {
         try {
           const storage = window[name];
           const raw = storage.getItem(key);
           if (!raw) continue;
           const record = JSON.parse(raw);
           if (record.expires > Date.now()) return record.value;
-          // Another tab may have saved a newer edit in local storage.
           storage.removeItem(key);
-        } catch { /* A blocked or invalid entry need not hide the other copy. */ }
+        } catch { /* Storage can be blocked or contain an invalid entry. */ }
       }
     },
     write(value?: T) {
-      if (!durable) {
-        if (value === undefined) fallback.delete(key);
-        else fallback.set(key, value);
-        return;
-      }
       const record = JSON.stringify({ value, expires: Date.now() + lifetime });
-      // Each tab can have a different follow-up. Its own edit takes precedence
-      // on reload unless that store failed to save the more recent value.
-      if (kind === "composer") {
-        try { sessionStorage.setItem(key, record); }
-        catch {
-          try { sessionStorage.removeItem(key); } catch { /* Tab storage is blocked. */ }
+      let saved = false;
+      for (const name of stores) {
+        try {
+          // An empty composer masks a later write from another tab on reload.
+          if (value === undefined && !(kind === "composer" && name === "sessionStorage")) window[name].removeItem(key);
+          else window[name].setItem(key, record);
+          saved = true;
+        } catch {
+          try { window[name].removeItem(key); } catch { /* Do not restore an older copy. */ }
         }
       }
-      try {
-        if (value === undefined) localStorage.removeItem(key);
-        else localStorage.setItem(key, record);
-        fallback.delete(key);
-      } catch { fallback.set(key, value); }
+      if (saved || value === undefined) fallback.delete(key);
+      else fallback.set(key, value);
     },
   };
 }

@@ -155,6 +155,7 @@ export function DraftCard({ id, ctx, fallback, newer }: {
   const title = open ? subject : draft?.subject;
   const reply = draft?.reply_to;
   return <FoldingCard open={open && !scheduled} trackFold={trackFold} className="widget-vis widget-draft" data-widget-msg={id}
+    data-read-pending={draft ? undefined : ""}
     onKeyDown={e => {
       if (e.nativeEvent.isComposing || e.repeat) return;
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && canSend &&
@@ -189,7 +190,7 @@ export function DraftCard({ id, ctx, fallback, newer }: {
           {dirty && <span className="draft-edited">{L(lang, "Edited", "已编辑")}</span>}
         </div>
         {newer && <div className="draft-meta">{L(lang, "Newer messages follow this draft.", "草稿之后有新消息。")}</div>}
-      </> : <span role="status">{draft.status === "cancelled" ? L(lang, "Cancelled", "已取消") :
+      </> : <span role="status">{draft.status === "cancelled" ? (draft.paste_only ? L(lang, "Closed", "已关闭") : L(lang, "Cancelled", "已取消")) :
         draft.delivery_status === "sent" ? <>{owner} {L(lang, "reported sending this message", "报告已发送")}</> :
         draft.delivery_status === "failed" ? <>{owner} {L(lang, "reported a send failure", "报告发送失败")}</> :
         <>{L(lang, "Submitted to", "已交给")} {owner}</>}</span>}
@@ -199,13 +200,13 @@ export function DraftCard({ id, ctx, fallback, newer }: {
         }}>{copied ? L(lang, "Copied", "已复制") : L(lang, "Copy", "复制")}</button>
         {draft.delivery_status === "sending" && !failed &&
           <button className="widget-confirm-btn" disabled={busy} onClick={() => retry(reload + 1)}>{L(lang, "Check status", "查看状态")}</button>}
-        {open && !draft.paste_only && (scheduled ? !busy && <>
+        {open && (scheduled ? !busy && <>
           <button type="button" className="widget-confirm-btn" onClick={() => submit("send")}>{L(lang, "Send now", "立即发送")}</button>
           <button type="button" ref={undoButton} className="widget-confirm-btn primary" onClick={undo}>{L(lang, "Undo", "撤销")}</button>
         </> : <>
           <button type="button" className="widget-confirm-btn" disabled={busy || failed} onClick={() => dirty && !armed ? arm(true) : submit("cancel")}>
-            {armed ? L(lang, "Discard edits?", "放弃修改？") : L(lang, "Cancel", "取消")}</button>
-          <button type="button" data-card-submit="" className="widget-confirm-btn primary" disabled={!canSend} onClick={send}>{L(lang, "Send", "发送")}</button>
+            {armed ? L(lang, "Discard edits?", "放弃修改？") : draft.paste_only ? L(lang, "Close", "关闭") : L(lang, "Cancel", "取消")}</button>
+          {!draft.paste_only && <button type="button" data-card-submit="" className="widget-confirm-btn primary" disabled={!canSend} onClick={send}>{L(lang, "Send", "发送")}</button>}
         </>)}
       </div>
     </> : fallback}

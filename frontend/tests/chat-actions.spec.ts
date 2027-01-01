@@ -8,12 +8,12 @@ function tool(msg: Record<string, unknown>) {
   return { id: "tool", ord: 1, ts: 100, kind: "tool", tool: { name: "user_message", status: "done",
     msg: { ids: ["msg_1"], head_id: "msg_1", bubbles: ["Review"], ...msg } } };
 }
-async function visit(page: Page, items: unknown[], sessionId = "project", draftScope = "account") {
+async function visit(page: Page, items: unknown[], sessionId = "project", draftScope = "account", unreadBoundary?: number) {
   await page.goto("/index.html?demo=none");
-  await page.evaluate(({ sessionId, draftScope, items, members }) => {
+  await page.evaluate(({ sessionId, draftScope, items, members, unreadBoundary }) => {
     window.SwarmChat!.receive({ type: "init", platform: "mac", lang: "en", draftScope });
-    window.SwarmChat!.receive({ type: "setSession", sessionId, state: "idle", items, members });
-  }, { sessionId, draftScope, items, members });
+    window.SwarmChat!.receive({ type: "setSession", sessionId, state: "idle", items, members, unreadBoundary });
+  }, { sessionId, draftScope, items, members, unreadBoundary });
   await page.waitForSelector("#root:not(.arriving)");
 }
 
@@ -159,18 +159,87 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("chat-edit:")))).toEqual([]);
   });
 
-  test("a copy-only reply keeps its context separate from the edited clipboard text", async ({ page }) => {
+  for (const type of ["decision", "draft"] as const) {
+    const question = type === "decision";
+    const items = [tool(question ? { bubbles: [], decision_ids: ["msg_1"] } : { widget: { type: "draft" } })];
+    const url = question ? "**/v1/decisions/msg_1" : "**/v1/drafts";
+    const selector = question ? ".live-decision" : ".widget-draft";
+    const initial = question ? [decision] : draft;
+
+    test(type + " edits stay in their tab across reloads and clear on confirmation @gate", async ({ page, context }) => {
+      const posts: unknown[] = [];
+      await context.route(url, route => {
+        const data = route.request().postDataJSON();
+        if (data && data.action !== "read") posts.push(data);
+        const settled = question ? [{ ...decision, status: "answered_text", answer_message_id: "owner#4", answer_text: "First tab" }] :
+          { ...draft, status: "submitted", body: "First tab" };
+        return route.fulfill({ json: posts.length ? settled : initial });
+      });
+      const field = (tab: Page) => tab.locator(selector + " textarea");
+      await visit(page, items);
+      await field(page).fill("First tab");
+      const other = await context.newPage();
+      await visit(other, items);
+      await expect(field(other)).toHaveValue(question ? "" : draft.body);
+      await field(other).fill("Second tab");
+      await visit(page, items);
+      await expect(field(page)).toHaveValue("First tab");
+      await visit(other, items);
+      await expect(field(other)).toHaveValue("Second tab");
+      await page.bringToFront();
+      await field(page).press("Control+Enter");
+      if (!question) await page.getByRole("button", { name: "Send now" }).click();
+      await expect(page.locator(selector)).toContainText(question ? "Answered in chat" : "Submitted to Planner");
+      expect(posts).toEqual([question ? { text: "First tab" } : { id: "msg_1", action: "send", body: "First tab" }]);
+      await visit(other, items);
+      await expect(other.locator(selector)).toContainText(question ? "Answered in chat" : "Submitted to Planner");
+      for (const tab of [page, other]) {
+        expect(await tab.evaluate(() => [localStorage, sessionStorage].flatMap(s =>
+          Object.keys(s).filter(k => k.startsWith("chat-edit:"))))).toEqual([]);
+      }
+    });
+
+    test(type + " loading and failure hold the read receipt until the retried content is visible @gate", async ({ page }) => {
+      let release!: () => void;
+      const delayed = new Promise<void>(resolve => { release = resolve; });
+      let tries = 0;
+      await page.route(url, async route => {
+        if (++tries > 1) return route.fulfill({ json: initial });
+        await delayed;
+        return route.fulfill({ status: 503 });
+      });
+      const reads = () => page.evaluate(() => window.__swarmSent.filter(m => m.action === "markReadReached"));
+      await visit(page, items, "project", "account", 99);
+      await expect(page.locator(".unread-sep")).toBeInViewport();
+      await expect.poll(() => tries).toBe(1);
+      await page.waitForTimeout(1050);
+      const loading = await reads();
+      release();
+      const retry = page.getByRole("button", { name: question ? "Retry" : "Refresh" });
+      await expect(retry).toBeVisible();
+      await page.waitForTimeout(750);
+      expect.soft(loading, "A placeholder is not a reply").toEqual([]);
+      expect.soft(await reads(), "The card is still unavailable").toEqual([]);
+      await retry.click();
+      await expect(page.locator(selector + " textarea")).toBeVisible();
+      expect(await reads()).toEqual([]);
+      await expect.poll(reads).toEqual([{ action: "markReadReached", sessionId: "project", ts: 100 }]);
+    });
+  }
+
+  test("a copy-only reply keeps its context and closes separately from copying", async ({ page }) => {
     const actions: string[] = [];
     await page.route("**/v1/drafts", route => {
       actions.push(route.request().postDataJSON().action);
-      return route.fulfill({ json: { ...draft, paste_only: true, canEditSubject: true,
+      return route.fulfill({ json: { ...draft, paste_only: true, canEditSubject: true, status: actions.includes("cancel") ? "cancelled" : "open",
         reply_to: { from: "Teammate", at: "14:00", snippet: "<button>Earlier message</button>" } } });
     });
     await visit(page, draftItems);
     const card = page.locator(".widget-draft");
     await expect(card.locator("blockquote")).toContainText("<button>Earlier message</button>");
     await expect(card.locator("blockquote button")).toHaveCount(0);
-    await expect(card.getByRole("button")).toHaveCount(1);
+    await expect(card.getByRole("button")).toHaveCount(2);
+    await expect(card.getByRole("button", { name: /Send/ })).toHaveCount(0);
     await card.getByRole("textbox", { name: "Subject" }).fill("");
     await card.locator("textarea").fill("New message");
     await card.locator("textarea").press("Meta+Enter");
@@ -178,6 +247,15 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await card.getByRole("button", { name: "Copy", exact: true }).click();
     expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "copyText").at(-1)?.text)).toBe("New message");
     expect(actions).toEqual(["read"]);
+    await card.getByRole("button", { name: "Close" }).click();
+    await expect(card.getByRole("button", { name: "Discard edits?" })).toBeVisible();
+    await expect(card.locator("textarea")).toHaveValue("New message");
+    expect(actions).toEqual(["read"]);
+    await card.getByRole("button", { name: "Discard edits?" }).click();
+    await expect(card.getByRole("status")).toContainText("Closed");
+    await expect(card.getByRole("button")).toHaveCount(1);
+    await expect(card.getByRole("button", { name: /Cop/ })).toBeVisible();
+    expect(actions).toEqual(["read", "cancel"]);
   });
 
   test("clearing a subject is explicit and only an owner report updates the submission receipt", async ({ page }) => {
@@ -301,6 +379,90 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await card.getByRole("button", { name: "Refresh" }).click();
     await expect(card.getByRole("status")).toContainText("Submitted to Planner");
     expect(attempts).toEqual(["read", "send", "read", "read"]);
+  });
+
+  test("answered decisions keep member names and the receipt link has just one target", async ({ page }) => {
+    await page.route("**/v1/decisions/msg_1", route => route.fulfill({ json: [
+      { ...decision, status: "answered_tap", chose: 0, answer_text: "Ask @peer", answer_message_id: "owner#4" },
+    ] }));
+    await visit(page, [tool({ decision_ids: ["msg_1"] })]);
+    const card = page.locator(".live-decision");
+    const answer = card.locator('a[href="#owner#4"]');
+    await expect(answer).toHaveText("Ask Reviewer owner#4");
+    await expect(answer.locator(".member-ref")).toHaveText("Reviewer");
+    await expect(answer.getByRole("link")).toHaveCount(0);
+    await card.locator("summary").click();
+    await expect(card.locator(".decision-receipt .member-ref")).toHaveText(["Reviewer", "Reviewer"]);
+    await answer.click();
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "openMember"))).toEqual([]);
+    const peer = card.locator("blockquote").getByRole("link", { name: "Reviewer" });
+    await peer.click();
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "openMember").map(m => m.sessionId))).toEqual(["review"]);
+  });
+
+  test("card prose links members, while mentions in actions keep the original target", async ({ page }) => {
+    const widget_code = '<ui-card><ui-text>Ask **@peer** or @unknown for &lt;details&gt;</ui-text>' +
+      '<ui-item title="Send to @peer" action="copy: Ask @peer"></ui-item>' +
+      '<ui-actions><ui-button action="prompt: Ask @peer">Ask @peer</ui-button></ui-actions></ui-card>';
+    await visit(page, [tool({ widget: { type: "ui-card", widget_code } })]);
+    const card = page.locator(".uic-card");
+    await expect(card.locator(".uic-text")).toHaveText("Ask Reviewer or @unknown for <details>");
+    await expect(card.locator(".uic-text details")).toHaveCount(0);
+    await card.locator("strong").getByRole("link", { name: "Reviewer" }).press("Enter");
+    await expect(card.locator("button [role=link]")).toHaveCount(0);
+    await card.getByRole("button", { name: "Send to Reviewer" }).click();
+    expect(await page.evaluate(() => window.__swarmSent.findLast(m => m.action === "copyText")?.text)).toBe("Ask @peer");
+    await card.getByRole("button", { name: "Ask Reviewer" }).click();
+    await expect(card.getByRole("region", { name: "Confirm message" })).toContainText("Ask @peer");
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "openMember").map(m => m.sessionId))).toEqual(["review"]);
+  });
+
+  test("long member names fit decision choices, prose and buttons at phone width @gate", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 852 });
+    await page.route("**/v1/decisions/msg_1", route => route.fulfill({ json: [decision] }));
+    const widget_code = '<ui-card><ui-text>Review by @peer</ui-text>' +
+      '<ui-actions><ui-button action="copy: Ask @peer">Ask @peer</ui-button></ui-actions></ui-card>';
+    await visit(page, [
+      tool({ decision_ids: ["msg_1"] }),
+      { ...tool({ ids: ["msg_2"], head_id: "msg_2", widget: { type: "ui-card", widget_code } }), id: "later", ord: 2, ts: 101 },
+    ]);
+    await page.evaluate(() => window.SwarmChat!.receive({ type: "init", platform: "ios", lang: "en", phone: true }));
+    const label = "Release planning and verification team";
+    await page.evaluate(members => window.SwarmChat!.receive({ type: "patch", members }), [members[0], { ...members[1], label }]);
+    const names = page.locator(".icard-radio .member-ref, .uic-card .member-ref");
+    await expect(names).toHaveText([label, label, label]);
+    expect(await names.evaluateAll(chips => chips.map(el => {
+      const rect = el.getBoundingClientRect();
+      const outer = el.closest("button, .uic-card")!.getBoundingClientRect();
+      return rect.left >= outer.left && rect.right <= outer.right + 1 &&
+        outer.right <= innerWidth && el.scrollWidth <= el.clientWidth + 1;
+    }))).toEqual([true, true, true]);
+    await page.getByRole("link", { name: label }).click();
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "openMember").map(m => m.sessionId))).toEqual(["review"]);
+  });
+
+  test("a local card can copy metadata and confirm a news prompt without enabling links @gate", async ({ page }) => {
+    const widget_code = '<ui-card><ui-actions>' +
+      '<ui-button action="copy: metadata: abc">Copy label</ui-button>' +
+      '<ui-button action="prompt: News: item">Review news</ui-button>' +
+      '</ui-actions><ui-actions>' +
+      '<ui-button action="copy: https://example.com">Address</ui-button>' +
+      '<ui-button action="prompt: x_javascript:run">Blocked</ui-button>' +
+      '</ui-actions></ui-card>';
+    await visit(page, [tool({ widget: { type: "ui-card", widget_code } })]);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const sent = () => page.evaluate(() => window.__swarmSent.filter(m => m.action === "send").map(m => m.text));
+    await expect(button("Address")).toBeDisabled();
+    await expect(button("Blocked")).toBeDisabled();
+    await expect(button("Copy label")).toBeEnabled();
+    await button("Copy label").click();
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "copyText").map(m => m.text))).toEqual(["metadata: abc"]);
+    await button("Review news").click();
+    const confirmation = page.getByRole("region", { name: "Confirm message" });
+    await expect(confirmation).toContainText("News: item");
+    expect(await sent()).toEqual([]);
+    await confirmation.getByRole("button", { name: "Send" }).click();
+    expect(await sent()).toEqual(["News: item"]);
   });
 
   test("chart inspection stays local and a prompt waits for keyboard confirmation", async ({ page }) => {

@@ -339,7 +339,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
         const clock = formatClock(receipt.ts || block.item?.ts);
         tailParts.push(
           <div key={idx} className={`icard-receipt${toneCls}`}>
-            <span className="icard-receipt-left"><CheckSvg /><span>{answeredLabel}</span></span>
+            <span className="icard-receipt-left"><CheckSvg /><span dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(answeredLabel) }} /></span>
             {clock ? <span className="icard-receipt-time">{clock}</span> : null}
           </div>,
         );
@@ -357,7 +357,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
                 return (
                   <button key={bid || ei} className={`icard-btn ${style}`} type="button"
                     data-icard-msg={block.msgId} data-icard-action={bid} data-icard-label={lbl} data-icard-done={doneLbl} data-icard-style={style}>
-                    {lbl}
+                    <span dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(lbl, { interactive: false }) }} />
                   </button>
                 );
               })}
@@ -561,7 +561,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
     const clock = formatClock(receipt.ts || block.item?.ts);
     tailParts.push(
       <div key="d-rcpt" className={`icard-receipt${toneCls}`}>
-        <span className="icard-receipt-left"><CheckSvg /><span>{answeredLabel}</span></span>
+        <span className="icard-receipt-left"><CheckSvg /><span dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(answeredLabel) }} /></span>
         {clock ? <span className="icard-receipt-time">{clock}</span> : null}
       </div>,
     );

@@ -312,7 +312,10 @@ export function createLiveArea(deps: LiveAreaDeps) {
   }
 
   function sig(st: LiveState, it: LiveEntry): string {
-    if (it.kind === "progress") return JSON.stringify((it as ProgressRow).step);
+    if (it.kind === "progress") {
+      const { step } = it as ProgressRow;
+      return JSON.stringify(step) + agents.relevantMembersKey(step.title, true);
+    }
     if (it.kind === "phase") {
       const ph = it as PhaseEntry;
       return `ph|${ph.act}|${ph.running ? "" : ph.secs}`;

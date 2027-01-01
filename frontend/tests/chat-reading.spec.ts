@@ -264,6 +264,60 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await expect(page.locator(".msg-hover-bar:visible")).toHaveCount(0);
   });
 
+  const phone = base.extend({ browserName, isMobile: true, hasTouch: true, viewport: { width: 393, height: 852 } });
+  test("a checklist resolves a delayed member and follows reassignment without a title change", async ({ page }) => {
+    const progress = { groups: [{ steps: [{ id: "c1", title: "Verify with @reader", status: "working" }] }] };
+    await open(page, { state: "working", progress, items: [{ id: "question", ord: 1, kind: "user", ts: 100, text: "Review" }] });
+    await receive(page, { type: "command", name: "toggleProgress" });
+    const row = page.locator(".live-card .progress-title");
+    await expect(row).toHaveText("Verify with @reader");
+    for (const conversation of ["one", "two"]) {
+      await receive(page, { type: "patch", members: [{ name: "reader", label: "Reader", conversation }] });
+      await expect(row.getByRole("link", { name: "Reader" })).toHaveAttribute("data-open-member", conversation);
+    }
+    await row.getByRole("link").click();
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "openMember").map(m => m.sessionId))).toEqual(["two"]);
+    await receive(page, { type: "patch", members: [] });
+    await expect(row).toHaveText("Verify with @reader");
+    await expect(row.getByRole("link")).toHaveCount(0);
+  });
+
+  phone("a trailing checklist link can be tapped at its center on a narrow phone @gate", async ({ page }) => {
+    await page.goto("/index.html?demo=none");
+    await receive(page, { type: "init", platform: "ios", phone: true, lang: "en" });
+    await receive(page, { type: "dock", height: 120, keyboard: 0, panel: [23, 347, 112] });
+    const progress = { groups: [{ steps: [
+      { id: "c0", title: "Record baseline.md", status: "completed" },
+      { id: "c1", title: "Verify device click flows with @ui-builder", status: "working" },
+      { id: "c2", title: "Check iPad layout", status: "working" },
+    ] }] };
+    await receive(page, { type: "setSession", state: "working", sessionId: "chat", progress,
+      members: [{ name: "ui-builder", conversation: "worker-demo-1", shape: "asterisk", color: "#405060" }],
+      items: [{ id: "request", ord: 1, kind: "user", ts: 100, text: "Verify the layout" }] });
+    await page.waitForSelector("#root:not(.arriving)");
+    await receive(page, { type: "command", name: "toggleProgress" });
+    const card = page.locator(".live-card.checklist-card");
+    const link = card.getByRole("link", { name: "ui-builder" });
+    await expect(link).toBeVisible();
+    const opens = () => page.evaluate(() => window.__swarmSent.filter(m => m.action === "openMember").map(m => m.sessionId));
+    for (const width of [393, 320]) {
+      await page.setViewportSize({ width, height: 852 });
+      await receive(page, { type: "dock", height: 120, keyboard: 0, panel: [23, width - 46, 112] });
+      await expect.poll(() => card.evaluate(el => Math.round(el.getBoundingClientRect().width))).toBe(width - 46);
+      // Hit the center reported to accessibility, without scrolling the clipped title into view.
+      const point = await link.evaluate(el => {
+        const r = el.getBoundingClientRect(), title = el.parentElement!.getBoundingClientRect();
+        const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        return { x, y, right: r.right, edge: title.right, hit: el.contains(document.elementFromPoint(x, y)) };
+      });
+      expect(point.hit, "Center hit at " + width + ": " + JSON.stringify(point)).toBe(true);
+      expect(point.right).toBeLessThanOrEqual(point.edge + 1);
+      await expect(card.getByText("Check iPad layout")).toBeInViewport();
+      await page.touchscreen.tap(point.x, point.y);
+      await expect.poll(opens).toEqual(width === 393 ? ["worker-demo-1"] : ["worker-demo-1", "worker-demo-1"]);
+    }
+  });
+
   test("an incremental unread boundary never moves a reader or splits the source from a reply", async ({ page }) => {
     // Start a fresh turn. Explicit messages hide raw assistant prose in the same turn.
     await open(page, { items: [...items, { id: "question", ord: 25, kind: "user", ts: 124, text: "Review" }] });

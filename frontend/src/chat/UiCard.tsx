@@ -1,6 +1,7 @@
 // Managed-style React 19 renderer for declarative `<ui-card>` AST trees.
 // All typography, spacing, light/dark colors, and SVG figures are owned by Agentix's stylesheet.
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { AgentHelpers } from "./agents";
 import type { CopyText } from "./clipboard";
 import { formatClock, L, type Lang } from "./format";
 import {
@@ -11,6 +12,7 @@ import { FoldingCard, type TrackCardFold } from "./FoldingCard";
 import type { CardReceipt } from "./types";
 
 export interface UiCardHostCallbacks {
+  agentTextHtml: AgentHelpers["agentTextHtml"];
   trackFold: TrackCardFold;
   lang: Lang;
   msgId: string;
@@ -19,20 +21,6 @@ export interface UiCardHostCallbacks {
   onCopy: CopyText;
   onSendPrompt: (text: string) => void;
   onPressAction: (actionId: string, label: string, doneLabel: string, style: string) => void;
-}
-
-function InlineText({ text }: { text: string }) {
-  const segs = parseUiInlineText(text);
-  if (!segs.length) return null;
-  return (
-    <>
-      {segs.map((seg, i) => {
-        if (seg.kind === "br") return <br key={i} />;
-        if (seg.kind === "bold") return <strong key={i}>{seg.text}</strong>;
-        return <Fragment key={i}>{seg.text}</Fragment>;
-      })}
-    </>
-  );
 }
 
 function initialsFrom(raw: string): string {
@@ -394,6 +382,16 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
     }
   };
 
+  // The shared renderer escapes prose before inserting a known member.
+  // Inside a button the name is a label, never a second activation target.
+  const memberText = (text: string, interactive = true) => text.includes("@")
+    ? <span dangerouslySetInnerHTML={{ __html: host.agentTextHtml(text, { interactive }) }} /> : text;
+  const inline = (text: string, interactive = true) => parseUiInlineText(text).map((seg, i) => {
+    if (seg.kind === "br") return <br key={i} />;
+    const content = memberText(seg.text, interactive);
+    return seg.kind === "bold" ? <strong key={i}>{content}</strong> : <Fragment key={i}>{content}</Fragment>;
+  });
+
   const renderNode = (node: UiNode, key: string): ReactNode => {
     const a = node.attrs;
     switch (node.tag) {
@@ -405,8 +403,8 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
           <div key={key} className="uic-header">
             {iconEl || initEl}
             <div className="uic-header-text">
-              {a.title ? <div className="uic-title"><InlineText text={a.title} /></div> : null}
-              {a.sub ? <div className="uic-sub"><InlineText text={a.sub} /></div> : null}
+              {a.title ? <div className="uic-title">{inline(a.title)}</div> : null}
+              {a.sub ? <div className="uic-sub">{inline(a.sub)}</div> : null}
             </div>
             {a.badge ? <span className={`uic-badge tone-${tone}`}>{a.badge}</span> : null}
           </div>
@@ -420,8 +418,8 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
               <span className="uic-date-n">{a.n || ""}</span>
             </div>
             <div className="uic-header-text">
-              {a.title ? <div className="uic-title"><InlineText text={a.title} /></div> : null}
-              {a.sub ? <div className="uic-sub"><InlineText text={a.sub} /></div> : null}
+              {a.title ? <div className="uic-title">{inline(a.title)}</div> : null}
+              {a.sub ? <div className="uic-sub">{inline(a.sub)}</div> : null}
             </div>
           </div>
         );
@@ -430,10 +428,10 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         const tint = normalizeUiTone(a.tint);
         return (
           <div key={key} className={`uic-topline${tint ? ` has-tint tint-${tint}` : ""}`}>
-            {a.over ? <div className="uic-topline-over"><InlineText text={a.over} /></div> : null}
+            {a.over ? <div className="uic-topline-over">{inline(a.over)}</div> : null}
             {a.value ? <div className="uic-topline-val">{a.value}</div> : null}
-            {a.label ? <div className="uic-topline-lbl"><InlineText text={a.label} /></div> : null}
-            {a.delta ? <div className={`uic-topline-delta${tone ? ` tone-${tone}` : ""}`}><InlineText text={a.delta} /></div> : null}
+            {a.label ? <div className="uic-topline-lbl">{inline(a.label)}</div> : null}
+            {a.delta ? <div className={`uic-topline-delta${tone ? ` tone-${tone}` : ""}`}>{inline(a.delta)}</div> : null}
           </div>
         );
       }
@@ -444,7 +442,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         const tone = normalizeUiTone(a.tone);
         const content = node.text || "";
         if (!content) return null;
-        return <div key={key} className={`uic-text role-${role}${tone ? ` tone-${tone}` : ""}`}><InlineText text={content} /></div>;
+        return <div key={key} className={`uic-text role-${role}${tone ? ` tone-${tone}` : ""}`}>{inline(content)}</div>;
       }
       case "ui-badge": {
         const tone = normalizeUiTone(a.tone) || "neutral";
@@ -452,7 +450,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
       }
       case "ui-context": {
         const content = a.text || node.text || "";
-        return content ? <div key={key} className="uic-context"><InlineText text={content} /></div> : null;
+        return content ? <div key={key} className="uic-context">{inline(content)}</div> : null;
       }
       case "ui-divider":
         return <div key={key} className="uic-divider" />;
@@ -463,13 +461,13 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
           <div key={key} className="uic-panel">
             {node.children.length
               ? node.children.map((c, i) => renderNode(c, `${key}.${i}`))
-              : (node.text ? <div className="uic-text role-body"><InlineText text={node.text} /></div> : null)}
+              : (node.text ? <div className="uic-text role-body">{inline(node.text)}</div> : null)}
           </div>
         );
       case "ui-section":
         return (
           <div key={key} className="uic-section">
-            {a.title ? <div className="uic-section-title">{a.title}</div> : null}
+            {a.title ? <div className="uic-section-title">{memberText(a.title)}</div> : null}
             {node.children.map((c, i) => renderNode(c, `${key}.${i}`))}
           </div>
         );
@@ -511,7 +509,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         const tone = normalizeUiTone(a.tone);
         return (
           <div key={key} className="uic-kv">
-            <span className="uic-kv-k"><InlineText text={a.label || ""} /></span>
+            <span className="uic-kv-k">{inline(a.label || "")}</span>
             <span className={`uic-kv-v${tone ? ` tone-${tone}` : ""}`}>{a.value || ""}</span>
           </div>
         );
@@ -540,8 +538,8 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
           <>
             {lead}
             <div className="uic-item-body">
-              {a.title ? <div className="uic-item-title"><InlineText text={a.title} /></div> : null}
-              {a.sub ? <div className="uic-item-sub"><InlineText text={a.sub} /></div> : null}
+              {a.title ? <div className="uic-item-title">{inline(a.title, !action)}</div> : null}
+              {a.sub ? <div className="uic-item-sub">{inline(a.sub, !action)}</div> : null}
             </div>
             {isCopied ? (
               <span className="uic-badge tone-positive">{L(host.lang, "Copied", "已复制")}</span>
@@ -566,7 +564,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         return (
           <div key={key} className="uic-legend">
             <span className={`uic-legend-dot tone-${tone}`} />
-            <span className="uic-legend-lbl"><InlineText text={a.label || ""} /></span>
+            <span className="uic-legend-lbl">{inline(a.label || "")}</span>
             <span className="uic-legend-val">{a.value || a.share || ""}</span>
           </div>
         );
@@ -577,8 +575,8 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
           <div key={key} className={`uic-track${isNow ? " is-now" : ""}`}>
             {a.n ? <span className="uic-track-n">{a.n}</span> : null}
             <div className="uic-item-body">
-              <div className="uic-item-title">{a.title || ""}</div>
-              {a.by ? <div className="uic-item-sub">{a.by}</div> : null}
+              <div className="uic-item-title">{memberText(a.title || "")}</div>
+              {a.by ? <div className="uic-item-sub">{memberText(a.by)}</div> : null}
             </div>
             {a.length ? <span className="uic-track-len">{a.length}</span> : null}
           </div>
@@ -598,7 +596,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
                 );
               })}
             </div>
-            {a.names ? <span className="uic-faces-names">{a.names}</span> : null}
+            {a.names ? <span className="uic-faces-names">{memberText(a.names)}</span> : null}
           </div>
         );
       }
@@ -669,7 +667,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
               <div className={`uic-progress-fill tone-${tone}`} style={{ width: `${pct}%` }} />
               {markPct !== null ? <span className="uic-mark-tick" style={{ left: `${markPct}%` }} /> : null}
             </div>
-            {a.sub ? <div className="uic-goal-sub"><InlineText text={a.sub} /></div> : null}
+            {a.sub ? <div className="uic-goal-sub">{inline(a.sub)}</div> : null}
           </div>
         );
       }
@@ -691,10 +689,10 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
                   </div>
                   <div className="uic-event-body">
                     <div className="uic-event-head">
-                      <span className="uic-event-title"><InlineText text={ea.title || ""} /></span>
+                      <span className="uic-event-title">{inline(ea.title || "")}</span>
                       {ea.time ? <span className="uic-event-time">{ea.time}</span> : null}
                     </div>
-                    {ea.sub ? <div className="uic-event-sub"><InlineText text={ea.sub} /></div> : null}
+                    {ea.sub ? <div className="uic-event-sub">{inline(ea.sub)}</div> : null}
                   </div>
                 </div>
               );
@@ -803,7 +801,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         const current = Object.prototype.hasOwnProperty.call(groupPicks, name) ? groupPicks[name] : "";
         return (
           <div key={key} className="uic-group">
-            {a.label ? <div className="uic-group-lbl">{a.label}</div> : null}
+            {a.label ? <div className="uic-group-lbl">{memberText(a.label)}</div> : null}
             <div className="uic-chips" role="radiogroup" aria-label={a.label || name}>
               {opts.map((opt, i) => {
                 const val = opt.attrs.value || opt.text;
@@ -821,7 +819,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
                         runAction(act, `${key}:${i}`, opt.text || val, "default");
                       }
                     }}>
-                    {opt.text || val}
+                    {memberText(opt.text || val, false)}
                   </button>
                 );
               })}
@@ -837,7 +835,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         const checkedSet = new Set(checkedList);
         return (
           <div key={key} className="uic-checklist">
-            {a.title ? <div className="uic-group-lbl">{a.title}</div> : null}
+            {a.title ? <div className="uic-group-lbl">{memberText(a.title)}</div> : null}
             {opts.map((opt, i) => {
               const val = opt.attrs.value || opt.text;
               const on = checkedSet.has(val);
@@ -857,7 +855,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
                   <span className={`uic-check-box${on ? " is-on" : ""}`}>
                     {on ? <UiIcon name="check" size={12} /> : null}
                   </span>
-                  <span className="uic-check-lbl">{opt.text || val}</span>
+                  <span className="uic-check-lbl">{memberText(opt.text || val, false)}</span>
                 </button>
               );
             })}
@@ -871,8 +869,8 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
             <div className="uic-nudge-top">
               {a.icon ? <span className="uic-header-ico"><UiIcon name={a.icon} size={16} /></span> : null}
               <div className="uic-header-text">
-                {a.title ? <div className="uic-title"><InlineText text={a.title} /></div> : null}
-                {a.sub ? <div className="uic-sub"><InlineText text={a.sub} /></div> : null}
+                {a.title ? <div className="uic-title">{inline(a.title)}</div> : null}
+                {a.sub ? <div className="uic-sub">{inline(a.sub)}</div> : null}
               </div>
             </div>
             {btns.length ? renderButtons(btns, `${key}:acts`) : null}
@@ -895,7 +893,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
     const clock = formatClock(host.receipt.ts || host.fallbackTs);
     return (
       <div key={key} className={`icard-receipt${toneCls}`}>
-        <span className="icard-receipt-left"><CheckReceiptIcon /><span>{host.receipt.doneLabel || host.receipt.label}</span></span>
+        <span className="icard-receipt-left"><CheckReceiptIcon /><span>{memberText(host.receipt.doneLabel || host.receipt.label)}</span></span>
         {clock ? <span className="icard-receipt-time">{clock}</span> : null}
       </div>
     );
@@ -920,7 +918,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
               disabled={!action}
               onClick={() => runAction(action, bKey, label, mappedStyle)}>
               {isCopied ? <UiIcon name="check" size={14} /> : null}
-              <span>{isCopied ? L(host.lang, "Copied", "已复制") : label}</span>
+              <span>{isCopied ? L(host.lang, "Copied", "已复制") : memberText(label, false)}</span>
             </button>
           );
         })}

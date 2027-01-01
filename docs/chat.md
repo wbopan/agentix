@@ -6,7 +6,8 @@ On hosts that track reading position, **New** marks the first unread reply in th
 loaded history. If the unread replies fit on screen, chat opens at the bottom.
 Otherwise it opens at the divider. The marker stays in place as you read.
 Reaching the last reply in an active window or sending a reply acknowledges
-the conversation. An explicit unread mark from another device stays in place
+the conversation. Visible decisions and drafts must load before the read timer
+starts. An explicit unread mark from another device stays in place
 while you read. Scrolling through earlier messages keeps new replies below
 you. Use **Jump to latest** to catch up.
 
@@ -50,9 +51,13 @@ three-second countdown. **Undo** keeps the text for editing. Leaving the chat
 during the countdown cancels it. **Send now** submits immediately. A submission
 receipt confirms that the agent got the request. Only a separate result from
 the agent reports whether it sent the message. **Copy** never submits it.
-Editable subjects, copy-only drafts and delivery updates require Hub support.
+On a copy-only draft, **Close** clears the pending request separately from
+copying. Editable subjects, copy-only drafts and delivery updates require Hub
+support.
 
-The browser saves composer text, quotes and card edits in site storage.
-Edits expire after 30 days. Tabs keep their own composer text across reloads.
-If storage is unavailable, edits can survive a chat switch but may be lost on
-reload. Native hosts must provide an account scope for persistent card edits.
+The browser saves composer text and quotes in site storage. Decision replies
+and outbound draft edits stay in the current tab across reloads and chat
+switches. Closing the tab ends that editing session. Saved edits expire after
+30 days. If storage is unavailable, edits can survive a chat switch but may be
+lost on reload. Native hosts must provide an account scope for persistent card
+edits.

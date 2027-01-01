@@ -215,6 +215,7 @@ import "../fileview/main";
     draftScope, sessionId: appState.sessionId || "",
     lang: appState.lang,
     platform: appState.platform,
+    agentTextHtml: agents.agentTextHtml,
     ownerHtml,
     effectiveTheme,
     registerWidgetFrame,

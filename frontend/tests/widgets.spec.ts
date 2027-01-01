@@ -9,6 +9,19 @@ import { buildWidgetSandboxedHtml, widgetThemeVars } from "../src/chat/widget-sa
 
 const SHOTS_DIR = process.env.WIDGET_SHOTS_DIR || "";
 
+test("local card actions accept ordinary colon labels and keep the protocol limits @gate", () => {
+  for (const value of ["News: item", "metadata: abc", "Profile: local", "Re: PR #12", "localhost:8080", "R&D", "x".repeat(1000)]) {
+    assert(parseUiAction("copy: " + value)?.value === value, "Rejected local copy " + value);
+    assert(parseUiAction("prompt: $label", { label: value })?.value === value, "Rejected local prompt " + value);
+  }
+  for (const value of ["x_javascript:alert(1)", "DATA:text/plain,1", "file:report", "vbscript:run",
+    "http://example.com", "https://example.com", "//example.com", "\\\\example.com", "Open custom: link",
+    "javascript&colon;test", "&#104;ttps:example.com", "h\u200bttps:example.com", "a\u2066b", "x".repeat(1001)]) {
+    assert(parseUiAction("copy: " + value) === null, "Accepted invalid copy " + value);
+    assert(parseUiAction("prompt: $label", { label: value }) === null, "Accepted invalid selection " + value);
+  }
+});
+
 test("ui-card parser and widget sandbox unit checks @gate", () => {
   // 1. Valid multi-tag document (both explicit and self-closing, case-insensitive attrs, bare flags)
   const sample = `
