@@ -3,15 +3,30 @@ import { camel } from "../shared/hub-data";
 
 export interface HttpError extends Error { status?: number }
 
+// A stalled snapshot, including a partially received body, must not block
+// reconnects. Some embedded hosts support fetch without cancellation.
+async function readWithTimeout<T>(read: (signal?: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = typeof AbortController === "function" ? new AbortController() : undefined;
+  let timer = 0;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => {
+      controller?.abort();
+      reject(new Error("Request timed out"));
+    }, 20_000);
+  });
+  try { return await Promise.race([read(controller?.signal), timeout]); }
+  finally { clearTimeout(timer); }
+}
+
 export async function api<T = unknown>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
   const headers = { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(extraHeaders || {}) };
-  // A stalled snapshot must not hold the reconnect loop indefinitely.
-  // Leave writes alone: timing out a send does not tell us whether it arrived.
-  const signal = method === "GET" ? AbortSignal.timeout(20_000) : undefined;
-  const r = await fetch(path, { method, signal, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  // The cookie went (signed out elsewhere, or the key changed): the sign-in page.
+  const request = async (signal?: AbortSignal) => {
+    const r = await fetch(path, { method, signal, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { r, text: r.status === 401 ? "" : await r.text() };
+  };
+  // Timing out a write would leave the sender unsure whether it arrived.
+  const { r, text } = method === "GET" ? await readWithTimeout(request) : await request();
   if (r.status === 401) { location.reload(); throw new Error("Signed out"); }
-  const text = await r.text();
   let data: unknown = null;
   try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
   if (!r.ok) {

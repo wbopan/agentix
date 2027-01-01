@@ -1155,6 +1155,63 @@ test("a tab storage quota error still saves the latest edit for reload", async (
   await expect(field).toHaveValue("Most recent edit");
 });
 
+test("a missing network hint still allows the feed to connect and reconnect", async ({ page }) => {
+  const safari = await webkit.launch();
+  try {
+    for (const tab of [page, await safari.newPage()]) {
+      const id = await newConversation("Watch the feed");
+      await tab.addInitScript(() => { Object.defineProperty(navigator, "onLine", { value: undefined }); });
+      let sockets = 0;
+      await tab.routeWebSocket(/\/v1\/events\?/, ws => {
+        const server = ws.connectToServer();
+        if (++sockets === 1) {
+          // Disconnect the first real feed when its handshake arrives.
+          server.onMessage(() => { void ws.close(); });
+        }
+      });
+      await signIn(tab, "#/chat/" + id);
+      const frame = chatFrame(tab);
+      await expect(frame.getByText("Watch the feed", { exact: true })).toBeVisible();
+      await expect.poll(() => sockets).toBe(2);
+      await expect(frame.locator("#conn-pill")).toBeHidden();
+      hub.emit({ type: "items", session: id, remove: [], upsert: [
+        { id: id + "-reply", ord: 5, kind: "agent", text: "Feed restored", ts: Date.now() / 1000 },
+      ] });
+      await expect(frame.getByText("Feed restored")).toBeVisible();
+    }
+  } finally { await safari.close(); }
+});
+
+test("a stalled list refresh still times out and retries without AbortSignal.timeout", async ({ page, context }) => {
+  const id = await newConversation("Track reconnects");
+  await page.clock.install();
+  await signIn(page, "#/chat/" + id);
+  const frame = chatFrame(page);
+  await expect(frame.getByText("Track reconnects")).toBeVisible();
+  expect(await page.evaluate(() => {
+    Object.defineProperty(AbortSignal, "timeout", { value: undefined });
+    return typeof AbortSignal.timeout;
+  })).toBe("undefined");
+  const pill = frame.locator("#conn-pill");
+  await context.setOffline(true);
+  await expect(pill).toHaveText("Offline");
+  let waiting = false;
+  await page.route(url => url.pathname === "/v1/sessions", () => { waiting = true; }, { times: 1 });
+  await context.setOffline(false);
+  await expect.poll(() => waiting).toBe(true);
+  const retry = pill.getByRole("button", { name: "Retry" });
+  await page.clock.fastForward(15_000);
+  await expect(retry).toBeHidden();
+  await page.clock.fastForward(6_000);
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(pill).toBeHidden();
+  hub.emit({ type: "items", session: id, remove: [], upsert: [
+    { id: id + "-reply", ord: 5, kind: "agent", text: "Caught up", ts: Date.now() / 1000 },
+  ] });
+  await expect(frame.getByText("Caught up")).toBeVisible();
+});
+
 for (const loss of ["handshake", "heartbeat"]) test(`a silent socket ${loss} times out and the next real feed replaces it`, async ({ page }) => {
   const id = await newConversation("Handshake");
   let first = true, intercepted!: () => void;

@@ -36,9 +36,12 @@ let resetTimer = 0;
 let reconnectDelay = 1000;
 let reloading = false;
 
+// A missing connectivity hint should still let the socket try the network.
+const offline = () => navigator.onLine === false;
+
 function scheduleReconnect() {
   if (reconnectTimer || stream || reloading) return;
-  if (!navigator.onLine) return setConnection("offline");
+  if (offline()) return setConnection("offline");
   setConnection(reconnectDelay === 1000 && S.connection !== "stalled" ? "reconnecting" : "stalled");
   const wait = reconnectDelay;
   reconnectDelay = Math.min(reconnectDelay * 2, 30000);
@@ -49,19 +52,19 @@ export async function retryConnection() {
   if (reloading || stream) return;
   clearTimeout(reconnectTimer);
   reconnectTimer = 0;
-  if (!navigator.onLine) return setConnection("offline");
+  if (offline()) return setConnection("offline");
   reloading = true;
   setConnection("reconnecting");
   try {
     await loadList();
-    if (!navigator.onLine) return;
+    if (offline()) return;
     connect();
     // The list watermark may have skipped changes during the outage.
     const chat = routeChat();
     if (chat) void openChat(chat.id, true);
     else S.chat = null;
   } catch {
-    setConnection(navigator.onLine ? "stalled" : "offline");
+    setConnection(offline() ? "offline" : "stalled");
   } finally {
     reloading = false;
     if (!stream) scheduleReconnect();
@@ -82,7 +85,7 @@ window.addEventListener("online", retryConnection);
 export function connect() {
   clearTimeout(reconnectTimer);
   reconnectTimer = 0;
-  if (!navigator.onLine) return setConnection("offline");
+  if (offline()) return setConnection("offline");
   if (stream) stream.close();
   clearInterval(pinger);
   clearTimeout(watchdog);
