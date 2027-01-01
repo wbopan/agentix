@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Address not found | Agentix</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%230a66ff' d='M4 14L26 5L16 27L12 18Z'/%3E%3C/svg%3E">
+<style>
+@font-face{font-family:Schibsted;src:url(data:font/woff2;base64,FONT_DATA) format('woff2');font-weight:400 900}
+body{margin:0;background:#eaecef;color:#0b0c0f;font:1rem Schibsted,system-ui,sans-serif}
+main{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100svh;text-align:center}
+h1{font-size:clamp(2rem,5vw,4rem);font-weight:550;letter-spacing:-.03em;line-height:1.04;margin:2rem 1.25rem 1rem;text-wrap:balance}
+a{color:#0055e0;padding:12px;text-decoration:none}
+a:hover{text-decoration:underline}
+a:focus-visible{outline:2px solid #0055e0}
+</style></head>
+<body><main><svg aria-hidden="true" width="110" height="92" viewBox="0 0 110 92">
+ <defs>
+  <radialGradient id="foot"><stop stop-color="#172331" stop-opacity=".33"/><stop offset="1" stop-color="#172331" stop-opacity="0"/></radialGradient>
+  <linearGradient id="edge" x2=".8" y2="1"><stop stop-color="#596681"/><stop offset=".24" stop-color="#fafcff"/><stop offset=".64" stop-color="#a4b4d3"/><stop offset=".86" stop-color="#303950"/><stop offset="1" stop-color="#b2bcd4"/></linearGradient>
+ </defs>
+ <ellipse cx="58" cy="79" rx="52" ry="12" fill="url(#foot)"/>
+ <g transform="rotate(-31 55 40)" fill="none">
+  <ellipse cx="51" cy="48" rx="33" ry="24" stroke="#303a56" stroke-width="18"/>
+  <ellipse cx="53" cy="44" rx="33" ry="24" stroke="#0a66ff" stroke-width="18"/>
+  <ellipse cx="55" cy="37" rx="33" ry="24" stroke="url(#edge)" stroke-width="18"/>
+  <ellipse cx="55" cy="37" rx="23.5" ry="14.5" stroke="#ddedff" stroke-width="1"/>
+ </g>
+</svg>
+<h1>Nothing at this address.</h1>
+<a href="/agentix/">Return to Agentix</a></main>
+<script>
+const home = document.querySelector('a')
+if (location.protocol === 'file:') home.href = './index.html'
+else if(location.pathname.split('/')[1]!=='agentix')home.href='/'
+</script></body></html>

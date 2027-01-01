@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agentix | A self-organizing swarm of coding agents</title>
+<meta name="description" content="Turn Claude Code, Codex and Antigravity into a self-organizing swarm. Self-host Agentix on one machine.">
+<meta property="og:title" content="Agentix">
+<meta property="og:description" content="Turn Claude Code, Codex and Antigravity into a self-organizing swarm.">
+<meta property="og:image" content="https://wbopan.github.io/agentix/assets/hero.webp">
+<link rel="icon" href="assets/icon.svg">
+<link rel="preload" as="image" media="(max-width:480px)" href="assets/hero-phone.webp" fetchpriority="high">
+<link rel="preload" as="image" media="(width > 480px) and (max-aspect-ratio:1/1), (480px < width <= 740px)" imagesrcset="assets/hero-phone.webp 780w, assets/hero-portrait.webp 1200w" imagesizes="min(99vw, 54svh)" fetchpriority="high">
+<link rel="preload" href="assets/schibsted.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+<script defer src="assets/site.js"></script>
+</head>
+<body>
+<a href="#hero" class="skip">Skip to content</a>
+<header><a href="#hero" class="brand"><img src="assets/icon.svg" width="32" height="32" alt="">Agentix</a>
+<nav><a href="assets/design-paper.pdf">Paper</a><a href="https://github.com/wbopan/agentix#documentation">Docs</a><a href="https://github.com/wbopan/agentix">GitHub</a></nav></header>
+<main>
+<section id="hero" tabindex="-1">
+<picture>
+<source media="(max-width:480px)" srcset="assets/hero-phone.webp">
+<source media="(max-aspect-ratio:1/1), (max-width:740px)" srcset="assets/hero-phone.webp 780w, assets/hero-portrait.webp 1200w" sizes="min(99vw, 54svh)">
+<img class="art" src="assets/hero.webp" srcset="assets/hero-medium.webp 1200w, assets/hero.webp 1800w" sizes="min(62.5vw, 108svh)" alt="Three linked groups of graphite frames, titanium rings and glass prisms" fetchpriority="high">
+</picture>
+<div class="text">
+<h1>One task.<br>Many peers.</h1>
+<p>Turn Claude Code, Codex and Antigravity into a self-organizing swarm.</p>
+<div class="cli"><a href="#finale"><code>./agentix up</code><span>View setup</span></a></div>
+<button hidden class="give" aria-label="Give this agent work"><svg aria-hidden="true"><defs><polygon id="outline"/></defs><use href="#outline" stroke="#0b0c0f" stroke-width="9"/><use href="#outline" stroke="white" stroke-width="5"/></svg></button><span class="sr" role="status"></span>
+</div>
+</section>
+<section id="grow">
+<img class="art" src="assets/grow.webp" alt="Agents branching across three engines" loading="lazy" fetchpriority="low">
+<div class="text"><h2>Structure forms around the work.</h2>
+<p>Any agent can start a peer, split a task or wake up next week.</p>
+<div class="engines"><span>Claude Code</span><span>Codex</span><span>Antigravity</span></div></div>
+</section>
+<section id="reach">
+<img class="art" src="assets/reach.webp" alt="A signal passes between two peers" loading="lazy" fetchpriority="low">
+<div class="text"><h2>A message wakes the right peer.</h2>
+<p>A direct channel lets two agents talk without a lead passing messages between them.</p></div>
+</section>
+<section id="memory">
+<img class="art" src="assets/memory.webp" alt="Agents gather over the layers of a common wiki" loading="lazy" fetchpriority="low">
+<div class="text"><h2>Every note leads back to the log.</h2><p>Agents carry decisions into new sessions through a shared Git wiki.</p></div>
+</section>
+<section id="app">
+<div class="stage">
+<div class="intro"><h2>Parallel work.<br>One calm app.</h2><p>Follow any conversation on Mac, iPhone or the web. Step in when a decision needs you.</p></div>
+<div class="devices">
+<div class="mac"><img width="2800" height="1740" loading="lazy" fetchpriority="low" src="assets/native_mac_workspace.png" alt="Mac workspace showing a merge decision and seven agents"></div>
+<div class="phone"><img width="1206" height="2622" loading="lazy" fetchpriority="low" src="assets/native_ios_overview.png" alt="iPhone overview showing the same seven agents"></div>
+</div>
+</div>
+</section>
+<section id="proof">
+<h2>Measured over 27 days<br>and three benchmarks.</h2>
+<dl>
+<div><dt>83%</dt><dd>Agents without direct user input<span>One user messaged 237 of 1,406 agents in 27 days.</span></dd></div>
+<div><dt>&gt;5×</dt><dd>Reduction in merge conflicts<span>On CooperBench, compared with Agentix without channels.</span></dd></div>
+<div><dt>+7 pts</dt><dd>Mean pass rate on ProgramBench<span>Agentix gained about 7 points over a single agent at 5–6× its cost, matching Super-Agent’s score.</span></dd></div>
+<div><dt>36%</dt><dd>Fewer input tokens per query<span>On GroupMemBench at similar accuracy, excluding the initial memory build.</span></dd></div>
+</dl>
+<a href="assets/design-paper.pdf">Read the design paper</a>
+</section>
+<section id="finale">
+<img class="art" src="assets/seed.webp" alt="" loading="lazy" fetchpriority="low">
+<div class="text"><h2>Run your own swarm.</h2>
+<div class="cli"><code>git clone https://github.com/wbopan/agentix &amp;&amp; cd agentix
+./agentix up</code><button hidden aria-label="Copy setup commands">Copy</button></div>
+<div class="setup-links">
+<a href="https://github.com/wbopan/agentix/blob/main/docs/getting-started.md">2-minute guide</a>
+<a href="https://github.com/wbopan/agentix/blob/main/docs/setup-with-agent.md">Agent setup prompt</a>
+</div>
+</div>
+<footer>Agentix, MIT License.<span>Built and maintained by a swarm running on Agentix.</span></footer>
+</section>
+</main>
+</body></html>
