@@ -1220,6 +1220,13 @@ final class ChatWebHost {
 
     // MARK: Composer
 
+    func applySharedDraft(_ draft: String, replacing previous: String, for sessionID: String) {
+        guard composerConfig.screen == .chat, composerConfig.sessionId == sessionID,
+              let composer, composer.config.sessionId == sessionID, composer.canReplaceSharedDraft(previous) else { return }
+        composer.draftRevision += 1
+        configureComposer(composerConfig, draft: draft)
+    }
+
     /// Injects an externally updated draft (e.g. failed lock-screen notification reply) directly
     /// into the active composer without triggering a full web transcript reload, preserving any
     /// live text typed in the field that has not yet flushed back to `model.drafts`.

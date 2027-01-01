@@ -419,6 +419,11 @@ final class ComposerView: NSView {
         appendAttachments(items.map { (ChatMediaCache.shared.saveDraft($0), $0) })
     }
 
+    func canReplaceSharedDraft(_ previous: String) -> Bool {
+        draftTask == nil && !state.hasMarkedText && state.voicePhase == .idle
+            && attachmentLoads == 0 && persistedDraft() == previous
+    }
+
     var canRestoreSend: Bool {
         !config.readOnly && attachmentLoads == 0 && text.isEmpty && state.attachments.isEmpty
             && state.annotations.isEmpty && state.voicePhase == .idle && !state.hasMarkedText

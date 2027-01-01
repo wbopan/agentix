@@ -41,7 +41,7 @@ final class DraftStore {
     }
 
     init(file: URL = URL.applicationSupportDirectory
-        .appending(path: "Agentix", directoryHint: .isDirectory)
+        .appending(path: Bundle.main.bundleIdentifier ?? "Agentix", directoryHint: .isDirectory)
         .appending(path: API.localKey("text-drafts.json"))) {
         self.file = file
         do {
@@ -69,13 +69,13 @@ final class DraftStore {
 
     /// Atomically hand off typed text to an unconfirmed send before emptying the editor.
     /// Neither file bytes nor an instruction to retry are written to disk.
-    func beginSend(_ session: String, text: String, hasAttachments: Bool) -> String {
+    func beginSend(_ session: String, text: String, hasAttachments: Bool, from sender: ChatWebHost? = nil) -> String {
         let id = UUID().uuidString.lowercased()
         if !text.isEmpty {
             awaiting.append(Interrupted(id: id, session: session, text: text, hasAttachments: hasAttachments))
             dirty = true
         }
-        self[session] = nil
+        publish("", for: session, from: sender)
         flush()
         return id
     }
@@ -111,8 +111,20 @@ final class DraftStore {
         }
     }
 
+    /// Mirror text to other windows showing this draft. A second editor may already have
+    /// uncommitted typing or an active dictation. It retains ownership of those changes.
+    func publish(_ draft: String, for session: String, from sender: ChatWebHost? = nil) {
+        let previous = values[session] ?? ""
+        guard draft != previous, !session.isEmpty else { return }
+        self[session] = draft
+        for editor in editors.allObjects where editor !== sender {
+            editor.applySharedDraft(draft, replacing: previous, for: session)
+        }
+    }
+
     func migrate(from old: String, to new: String) {
         guard old != new, !new.isEmpty else { return }
+        for editor in editors.allObjects where editor.composer?.config.sessionId == old { editor.flushDraft() }
         for index in awaiting.indices where awaiting[index].session == old {
             awaiting[index].session = new
             dirty = true

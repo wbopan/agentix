@@ -81,6 +81,30 @@ struct SidebarUnreadTest {
         peer(7, unread: 6, read: 5)
         check(true, "peer-only reply")
 
+        model.setWebReadSupport(true)
+        model.markReadOnDisplay(child.id)
+        check(true, "display alone with viewport receipts")
+        child.readAt = 6
+        child.unreadAt = 6
+        child.manualUnread = true
+        event(8)
+        check(true, "explicit unread mark")
+        model.markRead(child.id)
+        check(true, "passive read does not clear a manual mark")
+        model.observeManualUnread(child.id, false, seq: 7)
+        check(true, "late list predating manual mark")
+        child.manualUnread = false
+        event(9)
+        check(false, "manual mark cleared on another device")
+        model.toggleUnread(child.id)
+        check(true, "optimistic manual mark")
+        model.observeManualUnread(child.id, false, seq: 10)
+        check(true, "in-flight marker survives a pending list")
+        model.markRead(child.id, force: true)
+        check(false, "explicit read")
+        precondition(model.readStates[child.id]?.readAt == 6)
+        child.manualUnread = nil
+
         // Both settings restart the connection. Reuse the same ID with an older history.
         model.configureHub(model.endpoints, token: "test-only")
         model.pauseForBackground()

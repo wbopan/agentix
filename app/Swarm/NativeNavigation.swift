@@ -26,11 +26,12 @@ struct MessageTarget: Equatable {
     var query: String? = nil
     let request = UUID()
 
-    func matches(_ candidate: Item) -> Bool {
+    func matches(_ candidate: Item, in channel: String) -> Bool {
         if candidate.id == item || candidate.messageId == item { return true }
-        if let channel = candidate.channel, let seq = candidate.seq, item == "\(channel)#\(seq)" { return true }
+        if let seq = candidate.seq, item == "\(candidate.channel ?? channel)#\(seq)" { return true }
         if case .object(let message)? = candidate.tool?.msg {
-            return message["head_id"] == .string(item)
+            if message["head_id"] == .string(item) || message["headId"] == .string(item) { return true }
+            if case .array(let ids) = message["ids"] { return ids.contains(.string(item)) }
         }
         return false
     }
@@ -122,6 +123,7 @@ struct WindowRoutes: ViewModifier {
             nav.openPage(page)
         } else if let session = launch.session {
             let target = nav.resolvedSessionID(session)
+            if model.manualUnread.peek(target) == true { model.markRead(target, force: true) }
             nav.openInMain(target)
             if let item = launch.message {
                 nav.keys.messageTarget = MessageTarget(session: target, item: item)

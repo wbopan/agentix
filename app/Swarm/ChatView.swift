@@ -924,10 +924,23 @@ struct ChatView: View {
         // Wait for the actual transcript, including a cold WebKit mount. Never inject a link
         // into the script or send the jump to a host now showing a different conversation.
         var remainingPages = 8
+        var canJump = false
+        var itemID = target.item
         for _ in 0..<100 {
             guard !Task.isCancelled, nav.keys.messageTarget == target else { return }
             if host.isReady, host.presentedSession == sessionID, let detail {
-                if let i = detail.items.firstIndex(where: target.matches) {
+                if !canJump {
+                    // A legacy page cannot land on a message. Skip all history requests in that case.
+                    let result = await jumpToItem(target.item)
+                    guard let result else { break }
+                    if result { return }
+                    canJump = true
+                    guard !Task.isCancelled, nav.keys.messageTarget == target,
+                          host.presentedSession == sessionID else { return }
+                }
+                let channel = model.hostKey(for: sessionID)
+                if let i = detail.items.firstIndex(where: { target.matches($0, in: channel) }) {
+                    itemID = detail.items[i].id
                     shown = max(shown, detail.items.count - i)
                     syncHost(forceFull: false)
                     break
@@ -941,17 +954,10 @@ struct ChatView: View {
             }
             try? await Task.sleep(for: .milliseconds(80))
         }
-        for _ in 0..<12 {
+        for _ in 0..<12 where canJump {
             guard !Task.isCancelled, nav.keys.messageTarget == target,
                   host.presentedSession == sessionID else { return }
-            let found: Bool? = await withCheckedContinuation { continuation in
-                host.webView.callAsyncJavaScript(
-                    "return window.SwarmChat?.scrollToItem?.(item, true) ?? null",
-                    arguments: ["item": target.item], in: nil, in: .page
-                ) { response in
-                    continuation.resume(returning: (try? response.get()) as? Bool)
-                }
-            }
+            let found = await jumpToItem(target.item, fallback: itemID)
             if found == true { return }
             if found == nil { break }
             try? await Task.sleep(for: .milliseconds(100))
@@ -964,6 +970,19 @@ struct ChatView: View {
             nav.keys.feedback.show("Exact message unavailable. Showing text matches.")
         } else {
             nav.keys.feedback.show("Message unavailable")
+        }
+    }
+
+    private func jumpToItem(_ item: String, fallback: String = "") async -> Bool? {
+        await withCheckedContinuation { continuation in
+            host.webView.callAsyncJavaScript("""
+                const chat = window.SwarmChat;
+                if (typeof chat?.scrollToItem !== 'function') return null;
+                return chat.scrollToItem(item, true) ||
+                    (!!fallback && item !== fallback && chat.scrollToItem(fallback, true));
+                """, arguments: ["item": item, "fallback": fallback], in: nil, in: .page) { response in
+                continuation.resume(returning: (try? response.get()) as? Bool)
+            }
         }
     }
 
@@ -981,7 +1000,7 @@ struct ChatView: View {
             }
             guard !text.isEmpty || !files.isEmpty else { return }
             host.readVisit = ReadVisit()
-            let clientID = model.drafts.beginSend(sessionID, text: text, hasAttachments: !files.isEmpty)
+            let clientID = model.drafts.beginSend(sessionID, text: text, hasAttachments: !files.isEmpty, from: host)
             // Enter = steer (invert: false), Cmd+Enter = queue (invert: true).
             let invert = (mode == "queue")
             let generation = model.serverGeneration
@@ -1014,7 +1033,7 @@ struct ChatView: View {
                 nav.keys.feedback.show("Couldn’t restore the attachments. The message is still available.")
                 break
             }
-            model.drafts[sessionID] = payload.text
+            model.drafts.publish(payload.text, for: sessionID, from: host)
             model.discard(itemId)
             composer.focus()
 
@@ -1079,7 +1098,7 @@ struct ChatView: View {
             previewImages = PreviewRequest(urls: urls, index: index, draftID: host.composer?.draftID, sourceRect: sourceRect)
 
         case .draftChanged(let sid, let text):
-            model.drafts[sid.isEmpty ? sessionID : sid] = text
+            model.drafts.publish(text, for: sid.isEmpty ? sessionID : sid, from: host)
 
         case .copyText(let text):
             Pasteboard.string = text

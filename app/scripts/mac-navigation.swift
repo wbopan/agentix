@@ -89,7 +89,8 @@ struct NavigationCheck {
         nav.appModel = model
         nav.split = true
         MacWindows.bind(window: window, nav: nav, model: model)
-        let root = NSHostingView(rootView: ChatWebView(host: nav.rootHost))
+        let root = NSHostingView(rootView: ChatWebView(host: nav.rootHost)
+            .modifier(FindOverlay(host: nav.rootHost, identity: "second")))
         root.frame = NSRect(origin: .zero, size: frame.size)
         window.contentView = root
         window.setFrameOrigin(frame.origin)
@@ -126,13 +127,33 @@ struct NavigationCheck {
         print("Two AppKit windows, pane routing, history and swipe ownership passed")
 
         let host = one.rootHost
-        host.setSession(sessionId: "second", title: "Second", state: "idle", working: false, loading: false,
+        for chat in [host, two.rootHost] {
+            model.drafts.register(chat)
+            chat.setSession(sessionId: "second", title: "Second", state: "idle", working: false, loading: false,
                         placeholder: "Reply", question: nil, error: nil, readOnly: false, readOnlyText: "",
                         isWorker: false, model: nil, models: [],
                         items: [Item(id: "m", ord: 1, kind: "user", text: "navigationfixture", ts: 10)],
                         peers: [], peerStates: [:], peerLookFor: { _ in fatalError("Unexpected peer") },
                         hasOlder: false, draft: "")
-        try await waitUntil("the real transcript did not mount") { host.presentedSession == "second" }
+        }
+        try await waitUntil("the real transcripts did not mount") {
+            host.presentedSession == "second" && two.rootHost.presentedSession == "second"
+        }
+        precondition(one.activeFinder === host.finder)
+        one.activeFinder?.show()
+        try await waitUntil("native Find did not mount") { findField(in: a.contentView!) != nil }
+        let field = findField(in: a.contentView!)!
+        precondition(a.makeFirstResponder(field))
+        field.setMarkedText("test", selectedRange: NSRange(location: 4, length: 0),
+                            replacementRange: NSRange(location: NSNotFound, length: 0))
+        precondition(field.hasMarkedText())
+        field.cancelOperation(nil)
+        precondition(host.finder.visible && !two.rootHost.finder.visible)
+        field.unmarkText()
+        field.cancelOperation(nil)
+        precondition(!host.finder.visible)
+        print("Isolated native Find field and input method cancellation passed")
+
         host.finder.show()
         host.finder.query = "neverappearsinthisdocument"
         try await waitUntil("missing text not reported") { host.finder.count == "0" }
@@ -141,6 +162,18 @@ struct NavigationCheck {
         host.finder.close()
         precondition(!host.finder.visible && host.finder.query.isEmpty)
         print("Bundled WebKit transcript, missing and present Find matches passed")
+
+        let sibling = two.rootHost.composer!
+        model.drafts.publish("first edit", for: "second", from: host)
+        precondition(sibling.text == "first edit")
+        sibling.configure(sibling.config, draft: "independent input")
+        model.drafts.publish("second edit", for: "second", from: host)
+        precondition(sibling.text == "independent input")
+        sibling.configure(sibling.config, draft: "second edit")
+        let send = model.drafts.beginSend("second", text: "second edit", hasAttachments: false, from: host)
+        precondition(sibling.text.isEmpty)
+        model.drafts.resolve(send)
+        print("Cross-window draft updates, conflict protection and clearing on send passed")
 
         let file = directory.appendingPathComponent("note.txt")
         try Data("hello".utf8).write(to: file, options: .withoutOverwriting)
@@ -168,6 +201,14 @@ struct NavigationCheck {
         MacWindows.closeWindowSafely(b)
         precondition(!b.isVisible && a.isVisible && MacWindows.nav(for: a) === one)
         print("Editor safety, attachment restoration, in-flight import guard and sibling window close passed")
+    }
+
+    static func findField(in view: NSView) -> NSTextView? {
+        if let field = view as? NSTextView, field.accessibilityIdentifier() == "find-input" { return field }
+        for child in view.subviews {
+            if let field = findField(in: child) { return field }
+        }
+        return nil
     }
 
     static func waitUntil(_ failure: String, _ test: () -> Bool) async throws {

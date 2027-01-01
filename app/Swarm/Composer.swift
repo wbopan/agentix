@@ -1243,6 +1243,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         AnnotationCodec.canSend(text: text, attachmentCount: attachments.count, annotations: annotations)
     }
 
+    func canReplaceSharedDraft(_ previous: String) -> Bool {
+        draftTask == nil && textView.markedTextRange == nil && voice.phase == .idle
+            && attachmentLoads == 0 && serializedDraft == previous
+    }
+
     var canRestoreSend: Bool {
         !config.readOnly && attachmentLoads == 0 && text.isEmpty && attachments.isEmpty
             && annotations.isEmpty && voice.phase == .idle && textView.markedTextRange == nil

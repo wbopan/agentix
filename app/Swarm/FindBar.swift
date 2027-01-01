@@ -65,7 +65,7 @@ final class DocumentFind {
                 if !selection.isEmpty { query = selection; focus += 1 }
             } else if let fields = result as? [String: Any] {
                 update(fields)
-            } else if method == "find" || method == "findStep" {
+            } else if method == "find" || method == "findStep" || method == "findJump" {
                 // Legacy chat bundles and standalone file viewers still support native WebKit find.
                 let config = WKFindConfiguration()
                 config.backwards = delta < 0
@@ -100,7 +100,6 @@ extension Nav {
 struct FindOverlay: ViewModifier {
     let host: ChatWebHost
     let identity: String
-    @Environment(Nav.self) private var nav
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func body(content: Content) -> some View {
         content
@@ -160,10 +159,18 @@ private struct FindBar: View {
         .glassPanel(.rect(cornerRadius: Corner.block))
     }
 
+    private var controlSize: CGFloat {
+#if os(macOS)
+        30
+#else
+        44
+#endif
+    }
+
     private func control(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon).font(.callout)
-                .frame(width: 30, height: 30).hitArea(.circle)
+                .frame(width: controlSize, height: controlSize).hitArea(.circle)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)

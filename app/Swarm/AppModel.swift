@@ -644,9 +644,10 @@ final class AppModel {
         let d = UserDefaults.standard
         guard let saved = d.dictionary(forKey: NotificationConstants.pendingDraftsKey) as? [String: String],
               !saved.isEmpty else { return }
+        drafts.flushEditors()
         var changed = false
         for (sid, text) in saved where !text.isEmpty {
-            let current = drafts[sid]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let current = drafts[sid] ?? ""
             if current.isEmpty {
                 drafts[sid] = text
             } else if current != text && !current.hasSuffix("\n" + text) {

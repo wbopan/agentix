@@ -347,6 +347,7 @@ struct ArtifactPaneView: View {
 /// among all artifacts in the current session without any Tab Bar.
 struct ArtifactCapsuleMenu: View {
     @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
     let sessionID: String
     let relPath: String
     let height: CGFloat
@@ -391,6 +392,11 @@ struct ArtifactCapsuleMenu: View {
                     }
                 }
                 Divider()
+            }
+            Button {
+                nav.loadedArtifactHost?.inner.finder.show()
+            } label: {
+                Label("Find in Document", systemImage: "magnifyingglass")
             }
             Button {
                 Pasteboard.string = copyValue
