@@ -200,6 +200,19 @@ export function formatClock(ts: unknown): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+// Resolve undated times on hover, using today's date in the source zone.
+// The browser applies the local daylight-saving offset on the indicated date.
+export function localClock(value: string, hours: number, lang: Lang) {
+  const offset = hours * 3_600_000;
+  const fixed = value.includes("T");
+  const day = fixed ? value.slice(0, 10) : new Date(Date.now() + offset).toISOString().slice(0, 10);
+  const local = new Date(Date.parse(day + "T" + value.slice(-5) + "Z") - offset);
+  const wall = new Date(local.getTime() - local.getTimezoneOffset() * 60000).toISOString();
+  const localDay = wall.slice(0, 10);
+  const shift = fixed || localDay === day ? "" : localDay > day ? L(lang, " next day", " 次日") : L(lang, " previous day", " 前一天");
+  return L(lang, "Local time ", "本地时间 ") + (fixed ? localDay + " " : "") + wall.slice(11, 16) + shift;
+}
+
 export function dayHeading(ts: unknown, lang: Lang): string {
   if (typeof ts !== "number" || !ts) return "";
   const d = new Date(ts * 1000);

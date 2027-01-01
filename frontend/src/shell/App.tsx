@@ -45,14 +45,21 @@ function Agents() {
   for (const conv of S.sessions.keys()) if (conv !== S.homeID && !seen.has(conv)) rows.push(<AgentRow key={conv} conv={conv} child={false} />);
   const lastMembers = useRef("");
   useEffect(() => {
-    const labels = new Map(S.board.map(a => [a.name, a.display_name]));
+    const records = new Map(S.board.map(a => [a.name, a]));
     const members = [...S.sessions.values()].map((s) => ({
       name: S.agents[s.id],
-      label: labels.get(S.agents[s.id]) || plain(s.title),
-      ...lookOf(s.id),
+      label: records.get(S.agents[s.id])?.display_name || plain(s.title),
+      ...lookOf(s.id, records.get(S.agents[s.id])),
       state: stateOf(s) === "idle" ? "still" : stateOf(s),
       unread: !!s.manualUnread || (s.unreadAt || 0) > (s.readAt || 0),
     }));
+    // Mentions can point outside the pinned list. Include those peers in the
+    // transcript's badge updates without adding them to the sidebar.
+    for (const a of records.values()) {
+      if (!a.session_id || a.archived_at || S.sessions.has(a.session_id)) continue;
+      members.push({ name: a.name, label: a.display_name || a.name, ...lookOf(a.session_id, a),
+        state: a.state, unread: !!a.unread });
+    }
     Badge.setMembers(members);
     if (!S.chat?.loaded) return;
     const key = JSON.stringify([S.chat.id, members]);
@@ -143,6 +150,7 @@ function FindBar() {
   }, []);
   useEffect(() => { if (find) api?.find(find.query); }, [api, find?.query]);
   if (!find || !api) return null;
+  const chat = routeChat();
   const close = () => {
     S.find = null;
     api.findClear();
@@ -160,7 +168,10 @@ function FindBar() {
     <input ref={field} id="find-text" type="text" placeholder="Find in conversation" aria-label="Find in conversation"
       value={find.query} onChange={e => { find.query = e.target.value; changed(); }} />
     <span role="status">{find.query && (find.total ? `${find.index} / ${find.total}${find.hasOlder ? "+" : ""}` : "No matches")}</span>
-    {find.hasOlder && find.query && <button type="button" className="find-earlier" onClick={() => api.searchEarlier()}>Search earlier</button>}
+    {find.hasOlder && find.query && <button type="button" className="find-earlier" disabled={!!chat?.loadingOlder} onClick={() => {
+      api.searchEarlier();
+      field.current?.focus({ preventScroll: true });
+    }}>{chat?.loadingOlder ? "Searching…" : chat?.olderFailed ? "Retry search" : "Search earlier"}</button>}
     <button type="button" className="icon-btn" aria-label="Previous match" disabled={!find.total} onClick={() => api.findStep(-1)}>
       <Icon><path d="m6 15 6-6 6 6" /></Icon>
     </button>

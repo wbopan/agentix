@@ -11,7 +11,9 @@ you. Use **Jump to latest** to catch up.
 
 In the browser, open **Find in conversation** with the search button or
 Ctrl/Command + Shift + F. Enter and Shift + Enter move between matches.
-**Search earlier** loads another page of history. Escape closes Find.
+**Search earlier** loads another page of history. If the current page has no
+matches, Find jumps to the first match on the earlier page. **Retry search**
+keeps your query after a connection failure. Escape closes Find.
 Home and End move to the edges of the loaded conversation outside text fields.
 
 Long code listings fold in the transcript. Finding a line inside one expands
@@ -19,6 +21,15 @@ it. Use **Expand** to inspect code, tables and diagrams in a larger view.
 Copying a table gives you tab-separated rows for a spreadsheet. Copying a
 diagram gives you its source. If a diagram cannot render, its source stays
 readable.
+
+Hover over a time such as 09:30 UTC to see your local time. Chat uses the
+supplied date or today's date in the stated time zone. Ambiguous abbreviations
+such as CST stay as written. In the browser, web links open in a new tab.
+If the browser blocks clipboard access, chat selects the text for manual copying.
+
+When the browser reconnects, the existing messages stay visible while chat
+refreshes. If the refresh fails, **Retry** reloads the conversation without
+resending a message.
 
 ## Replies and drafts
 

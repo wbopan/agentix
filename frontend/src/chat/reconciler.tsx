@@ -109,9 +109,9 @@ export function createReconciler(deps: ReconcilerDeps) {
     olderFill = { session: sessionId, waitingFor: undefined, since: 0, pages: 0, retries: 0, retryAfter: 0 };
   }
 
-  function expireOlderWait(now: number): boolean {
+  function expireOlderWait(now: number, failed = false): boolean {
     if (olderFill.session !== appState.sessionId || olderFill.waitingFor === undefined) return false;
-    if (now - olderFill.since < OLDER_TIMEOUT_MS) return false;
+    if (!failed && now - olderFill.since < OLDER_TIMEOUT_MS) return false;
     window.clearTimeout(olderTimeoutTimer);
     olderTimeoutTimer = 0;
     olderFill.waitingFor = undefined;
@@ -904,6 +904,9 @@ export function createReconciler(deps: ReconcilerDeps) {
     requestOlder,
     fillOlder,
     isFillingOlder: fillingOlder,
+    olderFailed() {
+      if (expireOlderWait(Date.now(), true)) syncEarlier();
+    },
     olderAbove,
     resetTranscript,
     clearSessionState,

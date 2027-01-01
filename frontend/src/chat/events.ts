@@ -1,6 +1,7 @@
 // Delegated DOM event handlers for the chat transcript, cards, quick replies, and pending tray.
 import { boardMessagePayload } from "./agents";
-import { splitLeadingQuote } from "./format";
+import type { CopyText } from "./clipboard";
+import { localClock, splitLeadingQuote } from "./format";
 import { countAgentUnits, extractUnitText } from "./hover";
 import type { LiveAreaController } from "./live";
 import { motionMs, type createMotionController } from "./motion";
@@ -12,7 +13,7 @@ import type { AppState, BoardPost, CardReceipt, ChatBlock } from "./types";
 export interface EventsDeps {
   root: HTMLElement;
   pendingTray: HTMLElement | null;
-  nativeHandler: { postMessage(msg: unknown): void } | null;
+  copyText: CopyText;
   appState: AppState;
   scroll: ScrollController;
   motion: ReturnType<typeof createMotionController>;
@@ -55,7 +56,7 @@ function previewRectOf(el: HTMLElement | null): { x: number; y: number; w: numbe
 
 export function attachTranscriptEvents(deps: EventsDeps): void {
   const {
-    root, pendingTray, nativeHandler, appState, scroll, motion, liveArea,
+    root, pendingTray, copyText, appState, scroll, motion, liveArea,
     openFolds, openQuoteFolds, localCardReceipts, localCardChoices,
     dismissedQuickReplies, boardMessages, postToSwift,
   } = deps;
@@ -99,6 +100,13 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     armedDiscardTimer = window.setTimeout(() => disarmDiscard(btn), 3000);
   }
 
+  root.addEventListener("pointerover", e => {
+    const time = e.target;
+    if (e.pointerType !== "touch" && time instanceof HTMLTimeElement && time.dataset.offset) {
+      time.title = localClock(time.dateTime, Number(time.dataset.offset), appState.lang);
+    }
+  });
+
   // Strip one-shot entrance classes once finished so WebKit never replays them on later DOM updates.
   root.addEventListener("animationend", (e) => {
     const target = e.target as HTMLElement | null;
@@ -128,6 +136,12 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
 
   root.addEventListener("keydown", (e) => {
     const target = e.target as HTMLElement | null;
+    if (e.key === "Enter" && !e.isComposing && !e.repeat && target?.matches('.member-ref[role="link"][data-open-member]')) {
+      e.preventDefault();
+      e.stopPropagation();
+      target.click();
+      return;
+    }
     if ((e.key === "Enter" || e.key === " ") && target?.closest) {
       const toggle = target.closest<HTMLElement>(".user-quote-toggle");
       if (toggle) {
@@ -198,20 +212,20 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     if (copyBtn) {
       const codeEl = copyBtn.closest<HTMLElement>(".md-code")?.querySelector<HTMLElement>("pre code");
       const text = codeEl ? codeEl.textContent || "" : "";
-      postToSwift({ action: "copyText", text });
-      if (!nativeHandler && navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
-      if (copyBtn.classList.contains("copied")) return;
-      copyBtn.classList.add("copied");
-      const label = copyBtn.querySelector<HTMLElement>("span:last-child");
-      const icon = copyBtn.querySelector<HTMLElement>(".sym");
-      const glyph = icon && icon !== label ? icon.textContent : null;
-      if (label && label.textContent === "Copy") label.textContent = "Copied";
-      if (glyph && icon) icon.textContent = "check";
-      window.setTimeout(() => {
-        copyBtn.classList.remove("copied");
-        if (label && label.textContent === "Copied") label.textContent = "Copy";
-        if (glyph && icon) icon.textContent = glyph;
-      }, 1400);
+      copyText(text, () => {
+        if (copyBtn.classList.contains("copied")) return;
+        copyBtn.classList.add("copied");
+        const label = copyBtn.querySelector<HTMLElement>("span:last-child");
+        const icon = copyBtn.querySelector<HTMLElement>(".sym");
+        const glyph = icon && icon !== label ? icon.textContent : null;
+        if (label && label.textContent === "Copy") label.textContent = "Copied";
+        if (glyph && icon) icon.textContent = "check";
+        window.setTimeout(() => {
+          copyBtn.classList.remove("copied");
+          if (label && label.textContent === "Copied") label.textContent = "Copy";
+          if (glyph && icon) icon.textContent = glyph;
+        }, 1400);
+      });
       return;
     }
 
@@ -264,9 +278,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
         const parsed = splitLeadingQuote(raw);
         const text = trimSelectionText(parsed.body.trim() ? parsed.body : raw);
         if (act === "copy" && text) {
-          postToSwift({ action: "copyText", text });
-          if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
-          flashCopied();
+          copyText(text, flashCopied);
         } else if (act === "reply" && text) {
           deps.applyQuoteReply(text);
         }
@@ -286,9 +298,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
         if (act === "copy") {
           const toCopy = unitText || bubbleMd || fullText;
           if (toCopy) {
-            postToSwift({ action: "copyText", text: toCopy });
-            if (navigator.clipboard?.writeText) navigator.clipboard.writeText(toCopy).catch(() => {});
-            flashCopied();
+            copyText(toCopy, flashCopied);
           }
         } else if (act === "reply") {
           const toQuote = unitText || fullText;

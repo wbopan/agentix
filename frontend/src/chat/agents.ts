@@ -250,6 +250,7 @@ export interface AgentHelpers {
   agentChipHtml: (ref: AgentRef, labelHtml?: string | null, markHtml?: string, extraClass?: string) => string;
   agentTextHtml: (text: string, opts?: { interactive?: boolean }) => string;
   membersKey: () => string;
+  refreshMemberHints: () => void;
   relevantMembersKey: (text: string | undefined, requireBacktick: boolean) => string;
   memberChipHtml: (name: string, extraClass?: string, subagent?: boolean) => string;
   boardWhoHtml: (post: BoardPost) => string;
@@ -272,22 +273,33 @@ export function createAgentHelpers(deps: {
 }): AgentHelpers {
   const { appState, openQuoteFolds, onLooksChanged } = deps;
 
-  // Resolve on hover because a state-only patch updates badge corners without
-  // replacing the selected Markdown or the enclosing React portal.
-  document.addEventListener("pointerover", e => {
-    if (e.pointerType === "touch" || !(e.target instanceof Element)) return;
-    const chip = e.target.closest<HTMLElement>(".member-ref[data-open-member]");
-    if (!chip || document.documentElement.matches(".hover-suspended,.has-selection,.is-selecting")) return;
+  // A state-only patch updates badge corners without replacing the selected
+  // Markdown or the enclosing React portal. Keep any visible hint in sync.
+  function refreshHint(chip: HTMLElement) {
     const ref = agentRef(chip.dataset.openMember, false);
     if (!ref?.known) return;
     const lang = appState.lang;
     const phase = ref.look.state;
+    chip.toggleAttribute("data-peer-failed", phase === "failed");
     const status = phase === "asking" ? L(lang, "Needs input", "等待回复") :
       phase === "working" ? L(lang, "Working", "处理中") :
       phase === "failed" ? L(lang, "Failed", "失败") :
+      phase === "offline" ? L(lang, "Offline", "已离线") :
       phase === "waiting" ? L(lang, "Waiting", "等待中") :
       phase === "idle" || phase === "still" ? L(lang, "Idle", "空闲") : "";
     chip.title = ["@" + ref.id, status, ref.look.unread ? L(lang, "Unread", "未读") : ""].filter(Boolean).join("\n");
+  }
+  const chipSelector = ".member-ref[data-open-member]";
+  function refreshMemberHints() {
+    for (const el of document.querySelectorAll<HTMLElement>(`.turn-source-who ${chipSelector}, ${chipSelector}:is(:focus, :hover)`)) refreshHint(el);
+  }
+  document.addEventListener("pointerover", e => {
+    if (e.pointerType === "touch" || !(e.target instanceof Element)) return;
+    const chip = e.target.closest<HTMLElement>(chipSelector);
+    if (chip && !document.documentElement.matches(".hover-suspended,.has-selection,.is-selecting")) refreshHint(chip);
+  });
+  document.addEventListener("focusin", e => {
+    if (e.target instanceof HTMLElement && e.target.matches(chipSelector)) refreshHint(e.target);
   });
 
   function cloneHtml(size: number): string {
@@ -371,7 +383,8 @@ export function createAgentHelpers(deps: {
 
   function agentChipHtml(ref: AgentRef, labelHtml?: string | null, markHtml?: string, extraClass?: string): string {
     const name = labelHtml != null ? labelHtml : esc(ref.label);
-    const open = ref.conv ? ` role="link" data-open-member="${esc(ref.conv)}"` : "";
+    const failure = ref.look.state === "failed" ? " data-peer-failed" : "";
+    const open = ref.conv ? ` role="link" tabindex="0" data-open-member="${esc(ref.conv)}"${failure}` : "";
     return `<span class="member-ref${ref.known ? "" : " unknown"}${extraClass ? ` ${extraClass}` : ""}"${open} title="@${esc(ref.id)}">` +
       `${markHtml || memberMarkHtml(ref.look)}<span class="member-ref-name">${name}</span></span>`;
   }
@@ -558,7 +571,7 @@ export function createAgentHelpers(deps: {
 
   return {
     cloneHtml, memberMarkHtml, agentRef, agentChipHtml, agentTextHtml,
-    membersKey, relevantMembersKey, memberChipHtml, boardWhoHtml,
+    membersKey, refreshMemberHints, relevantMembersKey, memberChipHtml, boardWhoHtml,
     renderUserSegment, userTextHtml, loadAgentLabels, agentLabelsMissed,
   };
 }

@@ -1,3 +1,4 @@
+import type { CopyText } from "./clipboard";
 import { L, type Lang } from "./format";
 import type { ScrollController } from "./scroll";
 
@@ -24,7 +25,7 @@ function edges(wrap: HTMLElement) {
 
 // Add controls only to the renderer's opaque Markdown islands in the chat.
 // Other surfaces use the same renderer with their own file and page commands.
-export function createMarkdownTools(scroll: ScrollController, copy: (text: string) => void, theme: () => string) {
+export function createMarkdownTools(scroll: ScrollController, copy: CopyText, theme: () => string) {
   let viewer: HTMLDialogElement | undefined;
   const watched = new Set<HTMLElement>();
   const observer = new ResizeObserver(entries => {
@@ -50,9 +51,10 @@ export function createMarkdownTools(scroll: ScrollController, copy: (text: strin
       const tools = document.createElement("div");
       tools.className = "md-tools";
       const copyBtn = () => button(label("Copy", "复制"), btn => {
-        copy(table ? tableText(table) : source ?? code?.textContent ?? "");
-        btn.ariaLabel = label("Copied", "已复制");
-        setTimeout(() => { btn.ariaLabel = label("Copy", "复制"); }, 1400);
+        copy(table ? tableText(table) : source ?? code?.textContent ?? "", () => {
+          btn.ariaLabel = label("Copied", "已复制");
+          setTimeout(() => { btn.ariaLabel = label("Copy", "复制"); }, 1400);
+        });
       });
       if (table) {
         watched.add(block);
@@ -94,7 +96,7 @@ export function createMarkdownTools(scroll: ScrollController, copy: (text: strin
         toggle.className = "md-source-toggle";
         tools.append(toggle);
       } else continue;
-      tools.append(button(label("Expand", "放大"), trigger => {
+      const zoom = button(label("Expand", "放大"), trigger => {
         close();
         const dialog = viewer = document.createElement("dialog");
         dialog.className = "md-viewer md";
@@ -129,7 +131,12 @@ export function createMarkdownTools(scroll: ScrollController, copy: (text: strin
         document.body.append(dialog);
         dialog.showModal();
         if (source != null) void window.SwarmMarkdown.renderMermaid(dialog, theme());
-      }));
+      });
+      if (header) {
+        zoom.className = "md-zoom";
+        zoom.title = label("Expand", "放大");
+      }
+      tools.append(zoom);
       if (!header) tools.append(copyBtn());
     }
   }

@@ -21,6 +21,25 @@ base.describe.configure({ mode: "default" });
 base.use({ viewport: { width: 920, height: 620 } });
 for (const browserName of ["chromium", "webkit"] as const) base.describe(browserName, () => {
   const test = base.extend({ browserName });
+  const west = base.extend({ browserName, timezoneId: "America/Los_Angeles" });
+  west("local clock hints honor the date and leave code, links and ambiguous zones alone", async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2027-01-15T12:00:00Z"));
+    const text = "Winter **2027-01-02 17:30 UTC**. Summer 2027-07-02 17:30 UTC. Check 1:30 HKT.\n\n" +
+      "Skip 09:00 CST, 25:00 GMT, 08:30 UTC+8, 2027-02-30 02:00 UTC and 12:34:56 UTC.\n\n" +
+      "[10:00 EST](https://example.test) and `10:00 PST`. <i>09:30 EDT</i>";
+    await open(page, { items: [{ ...items[0], text }] });
+    const body = page.locator(".agent-body");
+    const times = body.locator("time[data-offset]");
+    await expect(times).toHaveCount(4);
+    for (const [index, expected] of ["2027-01-02 09:30", "2027-07-02 10:30", "09:30 previous day", "05:30"].entries()) {
+      await times.nth(index).hover();
+      await expect(times.nth(index)).toHaveAttribute("title", "Local time " + expected);
+    }
+    await expect(body.locator("strong")).toHaveText("2027-01-02 17:30 UTC");
+    await expect(body.locator("code")).toHaveText("10:00 PST");
+    await expect(body.locator("a time, code time, i")).toHaveCount(0);
+    await expect(body).toContainText("<i>09:30 EDT</i>");
+  });
   test("a long unread visit starts at New, holds until the tail and retains its marker", async ({ page }) => {
     await open(page, { unreadBoundary: 109 });
     const mark = page.locator(".unread-sep");
@@ -116,6 +135,28 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     expect(await page.evaluate(() => window.SwarmChat!.scrollToItem!("r10"))).toBe(true);
     await expect(page.locator('[data-block-id="r10"]')).toBeInViewport();
   });
+  test("Search earlier reveals a first hit without chasing new messages or a cleared query", async ({ page }) => {
+    await open(page, { hasOlder: true });
+    await page.evaluate(() => {
+      window.ChatFind!.find("blue marble");
+      window.ChatFind!.searchEarlier();
+    });
+    const first = { ...items[0], id: "first", text: "The blue marble", ord: -1 };
+    await receive(page, { type: "patch", upsert: [first], hasOlder: true });
+    await expect(page.getByText(first.text)).toBeInViewport();
+    await page.evaluate(() => {
+      window.ChatFind!.find("last page");
+      window.ChatFind!.searchEarlier();
+      window.ChatFind!.findClear();
+    });
+    await receive(page, { type: "patch", upsert: [
+      { ...first, id: "early", text: "The last page", ord: -2 },
+      { ...first, id: "new", text: "A live update on the last page", ord: 50 },
+    ], hasOlder: false });
+    await expect(page.getByText("The last page", { exact: true })).toBeVisible();
+    await expect(page.getByText(first.text)).toBeInViewport();
+    expect(await page.evaluate(() => CSS.highlights.has("chat-find-active"))).toBe(false);
+  });
   test("explicit message IDs resolve to the correct bubble without guessing step numbers", async ({ page }) => {
     const msg = { ids: ["msg_1", "msg_2"], head_id: "msg_1", bubbles: ["First", "Second"] };
     await open(page, { items: [
@@ -144,6 +185,24 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       const box = range.getBoundingClientRect();
       return box.top > 0 && box.bottom <= innerHeight - 100 && range.toString() === "Hidden target";
     })).toBe(true);
+  });
+  test("resizing the reading pane preserves the first visible reply across reflow", async ({ page }) => {
+    const body = "Each observation is preliminary and the remainder is checked in sequence. ".repeat(5);
+    const replies = items.map(item => ({ ...item, text: "Entry " + item.ord + "\n\n" + body }));
+    await open(page, { items: replies });
+    await page.evaluate(() => window.SwarmChat!.scrollToItem!("r12", false));
+    await expect(page.locator('[data-block-id="r12"]')).toBeInViewport();
+    const anchor = await page.locator(".transcript-blocks [data-block-id]").evaluateAll(els => {
+      const el = els.find(e => e.getBoundingClientRect().bottom > 0)!;
+      return { id: el.getAttribute("data-block-id"), top: el.getBoundingClientRect().top };
+    });
+    const row = page.locator(`[data-block-id="${anchor.id}"]`);
+    for (const width of [672, 500, 980, 370, 920]) {
+      await page.setViewportSize({ width, height: 620 });
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      const top = await row.evaluate(el => el.getBoundingClientRect().top);
+      expect(Math.abs(top - anchor.top), "reading position at " + width).toBeLessThan(4);
+    }
   });
   test("transcript edge keys preserve a reader's position across incoming replies and restore tail following", async ({ page }) => {
     await open(page);
@@ -204,6 +263,29 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerState").at(-1).belowUnreadCount)).toBe(1);
     await receive(page, { type: "command", name: "scrollToBottom" });
     await expect.poll(() => reads(page)).toEqual([{ action: "markReadReached", sessionId: "chat", ts: 125 }]);
+  });
+
+  test("a prolonged wait for the first step remains legible and returns to normal on activity", async ({ page }) => {
+    await page.clock.install();
+    const now = Date.now() / 1000;
+    await open(page, { working: true, state: "working", items: [
+      { id: "wake", ord: 1, kind: "inbox", sender: "reviewer", seq: 1, text: "Check this", ts: now - 31 },
+    ] });
+    const capsule = page.locator(".working-capsule");
+    const time = capsule.locator(".live-elapsed");
+    await expect(capsule).toContainText("Thinking");
+    await expect(time).toHaveText(/\d+s/);
+    const height = await capsule.evaluate(el => el.clientHeight);
+    await page.clock.fastForward(16_000);
+    await expect(capsule).toContainText("Still working");
+    await expect(time).toHaveText(/\d+s/);
+    expect(await capsule.evaluate(el => el.clientHeight)).toBe(height);
+    await receive(page, { type: "patch", upsert: [
+      { id: "first", ord: 2, kind: "thought", live: true, ts: now + 16, text: "Checking the report." },
+    ] });
+    await expect(capsule).not.toContainText("Still working");
+    await expect(time).toHaveText("");
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "retryLoad"))).toEqual([]);
   });
 
   test("a working capsule adds time only for long tools and clears it on a terminal error", async ({ page }) => {
@@ -271,10 +353,42 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     const chip = page.locator(".agent-body .member-ref");
     await chip.hover();
     await expect(chip).toHaveAttribute("title", "@reader\nNeeds input");
+    await expect(chip).toHaveAttribute("tabindex", "0");
+    await chip.focus();
+    await receive(page, { type: "patch", members: members("failed") });
+    await expect.poll(caption).toContain("Failed");
+    await expect(chip).toHaveAttribute("title", "@reader\nFailed");
+    await expect(chip).toBeFocused();
     await receive(page, { type: "patch", members: members("still") });
     await expect.poll(caption).toBe("none");
+    await expect(chip).toHaveAttribute("title", "@reader\nIdle");
+    await chip.press("Enter");
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "openMember" && m.sessionId === "review"))).toHaveLength(1);
     await source.locator(".member-ref").click();
     expect(await page.evaluate(() => window.__swarmSent.some(m => m.action === "openMember" && m.sessionId === "review"))).toBe(true);
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "openMember" && m.sessionId === "review"))).toHaveLength(2);
+  });
+
+  test("a narrow listing keeps the language and all controls on one line", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    const src = Array.from({ length: 48 }, (_, i) => "const line" + i + " = " + i + ";").join("\n");
+    await open(page, { items: [{ ...items[0], text: fence("typescript", src) }] });
+    const header = page.locator(".agent-body .md-code-head");
+    await expect(header).toBeVisible();
+    const shape = await header.evaluate(el => {
+      const lang = el.querySelector<HTMLElement>(".md-code-lang")!;
+      const buttons = Array.from(el.querySelectorAll("button"), b => b.getBoundingClientRect());
+      return {
+        clipped: lang.scrollWidth > lang.clientWidth + 1 || el.scrollWidth > el.clientWidth + 1,
+        lines: Math.round(lang.clientHeight / parseFloat(getComputedStyle(lang).lineHeight)),
+        buttons: buttons.length,
+        aligned: Math.max(...buttons.map(r => r.top)) < Math.min(...buttons.map(r => r.bottom)),
+      };
+    });
+    expect(shape).toEqual({ clipped: false, lines: 1, buttons: 3, aligned: true });
+    await header.getByRole("button", { name: "Copy", exact: true }).click();
+    expect((await copied(page)).trimEnd()).toBe(src);
+    await expect(header.getByRole("button", { name: "Copied" })).toBeVisible();
   });
 
   test("folded listings keep their full source and Find reveals a hidden line", async ({ page }) => {

@@ -5,6 +5,7 @@ import {
   installPageKeyFocusBridge, resolveWebViewAnnotationSource, setSelectionReplyHighlight,
   type AnnotationSourceMeta,
 } from "./annotator";
+import type { CopyText } from "./clipboard";
 import { formatSpan } from "./format";
 import { CHAT_MOTION_SPEED } from "./motion";
 import {
@@ -29,6 +30,7 @@ export interface InsertQuoteOptions {
 }
 
 export interface GestureDeps {
+  copyText: CopyText;
   root: HTMLElement;
   dock: HTMLElement | null;
   selectionReplyBtn: HTMLElement | null;
@@ -116,7 +118,7 @@ export function createGestureController(deps: GestureDeps) {
     if (annotator?.canCopySelectionFromInput() && lastValidSelectionText) {
       e.clipboardData.setData("text/plain", lastValidSelectionText);
       e.preventDefault();
-      postToSwift({ action: "copyText", text: lastValidSelectionText });
+      deps.copyText(lastValidSelectionText);
       return;
     }
     const sel = window.getSelection();
@@ -200,7 +202,7 @@ export function createGestureController(deps: GestureDeps) {
   function pickSelectionAction(id: string) {
     const turn = selectionTurn;
     if (!turn) return;
-    if (id === "copy-md") postToSwift({ action: "copyText", text: turn.md });
+    if (id === "copy-md" && turn.md) deps.copyText(turn.md);
     else if (id === "view-md") postToSwift({ action: "showMarkdown", text: turn.md });
     else if (id === "reasoning") postToSwift({ action: "openReasoning", fromId: turn.from });
   }
@@ -613,10 +615,7 @@ export function createGestureController(deps: GestureDeps) {
         getSelectionText: () => getMessageSelection()?.text || lastValidSelectionText,
         getSourceMeta: () => getMessageSelection()?.source || lastValidSource,
         shouldPreserveWhitespace: () => getMessageSelection()?.preserveWhitespace ?? lastValidPreserveWS,
-        onCopy: (text) => {
-          postToSwift({ action: "copyText", text });
-          navigator.clipboard?.writeText(text).catch(() => {});
-        },
+        onCopy: deps.copyText,
         onCommit: (payload) => {
           applyQuoteReply(payload.text, {
             note: payload.note,
@@ -657,17 +656,15 @@ export function createGestureController(deps: GestureDeps) {
     if (action === "reply") {
       applyQuoteReply(text, { focus: true });
     } else if (action === "copy" && text) {
-      postToSwift({ action: "copyText", text });
-      navigator.clipboard?.writeText(text).catch(() => {});
-    } else if (action === "copy-md" && turn) {
-      postToSwift({ action: "copyText", text: turn.md });
+      deps.copyText(text);
+    } else if (action === "copy-md" && turn?.md) {
+      deps.copyText(turn.md);
     } else if (action === "view-md" && turn) {
       postToSwift({ action: "showMarkdown", text: turn.md });
     } else if (action === "reasoning" && turn) {
       postToSwift({ action: "openReasoning", fromId: turn.from });
     } else if (action === "copy-code" && code) {
-      postToSwift({ action: "copyText", text: code });
-      navigator.clipboard?.writeText(code).catch(() => {});
+      deps.copyText(code);
     }
   }
 

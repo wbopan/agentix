@@ -529,7 +529,7 @@ a[href] {
   font-display: block;
 }
 
-.sym {
+.sym, .md-zoom::after {
   display: inline-block;
   width: var(--sym-size, 18px);
   height: var(--sym-size, 18px);
@@ -647,6 +647,7 @@ html[data-platform="mac"] .turn-source.inline { padding-left: 0; }
 .turn-source-mark { width: 15px; height: 15px; fill: currentColor; }
 .turn-source-system { color: var(--ink); font-weight: 500; }
 .turn-source-who { display: inline-flex; min-width: 0; }
+.member-ref[role="link"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .turn-source .member-ref { display: inline-flex; align-items: center; max-width: 100%; min-width: 0; overflow: visible; padding: 1px 2px 1px 0; }
 .turn-source .member-ref .member-ref-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .turn-source .member-ref .member-ref-icon { width: 14px; height: 14px; margin-right: 5px; vertical-align: 0; flex: none; }
@@ -6303,9 +6304,18 @@ mark.fv-find-hit.cur {
 }
 .md-tools button::before { content: attr(aria-label); }
 .md-tools button:hover, .decision-later:hover { background: var(--hover); }
-.md-code-head .md-tools { padding: 0; margin-left: auto; flex-wrap: wrap; }
-.md-code-head .md-code-lang { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.md-code-head:has([data-code-fold]) { container: code-head / inline-size; gap: 4px; }
+.md-code-head .md-tools { padding: 0; margin-left: auto; flex: none; max-width: calc(100% - 72px); flex-wrap: wrap; }
+.md-code-head .md-code-lang { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .md-code-head .md-copy-btn { flex-shrink: 0; }
+@container code-head (max-width: 310px) {
+  /* Both actions keep their accessible names in icon-only form. */
+  .md-copy-btn .sym + span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .md-copy-btn::after { inset-inline: -2px; }
+  .md-code-head .md-tools button { padding-inline: 4px; }
+  .md-code-head .md-zoom::before { content: none; }
+  .md-code-head .md-zoom::after { --sym-size: 15px; content: "open_in_full"; display: block; }
+}
 .md-code.code-folded pre {
   max-height: 26em;
   overflow: hidden;
@@ -6354,6 +6364,25 @@ mark.fv-find-hit.cur {
 .md-viewer-body .md-mermaid-svg svg { max-width: none !important; }
 .md-viewer-body .md-code pre code { white-space: pre; }
 .md-viewer-body .md-code { overflow: visible; }
+.manual-copy {
+  max-width: 460px;
+  padding: 14px;
+  gap: 10px;
+  font-size: var(--font-body);
+}
+.manual-copy textarea {
+  min-height: 0;
+  height: 10em;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r-small);
+  font: inherit;
+  color: inherit;
+  background: var(--paper);
+  padding: 8px;
+  white-space: pre;
+  resize: none;
+}
+.manual-copy button { align-self: flex-end; color: var(--accent); padding: 5px 8px; cursor: pointer; }
 
 .boundary-details { color: inherit; font: inherit; cursor: pointer; min-width: 0; }
 .ev-trigger { color: var(--ink3); font-size: .94em; flex: none; }
@@ -6373,8 +6402,10 @@ mark.fv-find-hit.cur {
   [data-block-type="ref-source"] .turn-source-who:only-child { align-items: center; gap: 6px; }
   [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ring)::after { content: "Working"; color: var(--ink2); }
   [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ask)::after { content: "Needs input"; color: var(--warn); }
+  [data-block-type="ref-source"] .turn-source-who:only-child:has([data-peer-failed])::after { content: "Failed"; color: var(--danger); }
   html[data-lang="zh"] [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ring)::after { content: "处理中"; }
   html[data-lang="zh"] [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ask)::after { content: "等待回复"; }
+  html[data-lang="zh"] [data-block-type="ref-source"] .turn-source-who:only-child:has([data-peer-failed])::after { content: "失败"; }
 }
 
 /* Outside the shimmer mask so the clock stays legible. */

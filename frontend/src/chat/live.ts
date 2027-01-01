@@ -92,6 +92,10 @@ export function createLiveArea(deps: LiveAreaDeps) {
     return step?.kind === "tool" && step.ts > 0 && liveRunning(step) ? step : undefined;
   }
 
+  function waitingLong(phase?: PhaseEntry) {
+    return phase?.id === "ph:ttft" && phase.running && phase.since && Date.now() - phase.since >= 45000;
+  }
+
   function updateDetail(st: LiveState, phase?: PhaseEntry) {
     const suffix = st.el.querySelector<HTMLElement>(".live-elapsed");
     if (!suffix) return;
@@ -207,7 +211,9 @@ export function createLiveArea(deps: LiveAreaDeps) {
     }
     const cap = st.el.querySelector<HTMLElement>(".live-capsule-body");
     if (cap && runningSecs) cap.dataset.elapsed = runningSecs;
-    updateDetail(st, list.at(-1));
+    const latest = list.at(-1);
+    if (waitingLong(latest) && !st.rawSteps?.length && !st.summaryPlaying) renderCapsule(st, list, undefined);
+    else updateDetail(st, latest);
     if (!anyRunning && !activeTool(st)) {
       stopClock(st);
       tracked.delete(st);
@@ -287,7 +293,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
       } else {
         const ph = all[all.length - 1] as PhaseEntry | undefined;
         iconHtml = sym((ph && ph.icon) || "more_horiz", 15);
-        text = capsulePhasePhrase(ph, appState.lang);
+        text = waitingLong(ph) ? L("Still working…", "仍在处理…") : capsulePhasePhrase(ph, appState.lang);
         isErr = Boolean(ph && ph.error);
         isQuiet = Boolean(ph && ph.quiet);
         isRunning = Boolean(ph && !st.done && !ph.error && !ph.quiet && liveRunning(ph));

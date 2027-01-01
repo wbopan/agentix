@@ -53,6 +53,7 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
   let query = "";
   let results: Match[] = [];
   let index = -1;
+  let seekBefore: string | undefined;
   let frame = 0;
   let pulse: Animation | undefined;
   function report() {
@@ -94,13 +95,19 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
   function scan(move: boolean) {
     const old = results[index];
     results = [];
+    if (move || !query) seekBefore = undefined;
     CSS.highlights?.delete("chat-find");
     if (query) {
       const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
-      for (const b of transcript.getLastBlocks()) {
+      const blocks = transcript.getLastBlocks();
+      for (const b of blocks) {
+        // Only an explicit search for an earlier page may jump to its first
+        // hit. Appends and ordinary scroll-back should keep the reader still.
+        if (b.id === seekBefore && results.length) move = true;
         const el = transcript.blockNodes.get(b.id)?.el;
         if (el?.isConnected && b.type !== "live") matches(el, pattern, results);
       }
+      if (!state.hasOlder || blocks[0]?.id !== seekBefore) seekBefore = undefined;
       if (typeof Highlight === "function" && CSS.highlights) {
         // WebKit checks the existing set on every add(). Batch the common case
         // while keeping the constructor call below browser argument limits.
@@ -124,6 +131,7 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
     findClear() { query = ""; return scan(false); },
     getSelectionForFind() { return window.getSelection()?.toString() || ""; },
     searchEarlier() {
+      if (query && !results.length && state.hasOlder) seekBefore = transcript.getLastBlocks()[0]?.id;
       if (state.hasOlder && !transcript.isFillingOlder()) transcript.resetOlderPaging();
       return report();
     },

@@ -195,8 +195,7 @@ export function DraftCard({ id, ctx, fallback, newer }: {
         <>{L(lang, "Submitted to", "已交给")} {owner}</>}</span>}
       <div className="widget-confirm-actions">
         <button className="widget-confirm-btn draft-copy" type="button" onClick={() => {
-          ctx.onCopy(title ? title + "\n\n" + preview : preview || "");
-          copy(true);
+          ctx.onCopy(title ? title + "\n\n" + preview : preview || "", () => copy(true));
         }}>{copied ? L(lang, "Copied", "已复制") : L(lang, "Copy", "复制")}</button>
         {draft.delivery_status === "sending" && !failed &&
           <button className="widget-confirm-btn" disabled={busy} onClick={() => retry(reload + 1)}>{L(lang, "Check status", "查看状态")}</button>}

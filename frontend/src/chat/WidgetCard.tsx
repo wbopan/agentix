@@ -1,6 +1,7 @@
 // React 19 renderer for `post_widget` transcript blocks (`ui-card` declarative cards and
 // sandboxed `visualize` HTML/SVG widgets with user-confirmed `sendPrompt` bridging).
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { CopyText } from "./clipboard";
 import { L, type Lang } from "./format";
 import { parseUiCard } from "./ui-card-parser";
 import { DraftCard } from "./DraftCard";
@@ -22,7 +23,7 @@ export interface WidgetRenderCtx {
     callbacks: { onPrompt: (text: string) => void; onOpenLink: (url: string) => void },
   ) => string;
   unregisterWidgetFrame: (embedId: string) => void;
-  onCopy: (text: string) => void;
+  onCopy: CopyText;
   onSendPrompt: (text: string) => void;
   onPressAction: (msgId: string, actionId: string, label: string, doneLabel: string, style: string) => void;
 }

@@ -6,6 +6,7 @@ import { camel } from "../shared/hub-data";
 import { connectionState, openChat, sessionMeta, serializeItem, toChat, updateChat } from "./chat";
 import { loadList, refreshList } from "./data";
 import { renderDetailIfOpen } from "./detail";
+import { stateOf } from "./looks";
 import { changed, routeChat, S, type ShellItem, type ShellSession } from "./store";
 
 interface FeedFrame {
@@ -170,8 +171,14 @@ function event(e: StreamEvent) {
     case "list": case "pins": refreshList(); break;
     case "items":
       if (!here || !updateChat(chat, target => {
-        for (const id of e.remove || []) target.items.delete(id);
-        for (const it of e.upsert || []) target.items.set(it.id, it);
+        for (const id of e.remove || []) {
+          target.loadingOlder?.add(id);
+          target.items.delete(id);
+        }
+        for (const it of e.upsert || []) {
+          target.loadingOlder?.add(it.id);
+          target.items.set(it.id, it);
+        }
       }, e.seq)) break;
       toChat({ type: "patch", sessionId: chat.id, upsert: (e.upsert || []).map(serializeItem), remove: e.remove || [] });
       renderDetailIfOpen();
@@ -182,6 +189,14 @@ function event(e: StreamEvent) {
       const prev = S.sessions.get(st.id);
       if (prev) { S.sessions.set(st.id, { ...prev, ...st }); changed(); }
       else if (st.pin && st.pin !== "none") refreshList();
+      else {
+        const a = S.board.find(agent => agent.session_id === st.id);
+        if (a) {
+          a.state = stateOf(st);
+          a.unread = !!st.manualUnread || (st.unreadAt || 0) > (st.readAt || 0);
+          changed();
+        }
+      }
       if (chat && st.id === chat.id && updateChat(chat, target => {
         target.state = { ...target.state, ...st, models: st.models || target.state.models };
       }, e.seq)) {

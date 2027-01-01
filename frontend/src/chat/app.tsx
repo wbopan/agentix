@@ -8,6 +8,7 @@ import { createArtifactRenderer } from "./ArtifactHost";
 import { findSessionArtifact } from "./blocks";
 import type { CardRenderCtx } from "./Cards";
 import type { WidgetRenderCtx } from "./WidgetCard";
+import { createChatCopy } from "./clipboard";
 import { attachTranscriptEvents } from "./events";
 import { L as LBase, lookSig, normalizeItem } from "./format";
 import { createGestureController } from "./gestures";
@@ -208,6 +209,7 @@ import "../fileview/main";
     localCardChoices, postToSwift, onReply: () => unread.sent(),
   });
 
+  const copyText = createChatCopy(appState, postToSwift);
   const widgetCtx = (): WidgetRenderCtx => ({
     trackFold: scroll.trackCardFold,
     draftScope, sessionId: appState.sessionId || "",
@@ -217,10 +219,7 @@ import "../fileview/main";
     effectiveTheme,
     registerWidgetFrame,
     unregisterWidgetFrame,
-    onCopy: (text) => {
-      postToSwift({ action: "copyText", text });
-      if (!nativeHandler && navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
-    },
+    onCopy: copyText,
     onSendPrompt: (text) => {
       const clean = text.trim();
       if (!clean) return;
@@ -315,7 +314,7 @@ import "../fileview/main";
     },
   });
 
-  const tools = createMarkdownTools(scroll, widgetCtx().onCopy, effectiveTheme);
+  const tools = createMarkdownTools(scroll, copyText, effectiveTheme);
   const find = createChatFind(appState, reconciler, scroll, postToSwift);
   const unread = createUnread(appState, reconciler, scroll, postToSwift);
   // Opening a disclosure at the tail should leave its heading under the pointer.
@@ -338,6 +337,7 @@ import "../fileview/main";
     else scroll.scrollToBottom(!reduceMotion.matches);
   });
   const gestures = createGestureController({
+    copyText,
     root,
     dock,
     selectionReplyBtn,
@@ -377,9 +377,9 @@ import "../fileview/main";
   });
 
   attachTranscriptEvents({
+    copyText,
     root,
     pendingTray,
-    nativeHandler,
     appState,
     scroll,
     motion,
@@ -502,6 +502,7 @@ import "../fileview/main";
       const batch = appState.members.slice();
       if (appState.look && appState.look.shape) batch.push(appState.look);
       window.Badge.setMembers(batch);
+      if (hasMembers) agents.refreshMemberHints();
     }
     if (Array.isArray(msg.artifacts)) appState.artifacts = msg.artifacts as ToolArtifact[];
     if ("progress" in msg) appState.progress = (msg.progress as ProgressState) || null;
@@ -601,6 +602,9 @@ import "../fileview/main";
 
       case "decisionChanged":
         window.dispatchEvent(new CustomEvent("decisionChanged", { detail: msg.id }));
+        break;
+      case "olderFailed":
+        if (msg.sessionId === appState.sessionId) reconciler.olderFailed();
         break;
       case "hardwareKeyboard": scroll.setHardwareKeyboard(Boolean(msg.connected)); break;
       case "setTheme": applyTheme(String(msg.theme || "auto")); break;

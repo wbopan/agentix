@@ -1,6 +1,7 @@
 // Managed-style React 19 renderer for declarative `<ui-card>` AST trees.
 // All typography, spacing, light/dark colors, and SVG figures are owned by Agentix's stylesheet.
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { CopyText } from "./clipboard";
 import { formatClock, L, type Lang } from "./format";
 import {
   normalizeUiAccent, normalizeUiTone, parseUiAction, parseUiBool, parseUiInlineText,
@@ -15,7 +16,7 @@ export interface UiCardHostCallbacks {
   msgId: string;
   receipt?: CardReceipt | null;
   fallbackTs?: number;
-  onCopy: (text: string) => void;
+  onCopy: CopyText;
   onSendPrompt: (text: string) => void;
   onPressAction: (actionId: string, label: string, doneLabel: string, style: string) => void;
 }
@@ -381,8 +382,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
   const runAction = (action: UiAction | null, key: string, label: string, style: string) => {
     if (!action) return;
     if (action.kind === "copy") {
-      host.onCopy(action.value);
-      setCopiedKey(key);
+      host.onCopy(action.value, () => setCopiedKey(key));
       return;
     }
     if (action.kind === "prompt") {

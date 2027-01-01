@@ -78,6 +78,7 @@ declare global {
     Badge: typeof Badge;
     BADGE_DATA?: BadgeDataGlobal;
     AGENTIX_API?: string;
+    AGENTIX_SHELL?: boolean;
     Page?: PageGlobal;
     AgentixHost?: {
       post(handler: string, msg: unknown, win: Window): void;

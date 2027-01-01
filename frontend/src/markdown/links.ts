@@ -322,5 +322,8 @@ export function renderLinkHtml(labelHtml: string, url: string, skipIcon?: boolea
   }
   const safe = safeUrl(url, "link");
   if (!safe) return labelHtml;
-  return `<a href="${escapeHtml(safe)}" rel="noopener noreferrer"${linkIconAttr(safe, labelHtml, skipIcon)}>${labelHtml}</a>`;
+  // A browser-hosted transcript must not navigate its own frame away from
+  // the conversation. Native hosts handle opening external URLs themselves.
+  const target = typeof window !== "undefined" && window.AGENTIX_SHELL && /^https?:/i.test(safe) ? ' target="_blank"' : "";
+  return `<a href="${escapeHtml(safe)}" rel="noopener noreferrer"${target}${linkIconAttr(safe, labelHtml, skipIcon)}>${labelHtml}</a>`;
 }

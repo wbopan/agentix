@@ -155,19 +155,31 @@ export async function openChat(id: string, again?: boolean) {
 export async function loadOlder() {
   const chat = S.chat;
   if (!chat || !chat.hasOlder || chat.loadingOlder) return;
-  chat.loadingOlder = true;
+  const current = chat.items;
+  const edited = chat.loadingOlder = new Set<string>();
+  chat.olderFailed = false;
+  changed();
   try {
     const before = chat.oldestId || [...chat.items.values()].sort((a, b) => a.ord - b.ord)[0]?.id;
     const d = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(chat.id)}?limit=80&before=${encodeURIComponent(before || "")}`);
     if (S.chat !== chat) return;
-    const older = (d.session && d.session.items) || [];
+    if (chat.items !== current || d?.session?.id !== chat.id || !Array.isArray(d.session.items)) {
+      throw new Error("History page no longer matches the conversation");
+    }
+    const older = d.session.items.filter(it => !edited.has(it.id));
     for (const it of older) chat.items.set(it.id, it);
     chat.hasOlder = !!d.hasOlder;
     chat.oldestId = d.oldestId || chat.oldestId;
     toChat({ type: "patch", sessionId: chat.id, upsert: older.map(serializeItem), remove: [], hasOlder: chat.hasOlder });
     renderDetailIfOpen();
-  } catch (_) { /* the page asks again when it scrolls up */ }
-  chat.loadingOlder = false;
+  } catch {
+    if (S.chat !== chat) return;
+    chat.olderFailed = true;
+    toChat({ type: "olderFailed", sessionId: chat.id });
+  } finally {
+    chat.loadingOlder = undefined;
+    if (S.chat === chat) changed();
+  }
 }
 
 // ---- What the composer does ---------------------------------------------------------------------

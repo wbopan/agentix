@@ -94,7 +94,9 @@ export interface Chat {
   hasOlder: boolean;
   oldestId: string | null;
   loaded: boolean;
-  loadingOlder?: boolean;
+  // IDs changed by the live feed while the previous page is in flight.
+  loadingOlder?: Set<string>;
+  olderFailed?: boolean;
   refreshFailed?: boolean;
   pending?: { seq: number; apply: (target: Chat) => void }[];
   seq: number;
@@ -119,7 +121,7 @@ export const S = {
   pins: [] as PinEntry[],
   agents: {} as Record<string, string>,
   retiredAgents: {} as Record<string, string>,
-  board: [] as AgentRecord[],
+  board: [] as (AgentRecord & { unread?: boolean })[],
   boardAt: 0,
   homeID: "",
   person: null as { id: string; name: string; lang?: string } | null,
