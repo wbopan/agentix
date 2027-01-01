@@ -629,6 +629,7 @@ struct PaletteRequest: Identifiable {
 @Observable @MainActor
 final class Keys {
     var showShortcuts = false
+    var draftReview: DraftReview?
     var messageTarget: MessageTarget?
     let feedback = ToastCenter()
     @ObservationIgnored var openWindow: ((WindowLaunch) -> Void)?
@@ -1918,6 +1919,9 @@ struct KeyboardHost: ViewModifier {
         @Bindable var keys = nav.keys
         return content
             .sheet(isPresented: $keys.showShortcuts) { KeyboardShortcutsSheet() }
+            .sheet(item: $keys.draftReview) { request in
+                DraftReviewSheet(session: request.session).environment(model)
+            }
             .iconPicker($keys.picking)
             .textPrompt("Rename", isPresented: Binding(get: { keys.renaming != nil }, set: { if !$0 { keys.renaming = nil } }),
                         text: $name, placeholder: "Name") {

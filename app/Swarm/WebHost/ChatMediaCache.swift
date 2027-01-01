@@ -254,6 +254,8 @@ final class ChatMediaCache {
     private var draftBytes = 0
     /// Per-session structured draft annotations preserving local `attachmentID` links across chat switches.
     private var sessionDraftAnnotations: [String: [DraftAnnotation]] = [:]
+    /// Keep references only. The existing media-cache budget still owns the bytes.
+    let pendingFileIDs = Keyed<[String]>()
     /// Currently active annotation IDs per session so open previews prune removed/sent pins immediately.
     private var liveAnnotationIDsBySession: [String: Set<String>] = [:]
     private let maxDraftBytes = 32 * 1024 * 1024
@@ -437,6 +439,10 @@ final class ChatMediaCache {
 
     func migrateDraftAnnotations(from oldID: String, to newID: String) {
         guard !oldID.isEmpty, !newID.isEmpty, oldID != newID else { return }
+        if let ids = pendingFileIDs.peek(oldID) {
+            pendingFileIDs[newID] = (pendingFileIDs.peek(newID) ?? []) + ids
+            pendingFileIDs[oldID] = nil
+        }
         if let list = sessionDraftAnnotations.removeValue(forKey: oldID), !list.isEmpty {
             sessionDraftAnnotations[newID] = list
             liveAnnotationIDsBySession[newID] = Set(list.map(\.id))

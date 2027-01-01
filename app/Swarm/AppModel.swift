@@ -682,6 +682,7 @@ final class AppModel {
     var serverGeneration = 0
 
     private func resetForServerSwitch() {
+        drafts.flushEditors()
         serverGeneration &+= 1
         visibleCounts.removeAll()
         lastReadPostedAt.removeAll()
@@ -719,7 +720,6 @@ final class AppModel {
         unsentPayloads.removeAll()
         awaitingReply.removeAll()
         removedItems.removeAll()
-        drafts.flush()
         sharedPrefsSynced = false
         sharedPrefs.removeAll()
         savedLooks.removeAll()

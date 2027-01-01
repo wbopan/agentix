@@ -6,7 +6,31 @@ import Foundation
 @MainActor
 final class DraftStore {
     private let file: URL
+    private let editors = NSHashTable<ChatWebHost>.weakObjects
+    func register(_ editor: ChatWebHost) { editors.add(editor) }
+
+    func flushEditors() {
+        for editor in editors.allObjects { editor.flushDraft() }
+        flush()
+    }
+
+    struct Interrupted: Codable, Equatable, Identifiable {
+        let id: String
+        var session: String
+        let text: String
+        let hasAttachments: Bool
+    }
+
+    private struct Snapshot: Codable {
+        let values: [String: String]
+        let awaiting: [Interrupted]
+    }
+
     private var values: [String: String] = [:]
+    private var awaiting: [Interrupted] = []
+    // In-flight sends only become reviewable after a restart. The live app already
+    // owns their retry state and must not offer a second path to send them.
+    private let interrupted = Keyed<[Interrupted]>()
     private var pending: Task<Void, Never>?
     private var dirty = false
     private var unreadable = false
@@ -22,7 +46,12 @@ final class DraftStore {
         self.file = file
         do {
             let data = try Data(contentsOf: file)
-            values = try JSONDecoder().decode([String: String].self, from: data)
+            let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+            values = snapshot.values
+            awaiting = snapshot.awaiting
+            for entry in awaiting {
+                interrupted[entry.session] = (interrupted.peek(entry.session) ?? []) + [entry]
+            }
             for (key, value) in values where !value.isEmpty { cues[key] = true }
         } catch CocoaError.fileReadNoSuchFile {
             // First launch in this scope.
@@ -32,8 +61,35 @@ final class DraftStore {
         }
     }
 
-    var isEmpty: Bool { values.isEmpty }
-    func hasDraft(_ session: String) -> Bool { cues[session] == true }
+    var isEmpty: Bool { values.isEmpty && awaiting.isEmpty }
+    func hasDraft(_ session: String) -> Bool {
+        cues[session] == true || !recoverable(session).isEmpty || ChatMediaCache.shared.pendingFileIDs[session] != nil
+    }
+    func recoverable(_ session: String) -> [Interrupted] { interrupted[session] ?? [] }
+
+    /// Atomically hand off typed text to an unconfirmed send before emptying the editor.
+    /// Neither file bytes nor an instruction to retry are written to disk.
+    func beginSend(_ session: String, text: String, hasAttachments: Bool) -> String {
+        let id = UUID().uuidString.lowercased()
+        if !text.isEmpty {
+            awaiting.append(Interrupted(id: id, session: session, text: text, hasAttachments: hasAttachments))
+            dirty = true
+        }
+        self[session] = nil
+        flush()
+        return id
+    }
+
+    func resolve(_ id: String) {
+        guard let index = awaiting.firstIndex(where: { $0.id == id }) else { return }
+        let session = awaiting.remove(at: index).session
+        if var entries = interrupted.peek(session) {
+            entries.removeAll { $0.id == id }
+            interrupted[session] = entries.isEmpty ? nil : entries
+        }
+        dirty = true
+        flush()
+    }
 
     subscript(_ session: String) -> String? {
         get { values[session] }
@@ -56,7 +112,20 @@ final class DraftStore {
     }
 
     func migrate(from old: String, to new: String) {
-        guard old != new, !new.isEmpty, let prior = values[old] else { return }
+        guard old != new, !new.isEmpty else { return }
+        for index in awaiting.indices where awaiting[index].session == old {
+            awaiting[index].session = new
+            dirty = true
+        }
+        if let entries = interrupted.peek(old) {
+            interrupted[old] = nil
+            interrupted[new] = (interrupted.peek(new) ?? []) + entries.map {
+                var copy = $0
+                copy.session = new
+                return copy
+            }
+        }
+        guard let prior = values[old] else { flush(); return }
         if let current = values[new], current != prior {
             self[new] = current + "\n" + prior
         } else {
@@ -74,7 +143,7 @@ final class DraftStore {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(values)
+            let data = try JSONEncoder().encode(Snapshot(values: values, awaiting: awaiting))
 #if os(iOS)
             try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
 #else

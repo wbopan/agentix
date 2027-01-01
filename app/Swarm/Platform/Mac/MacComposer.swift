@@ -214,6 +214,7 @@ final class ComposerView: NSView {
                 setText(draft, animated: false)
             }
         }
+        if changed { restoreFiles() }
         isHidden = next.screen == .none
         if isHidden {
             hideDownOverlay(animated: false)
@@ -265,6 +266,7 @@ final class ComposerView: NSView {
 
     func clearDraft(animated: Bool = false) {
         draftRevision += 1
+        rememberFiles([])
         state.expandedDraft = false
         let canAnimate = animated && canMove
         state.animateTransitions = canAnimate
@@ -406,6 +408,7 @@ final class ComposerView: NSView {
             state.attachments.append(MacComposerAttachment(id: entry.id, attachment: entry.attachment, thumb: thumb))
             added += 1
         }
+        rememberFiles(state.attachments.map(\.id))
         historyIndex = -1
         relayout(animated: true)
         return added
@@ -416,20 +419,24 @@ final class ComposerView: NSView {
         appendAttachments(items.map { (ChatMediaCache.shared.saveDraft($0), $0) })
     }
 
+    var canRestoreSend: Bool {
+        !config.readOnly && attachmentLoads == 0 && text.isEmpty && state.attachments.isEmpty
+            && state.annotations.isEmpty && state.voicePhase == .idle && !state.hasMarkedText
+    }
+
     func submit(_ mode: String) {
         guard !config.readOnly, config.screen != .none, state.voicePhase == .idle else { return }
         let raw = expandMentions(state.text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard AnnotationCodec.canSend(text: raw, attachmentCount: state.attachments.count, annotations: state.annotations) else { return }
+        guard canSubmitAttachments(state.annotations.compactMap(\.attachmentID)) else { return }
         motionHeld = false
         closeComplete()
         mentions = []
-        let ids = state.attachments.map(\.id) + state.annotations.compactMap(\.attachmentID)
-        guard canSubmitAttachments(ids) else { return }
         let composed = AnnotationCodec.compose(annotations: state.annotations, body: raw)
         let body = Self.appendVoiceRecordings(composed, voiceRecordings)
         voiceRecordings = []
         var atts = state.attachments.map {
-            IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil)
+            IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil, localFile: $0.attachment)
         }
         for ann in state.annotations {
             if let attID = ann.attachmentID, let staged = ChatMediaCache.shared.draft(attID) {
@@ -892,6 +899,7 @@ final class ComposerView: NSView {
             self.state.animateTransitions = self.canMove
             guard let idx = self.state.attachments.firstIndex(where: { $0.id == id }) else { return }
             let removed = self.state.attachments.remove(at: idx)
+            self.rememberFiles(self.state.attachments.map(\.id))
             self.offerUndo("Attachment removed") { composer in composer.addFiles([removed.attachment]) }
             self.relayout(animated: true)
         }

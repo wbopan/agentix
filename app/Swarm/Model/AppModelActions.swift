@@ -110,6 +110,7 @@ extension AppModel {
                 d.items.contains { $0.id == entry.key }
             } ?? true
             guard placeholderPresent else {
+                drafts.resolve(payload.clientMsgID)
                 ChatMediaCache.shared.removeDrafts(payload.draftKeys)
                 continue
             }
@@ -201,6 +202,7 @@ extension AppModel {
             let placeholderPresent = details.peek(id).map { d in d.items.contains { $0.id == key } } ?? true
             guard sendGuard.shouldContinueRetry(key, localPlaceholderPresent: placeholderPresent) else {
                 sendGuard.succeed(key)
+                drafts.resolve(clientMsgID)
                 unsentPayloads.removeValue(forKey: key)
                 ChatMediaCache.shared.removeDrafts(draftKeys)
                 awaitingReply[id] = nil
@@ -227,6 +229,7 @@ extension AppModel {
                     )
                     lastError = URLError(.timedOut).localizedDescription
                 } else {
+                    drafts.resolve(clientMsgID)
                     ChatMediaCache.shared.removeDrafts(draftKeys)
                 }
                 awaitingReply[id] = nil
@@ -240,6 +243,7 @@ extension AppModel {
                 guard generation == serverGeneration else { return }
                 let sent = result.item
                 sendGuard.succeed(key)
+                drafts.resolve(clientMsgID)
                 unsentPayloads.removeValue(forKey: key)
                 if let serverMedia = sent?.media {
                     for (m, att) in zip(serverMedia, imageAttachments) {
@@ -305,6 +309,7 @@ extension AppModel {
                     )
                     lastError = error.localizedDescription
                 } else {
+                    drafts.resolve(clientMsgID)
                     ChatMediaCache.shared.removeDrafts(draftKeys)
                 }
                 awaitingReply[id] = nil
@@ -336,6 +341,7 @@ extension AppModel {
         sendGuard.discard(key)
         sendSleepTasks.removeValue(forKey: key)?.cancel()
         if let payload = unsentPayloads.removeValue(forKey: key) {
+            drafts.resolve(payload.clientMsgID)
             ChatMediaCache.shared.removeDrafts(payload.draftKeys)
             details[payload.sessionID]?.apply(upsert: [], remove: [key])
             return

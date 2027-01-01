@@ -23,9 +23,11 @@ struct IncomingAttachment: Sendable {
     var name: String
     var mime: String
     var dataBase64: String?
+    var localFile: Attachment? = nil
 
     @MainActor
     func resolve() -> Attachment? {
+        if let localFile { return localFile }
         if let id, let staged = ChatMediaCache.shared.draft(id) {
             return staged
         }
@@ -42,6 +44,7 @@ enum WebAction: Sendable {
     case send(text: String, mode: String, attachments: [IncomingAttachment])
     case stop
     case retry(itemId: String)
+    case editPending(itemId: String)
     case discard(itemId: String)
     case loadOlder
     case setModel(model: String)
@@ -359,7 +362,6 @@ final class ChatWebHost {
     /// `ArtifactPaneView`) that reports whether the annotation was actually accepted by the target
     /// composer so the inline Reply box never dismisses on a failed delivery.
     var onAnnotateText: ((DraftAnnotation) -> Bool)?
-    /// Set only after the transcript is laid out, never for the delayed spinner.
     var onConnectionAction: ((String) -> Void)?
     var onReadReached: ((String, Double) -> Void)?
     var onWebReadSupport: ((Bool) -> Void)?
@@ -367,6 +369,7 @@ final class ChatWebHost {
     var readVisit = ReadVisit()
     var otherRouteTitle: String?
     lazy var finder = DocumentFind(host: self)
+    /// Set only after the transcript is laid out, never for the delayed spinner.
     var presentedSession: String?
     var onTranscriptReady: (() -> Void)?
     /// Called when the WebContent process recovers after a termination and reaches `ready`.

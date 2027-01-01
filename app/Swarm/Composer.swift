@@ -452,6 +452,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                 setText(draft)
             }
         }
+        if changed { restoreFiles() }
         isHidden = next.screen == .none
         chipButton.chip = next.readOnly ? nil : next.chip
         renderAnnotations(animated: shouldAnimate)
@@ -1045,6 +1046,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     func clearDraft(animated: Bool = false) {
         draftRevision += 1
+        rememberFiles([])
         expandedDraft = false
         draftTask?.cancel()
         draftTask = nil
@@ -1241,19 +1243,23 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         AnnotationCodec.canSend(text: text, attachmentCount: attachments.count, annotations: annotations)
     }
 
+    var canRestoreSend: Bool {
+        !config.readOnly && attachmentLoads == 0 && text.isEmpty && attachments.isEmpty
+            && annotations.isEmpty && voice.phase == .idle && textView.markedTextRange == nil
+    }
+
     func submit(_ mode: String) {
         guard !config.readOnly, config.screen != .none, voice.phase == .idle else { return }
         let raw = expandMentions(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard AnnotationCodec.canSend(text: raw, attachmentCount: attachments.count, annotations: annotations) else { return }
+        guard canSubmitAttachments(annotations.compactMap(\.attachmentID)) else { return }
         motionHeld = false
         closeComplete()
         mentions = []
-        let ids = attachments.map { $0.id } + annotations.compactMap(\.attachmentID)
-        guard canSubmitAttachments(ids) else { return }
         let composed = AnnotationCodec.compose(annotations: annotations, body: raw)
         let body = Self.appendVoiceRecordings(composed, voiceRecordings)
         voiceRecordings = []
-        var atts = attachments.map { IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil) }
+        var atts = attachments.map { IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil, localFile: $0.attachment) }
         for ann in annotations {
             if let attID = ann.attachmentID, let staged = ChatMediaCache.shared.draft(attID) {
                 atts.append(IncomingAttachment(id: attID, name: ann.attachmentName ?? staged.name, mime: staged.mime, dataBase64: nil))
@@ -1481,6 +1487,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             attachments.append((entry.id, entry.attachment, thumb))
             added += 1
         }
+        rememberFiles(attachments.map(\.id))
         historyIndex = -1
         renderAttachments()
         syncActionButton()
@@ -1707,6 +1714,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private func removeAttachmentByID(_ id: String) {
         guard let idx = attachments.firstIndex(where: { $0.id == id }) else { return }
         let removed = attachments.remove(at: idx)
+        rememberFiles(attachments.map(\.id))
         offerUndo("Attachment removed") { composer in composer.addFiles([removed.attachment]) }
         renderAttachments()
         syncActionButton()

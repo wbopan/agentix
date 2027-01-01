@@ -828,7 +828,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
     private func saveFailedReplyDraft(sessionID: String, text: String) {
         var stored = UserDefaults.standard.dictionary(forKey: NotificationConstants.pendingDraftsKey) as? [String: String] ?? [:]
-        stored[sessionID] = text
+        let previous = stored[sessionID] ?? ""
+        stored[sessionID] = previous.isEmpty || previous == text ? text : previous + "\n" + text
         UserDefaults.standard.set(stored, forKey: NotificationConstants.pendingDraftsKey)
         model?.consumePendingNotificationDrafts()
     }

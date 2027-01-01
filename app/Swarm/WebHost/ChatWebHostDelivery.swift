@@ -357,6 +357,7 @@ extension ChatWebHost {
         ]
 #endif
         initMsg["draftScope"] = API.localKey("chat")
+        initMsg["editPending"] = hostMode == nil && composer != nil
         initMsg["lang"] = AppModel.configuredLang
         initMsg["nativeAnnotator"] = true
         if let hostMode { initMsg["mode"] = hostMode }
@@ -724,6 +725,10 @@ extension ChatWebHost {
         case "stop":
             onInteraction?()
             onAction?(.stop)
+        case "editPending":
+            guard hostMode == nil, !isHidden, let session = body["sessionId"] as? String,
+                  session == presentedSession, let id = body["itemId"] as? String ?? body["id"] as? String else { return }
+            onAction?(.editPending(itemId: id))
         case "retry":
             onInteraction?()
             if let id = body["itemId"] as? String { onAction?(.retry(itemId: id)) }

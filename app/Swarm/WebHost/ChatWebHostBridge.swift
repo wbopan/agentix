@@ -179,7 +179,7 @@ final class Bridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, WKNavi
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any] else { return }
         if !message.frameInfo.isMainFrame, let action = body["action"] as? String,
-           ["decisionAnswer", "localRequest", "retryConnection", "switchRoute", "openSettings", "findResult", "markReadReached"].contains(action) { return }
+           ["decisionAnswer", "localRequest", "retryConnection", "switchRoute", "openSettings", "findResult", "markReadReached", "editPending"].contains(action) { return }
         host?.handleJSMessage(body)
     }
 

@@ -510,6 +510,11 @@ struct ChatView: View {
                 }
             }
             .task(id: sessionID) {
+                if !model.drafts.recoverable(sessionID).isEmpty {
+                    nav.keys.feedback.show("Delivery unconfirmed", label: "Review") { [weak nav, sessionID] in
+                        nav?.keys.draftReview = DraftReview(session: sessionID)
+                    }
+                }
                 // Opening a chat puts the cursor in the composer wherever typing needs no on-screen
                 // keyboard (Mac, iPad or iPhone with a keyboard attached); on touch alone the keyboard
                 // would cover the transcript, so it waits for a tap.
@@ -564,6 +569,7 @@ struct ChatView: View {
 
     private func bindHost() {
         let generation = model.serverGeneration
+        model.drafts.register(host)
         host.composer?.feedback = nav.keys.feedback
         host.onWebReadSupport = { [weak model] supported in
             guard let model, generation == model.serverGeneration else { return }
@@ -975,13 +981,13 @@ struct ChatView: View {
             }
             guard !text.isEmpty || !files.isEmpty else { return }
             host.readVisit = ReadVisit()
-            model.drafts[sessionID] = ""
+            let clientID = model.drafts.beginSend(sessionID, text: text, hasAttachments: !files.isEmpty)
             // Enter = steer (invert: false), Cmd+Enter = queue (invert: true).
             let invert = (mode == "queue")
             let generation = model.serverGeneration
             Task {
                 guard generation == model.serverGeneration else { return }
-                await model.send(sessionID, text: text, attachments: files, invert: invert)
+                await model.send(sessionID, text: text, attachments: files, invert: invert, clientMsgID: clientID)
             }
 
         case .stop:
@@ -995,6 +1001,22 @@ struct ChatView: View {
 
         case .retry(let itemId):
             Task { await model.retry(itemId) }
+
+        case .editPending(let itemId):
+            guard let payload = model.unsentPayloads[itemId], payload.sessionID == sessionID,
+                  let composer = host.composer, composer.config.sessionId == sessionID,
+                  model.sendGuard.unsent[itemId]?.sessionID == sessionID else { break }
+            guard model.drafts[sessionID] == nil, composer.canRestoreSend else {
+                nav.keys.feedback.show("Finish your current draft before editing this message.")
+                break
+            }
+            guard composer.restoreSend(text: payload.text, files: payload.attachments) else {
+                nav.keys.feedback.show("Couldn’t restore the attachments. The message is still available.")
+                break
+            }
+            model.drafts[sessionID] = payload.text
+            model.discard(itemId)
+            composer.focus()
 
         case .discard(let itemId):
             model.discard(itemId)

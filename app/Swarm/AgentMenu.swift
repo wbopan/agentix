@@ -59,6 +59,11 @@ struct AgentMenu: View {
             Action(title: "Rename", icon: "pencil") { nav.keys.renaming = id },
         ]
 
+        if !model.drafts.recoverable(id).isEmpty {
+            out.append(Action(title: "Review Unconfirmed Messages…", icon: "envelope.badge") {
+                nav.keys.draftReview = DraftReview(session: id)
+            })
+        }
         if nav.active == id || nav.paneMember == id {
             out.append(Action(title: "Find in Chat", icon: "magnifyingglass") {
                 let inPane = nav.paneMember == id

@@ -52,6 +52,22 @@ extension ComposerView {
         }
     }
 
+    func rememberFiles(_ ids: [String]) {
+        guard config.screen == .chat, let session = config.sessionId else { return }
+        ChatMediaCache.shared.pendingFileIDs[session] = ids.isEmpty ? nil : ids
+    }
+
+    func restoreFiles() {
+        let cache = ChatMediaCache.shared
+        guard config.screen == .chat, let session = config.sessionId,
+              let ids = cache.pendingFileIDs.peek(session) else { return }
+        let files: [(String, Attachment)] = ids.compactMap { id in cache.draft(id).map { (id, $0) } }
+        if appendAttachments(files) < ids.count {
+            if files.isEmpty { rememberFiles([]) }
+            feedback?.show("Some attachments are no longer available. Add them again before sending.")
+        }
+    }
+
     func canSubmitAttachments(_ ids: [String]) -> Bool {
         if attachmentLoads > 0 {
             feedback?.show("Preparing attachments…")
@@ -59,6 +75,36 @@ extension ComposerView {
         }
         guard ids.allSatisfy({ ChatMediaCache.shared.draft($0) != nil }) else {
             feedback?.show("An attachment is unavailable. Remove it or add it again.")
+            return false
+        }
+        return true
+    }
+
+    /// Preflight every region reference before replacing an empty composer or
+    /// relinquishing the original message's retry payload.
+    func restoreSend(text: String, files: [Attachment]) -> Bool {
+        guard canRestoreSend, let session = config.sessionId, config.screen == .chat, !config.readOnly,
+              files.count <= ImagePrep.maxAttachments else { return false }
+        var notes = AnnotationCodec.split(text).annotations
+        var remaining = files
+        var regions: [(Int, Attachment)] = []
+        for index in notes.indices.reversed() where notes[index].kind == .region {
+            guard let name = notes[index].attachmentName,
+                  let position = remaining.lastIndex(where: { $0.name == name }) else { return false }
+            regions.append((index, remaining.remove(at: position)))
+        }
+        for index in remaining.indices {
+            let file = remaining[index]
+            if remaining[..<index].contains(where: { $0.name == file.name && $0.data == file.data }) { return false }
+        }
+        let cache = ChatMediaCache.shared
+        for (index, file) in regions { notes[index].attachmentID = cache.saveDraft(file) }
+        cache.saveDraftAnnotations(notes, for: session)
+        draftRevision += 1
+        configure(config, draft: text)
+        guard addFiles(remaining) == remaining.count,
+              notes.compactMap(\.attachmentID).allSatisfy({ cache.draft($0) != nil }) else {
+            clearDraft()
             return false
         }
         return true
