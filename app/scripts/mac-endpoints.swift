@@ -266,7 +266,7 @@ struct HubEndpointTest {
             let deadline = ContinuousClock.now + .seconds(15)
             while ContinuousClock.now < deadline {
                 if let web = webView(in: root), try await web.evaluateJavaScript(js) as? Bool == true {
-                    if let since, ContinuousClock.now - since >= .milliseconds(800) { return }
+                    if let since, ContinuousClock.now - since >= .seconds(3) { return }
                     if since == nil { since = .now }
                 } else {
                     since = nil
@@ -288,6 +288,16 @@ struct HubEndpointTest {
         try await check("other entry 25", seq: 50)
         open("other#345")
         try await check("other entry 345", seq: 690)
+        let released = try await webView(in: root)?.evaluateJavaScript("""
+            (() => {
+                const timeline = document.getElementById('timeline');
+                const row = timeline.querySelector('.post.cur');
+                if (!row || !row.style.scrollSnapAlign) return false;
+                document.getElementById('gset').focus();
+                return !timeline.style.scrollSnapType && !row.style.scrollSnapAlign && !row.style.scrollMarginTop;
+            })()
+            """)
+        precondition(released as? Bool == true, "User focus did not release post alignment")
         print("Cold, paged and same-channel post links passed")
     }
 }

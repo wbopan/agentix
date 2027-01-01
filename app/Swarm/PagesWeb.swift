@@ -252,7 +252,7 @@ final class PageWebHost {
                         timeline.agentixPostReveal?.abort();
                         const move = timeline.agentixPostReveal = new AbortController();
                         move.id = request;
-                        for (const name of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+                        for (const name of ['wheel', 'touchstart', 'pointerdown', 'keydown', 'focusin']) {
                             document.addEventListener(name, () => move.abort(), { capture: true, signal: move.signal });
                         }
                     }
@@ -265,8 +265,8 @@ final class PageWebHost {
                     }
                     const row = posts.querySelector('article.post[data-seq="' + seq + '"]');
                     if (!row) return '';
-                    // Use the scroll container's own alignment while WebKit replaces
-                    // estimated post heights. Release the alignment on any input.
+                    // WebKit replaces estimated post heights even after a few seconds.
+                    // Keep the post aligned until input, allowing free scrolling past it.
                     const height = timeline.clientHeight;
                     row.style.contentVisibility = 'visible';
                     const fraction = row.offsetTop / Math.max(1, timeline.scrollHeight);
@@ -282,12 +282,19 @@ final class PageWebHost {
                         row.style.removeProperty('content-visibility');
                         move.signal.onabort = null;
                     };
-                    setTimeout(() => move.abort(), 2000);
-                    row.scrollIntoView({ block: 'start', behavior: 'instant' });
+                    const align = () => row.scrollIntoView({ block: 'start', behavior: 'instant' });
+                    align();
                     await new Promise(resolve => setTimeout(resolve, 320));
                     if (move.signal.aborted) return 'cancelled';
-                    if (!row.isConnected) return '';
+                    if (!row.isConnected) {
+                        move.abort();
+                        delete timeline.agentixPostReveal;
+                        return '';
+                    }
+                    // The page can still follow the newest post for its first frames.
+                    align();
                     row.click();
+                    timeline.style.scrollSnapType = 'y proximity';
                     return 'found';
                     """, arguments: ["seq": seq.map(String.init) ?? "", "request": request], in: nil, in: .page) { response in
                     done.resume(returning: (try? response.get()) as? String ?? "")
