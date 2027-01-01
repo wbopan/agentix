@@ -1845,16 +1845,14 @@ struct KeyboardHost: ViewModifier {
                         onDismiss: { keys.invalidateArchiveUndo(token: notice.token) }
                     )
                     .padding(nav.showThreads ? .bottom : .top, feedbackInset)
-                    .transition(reduceMotion
-                        ? .opacity
-                        : .move(edge: nav.showThreads ? .bottom : .top).combined(with: .opacity))
+                    .transition(.edgeSlide(nav.showThreads ? .bottom : .top, reduceMotion: reduceMotion))
                 } else if let notice = keys.feedback.first, keys.palette == nil {
                     ChatToast(center: keys.feedback, notice: notice)
                         .padding(nav.showThreads ? .bottom : .top, feedbackInset)
-                        .transition(.opacity)
+                        .transition(.edgeSlide(nav.showThreads ? .bottom : .top, reduceMotion: reduceMotion))
                 }
             }
-            .animation(reduceMotion ? nil : Motion.surface, value: keys.archiveUndo?.id)
+            .animation(reduceMotion ? nil : Motion.toast, value: keys.archiveUndo?.id ?? keys.feedback.first?.id)
             .overlay {
                 if let request = keys.palette {
                     CommandCenter(request: request, step: keys.paletteStep)

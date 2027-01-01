@@ -9,7 +9,7 @@ struct ArchiveUndoToast: View {
 
     var body: some View {
         FeedbackPill(title: "Archived \(title)", icon: "archivebox", actionTitle: "Undo",
-                     action: onUndo, onDismiss: onDismiss)
+                     action: onUndo, onDismiss: onDismiss, titleLines: 1)
     }
 }
 
@@ -19,6 +19,9 @@ struct FeedbackPill: View {
     let actionTitle: String?
     let action: () -> Void
     let onDismiss: () -> Void
+    var titleLines: Int? = nil
+
+    private var target: CGFloat { isMac ? 22 : 44 }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -29,24 +32,26 @@ struct FeedbackPill: View {
             Text(title)
                 .font(.ui(size: 13.5, weight: .medium))
                 .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                .lineLimit(titleLines)
+                .fixedSize(horizontal: false, vertical: true)
             if let actionTitle {
-                Button(actionTitle, action: action)
-                    .buttonStyle(.plain)
-                    .font(.ui(size: 13.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2)
-                    .fixedSize()
-                    .layoutPriority(1)
-                    .hitArea(.capsule)
+                Button(action: action) {
+                    Text(actionTitle)
+                        .font(.ui(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: target, minHeight: target)
+                        .hitArea(.capsule)
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .layoutPriority(1)
             }
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: ui(10.5), weight: .semibold))
                     .foregroundStyle(Color.ink2)
-                    .frame(width: 22, height: 22)
+                    .frame(width: target, height: target)
                     .hitArea(.circle)
             }
             .buttonStyle(.plain)
@@ -55,8 +60,8 @@ struct FeedbackPill: View {
             .accessibilityLabel("Dismiss")
         }
         .padding(.leading, 14)
-        .padding(.trailing, 8)
-        .padding(.vertical, 8)
+        .padding(.trailing, isMac ? 8 : 2)
+        .padding(.vertical, isMac ? 8 : 3)
         .glassPanel(Capsule())
         .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
         .padding(.horizontal, 16)
