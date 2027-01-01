@@ -201,6 +201,11 @@ input method cancellation, draft recovery and attachment handling. See the
 [Mac regression checks](../app/README.md) for the sidebar, local Hub and
 inline reply tests.
 
+The [simulator instructions](../app/README.md) cover the default UI suite.
+Two additional probes, `testDraftRecoveryAndExpansion` and
+`testNavigationLinksAndFind`, exercise the composer across a restart, check
+that Find stays below the system bars, and open chat and settings links.
+
 To check sidebar recovery with the native app and a local Hub, start with a cached
 sidebar and an unpinned chat. Use a loopback proxy to close the first resumed
 event stream just after the caught-up marker and return HTTP 503 on the next

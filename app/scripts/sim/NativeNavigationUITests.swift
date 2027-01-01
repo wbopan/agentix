@@ -4,12 +4,14 @@ import XCTest
 /// Run against the same loopback services as the default simulator suite.
 @MainActor
 final class NativeNavigationUITests: XCTestCase {
+    private let initialChat = ["-open", "chat-demo-1"]
+
     private func launch() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         let base = ProcessInfo.processInfo.environment["SIM_BASE_URL"] ?? "http://127.0.0.1:41180"
         app.launchArguments = ["-base", base, "-token", "mock", "-noNotifyPrompt", "YES",
-                               "-hubScope", UUID().uuidString, "-open", "chat-demo-1"]
+                               "-hubScope", UUID().uuidString] + initialChat
         app.launch()
         waitForMessage("All checks passed and ready to ship", in: app)
         return app
@@ -65,6 +67,11 @@ final class NativeNavigationUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["0"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["Close Find"].firstMatch.tap()
         XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+        // XCUIApplication.open launches with the current launch arguments. Only
+        // the initial screen needs the delayed -open command used by screenshots.
+        app.terminate()
+        XCTAssertTrue(app.launchArguments.suffix(initialChat.count).elementsEqual(initialChat))
+        app.launchArguments.removeLast(initialChat.count)
         app.open(try XCTUnwrap(URL(string: "agentix://chat/chat-demo-2?msg=c2-1")))
         waitForMessage("Wide Markdown tables stay scrollable", in: app)
         app.open(try XCTUnwrap(URL(string: "agentix://settings/voice")))
