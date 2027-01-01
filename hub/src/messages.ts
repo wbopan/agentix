@@ -51,5 +51,5 @@ export function buildReplyGateBounce(
     : kind === "interim_sent"
       ? "You sent an interim send_message, request_decision or post_widget without last_message=true."
       : `Your turn ended without a closing reply. Plain text is not delivered to ${personName}.`;
-  return `[agentix] [System check] ${why} If a reply is still needed, use send_message(last_message=true), request_decision(last_message=true) or post_widget(last_message=true). Otherwise call no_reply_needed to avoid a duplicate.`;
+  return `[agentix] [System check] ${why} If a reply is still needed, use send_message(last_message=true), request_decision(last_message=true) or post_widget(last_message=true). If you already gave the complete answer or no reply is needed, call no_reply_needed to avoid a duplicate.`;
 }

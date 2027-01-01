@@ -88,6 +88,16 @@ export function activeTrigger(a: Row): string {
   return a.taken ? JSON.parse(a.taken).trigger_id || "" : "";
 }
 
+// Subscription delivery and scheduled channel posts are deliberately quiet.
+// Private reminders, webhooks and CI inputs have no peer requester. Routines
+// already notify their spawner through the breaker, once per pause.
+export function reportToSpawner(a: Row): boolean {
+  if (a.turn_source === "sub") return false;
+  if (a.turn_source !== "self") return true;
+  const taken = a.taken && JSON.parse(a.taken);
+  return !!taken?.inbox?.length && (!taken.trigger_id || taken.trigger_id.startsWith("h_"));
+}
+
 export function finishTrigger(b: Board, id: string, status: string) {
   if (id.startsWith("r_")) b.atomic(() => result(b, id, status))?.();
   if (id.startsWith("h_")) b.sql.exec("UPDATE webhooks SET last_status=? WHERE id=?", status, id);

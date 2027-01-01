@@ -202,7 +202,7 @@ export function acceptDirectInput(b: Board, reserved: ReservedUserChat, item?: R
 function startOwnTurn(b: Board, a: Row, messageId = ""): void {
   const keepStop = Number(a.stopped_at) > 0 && b.now() - Number(a.stopped_at) < STOP_GRACE;
   b.sql.exec(
-    "UPDATE agents SET working = 2, turn_message_id = ?, stopped_at = ?, closed_turn = 0, closed_at = NULL, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person' WHERE name = ?",
+    "UPDATE agents SET working = 2, last_error = '', turn_message_id = ?, stopped_at = ?, closed_turn = 0, closed_at = NULL, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person' WHERE name = ?",
     messageId, keepStop ? a.stopped_at : 0, a.name,
   );
 }
@@ -316,6 +316,9 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
           nudged = maybeNudgeUnclosedTurn(b, fresh, String(m.stop ?? "end_turn"));
         } else {
           b.sql.exec("UPDATE agents SET turn_outcome = ? WHERE name = ?", m.stop === "cancelled" ? "stopped" : "failed", a.name);
+          if (m.stop === "error") {
+            b.bounceError(a, `@${a.name}'s turn failed`, `@${a.name}'s turn failed: ${cut(String(m.error ?? "unknown error"), 300)}`);
+          }
         }
       }
       if (!nudged) {

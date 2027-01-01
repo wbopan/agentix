@@ -263,3 +263,20 @@ it("projects a worker's routine and queues a private pause alert to its active s
   await call("routines", { action: "resume", id: r.id });
   expect(b.all("SELECT * FROM inbox")).toEqual([]);
 });
+
+it("escalates a failing routine once without copying private errors into the channel", async () => {
+  const b = host.hub.board;
+  b.create("parent", { machine: "local", path: "." }, { engine: "codex", model: "default" }, "parent");
+  b.sql.exec("UPDATE agents SET session_id='lead' WHERE name='parent'");
+  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+  const r = await call("routines", { action: "create", text: "Private", cron: "15 8 * * *" });
+  const peer = await runner();
+  for (let i = 0; i < 3; ++i) {
+    await call("routines", { action: "run", id: r.id });
+    await peer.end((await peer.wake(i)).turn);
+  }
+  expect(peer.wakes.filter(w => w.agent === "parent")).toEqual([
+    expect.objectContaining({ text: expect.stringContaining("paused after 3 consecutive failures") }),
+  ]);
+  expect(b.all("SELECT * FROM posts WHERE text LIKE '%Runner is handing off%'")).toEqual([]);
+});

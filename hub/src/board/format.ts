@@ -41,6 +41,8 @@ export function line(b: Board, a: Row, me?: Row): string {
       : "";
   const state = [
     a.status ?? (a.archived_at ? "archived" : b.state(a)),
+    a.status === "failed" && a.last_error ? `last_error: ${String(a.last_error).replace(/\s+/g, " ").slice(0, 180)}` : "",
+    a.open_decisions?.length ? `open_decision: ${a.open_decisions.join(", ")}` : "",
     pinText,
     subText,
     b.one("SELECT 1 FROM ci_watches WHERE agent=? AND expires>? LIMIT 1", a.name, b.now()) ? "watching CI" : "",
@@ -119,7 +121,8 @@ export function formatPost(b: Board, p: Row, home: string, maxChars?: number, as
     ? `${safeBody.slice(0, maxChars)}\n… (truncated, ${safeBody.length} chars in full; call read(seqs=["${p.channel}#${p.n}"]) for full text)`
     : safeBody;
   const open = p.open_decision ? "Open decision: " + p.open_decision : "";
-  const text = [bodyPrefix, textBody, open].filter(Boolean).join("\n\n");
+  const activity = p.user_chat_at ? `${person.name} last messaged @${p.sender} at ${stamp(p.user_chat_at)} (UTC+8).` : "";
+  const text = [bodyPrefix, textBody, open, activity].filter(Boolean).join("\n\n");
   return `## ${ref}${p.title ? ` ${p.title}` : ""}\nFrom ${p.sender}${to.length ? ` to ${to.join(", ")}` : ""}, ${stamp(p.ts)}${citeBlock}${text ? `\n\n${text}` : ""}`;
 }
 

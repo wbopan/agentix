@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS agents (
   pin_order REAL NOT NULL DEFAULT 0,
   pin_folded INTEGER NOT NULL DEFAULT 0,
   turn_targets TEXT NOT NULL DEFAULT '[]',
+  last_error TEXT NOT NULL DEFAULT '',
   turn_outcome TEXT NOT NULL DEFAULT 'idle',
   turn_nudge_count INTEGER NOT NULL DEFAULT 0,
   turn_last_send_err TEXT NOT NULL DEFAULT '',
@@ -131,7 +132,7 @@ CREATE TABLE IF NOT EXISTS user_messages (
 CREATE INDEX IF NOT EXISTS user_messages_agent ON user_messages (agent, seq);
 CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq);
 CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, silent INTEGER NOT NULL DEFAULT 0, channel_only INTEGER NOT NULL DEFAULT 0, chat_batch INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, silent INTEGER NOT NULL DEFAULT 0, channel_only INTEGER NOT NULL DEFAULT 0, chat_batch INTEGER NOT NULL DEFAULT 0, decision_id TEXT);
 CREATE INDEX IF NOT EXISTS posts_channel ON posts (channel, n);
 CREATE INDEX IF NOT EXISTS posts_sender ON posts (sender);
 CREATE TABLE IF NOT EXISTS mentions (name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (name, seq)) WITHOUT ROWID;
@@ -187,6 +188,7 @@ export function migrate(sql: Sql, now = Date.now()): void {
       return false;
     }
   };
+  addCol("agents", "last_error", "TEXT NOT NULL DEFAULT ''");
   addCol("agents", "turn_outcome", "TEXT NOT NULL DEFAULT 'idle'");
   addCol("agents", "turn_nudge_count", "INTEGER NOT NULL DEFAULT 0");
   addCol("agents", "turn_last_send_err", "TEXT NOT NULL DEFAULT ''");
@@ -203,6 +205,7 @@ export function migrate(sql: Sql, now = Date.now()): void {
   addCol("agents", "recycle_pending", "TEXT NOT NULL DEFAULT ''");
   addCol("machines", "caps", "TEXT NOT NULL DEFAULT '{}'");
   addCol("user_messages", "widget", "TEXT NOT NULL DEFAULT ''");
+  addCol("posts", "decision_id", "TEXT");
   addCol("posts", "cite_items", "TEXT NOT NULL DEFAULT ''");
   // Index historical structured citations, including any written during a rollback.
   // Free-form legacy quotes and peer-authored context cannot grant forwarding rights.

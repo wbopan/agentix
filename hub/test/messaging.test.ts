@@ -736,6 +736,8 @@ it("publishes open IDs at turn end, protects ownership and records closures sile
   expect(t.board.agent("child")?.working).toBe(0);
   expect(t.sent.at(-1)).toMatchObject({ agent: "lead", text: expect.stringContaining("Open decision: msg_2") });
   expect(t.sent.at(-1).text).not.toContain("msg_1");
+  expect(t.board.all("SELECT title FROM posts WHERE sender='child' AND chat_batch>0")).toEqual([{ title: "" }, { title: "" }]);
+  expect(t.call("lead", "agents").text).toContain("open_decision: msg_2");
   for (const ids of [["msg_1"], ["msg_2", "msg_2"], ["msg_2", "msg_999"]]) {
     expect(t.call("lead", "send_message", { text: "Review", decision_ids: ids }).isError).toBe(true);
   }

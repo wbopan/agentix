@@ -1667,6 +1667,38 @@ describe("auto-resume on restart", () => {
     expect(t.wakes()[2]).not.toContain("please check");
   });
 
+  it("reports an own-turn failure to the spawner and exposes it in filtered triage", () => {
+    const t = followWorker();
+    t.end("worker");
+    t.board.receive("mac", { type: "own_turn", session_id: "S-W" });
+    t.board.receive("mac", { type: "own_end", session_id: "S-W", stop: "error", error: "queue closed" });
+    expect(t.wakes()).toEqual([expect.stringContaining("queue closed")]);
+    const failed = t.call("lead", "agents", { status: "failed" }).text;
+    expect(failed).toContain("last_error: ");
+    expect(failed).toContain("queue closed");
+    expect(failed).not.toContain("- @lead");
+    t.board.receive("mac", { type: "own_turn", session_id: "S-W" });
+    expect(t.call("lead", "agents", { status: "working" }).text).not.toContain("last_error");
+    t.board.receive("mac", { type: "own_end", session_id: "S-W", stop: "cancelled" });
+    expect(t.wakes()).toHaveLength(1);
+    expect(t.call("lead", "agents", { status: "unknown" }).isError).toBe(true);
+  });
+
+  it("does not wake a failed worker or unrelated subscribers with the spawner report", () => {
+    const t = followWorker();
+    t.end("worker");
+    startAgent(t.board, { name: "watcher", text: "start", model: "claude-code/opus" });
+    for (const name of ["watcher", "worker"]) t.call(name, "subscribe", { channel: "design" });
+    t.end("watcher");
+    t.board.receive("mac", { type: "own_turn", session_id: "S-W" });
+    t.board.receive("mac", { type: "own_end", session_id: "S-W", stop: "error", error: "job failed" });
+    expect(t.wakes()).toEqual([expect.stringContaining("job failed")]);
+    for (const name of ["watcher", "worker"]) {
+      t.board.pump(name);
+      expect(t.board.agent(name)!.working).toBe(0);
+    }
+  });
+
   it("keeps empty turns quiet and flushes an interrupted own turn exactly once", () => {
     const t = followWorker();
     t.end("worker");
@@ -2184,7 +2216,9 @@ describe("auto-resume on restart", () => {
       expect(rejected.text).toContain("circular");
     }
     expect(t.board.head("lead")).toBe(2);
-    expect(t.call("peer", "post", post).text).toContain("Posted lead#3.");
+    const receipt = t.call("peer", "post", post).text;
+    expect(receipt).toContain("Posted lead#3.");
+    expect(receipt).toContain("Auto-attach skipped");
     expect(t.call("peer", "spawn", { ...task, channel: "work", id: "third", context_message_ids: ["#1"] }).text)
       .toContain("citing lead#1");
     t.board.receive("mac", { type: "session", agent: "peer", session_id: "s-peer" });

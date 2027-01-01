@@ -219,6 +219,8 @@ export function tools(autoAttach = true) {
     "agents",
     "List agents ordered by active status (working / subscribed / scheduled wake), pin state, and recent activity. By default lists all active, pinned, and recently active (7 days) agents (up to 60); pass `all: true` to list all agents. For each: id, name, brief_title, status (`needs_input`, `working`, `ready`, `idle`, `failed`, `archived`), pin status, active subscriptions, scheduled wake, model, last post, and conversation id. Ends with the backend-maintained engine defaults, full `model` list, and `repo` values that `spawn` and `update` accept.",
     {
+      status: { type: "string", enum: ["needs_input", "working", "ready", "idle", "failed", "archived"],
+        description: "List all matching agents. Includes open decision IDs and short failure details." },
       channel: str("List only the agents that have posted or been addressed in this channel."),
       all: { type: "boolean", description: "Expand archived agents and include older idle unpinned agents beyond the default recent/active/pinned window (default: false). Any tool still finds any agent by id, name or conversation id." },
     },

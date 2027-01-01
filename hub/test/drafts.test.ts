@@ -54,6 +54,24 @@ async function drafts() {
   };
 }
 
+it("filters live decision owners through the agents MCP tool", async () => {
+  const f = await drafts();
+  const list = async (status: string) => {
+    const result = await f.call("agents", { status }, "peer");
+    expect(result.isError, result.content[0].text).toBe(false);
+    return result.content[0].text;
+  };
+  const result = await f.call("request_decision", {
+    question: "Which venue?", options: [{ label: "Library" }, { label: "Cafe" }],
+  });
+  expect(result.isError, result.content[0].text).toBe(false);
+  const id = result.content[0].text.match(/msg_\d+/)![0];
+  expect(await list("needs_input")).toContain(`@author: needs_input, open_decision: ${id}`);
+  expect(await list("idle")).not.toContain("@author:");
+  expect((await f.call("close_decision", { message_id: id })).isError).toBe(false);
+  expect(await list("needs_input")).not.toContain("@author:");
+});
+
 it("submits one reviewed subject and body, preserving them across competing devices and restart", async () => {
   const f = await drafts();
   const id = await f.create();
