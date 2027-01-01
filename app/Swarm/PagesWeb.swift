@@ -247,9 +247,28 @@ final class PageWebHost {
                     if (!timeline || document.getElementById('posts')?.style.opacity) return '';
                     const row = timeline.querySelector('article.post[data-seq="' + seq + '"]');
                     if (row) {
-                        row.scrollIntoView({ block: 'center' });
-                        row.click();
-                        return 'found';
+                        // Offscreen posts have estimated heights. Wait for WebKit to
+                        // lay them out and for the timeline to finish tracking the
+                        // scroll before selecting the row in the sequence diagram.
+                        const input = new AbortController();
+                        for (const name of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+                            document.addEventListener(name, () => input.abort(), { capture: true, signal: input.signal });
+                        }
+                        try {
+                            for (let pass = 0; pass < 6; ++pass) {
+                                const block = row.offsetHeight > timeline.clientHeight ? 'start' : 'center';
+                                row.scrollIntoView({ block, behavior: 'instant' });
+                                const top = row.getBoundingClientRect().top;
+                                await new Promise(resolve => setTimeout(resolve, 180));
+                                if (input.signal.aborted) return 'cancelled';
+                                if (!row.isConnected) return '';
+                                if (Math.abs(row.getBoundingClientRect().top - top) < 1) break;
+                            }
+                            row.click();
+                            return 'found';
+                        } finally {
+                            input.abort();
+                        }
                     }
                     const first = timeline.querySelector('article.post')?.dataset.seq;
                     if (!first) return '';
@@ -259,7 +278,7 @@ final class PageWebHost {
                     done.resume(returning: (try? response.get()) as? String ?? "")
                 }
             }
-            if result == "found" { return true }
+            if result == "found" || result == "cancelled" { return true }
             oldest = result
         }
         return false
