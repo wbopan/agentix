@@ -30,6 +30,7 @@ export interface OnboardingState {
   completed: boolean;
   completed_at?: number;
   setup_agent?: string;
+  setup_channel?: string;
   goals?: string[];
   person_name?: string;
   person_lang?: "en" | "zh";
@@ -67,6 +68,7 @@ export class AppState {
       completed: obj.completed,
       ...(typeof obj.completed_at === "number" ? { completed_at: obj.completed_at } : {}),
       ...(typeof obj.setup_agent === "string" && obj.setup_agent ? { setup_agent: obj.setup_agent } : {}),
+      ...(typeof obj.setup_channel === "string" && obj.setup_channel ? { setup_channel: obj.setup_channel } : {}),
       ...(Array.isArray(obj.goals) ? { goals: obj.goals.filter((g): g is string => typeof g === "string") } : {}),
       ...(typeof obj.person_name === "string" && obj.person_name ? { person_name: obj.person_name } : {}),
       ...(obj.person_lang === "en" || obj.person_lang === "zh" ? { person_lang: obj.person_lang } : {}),

@@ -54,7 +54,7 @@ Choose either client:
 Build and open the [native app](native-app.md). On first launch, Agentix opens a guided welcome sheet:
 
 1. **Welcome** — Overview of your multi-engine swarm.
-2. **Connect Your Hub** — On macOS, Agentix detects a local Hub running on the same machine for one-click sign-in. For a remote Mac, Linux server, or iPhone, paste the `Web` link (`http://.../?token=...`) directly into the single field and the address and token are extracted automatically.
+2. **Connect Your Hub** — On macOS, Agentix detects a local Hub running on the same machine automatically (one-click connect in local builds, or pick `~/.agentix/hub/token` / paste the `Web` link in sandboxed builds). For a remote Mac, Linux server, or iPhone, paste the `Web` link (`http://.../?token=...`) directly into the single field and the address and token are extracted automatically.
 3. **Personalize & Launch** — Set your name, reply language, and the items you want configured, then click **Launch Setup Agent**.
 
 Agentix spawns a dedicated **Setup Agent** conversation in your workspace and opens it immediately. It walks you through the remaining setup interactively and archives itself when finished:

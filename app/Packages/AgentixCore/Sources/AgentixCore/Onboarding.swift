@@ -29,6 +29,7 @@ public struct OnboardingPerson: Codable, Equatable, Sendable {
 public struct OnboardingStatusResponse: Codable, Equatable, Sendable {
     public let completed: Bool
     public let needsOnboarding: Bool
+    public let setupStatus: String?
     public let person: OnboardingPerson
     public let machine: String?
     public let engines: [OnboardingEngine]
@@ -40,6 +41,7 @@ public struct OnboardingStatusResponse: Codable, Equatable, Sendable {
     public init(
         completed: Bool,
         needsOnboarding: Bool,
+        setupStatus: String? = nil,
         person: OnboardingPerson,
         machine: String?,
         engines: [OnboardingEngine],
@@ -50,6 +52,7 @@ public struct OnboardingStatusResponse: Codable, Equatable, Sendable {
     ) {
         self.completed = completed
         self.needsOnboarding = needsOnboarding
+        self.setupStatus = setupStatus
         self.person = person
         self.machine = machine
         self.engines = engines
@@ -108,6 +111,7 @@ public struct OnboardingStartResponse: Decodable, Equatable, Sendable {
     public let ok: Bool
     public let skipped: Bool?
     public let alreadyStarted: Bool?
+    public let pending: Bool?
     public let agent: String?
     public let sessionId: String?
     public let channel: String?
@@ -116,6 +120,7 @@ public struct OnboardingStartResponse: Decodable, Equatable, Sendable {
         ok: Bool,
         skipped: Bool? = nil,
         alreadyStarted: Bool? = nil,
+        pending: Bool? = nil,
         agent: String? = nil,
         sessionId: String? = nil,
         channel: String? = nil
@@ -123,6 +128,7 @@ public struct OnboardingStartResponse: Decodable, Equatable, Sendable {
         self.ok = ok
         self.skipped = skipped
         self.alreadyStarted = alreadyStarted
+        self.pending = pending
         self.agent = agent
         self.sessionId = sessionId
         self.channel = channel

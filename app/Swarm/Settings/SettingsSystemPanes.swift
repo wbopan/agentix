@@ -397,6 +397,7 @@ struct NetworkServicesPane: View {
                 .disabled(!dirty && model.endpoints == API.defaultEndpoints && model.token == API.defaultToken)
                 Button("Setup Assistant…") {
                     model.showSettings = false
+                    model.onboardingOpenedManually = true
                     model.showOnboarding = true
                 }
                 Spacer()

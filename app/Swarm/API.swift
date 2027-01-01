@@ -1012,6 +1012,19 @@ struct API {
         try check(data, response)
         return try await decode(OnboardingStatusResponse.self, from: data)
     }
+
+    /// Lightweight unauthenticated `/health` check that works even inside the macOS App Sandbox.
+    static func probeLocalHealth(base: String = "http://127.0.0.1:41100") async -> Bool {
+        guard let req = try? makeRequest(base: base, token: "", "/health", method: "GET", body: nil, timeout: 2) else {
+            return false
+        }
+        let (session, _) = currentRestSession()
+        guard let (data, response) = try? await session.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let text = String(data: data, encoding: .utf8) else { return false }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("agentix")
+    }
 }
 
 struct LocalHubCandidate: Equatable, Sendable {

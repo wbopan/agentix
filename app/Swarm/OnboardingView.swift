@@ -10,7 +10,6 @@ import UIKit
 /// (Welcome -> Connect Your Hub -> Personalize and Launch Setup Agent).
 struct OnboardingView: View {
     @Environment(AppModel.self) private var model
-    @Environment(Nav.self) private var nav
     @Environment(\.dismiss) private var dismiss
 
     enum Step: Int, CaseIterable {
@@ -22,16 +21,22 @@ struct OnboardingView: View {
     @State private var step: Step = .welcome
     @State private var localDetected: LocalHubCandidate?
     @State private var localStatus: OnboardingStatusResponse?
+    @State private var localHealthBase: String?
     @State private var probingLocal = false
 
     @State private var linkOrBase = ""
     @State private var token = ""
+    /// Normalized Hub base that the current `token` belongs to; changing the base clears the old token.
+    @State private var tokenBoundBase = ""
+    @State private var probeGeneration = 0
     @State private var probingManual = false
     @State private var connectError: String?
     @State private var copiedCommand = false
 
     @State private var verifiedBase = ""
     @State private var verifiedToken = ""
+    @State private var verifiedActiveURL = ""
+    @State private var verifiedRoute: HubEndpoints.Route = .primary
     @State private var verifiedStatus: OnboardingStatusResponse?
 
     @State private var displayName = ""
@@ -176,6 +181,8 @@ struct OnboardingView: View {
 
                 if let local = localDetected, let status = localStatus {
                     localDetectedCard(local: local, status: status)
+                } else if let healthBase = localHealthBase {
+                    localSandboxRunningCard(base: healthBase)
                 } else if probingLocal {
                     HStack(spacing: 10) {
                         NativeSpinner(size: 14)
@@ -196,7 +203,7 @@ struct OnboardingView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    sectionHeader(localStatus != nil ? "Or Connect Remotely" : "Hub Address and Token")
+                    sectionHeader(localStatus != nil || localHealthBase != nil ? "Or Connect Remotely" : "Hub Address and Token")
                     VStack(spacing: 0) {
                         VStack(alignment: .leading, spacing: 8) {
                             TextField("Paste Web link or Hub URL", text: $linkOrBase)
@@ -204,8 +211,9 @@ struct OnboardingView: View {
                                 .noAutocapitalization()
                                 .autocorrectionDisabled()
                                 .urlKeyboard()
+                                .disabled(probingManual)
                                 .onChange(of: linkOrBase) { _, value in
-                                    extractTokenIfPresent(from: value)
+                                    handleLinkOrBaseChange(value)
                                 }
                                 .onSubmit { Task { await connectManualAndAdvance() } }
 
@@ -213,6 +221,13 @@ struct OnboardingView: View {
                                 .textFieldStyle(.roundedBorder)
                                 .noAutocapitalization()
                                 .autocorrectionDisabled()
+                                .disabled(probingManual)
+                                .onChange(of: token) { _, _ in
+                                    if let parsed = OnboardingConnectionInput.parse(linkOrBase) {
+                                        tokenBoundBase = parsed.base
+                                    }
+                                    clearVerifiedIfInputDiverged()
+                                }
                                 .onSubmit { Task { await connectManualAndAdvance() } }
 
                             if let connectError {
@@ -277,9 +292,40 @@ struct OnboardingView: View {
                     .foregroundStyle(Color.ink2)
             }
             Spacer()
-            ModalGlassPrimaryButton(title: "Use Local") {
-                useHub(base: local.base, token: local.token, status: status)
+            ModalGlassPrimaryButton(title: "Use Local", isDisabled: probingManual) {
+                probeGeneration &+= 1
+                probingManual = false
+                acceptVerifiedHub(base: local.base, activeURL: local.base, route: .primary, token: local.token, status: status)
             }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Color.green.opacity(0.11), in: RoundedRectangle(cornerRadius: Corner.block, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Corner.block, style: .continuous)
+                .stroke(Color.green.opacity(0.28), lineWidth: 0.5)
+        )
+    }
+
+    private func localSandboxRunningCard(base: String) -> some View {
+        HStack(spacing: 12) {
+            Circle()
+                .fill(Color.green)
+                .frame(width: 9, height: 9)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Local Hub Running")
+                    .font(.ui(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                Text(base)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(Color.ink2)
+            }
+            Spacer()
+#if os(macOS)
+            ModalGlassCapsuleButton(title: "Choose Token File…", isDisabled: probingManual) {
+                chooseTokenFileOnMac(for: base)
+            }
+#endif
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -477,7 +523,9 @@ struct OnboardingView: View {
                 .keyboardShortcut(.defaultAction)
 
             case .connect:
-                ModalGlassCapsuleButton(title: "Back") {
+                ModalGlassCapsuleButton(title: "Back", isDisabled: probingManual) {
+                    probeGeneration &+= 1
+                    probingManual = false
                     withAnimation(Motion.arrive) { step = .welcome }
                 }
 
@@ -493,10 +541,9 @@ struct OnboardingView: View {
                 .keyboardShortcut(.defaultAction)
 
             case .personalize:
-                ModalGlassCapsuleButton(title: "Back") {
+                ModalGlassCapsuleButton(title: "Back", isDisabled: launching) {
                     withAnimation(Motion.arrive) { step = .connect }
                 }
-                .disabled(launching)
 
                 Button("Skip to Everything") {
                     Task { await skipToEverything() }
@@ -537,10 +584,13 @@ struct OnboardingView: View {
             }
             if let status {
                 verifiedBase = model.endpoints.primary
+                verifiedActiveURL = model.endpoints.active
+                verifiedRoute = model.endpoints.route
                 verifiedToken = model.token
                 verifiedStatus = status
                 linkOrBase = model.endpoints.primary
                 token = model.token
+                tokenBoundBase = model.endpoints.primary
                 applyPersonDefaults(status.person)
                 return
             }
@@ -548,28 +598,66 @@ struct OnboardingView: View {
 
         if !model.endpoints.primary.isEmpty {
             linkOrBase = model.endpoints.primary
-        }
-        if !model.token.isEmpty {
-            token = model.token
+            if !model.token.isEmpty {
+                token = model.token
+                tokenBoundBase = model.endpoints.primary
+            }
         }
 
 #if os(macOS)
+        probingLocal = true
+        defer { probingLocal = false }
+        let gen = probeGeneration
         if let local = LocalHubDetector.detect() {
             localDetected = local
-            probingLocal = true
-            defer { probingLocal = false }
-            if let probed = try? await API.probeOnboarding(base: local.base, token: local.token) {
+            if let probed = try? await API.probeOnboarding(base: local.base, token: local.token),
+               gen == probeGeneration {
                 localStatus = probed
+                return
+            }
+        }
+        let defaultLocal = "http://127.0.0.1:41100"
+        if await API.probeLocalHealth(base: defaultLocal), gen == probeGeneration {
+            localHealthBase = defaultLocal
+            if linkOrBase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                linkOrBase = defaultLocal
             }
         }
 #endif
     }
 
-    private func extractTokenIfPresent(from raw: String) {
-        guard let parsed = OnboardingConnectionInput.parse(raw) else { return }
-        if let extracted = parsed.token, !extracted.isEmpty {
-            linkOrBase = parsed.base
-            token = extracted
+    private func handleLinkOrBaseChange(_ raw: String) {
+        if let parsed = OnboardingConnectionInput.parse(raw) {
+            if let extracted = parsed.token, !extracted.isEmpty {
+                tokenBoundBase = parsed.base
+                token = extracted
+                linkOrBase = parsed.base
+                clearVerifiedIfInputDiverged()
+                return
+            }
+            if !tokenBoundBase.isEmpty, parsed.base != tokenBoundBase {
+                token = ""
+                tokenBoundBase = ""
+            }
+        } else if !tokenBoundBase.isEmpty {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed != tokenBoundBase {
+                token = ""
+                tokenBoundBase = ""
+            }
+        }
+        clearVerifiedIfInputDiverged()
+    }
+
+    private func clearVerifiedIfInputDiverged() {
+        let trimmedBase = linkOrBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedBase != verifiedBase || trimmedToken != verifiedToken {
+            verifiedStatus = nil
+            verifiedBase = ""
+            verifiedActiveURL = ""
+            verifiedToken = ""
+            verifiedRoute = .primary
         }
     }
 
@@ -580,79 +668,144 @@ struct OnboardingView: View {
         replyLang = person.lang == "zh" ? "zh" : "en"
     }
 
-    private func useHub(base: String, token tok: String, status: OnboardingStatusResponse) {
+    private func acceptVerifiedHub(
+        base: String,
+        activeURL: String,
+        route: HubEndpoints.Route,
+        token tok: String,
+        status: OnboardingStatusResponse
+    ) {
         verifiedBase = base
+        verifiedActiveURL = activeURL
+        verifiedRoute = route
         verifiedToken = tok
         verifiedStatus = status
         linkOrBase = base
         token = tok
+        tokenBoundBase = base
         connectError = nil
         applyPersonDefaults(status.person)
-        commitHubIfNeeded(base: base, token: tok)
+
+        // When signing into an already-active Hub from a fresh device (not manually reopened from Settings),
+        // connect straight into the workspace without forcing Step 3.
+        if !status.needsOnboarding && !model.onboardingOpenedManually {
+            model.onboardingStatus = status
+            model.markOnboardingDismissed()
+            commitHubIfNeeded(primaryBase: base, token: tok)
+            if let home = status.homeSession, !home.isEmpty {
+                model.pendingOnboardingSession = home
+            }
+            dismiss()
+            return
+        }
+
         withAnimation(Motion.arrive) { step = .personalize }
     }
 
     private func connectManualAndAdvance() async {
+        guard !probingManual else { return }
         connectError = nil
-        if let status = verifiedStatus,
-           linkOrBase.trimmingCharacters(in: .whitespacesAndNewlines) == verifiedBase,
-           token.trimmingCharacters(in: .whitespacesAndNewlines) == verifiedToken {
-            withAnimation(Motion.arrive) { step = .personalize }
+
+        let trimmedInput = linkOrBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let status = verifiedStatus, trimmedInput == verifiedBase, trimmedToken == verifiedToken {
+            acceptVerifiedHub(base: verifiedBase, activeURL: verifiedActiveURL, route: verifiedRoute, token: verifiedToken, status: status)
             return
         }
 
-        let trimmedInput = linkOrBase.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsed = OnboardingConnectionInput.parse(trimmedInput) else {
             connectError = "Enter a valid http:// or https:// Hub address, or paste the Web link from ./agentix up."
             return
         }
-        let resolvedToken = (parsed.token ?? token).trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedToken = (parsed.token ?? trimmedToken).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !resolvedToken.isEmpty else {
             connectError = "Enter the Hub token, or paste the full Web link containing ?token=…."
             return
         }
 
+        // Preserve configured alternate route when probing the same primary Hub.
+        let useAlternate = parsed.base == model.endpoints.primary
+            && model.endpoints.route == .alternate
+            && !model.endpoints.alternate.isEmpty
+        let probeURL = useAlternate ? model.endpoints.alternate : parsed.base
+        let probeRoute: HubEndpoints.Route = useAlternate ? .alternate : .primary
+
+        probeGeneration &+= 1
+        let gen = probeGeneration
         probingManual = true
-        defer { probingManual = false }
+        defer { if gen == probeGeneration { probingManual = false } }
         do {
-            let status = try await API.probeOnboarding(base: parsed.base, token: resolvedToken)
-            useHub(base: parsed.base, token: resolvedToken, status: status)
+            let status = try await API.probeOnboarding(base: probeURL, token: resolvedToken)
+            guard gen == probeGeneration else { return }
+            acceptVerifiedHub(base: parsed.base, activeURL: probeURL, route: probeRoute, token: resolvedToken, status: status)
         } catch {
+            guard gen == probeGeneration else { return }
             connectError = error.localizedDescription
         }
     }
 
-    private func commitHubIfNeeded(base: String, token tok: String) {
-        let next = HubEndpoints(primary: base, alternate: model.endpoints.primary == base ? model.endpoints.alternate : "")
+    private func resolvedTarget() -> (primary: String, activeURL: String, route: HubEndpoints.Route, token: String) {
+        let primary = verifiedBase.isEmpty ? model.endpoints.primary : verifiedBase
+        let tok = verifiedToken.isEmpty ? model.token : verifiedToken
+        if !verifiedActiveURL.isEmpty {
+            return (primary, verifiedActiveURL, verifiedRoute, tok)
+        }
+        if primary == model.endpoints.primary {
+            return (primary, model.endpoints.active, model.endpoints.route, tok)
+        }
+        return (primary, primary, .primary, tok)
+    }
+
+    private func commitHubIfNeeded(primaryBase: String, token tok: String) {
+        let samePrimary = model.endpoints.primary == primaryBase
+        let next = HubEndpoints(
+            primary: primaryBase,
+            alternate: samePrimary ? model.endpoints.alternate : "",
+            route: samePrimary ? model.endpoints.route : .primary
+        )
         if model.endpoints != next || model.token != tok {
             model.configureHub(next, token: tok)
         }
     }
 
     private func launchSetupAgent() async {
+        guard !launching else { return }
         launchError = nil
         launching = true
         defer { launching = false }
 
-        let targetBase = verifiedBase.isEmpty ? model.endpoints.primary : verifiedBase
-        let targetToken = verifiedToken.isEmpty ? model.token : verifiedToken
-        commitHubIfNeeded(base: targetBase, token: targetToken)
-
+        let target = resolvedTarget()
         let orderedGoals = OnboardingGoal.allCases.filter { selectedGoals.contains($0) }
         let payload = OnboardingStartRequest(
             name: displayName,
             lang: replyLang,
-            goals: orderedGoals.isEmpty ? OnboardingGoal.defaultSelection : orderedGoals,
+            goals: orderedGoals,
             skip: false
         )
         do {
-            let result = try await API(base: targetBase, token: targetToken, route: .primary).startOnboarding(payload)
-            model.markOnboardingDismissed()
+            let result = try await API(base: target.activeURL, token: target.token, route: target.route)
+                .startOnboarding(payload)
             if let sid = result.sessionId, !sid.isEmpty {
-                nav.open(sid)
+                model.pendingOnboardingSession = sid
             } else if let agent = result.agent, !agent.isEmpty {
                 model.pendingOnboardingAgent = agent
             }
+            if let current = verifiedStatus {
+                model.onboardingStatus = OnboardingStatusResponse(
+                    completed: result.pending != true,
+                    needsOnboarding: false,
+                    setupStatus: result.pending == true ? "pending" : "ready",
+                    person: OnboardingPerson(id: current.person.id, name: displayName.isEmpty ? current.person.name : displayName, lang: replyLang),
+                    machine: current.machine,
+                    engines: current.engines,
+                    repos: current.repos,
+                    homeSession: current.homeSession,
+                    setupAgent: result.agent ?? current.setupAgent,
+                    setupSession: result.sessionId ?? current.setupSession
+                )
+            }
+            model.markOnboardingDismissed()
+            commitHubIfNeeded(primaryBase: target.primary, token: target.token)
             Task { try? await model.refreshList() }
             dismiss()
         } catch {
@@ -661,21 +814,39 @@ struct OnboardingView: View {
     }
 
     private func skipToEverything() async {
+        guard !launching else { return }
         launchError = nil
         launching = true
         defer { launching = false }
 
-        let targetBase = verifiedBase.isEmpty ? model.endpoints.primary : verifiedBase
-        let targetToken = verifiedToken.isEmpty ? model.token : verifiedToken
-        commitHubIfNeeded(base: targetBase, token: targetToken)
-
+        let target = resolvedTarget()
         let payload = OnboardingStartRequest(name: displayName, lang: replyLang, skip: true)
-        let result = try? await API(base: targetBase, token: targetToken, route: .primary).startOnboarding(payload)
-        model.markOnboardingDismissed()
-        if let sid = result?.sessionId ?? model.homeSessionID, !sid.isEmpty {
-            nav.open(sid)
+        do {
+            let result = try await API(base: target.activeURL, token: target.token, route: target.route)
+                .startOnboarding(payload)
+            if let current = verifiedStatus {
+                model.onboardingStatus = OnboardingStatusResponse(
+                    completed: true,
+                    needsOnboarding: false,
+                    setupStatus: current.setupStatus,
+                    person: OnboardingPerson(id: current.person.id, name: displayName.isEmpty ? current.person.name : displayName, lang: replyLang),
+                    machine: current.machine,
+                    engines: current.engines,
+                    repos: current.repos,
+                    homeSession: result.sessionId ?? current.homeSession,
+                    setupAgent: current.setupAgent,
+                    setupSession: current.setupSession
+                )
+            }
+            if let sid = result.sessionId ?? model.homeSessionID, !sid.isEmpty {
+                model.pendingOnboardingSession = sid
+            }
+            model.markOnboardingDismissed()
+            commitHubIfNeeded(primaryBase: target.primary, token: target.token)
+            dismiss()
+        } catch {
+            launchError = error.localizedDescription
         }
-        dismiss()
     }
 
     private func dismissOnboardingLocally() {
@@ -691,4 +862,28 @@ struct OnboardingView: View {
         UIPasteboard.general.string = value
 #endif
     }
+
+#if os(macOS)
+    private func chooseTokenFileOnMac(for base: String) {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Agentix Hub Token"
+        panel.message = "Select ~/.agentix/hub/token to connect to your local Hub."
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        guard let raw = try? String(contentsOf: url, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            connectError = "The selected file did not contain a Hub token."
+            return
+        }
+        linkOrBase = base
+        tokenBoundBase = base
+        token = raw
+        Task { await connectManualAndAdvance() }
+    }
+#endif
 }
