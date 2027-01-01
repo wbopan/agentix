@@ -28,9 +28,12 @@ export function appPref(key: string, value: unknown): unknown {
 
 export interface OnboardingState {
   completed: boolean;
+  skipped?: boolean;
   completed_at?: number;
   setup_agent?: string;
   setup_channel?: string;
+  setup_agents?: string[];
+  setup_channels?: string[];
   goals?: string[];
   person_name?: string;
   person_lang?: "en" | "zh";
@@ -64,11 +67,21 @@ export class AppState {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
     const obj = value as Partial<OnboardingState>;
     if (typeof obj.completed !== "boolean") return undefined;
+    const strings = (raw: unknown): string[] | undefined => {
+      if (!Array.isArray(raw)) return undefined;
+      const out = raw.filter((item): item is string => typeof item === "string" && item.length > 0);
+      return out.length ? out : undefined;
+    };
+    const setupAgents = strings(obj.setup_agents);
+    const setupChannels = strings(obj.setup_channels);
     return {
       completed: obj.completed,
+      ...(obj.skipped === true ? { skipped: true } : {}),
       ...(typeof obj.completed_at === "number" ? { completed_at: obj.completed_at } : {}),
       ...(typeof obj.setup_agent === "string" && obj.setup_agent ? { setup_agent: obj.setup_agent } : {}),
       ...(typeof obj.setup_channel === "string" && obj.setup_channel ? { setup_channel: obj.setup_channel } : {}),
+      ...(setupAgents ? { setup_agents: setupAgents } : {}),
+      ...(setupChannels ? { setup_channels: setupChannels } : {}),
       ...(Array.isArray(obj.goals) ? { goals: obj.goals.filter((g): g is string => typeof g === "string") } : {}),
       ...(typeof obj.person_name === "string" && obj.person_name ? { person_name: obj.person_name } : {}),
       ...(obj.person_lang === "en" || obj.person_lang === "zh" ? { person_lang: obj.person_lang } : {}),

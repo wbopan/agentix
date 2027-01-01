@@ -675,6 +675,8 @@ final class AppModel {
         listFetchGeneration &+= 1
         appliedListFetchGeneration = listFetchGeneration
         onboardingStatus = nil
+        pendingOnboardingSession = nil
+        pendingOnboardingAgent = nil
         checkedOnboardingGeneration = -1
         onboardingFetchInFlight = false
         Mentions.invalidate()

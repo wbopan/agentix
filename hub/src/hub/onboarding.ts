@@ -1,4 +1,5 @@
 import { api as wire } from "@agentix/protocol";
+import type { OnboardingState } from "../appstate";
 import { BADGE_COLORS } from "../badges";
 import { engineFamily, person, setPerson, uniqueName } from "../text";
 import { bodyOf, json } from "./base";
@@ -48,26 +49,52 @@ type SetupStatus = "none" | "pending" | "ready" | "failed";
 function inspectSetupAgent(h: Hub, setupName: string | undefined): {
   row: ReturnType<Hub["board"]["agent"]>;
   status: SetupStatus;
+  bound: boolean;
+  active: boolean;
 } {
-  if (!setupName) return { row: undefined, status: "none" };
+  if (!setupName) return { row: undefined, status: "none", bound: false, active: false };
   const row = h.board.agent(setupName);
-  if (!row || row.archived_at) return { row: undefined, status: "none" };
-  if (row.session_id) return { row, status: "ready" };
-  if (row.working && String(row.turn_outcome ?? "") !== "failed") return { row, status: "pending" };
-  return { row, status: "failed" };
+  if (!row) return { row: undefined, status: "none", bound: false, active: false };
+  const bound = Boolean(row.session_id);
+  const archived = Boolean(row.archived_at);
+  if (bound) {
+    // Once a setup agent binds a session, onboarding is complete even if the user later archives it.
+    return { row, status: archived ? "none" : "ready", bound: true, active: !archived };
+  }
+  if (archived) {
+    return { row, status: "none", bound: false, active: false };
+  }
+  if (row.working && String(row.turn_outcome ?? "") !== "failed") {
+    return { row, status: "pending", bound: false, active: true };
+  }
+  return { row, status: "failed", bound: false, active: true };
 }
 
-function hasExistingActivity(h: Hub, setupAgentName?: string, setupChannel?: string): boolean {
+function trackedAgents(stored: OnboardingState | undefined): string[] {
+  const out = new Set<string>(stored?.setup_agents ?? []);
+  if (stored?.setup_agent) out.add(stored.setup_agent);
+  return [...out];
+}
+
+function trackedChannels(h: Hub, stored: OnboardingState | undefined): string[] {
+  const out = new Set<string>(stored?.setup_channels ?? []);
+  if (stored?.setup_channel) out.add(stored.setup_channel);
+  for (const name of trackedAgents(stored)) {
+    const ch = h.board.agent(name)?.channel;
+    if (typeof ch === "string" && ch) out.add(ch);
+  }
+  return [...out];
+}
+
+function hasExistingActivity(h: Hub, stored: OnboardingState | undefined): boolean {
   const home = h.appState.homeAgent() ?? "";
-  const ignoredAgents = new Set([home, ...(setupAgentName ? [setupAgentName] : [])].filter(Boolean));
+  const ignoredAgents = new Set([home, ...trackedAgents(stored)].filter(Boolean));
   const otherAgents = h.board.all("SELECT name FROM agents");
   if (otherAgents.some((r) => !ignoredAgents.has(String(r.name)))) return true;
-  if (setupChannel) {
-    const otherPost = h.board.one("SELECT 1 FROM posts WHERE channel != ? LIMIT 1", setupChannel);
-    return Boolean(otherPost);
-  }
-  const anyPost = h.board.one("SELECT 1 FROM posts LIMIT 1");
-  return Boolean(anyPost);
+
+  const ignoredChannels = new Set(trackedChannels(h, stored));
+  const postChannels = h.board.all("SELECT DISTINCT channel FROM posts");
+  return postChannels.some((r) => !ignoredChannels.has(String(r.channel)));
 }
 
 function currentPronoun(): "he" | "she" | "they" {
@@ -84,26 +111,33 @@ export function getOnboarding(h: Hub): Response {
   const homeName = h.appState.homeAgent();
   const home = homeName ? h.board.agent(homeName) : undefined;
   const setup = inspectSetupAgent(h, stored?.setup_agent);
-  const setupChannel = setup.row?.channel ? String(setup.row.channel) : stored?.setup_channel;
-  const alreadyActive = hasExistingActivity(h, stored?.setup_agent, setupChannel);
 
-  // An unbound failed setup attempt must never lock the Hub into `completed: true`.
-  const setupBound = setup.status === "ready";
-  const setupPending = setup.status === "pending";
-  const completed = Boolean(stored?.completed && (setup.status !== "failed")) || setupBound || alreadyActive;
-  const needsOnboarding = !completed && !setupPending;
+  // Persist completion as soon as a setup agent successfully binds a session so later archiving never resets it.
+  if (setup.bound && stored && !stored.completed) {
+    h.appState.setOnboarding({
+      ...stored,
+      completed: true,
+      completed_at: stored.completed_at ?? h.board.now(),
+    });
+  }
+
+  const alreadyActive = hasExistingActivity(h, stored);
+  const skipped = stored?.skipped === true;
+  const completed = skipped || Boolean(stored?.completed) || setup.bound || alreadyActive;
+  const setupStatus: SetupStatus = skipped ? "none" : setup.status;
+  const needsOnboarding = !completed && setupStatus !== "pending";
 
   return json({
     completed,
     needs_onboarding: needsOnboarding,
-    setup_status: setup.status,
+    setup_status: setupStatus,
     person: { id: person.id, name: person.name, lang: person.lang },
     machine,
     engines,
     repos: h.board.availableRepos(),
     home_session: home?.session_id ? String(home.session_id) : null,
-    setup_agent: setup.row && setup.status !== "failed" ? String(setup.row.name) : null,
-    setup_session: setup.row?.session_id ? String(setup.row.session_id) : null,
+    setup_agent: !skipped && setup.active && setup.status !== "failed" && setup.row ? String(setup.row.name) : null,
+    setup_session: !skipped && setup.active && setup.row?.session_id ? String(setup.row.session_id) : null,
   });
 }
 
@@ -117,11 +151,11 @@ function buildSetupKickoff(displayName: string, lang: string, goals: string[]): 
       "Selected setup goals:",
       ...goals.map((key) => `- ${key}: ${GOAL_DESCRIPTIONS[key] ?? key}`),
       "",
-      "Inspect what is already configured on this machine first, then greet the user concisely and walk through the selected goals step by step.",
+      "Inspect what is already configured on this machine first, then greet the user concisely via send_message / request_decision (with last_message=true) and walk through the selected goals step by step.",
     ]
     : [
       "The user left all preset setup checkboxes unchecked.",
-      "Inspect what is already configured on this machine first, greet the user concisely, ask if there is anything they would like configured, or offer to wrap up setup right away.",
+      "Inspect what is already configured on this machine first, greet the user concisely via send_message (with last_message=true), ask if there is anything they would like configured, or offer to wrap up setup right away.",
     ];
   return [
     "Load the onboarding skill before anything else.",
@@ -146,27 +180,33 @@ export async function startOnboarding(h: Hub, request: Request): Promise<Respons
   const homeName = h.appState.homeAgent();
   const home = homeName ? h.board.agent(homeName) : undefined;
   const homeSession = home?.session_id ? String(home.session_id) : null;
+  const stored = h.appState.onboarding();
 
   if (body.skip) {
     if (nextName !== person.name || nextLang !== person.lang) {
       setPerson(person.id, nextName, currentPronoun(), nextLang);
     }
-    const existing = h.appState.onboarding();
+    const existing = inspectSetupAgent(h, stored?.setup_agent);
+    if (existing.row && !existing.bound && !existing.row.archived_at) {
+      h.board.archive(existing.row);
+    }
+    const agentsHistory = trackedAgents(stored);
+    const channelsHistory = trackedChannels(h, stored);
     h.appState.setOnboarding({
       completed: true,
+      skipped: true,
       completed_at: h.board.now(),
-      ...(existing?.setup_agent ? { setup_agent: existing.setup_agent } : {}),
-      ...(existing?.setup_channel ? { setup_channel: existing.setup_channel } : {}),
-      ...(existing?.goals ? { goals: existing.goals } : {}),
-      ...(hasName ? { person_name: nextName } : existing?.person_name ? { person_name: existing.person_name } : {}),
-      ...(hasLang ? { person_lang: nextLang } : existing?.person_lang ? { person_lang: existing.person_lang } : {}),
+      ...(agentsHistory.length ? { setup_agents: agentsHistory } : {}),
+      ...(channelsHistory.length ? { setup_channels: channelsHistory } : {}),
+      ...(stored?.goals ? { goals: stored.goals } : {}),
+      ...(hasName ? { person_name: nextName } : stored?.person_name ? { person_name: stored.person_name } : {}),
+      ...(hasLang ? { person_lang: nextLang } : stored?.person_lang ? { person_lang: stored.person_lang } : {}),
     });
     return json({ ok: true, skipped: true, session_id: homeSession });
   }
 
-  const stored = h.appState.onboarding();
   const existing = inspectSetupAgent(h, stored?.setup_agent);
-  if (existing.row && (existing.status === "ready" || existing.status === "pending")) {
+  if (existing.row && existing.active && (existing.status === "ready" || existing.status === "pending")) {
     return json({
       ok: true,
       already_started: true,
@@ -216,15 +256,22 @@ export async function startOnboarding(h: Hub, request: Request): Promise<Respons
   // Respect explicit empty goals array `[]`; only default when omitted/null.
   const goals = body.goals == null ? ["repos", "memory"] : Array.from(new Set(body.goals));
   const kickoff = buildSetupKickoff(nextName, nextLang, goals);
-  h.board.say(String(agent.name), kickoff);
+  // Post as system ("agentix") with channel-only delivery so auto-generated instructions are never
+  // misattributed as user-authored citable speech and never wake wildcard subscribers.
+  const recipient = String(agent.name);
+  h.board.post("agentix", channel, "Set up Agentix", kickoff, [recipient], false, undefined, "channel");
 
-  const latest = h.board.agent(String(agent.name));
+  const latest = h.board.agent(recipient);
   const boundSession = latest?.session_id ? String(latest.session_id) : null;
+  const agentsHistory = Array.from(new Set([...trackedAgents(stored), recipient]));
+  const channelsHistory = Array.from(new Set([...trackedChannels(h, stored), channel]));
   h.appState.setOnboarding({
-    completed: Boolean(boundSession),
-    ...(boundSession ? { completed_at: h.board.now() } : {}),
-    setup_agent: String(agent.name),
+    completed: Boolean(boundSession) || Boolean(stored?.completed),
+    ...(boundSession ? { completed_at: h.board.now() } : stored?.completed_at ? { completed_at: stored.completed_at } : {}),
+    setup_agent: recipient,
     setup_channel: channel,
+    setup_agents: agentsHistory,
+    setup_channels: channelsHistory,
     goals,
     ...(hasName ? { person_name: nextName } : stored?.person_name ? { person_name: stored.person_name } : {}),
     ...(hasLang ? { person_lang: nextLang } : stored?.person_lang ? { person_lang: stored.person_lang } : {}),
@@ -234,7 +281,7 @@ export async function startOnboarding(h: Hub, request: Request): Promise<Respons
   return json({
     ok: true,
     pending: !boundSession,
-    agent: String(agent.name),
+    agent: recipient,
     session_id: boundSession,
     channel,
   });

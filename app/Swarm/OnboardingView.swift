@@ -689,9 +689,9 @@ struct OnboardingView: View {
         // When signing into an already-active Hub from a fresh device (not manually reopened from Settings),
         // connect straight into the workspace without forcing Step 3.
         if !status.needsOnboarding && !model.onboardingOpenedManually {
+            commitHubIfNeeded(primaryBase: base, token: tok)
             model.onboardingStatus = status
             model.markOnboardingDismissed()
-            commitHubIfNeeded(primaryBase: base, token: tok)
             if let home = status.homeSession, !home.isEmpty {
                 model.pendingOnboardingSession = home
             }
@@ -715,6 +715,13 @@ struct OnboardingView: View {
 
         guard let parsed = OnboardingConnectionInput.parse(trimmedInput) else {
             connectError = "Enter a valid http:// or https:// Hub address, or paste the Web link from ./agentix up."
+            return
+        }
+        // Re-check token binding right before probing in case autocomplete or paste bypassed onChange ordering.
+        if parsed.token == nil, !tokenBoundBase.isEmpty, tokenBoundBase != parsed.base {
+            token = ""
+            tokenBoundBase = ""
+            connectError = "Enter the token for \(parsed.base), or paste its full sign-in link."
             return
         }
         let resolvedToken = (parsed.token ?? trimmedToken).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -782,30 +789,54 @@ struct OnboardingView: View {
             goals: orderedGoals,
             skip: false
         )
+        let client = API(base: target.activeURL, token: target.token, route: target.route)
         do {
-            let result = try await API(base: target.activeURL, token: target.token, route: target.route)
-                .startOnboarding(payload)
-            if let sid = result.sessionId, !sid.isEmpty {
-                model.pendingOnboardingSession = sid
-            } else if let agent = result.agent, !agent.isEmpty {
-                model.pendingOnboardingAgent = agent
+            let result = try await client.startOnboarding(payload)
+            var resolvedSession = result.sessionId
+            var latestStatus: OnboardingStatusResponse?
+
+            // Wait briefly for the local engine to bind a session_id so async engine startup errors
+            // surface right here with retry instead of closing into an empty screen.
+            if resolvedSession == nil || resolvedSession?.isEmpty == true {
+                for _ in 0..<24 {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard let polled = try? await client.onboardingStatus() else { continue }
+                    latestStatus = polled
+                    if let sid = polled.setupSession, !sid.isEmpty {
+                        resolvedSession = sid
+                        break
+                    }
+                    if polled.setupStatus == "failed" {
+                        launchError = "Setup Agent failed to start. Check your engine sign-in and try again, or skip to Everything."
+                        return
+                    }
+                }
             }
-            if let current = verifiedStatus {
+
+            // Commit target Hub first so `serverScope` switches before persisting dismissal & pending route.
+            commitHubIfNeeded(primaryBase: target.primary, token: target.token)
+            if let polled = latestStatus {
+                model.onboardingStatus = polled
+            } else if let current = verifiedStatus {
                 model.onboardingStatus = OnboardingStatusResponse(
-                    completed: result.pending != true,
+                    completed: resolvedSession != nil,
                     needsOnboarding: false,
-                    setupStatus: result.pending == true ? "pending" : "ready",
+                    setupStatus: resolvedSession != nil ? "ready" : "pending",
                     person: OnboardingPerson(id: current.person.id, name: displayName.isEmpty ? current.person.name : displayName, lang: replyLang),
                     machine: current.machine,
                     engines: current.engines,
                     repos: current.repos,
                     homeSession: current.homeSession,
                     setupAgent: result.agent ?? current.setupAgent,
-                    setupSession: result.sessionId ?? current.setupSession
+                    setupSession: resolvedSession ?? current.setupSession
                 )
             }
+            if let sid = resolvedSession, !sid.isEmpty {
+                model.pendingOnboardingSession = sid
+            } else if let agent = result.agent, !agent.isEmpty {
+                model.pendingOnboardingAgent = agent
+            }
             model.markOnboardingDismissed()
-            commitHubIfNeeded(primaryBase: target.primary, token: target.token)
             Task { try? await model.refreshList() }
             dismiss()
         } catch {
@@ -824,25 +855,25 @@ struct OnboardingView: View {
         do {
             let result = try await API(base: target.activeURL, token: target.token, route: target.route)
                 .startOnboarding(payload)
+            commitHubIfNeeded(primaryBase: target.primary, token: target.token)
             if let current = verifiedStatus {
                 model.onboardingStatus = OnboardingStatusResponse(
                     completed: true,
                     needsOnboarding: false,
-                    setupStatus: current.setupStatus,
+                    setupStatus: "none",
                     person: OnboardingPerson(id: current.person.id, name: displayName.isEmpty ? current.person.name : displayName, lang: replyLang),
                     machine: current.machine,
                     engines: current.engines,
                     repos: current.repos,
                     homeSession: result.sessionId ?? current.homeSession,
-                    setupAgent: current.setupAgent,
-                    setupSession: current.setupSession
+                    setupAgent: nil,
+                    setupSession: nil
                 )
             }
             if let sid = result.sessionId ?? model.homeSessionID, !sid.isEmpty {
                 model.pendingOnboardingSession = sid
             }
             model.markOnboardingDismissed()
-            commitHubIfNeeded(primaryBase: target.primary, token: target.token)
             dismiss()
         } catch {
             launchError = error.localizedDescription

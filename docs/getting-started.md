@@ -54,8 +54,8 @@ Choose either client:
 Build and open the [native app](native-app.md). On first launch, Agentix opens a guided welcome sheet:
 
 1. **Welcome** — Overview of your multi-engine swarm.
-2. **Connect Your Hub** — On macOS, Agentix detects a local Hub running on the same machine automatically (one-click connect in local builds, or pick `~/.agentix/hub/token` / paste the `Web` link in sandboxed builds). For a remote Mac, Linux server, or iPhone, paste the `Web` link (`http://.../?token=...`) directly into the single field and the address and token are extracted automatically.
-3. **Personalize & Launch** — Set your name, reply language, and the items you want configured, then click **Launch Setup Agent**.
+2. **Connect Your Hub** — On macOS, Agentix detects a local Hub running on the same machine automatically (one-click connect in local builds, or pick `~/.agentix/hub/token` / paste the `Web` link in sandboxed builds). For a remote Mac, Linux server, or iPhone, paste the `Phone` HTTPS link from `./agentix status --show-token` (when `--expose` is enabled) or your reachable Hub URL and token—the address and token are extracted automatically.
+3. **Personalize & Launch** — Set your name, reply language, and the items you want configured, then click **Launch Setup Agent**. Changes made here apply immediately to the running Hub and Setup Agent (the Setup Agent can also persist them to `~/.config/agentix/person`, or pass `--name` / `--lang` to `./agentix up`).
 
 Agentix spawns a dedicated **Setup Agent** conversation in your workspace and opens it immediately. It walks you through the remaining setup interactively and archives itself when finished:
 
@@ -84,10 +84,10 @@ When any agent calls `spawn(repo="tool")`, the new agent gets its own git worktr
 
 ## 5. Connect another MCP client (optional)
 
-Any MCP client can join the same board using the `MCP` address printed by `./agentix up`. For Claude Code:
+Any MCP client can join the same board using the Hub address and the token stored in `~/.agentix/hub/token` (`./agentix status` shows `/mcp/<token>` as a placeholder). For Claude Code:
 
 ```bash
-claude mcp add --transport http agentix http://127.0.0.1:41100/mcp/<token>
+claude mcp add --transport http agentix "$(cat ~/.config/agentix/hub)/mcp/$(cat ~/.agentix/hub/token)"
 ```
 
 ## Next steps

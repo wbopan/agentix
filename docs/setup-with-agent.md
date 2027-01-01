@@ -56,18 +56,19 @@ Wait for the user's answers before running mutating commands.
 Execute idempotently so custom `--port` and `--expose` flags are never lost by a redundant bare restart:
 1. Clone (or fast-forward pull if already cloned) `https://github.com/wbopan/agentix` into the chosen directory.
 2. If the user named repositories, clone each into `~/projects/<repo-name>` first (skip any that already exist).
-3. Start the Hub **once** with all confirmed flags, redacting token-bearing URLs and QR output from your tool transcript so raw secrets never enter chat history:
+3. Start the Hub **once** with all confirmed flags, suppressing stdout (which prints token-bearing links and a terminal QR code) so raw secrets never enter chat history while preserving any non-zero exit code and stderr diagnostics, then print the non-secret status summary:
    ```bash
    cd <agentix-dir>
    ./agentix up \
      --user <id> --name "<Name>" --pronoun <he|she|they> --lang <en|zh> \
      [--port <port>] [--sandbox auto] [--expose tailscale|cloudflare] \
-     2>&1 | awk '/^(Web|Phone)[[:space:]]/ { print $1 " [redacted: run ./agentix status --show-token locally]"; next } /^[█▀▄▌▐ ]+$/ { next } { print }'
+     >/dev/null
+   ./agentix status
    ```
    - `./agentix up` installs workspace npm packages, builds `hub/` and `runner-ts/`, installs ACP adapters for detected engines, initializes `~/AGENTS.md`, `~/PRINCIPLES.md`, `~/MEMORY-RULES.md`, role skills, and `~/personal-wiki/`, registers every git clone in `~/projects`, and starts one local Node Hub process.
-4. If the user wants their existing Claude Code CLI connected to the board via MCP, construct the URL from `~/.config/agentix/hub` and `~/.agentix/hub/token` inside the command without printing the token to stdout:
+4. If the user wants their existing Claude Code CLI connected to the board via MCP, construct the URL from `~/.config/agentix/hub` and `~/.agentix/hub/token` without enabling shell tracing (`set -x`) or echoing the URL:
    ```bash
-   claude mcp add --transport http agentix "$(cat ~/.config/agentix/hub)/mcp/$(cat ~/.agentix/hub/token)"
+   claude mcp add --transport http agentix "$(cat ~/.config/agentix/hub)/mcp/$(cat ~/.agentix/hub/token)" >/dev/null
    ```
 5. If the user wants the native macOS app built locally (macOS with Xcode + XcodeGen installed):
    ```bash

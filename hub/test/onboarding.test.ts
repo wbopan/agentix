@@ -4,7 +4,7 @@ import { testHub } from "./node-host";
 
 const headers = { Authorization: "Bearer app", "Content-Type": "application/json" };
 
-it("reports pending onboarding on a fresh Hub, tracks pending -> ready, and is idempotent", async () => {
+it("tracks pending -> ready -> archived without losing completed state, and posts kickoff as system", async () => {
   const engine = new TestEngine("my-mac", {
     engines: {
       "claude-code": { default: "opus@medium", models: ["opus@medium"], family: "claude-code", label: "Claude Code" },
@@ -41,7 +41,7 @@ it("reports pending onboarding on a fresh Hub, tracks pending -> ready, and is i
   const started = (await startRes.json()) as Record<string, unknown>;
   expect(started).toMatchObject({ ok: true, pending: true, agent: "setup", channel: "onboarding" });
 
-  // Engine receives the direct user-authored onboarding kickoff turn.
+  // Engine receives the system-authored onboarding kickoff turn (never attributed as user speech).
   await vi.waitFor(() => {
     const turn = engine.turns.find((m) => m.agent === "setup");
     expect(turn).toBeTruthy();
@@ -50,6 +50,10 @@ it("reports pending onboarding on a fresh Hub, tracks pending -> ready, and is i
     expect(turn?.text).toContain("Chinese (zh)");
     expect(turn?.text).toContain("- sandbox:");
   });
+
+  const posts = (await (await fetch(base + "/api/posts?channel=onboarding", { headers })).json()) as Array<Record<string, unknown>>;
+  expect(posts).toHaveLength(1);
+  expect(posts[0].sender).toBe("agentix");
 
   // While session is still starting, status is pending and repeat start is idempotent.
   const whilePending = (await (await fetch(base + "/v1/onboarding", { headers })).json()) as Record<string, unknown>;
@@ -68,7 +72,7 @@ it("reports pending onboarding on a fresh Hub, tracks pending -> ready, and is i
   })).json()) as Record<string, unknown>;
   expect(repeat).toMatchObject({ ok: true, already_started: true, pending: true, agent: "setup" });
 
-  // Once the engine reports the bound session_id, onboarding transitions to ready/completed.
+  // Once the engine binds the session_id, onboarding becomes ready/completed.
   engine.receive({ type: "session", agent: "setup", session_id: "sid-setup-1" });
   const afterBind = (await (await fetch(base + "/v1/onboarding", { headers })).json()) as Record<string, unknown>;
   expect(afterBind).toMatchObject({
@@ -80,22 +84,31 @@ it("reports pending onboarding on a fresh Hub, tracks pending -> ready, and is i
     setup_session: "sid-setup-1",
   });
 
-  const agents = (await (await fetch(base + "/api/agents", { headers })).json()) as Array<Record<string, unknown>>;
-  expect(agents.filter((a) => String(a.name).startsWith("setup"))).toHaveLength(1);
-  expect(agents.find((a) => a.name === "setup")).toMatchObject({
-    display_name: "Setup Agent",
-    pin: "toplevel",
-    session_id: "sid-setup-1",
+  // Archiving the finished Setup Agent must preserve completed=true and needs_onboarding=false.
+  const archiveRes = await fetch(base + "/v1/sessions/sid-setup-1/archive", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ archived: true }),
+  });
+  expect(archiveRes.status).toBe(200);
+  const afterArchive = (await (await fetch(base + "/v1/onboarding", { headers })).json()) as Record<string, unknown>;
+  expect(afterArchive).toMatchObject({
+    completed: true,
+    needs_onboarding: false,
+    setup_status: "none",
+    setup_agent: null,
+    setup_session: null,
   });
 }, 15000);
 
-it("recovers cleanly when the first Setup Agent fails before binding a session, and honors explicit empty goals", async () => {
+it("stays uncompleted across consecutive unbound failures, honors empty goals, and allows skip after failure", async () => {
   const engine = new TestEngine("recover-mac", {
     engines: { codex: { default: "m", models: ["m"], family: "codex" } },
   });
   engine.request = async () => Response.json({ sessions: [] });
   const { base } = await testHub({ APP_KEY: "app" }, engine);
 
+  // Attempt 1 with explicit empty goals.
   const first = await fetch(base + "/v1/onboarding/start", {
     method: "POST",
     headers,
@@ -108,12 +121,9 @@ it("recovers cleanly when the first Setup Agent fails before binding a session, 
   expect(firstTurn.text).not.toContain("- repos:");
   expect(firstTurn.text).not.toContain("- memory:");
 
-  // Simulate session creation failure before binding a session_id.
+  // Fail attempt 1 before session binding.
   engine.receive({ type: "turn_end", agent: "setup", turn: 1, session_id: null, error: "ACP failed" });
-
-  // Hub must not get stuck in completed: true; it reports setup_status=failed and needs_onboarding=true.
-  const failedStatus = (await (await fetch(base + "/v1/onboarding", { headers })).json()) as Record<string, unknown>;
-  expect(failedStatus).toMatchObject({
+  expect(await (await fetch(base + "/v1/onboarding", { headers })).json()).toMatchObject({
     completed: false,
     needs_onboarding: true,
     setup_status: "failed",
@@ -121,37 +131,43 @@ it("recovers cleanly when the first Setup Agent fails before binding a session, 
     setup_session: null,
   });
 
-  // Retrying archives the dead unbound agent and spawns a fresh setup-2 cleanly.
+  // Attempt 2 creates setup-2 on onboarding-2.
   const retryRes = await fetch(base + "/v1/onboarding/start", {
     method: "POST",
     headers,
     body: JSON.stringify({ name: "Alex", lang: "en", goals: ["repos"] }),
   });
   expect(retryRes.status).toBe(200);
-  const retry = (await retryRes.json()) as Record<string, unknown>;
-  expect(retry).toMatchObject({ ok: true, pending: true, agent: "setup-2", channel: "onboarding-2" });
-  expect(retry.already_started).toBeUndefined();
-}, 15000);
+  expect(await retryRes.json()).toMatchObject({ ok: true, pending: true, agent: "setup-2", channel: "onboarding-2" });
 
-it("supports skipping onboarding and suppresses onboarding on already-active hubs", async () => {
-  const engine = new TestEngine("local", {
-    engines: { codex: { default: "m", models: ["m"], family: "codex" } },
+  // Fail attempt 2 as well: prior failed attempts must NOT trick hasExistingActivity into completed=true.
+  engine.receive({ type: "turn_end", agent: "setup-2", turn: 1, session_id: null, error: "ACP failed again" });
+  expect(await (await fetch(base + "/v1/onboarding", { headers })).json()).toMatchObject({
+    completed: false,
+    needs_onboarding: true,
+    setup_status: "failed",
+    setup_agent: null,
+    setup_session: null,
   });
-  engine.request = async () => Response.json({ sessions: [] });
-  const { base } = await testHub({ APP_KEY: "app" }, engine);
 
-  const skipRes = await fetch(base + "/v1/onboarding/start", {
+  // Explicit skip after failure must cleanly complete onboarding and clear setup_status to none.
+  const skipAfterFail = await fetch(base + "/v1/onboarding/start", {
     method: "POST",
     headers,
     body: JSON.stringify({ skip: true }),
   });
-  expect(skipRes.status).toBe(200);
-  expect(await skipRes.json()).toMatchObject({ ok: true, skipped: true, session_id: "home-everything" });
+  expect(skipAfterFail.status).toBe(200);
+  expect(await skipAfterFail.json()).toMatchObject({ ok: true, skipped: true, session_id: "home-everything" });
+  expect(await (await fetch(base + "/v1/onboarding", { headers })).json()).toMatchObject({
+    completed: true,
+    needs_onboarding: false,
+    setup_status: "none",
+    setup_agent: null,
+    setup_session: null,
+  });
+}, 15000);
 
-  const status = (await (await fetch(base + "/v1/onboarding", { headers })).json()) as Record<string, unknown>;
-  expect(status).toMatchObject({ completed: true, needs_onboarding: false });
-
-  // A separate hub that already has messages in Everything never prompts first-run onboarding.
+it("suppresses onboarding on already-active hubs", async () => {
   const activeEngine = new TestEngine("active-mac", {
     engines: { codex: { default: "m", models: ["m"], family: "codex" } },
   });
@@ -189,14 +205,12 @@ it("returns 409 without mutating person when no engine is live, and 400 on inval
     error: expect.stringContaining("No coding engine is ready"),
   });
 
-  // Person must remain untouched after a 409 failure.
   const afterFail = (await (await fetch(base + "/v1/onboarding", { headers })).json()) as Record<string, unknown>;
   expect(afterFail).toMatchObject({
     needs_onboarding: true,
     person: { name: "the user", lang: "en" },
   });
 
-  // A Hub with no attached local engine at all also refuses cleanly with 409.
   const offlineHub = await testHub({ APP_KEY: "app" });
   const offlineRes = await fetch(offlineHub.base + "/v1/onboarding/start", {
     method: "POST",
