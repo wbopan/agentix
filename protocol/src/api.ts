@@ -99,6 +99,15 @@ export const SyncPush = z.looseObject({
 });
 export type SyncPush = z.infer<typeof SyncPush>;
 
+/** `POST /v1/onboarding/start`: save essentials and launch or skip the first-run Setup Agent. */
+export const OnboardingStart = z.strictObject({
+  name: z.string().trim().max(80).nullish(),
+  lang: z.enum(["en", "zh"]).nullish(),
+  goals: z.array(z.enum(["repos", "memory", "remote", "sandbox"])).max(8).nullish(),
+  skip: z.boolean().nullish(),
+});
+export type OnboardingStart = z.infer<typeof OnboardingStart>;
+
 /** Trigger management. Public status is projected through Routine and Webhook. */
 export const TriggerCommand = z.strictObject({
   action: z.enum(["list", "create", "update", "pause", "resume", "delete", "run", "rotate"]),

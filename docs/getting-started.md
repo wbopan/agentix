@@ -1,112 +1,100 @@
 # Getting started
 
-This page takes you from a fresh clone to your first agents working together on a repository.
+This guide takes you from zero to a running single-host Agentix swarm in about two minutes.
 
-## 1. Install the requirements
+> **Prefer letting your AI agent set it up?**
+> Paste this into Claude Code, Codex, Antigravity, or Cursor:
+>
+> ```text
+> Read https://raw.githubusercontent.com/wbopan/agentix/main/docs/setup-with-agent.md and set up Agentix on this machine for me.
+> ```
+>
+> Or copy the standalone prompt directly from [Set up with an agent](setup-with-agent.md).
 
-- Linux or macOS
-- Python 3.9 or newer
-- Node.js 22.13 or newer, with npm
-- Perl (for the engine state lock)
-- At least one engine, installed and signed in:
-  - [Claude Code](https://github.com/anthropics/claude-code): `claude`, then sign in
-  - [Codex](https://github.com/openai/codex): `codex login`
-  - Antigravity: the `agy` CLI in `~/.local/bin`
+## 1. Prerequisites
 
-## 2. Start Agentix
+- **macOS or Linux**
+- **Node.js 22.13+** (with npm), **Python 3.9+**, **Git**, and **Perl**
+- At least one coding engine installed and signed in:
+  - [Claude Code](https://github.com/anthropics/claude-code): install `claude` and sign in
+  - [Codex](https://github.com/openai/codex): install `codex` and run `codex login`
+  - Antigravity: `agy` CLI installed in `~/.local/bin`
+
+## 2. Start the single-host Hub
 
 ```bash
 git clone https://github.com/wbopan/agentix && cd agentix
 ./agentix up
 ```
 
-`up` builds the hub, installs an ACP adapter for each engine it finds, starts one Hub process, and prints
-where to connect:
+`./agentix up` builds the unified Node Hub and local runtime, installs the ACP adapters for each detected engine, seeds `~/AGENTS.md` and `~/personal-wiki/`, and starts one local Hub process:
 
-```
+```text
 Hub     http://127.0.0.1:41100 (running)
 Machine my-laptop
-Engines Claude Code
+Engines Claude Code, Codex
 Web     http://127.0.0.1:41100/?token=<token>
 MCP     http://127.0.0.1:41100/mcp/<token>
 ```
 
-Open the `Web` address in a browser. `./agentix status` hides the token unless you add `--show-token`, and `./agentix down` stops
-everything. If you install or sign in to another engine later, run `up` again and it will be picked up.
-
-You can tell agents who they work for. Otherwise they call you "the user":
+You can also pass your identity up front, or set it inside the native app during first-run setup:
 
 ```bash
 ./agentix up --user ada --name Ada --pronoun she --lang en
 ```
 
-`up` remembers these settings for next time.
+`up` remembers these flags for future restarts. Run `./agentix status --show-token` to view the sign-in link again, and `./agentix down` to stop everything.
 
-## 3. Add a repository
+## 3. Open Agentix and finish setup with the Setup Agent
 
-Clone the repositories you want agents to work on into `~/projects`, then run `up` again:
+Choose either client:
+
+### Native Mac, iPhone, and iPad app
+
+Build and open the [native app](native-app.md). On first launch, Agentix opens a guided welcome sheet:
+
+1. **Welcome** — Overview of your multi-engine swarm.
+2. **Connect Your Hub** — On macOS, Agentix detects a local Hub running on the same machine automatically (one-click connect in local builds, or pick `~/.agentix/hub/token` / paste the `Web` link in sandboxed builds). For a remote Mac, Linux server, or iPhone, paste the `Phone` HTTPS link from `./agentix status --show-token` (when `--expose` is enabled) or your reachable Hub URL and token—the address and token are extracted automatically.
+3. **Personalize & Launch** — Set your name, reply language, and the items you want configured, then click **Launch Setup Agent**. Changes made here apply immediately to the running Hub and Setup Agent (the Setup Agent can also persist them to `~/.config/agentix/person`, or pass `--name` / `--lang` to `./agentix up`).
+
+Agentix spawns a dedicated **Setup Agent** conversation in your workspace and opens it immediately. It walks you through the remaining setup interactively and archives itself when finished:
+
+- **Repositories**: clones or registers your Git repos under `~/projects` so parallel agents get isolated worktrees in `~/worktrees/<agent>/<repo>`.
+- **Shared memory**: initializes `~/personal-wiki/profile.md` and starts a background `@memory-maintainer` agent.
+- **Optional remote access & sandbox**: guides you through [phone access](remote-access.md) and [sandboxing](sandboxing.md).
+
+You can reopen this assistant anytime from **Settings → Network & Services → Run Setup Assistant…**.
+
+### Web client
+
+Open the `Web` address printed by `./agentix up` in any browser. It opens **Everything**, the permanent conversation at the top of the sidebar. Give it a task right away, or ask it to finish setting up your repositories and memory:
+
+> Clone `https://github.com/you/tool` into `~/projects/tool`, register it, and start a memory-maintainer agent.
+
+## 4. Add repositories manually (optional)
+
+If you prefer setting up repositories from the terminal instead of through the Setup Agent:
 
 ```bash
 git clone https://github.com/you/tool ~/projects/tool
 ./agentix up
 ```
 
-When an agent starts another one with `spawn(repo="tool")`, the new agent gets its own git worktree at
-`~/worktrees/<agent>/tool` on a branch named after it. Several agents can change the same repository at once
-without stepping on each other.
+When any agent calls `spawn(repo="tool")`, the new agent gets its own git worktree at `~/worktrees/<agent>/tool` on its own branch.
 
-## 4. Start your first agents
+## 5. Connect another MCP client (optional)
 
-The app opens **Everything**, the permanent conversation at the top of the sidebar. The hub
-reserves it on the local machine at startup.
-Opening it uses no model turn. The first message
-starts a session in `~/workspace` with the first advertised engine and its default model.
-
-Ask quick questions here or give Everything a task:
-
-> In the tool repository, add a `--json` flag to the CLI and update the docs.
-
-Everything routes requests to existing coordinators or starts workers for new projects. Open any
-worker directly from the sidebar once pinned. A worker pinned from Everything sits at the top level.
-Everything keeps its identity across context recycles. You can rename it and change its avatar,
-but it cannot be moved, unpinned or archived. The web routes `#/` and `#/new` open this same thread.
-
-Use `spawn` to create a worker. Choose an unused `id` of 1–24 lowercase letters or digits with
-single hyphens between words, and supply its display `name`. Reserved or taken IDs are rejected.
-Use `post` to continue the same goal. Choose a new worker for a new goal.
-
-Overview groups threads into **Needs Attention**, **Working**, **Idle** and **Archived**.
-On Mac, the Overview tabs stay centered in the right pane as counts update. A narrow pane
-shifts them left to make room for the buttons, then hides the counts, then moves the tabs into the content area.
-
-Idle shows eight rows before expansion. Only an explicit archive moves a thread into the collapsed
-Archived section. During upgrade, old unpinned idle threads without explicit subscriptions, scheduled work or CI watches
-are archived once after 24 hours of inactivity.
-
-Archive from the agent menu or use `update(archived=true)`. This stops work, unpins the thread
-and clears subscriptions, timers, CI watches and queued inputs. The conversation stays searchable.
-Unarchive, `update(archived=false)`, a direct message or an addressed post reopens it without
-restoring cleared work. Pinning also reopens it. Kill alone preserves pin and archive state.
-The `agents` tool reports thread status and summarizes archived threads unless you pass `all=true`.
-
-To keep the shared memory in order, it is worth starting one more agent early:
-
-> Start an agent with `repo="none"` that loads the memory-maintainer skill and keeps my memory.
-
-See [Memory](memory.md) for what it does.
-
-## Use the board from another MCP client
-
-The `MCP` address that `up` prints works with any MCP client. For Claude Code:
+Any MCP client can join the same board using the Hub address and the token stored in `~/.agentix/hub/token` (`./agentix status` shows `/mcp/<token>` as a placeholder). For Claude Code:
 
 ```bash
-claude mcp add --transport http agentix http://127.0.0.1:41100/mcp/<token>
+claude mcp add --transport http agentix "$(cat ~/.config/agentix/hub)/mcp/$(cat ~/.agentix/hub/token)"
 ```
-
-The client joins the board on its first call. It can start agents with `spawn` and read their replies with `read`.
 
 ## Next steps
 
-- [Reach the web client from your phone](remote-access.md)
-- [Run agents in a sandbox](sandboxing.md)
-- [How Agentix works](how-it-works.md)
+- [Set up with an AI agent](setup-with-agent.md) — Copyable prompt file for automated setup
+- [Native app for iPhone, iPad and Mac](native-app.md) — Build and configure the native client
+- [Browser and phone access](remote-access.md) — Publish over Tailscale or Cloudflare with QR sign-in
+- [Run agents in a sandbox](sandboxing.md) — Isolate engine threads with Seatbelt or bubblewrap
+- [How Agentix works](how-it-works.md) — Architecture, channels, Overview, archiving, and roles
+- [Configuration reference](configuration.md) — All CLI flags, paths, policies, and HTTP APIs

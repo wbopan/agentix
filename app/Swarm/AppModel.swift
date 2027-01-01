@@ -20,6 +20,18 @@ final class AppModel {
 
     /// The settings sheet on iPhone and iPad (the Mac opens its Settings window instead).
     var showSettings = false
+    /// Apple-native first-run onboarding sheet (`OnboardingView`).
+    var showOnboarding = false
+    /// True when the user explicitly opened Setup Assistant from Settings or the disconnected prompt.
+    var onboardingOpenedManually = false
+    /// Latest `/v1/onboarding` readiness snapshot for the connected Hub.
+    var onboardingStatus: OnboardingStatusResponse?
+    /// Concrete session id to open immediately after onboarding completes.
+    var pendingOnboardingSession: String?
+    /// Setup Agent id waiting for its runner-assigned session id so `RootView` opens it automatically.
+    var pendingOnboardingAgent: String?
+    @ObservationIgnored private var checkedOnboardingGeneration = -1
+    @ObservationIgnored private var onboardingFetchInFlight = false
     /// The bug report being written (`BugReport`), shown as a sheet over the window.
     var bugDraft: BugDraft?
     /// Shown as an alert when an optimistic sidebar or session mutation fails and rolls back.
@@ -662,7 +674,62 @@ final class AppModel {
         optimistic = OptimisticStore()
         listFetchGeneration &+= 1
         appliedListFetchGeneration = listFetchGeneration
+        onboardingStatus = nil
+        pendingOnboardingSession = nil
+        pendingOnboardingAgent = nil
+        checkedOnboardingGeneration = -1
+        onboardingFetchInFlight = false
         Mentions.invalidate()
+    }
+
+    static var hasLaunchTestArgs: Bool {
+        ["cycle", "open", "palette", "bugReport"].contains { UserDefaults.standard.string(forKey: $0) != nil }
+    }
+
+    private static var onboardingDismissedKey: String { API.localKey("onboardingDismissed") }
+
+    func markOnboardingDismissed() {
+        UserDefaults.standard.set(true, forKey: Self.onboardingDismissedKey)
+        UserDefaults.standard.set(true, forKey: "onboardingDismissedAny")
+    }
+
+    func presentOnboardingIfNeededOnLaunch() {
+        let dismissed = UserDefaults.standard.bool(forKey: "onboardingDismissedAny")
+        if OnboardingPresentationPolicy.shouldShowOnLaunch(
+            hasToken: !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            dismissedLocally: dismissed,
+            launchTestArgsActive: Self.hasLaunchTestArgs
+        ) {
+            onboardingOpenedManually = false
+            showOnboarding = true
+        }
+    }
+
+    func refreshOnboardingStatusIfNeeded() {
+        guard connected, checkedOnboardingGeneration != serverGeneration, !onboardingFetchInFlight else { return }
+        let generation = serverGeneration
+        onboardingFetchInFlight = true
+        let currentAPI = api
+        Task { [weak self] in
+            defer {
+                if let self, self.serverGeneration == generation {
+                    self.onboardingFetchInFlight = false
+                }
+            }
+            guard let status = try? await currentAPI.onboardingStatus() else { return }
+            guard let self, self.serverGeneration == generation else { return }
+            self.checkedOnboardingGeneration = generation
+            self.onboardingStatus = status
+            let dismissed = UserDefaults.standard.bool(forKey: Self.onboardingDismissedKey)
+            if OnboardingPresentationPolicy.shouldPromptForHub(
+                status: status,
+                dismissedForHub: dismissed,
+                launchTestArgsActive: Self.hasLaunchTestArgs
+            ) {
+                self.onboardingOpenedManually = false
+                self.showOnboarding = true
+            }
+        }
     }
 
     private(set) var endpoints: HubEndpoints
