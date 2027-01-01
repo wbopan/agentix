@@ -231,10 +231,17 @@ struct FindBar: View {
                 control("Close Find", "xmark") { find.close() }
             }
             if find.earlier {
-                Button("Search Earlier") { find.run("searchEarlier") }
-                    .font(.callout)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
+                Button {
+                    find.run("searchEarlier")
+                } label: {
+                    Text("Search Earlier")
+                        .font(.callout)
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: controlSize)
+                        .hitArea(.rect)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
             }
         }
         .padding(.leading, 12)

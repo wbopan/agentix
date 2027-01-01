@@ -12,7 +12,10 @@ final class SidebarPinDragUITests: XCTestCase {
         let appearance = env["SIM_APPEARANCE"] ?? (pad ? "dark" : "light")
         XCUIDevice.shared.orientation = pad ? .landscapeLeft : .portrait
         let app = XCUIApplication()
-        app.launchArguments = ["-base", base, "-token", "mock", "-appearance", appearance, "-noNotifyPrompt", "YES"]
+        // This fixture uses a separate Hub with the same session IDs as the composer
+        // fixture. Preserve its scope across the relaunch at the end of this test.
+        app.launchArguments = ["-base", base, "-token", "mock", "-appearance", appearance,
+                               "-noNotifyPrompt", "YES", "-hubScope", UUID().uuidString]
         app.launch()
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20))
         if !pad { app.buttons["Chats"].firstMatch.tap() }

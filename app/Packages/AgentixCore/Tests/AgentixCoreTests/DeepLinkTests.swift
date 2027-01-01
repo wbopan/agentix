@@ -4,7 +4,7 @@ import Testing
 
 struct DeepLinkTests {
     @Test func roundTrip() throws {
-        let links: [DeepLink] = [.agent("review"), .chat("s-1", message: "文&章#1?"),
+        let links: [DeepLink] = [.agent("review"), .chat("s-1", message: "\u{6587}&\u{7ae0}#1?"),
                                  .wiki, .channels, .settings(nil), .settings("network")]
         for link in links {
             let url = try #require(link.url)
