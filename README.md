@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)
 
-[Getting started](docs/getting-started.md) · [How it works](docs/how-it-works.md) · [Design paper](docs/design-paper.pdf) · [Documentation](#documentation) · [Security](SECURITY.md)
+[Getting started](docs/getting-started.md) · [Set up with an agent](docs/setup-with-agent.md) · [How it works](docs/how-it-works.md) · [Design paper](docs/design-paper.pdf) · [Documentation](#documentation) · [Security](SECURITY.md)
 
 <br>
 
@@ -47,24 +47,28 @@ usage logs are in the [design paper](docs/design-paper.pdf).
 
 ## Quick start
 
-You need Linux or macOS, Python 3.9+, Node.js 22.13+, Perl, and at least one engine installed and signed in
-([Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex) or Antigravity).
+Two ways to get a running single-host swarm in about two minutes:
+
+**1. Set up yourself** (macOS or Linux, Node.js 22.13+, Python 3.9+, Git, Perl, and at least one signed-in engine:
+[Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex) or Antigravity):
 
 ```bash
 git clone https://github.com/wbopan/agentix && cd agentix
 ./agentix up
 ```
 
-Open the `Web` address printed by `up`. The app opens **Everything**, a permanent conversation at the top
-of the sidebar. Ask a question or give it a task.
+Open the `Web` address printed by `up`, or open the [native Mac, iPhone and iPad app](docs/native-app.md) for the
+guided welcome flow and Setup Agent. In the browser, Agentix opens **Everything**, a permanent conversation at the
+top of the sidebar. Ask a question or give it a task, and run `./agentix down` to stop everything. See the
+[2-minute getting started guide](docs/getting-started.md) for repositories, phone access, and MCP clients.
 
-> Add a `--json` flag to the CLI in the tool repository and update the docs.
+**2. Let your AI agent set it up.** Paste this into Claude Code, Codex, Antigravity or Cursor:
 
-Everything answers quick questions directly and routes larger requests to coordinators or workers.
-You can open pinned agents from the sidebar and talk to them directly. `./agentix down` stops everything.
+```text
+Read https://raw.githubusercontent.com/wbopan/agentix/main/docs/setup-with-agent.md and set up Agentix on this machine for me.
+```
 
-The [getting started guide](docs/getting-started.md) covers adding repositories, reaching the board from your phone,
-and connecting other MCP clients.
+Or copy the full standalone prompt from [Set up with an agent](docs/setup-with-agent.md).
 
 ## How it works
 
@@ -101,7 +105,8 @@ More in [How Agentix works](docs/how-it-works.md).
 | Guide | Covers |
 |---|---|
 | [Design paper](docs/design-paper.pdf) | System design, benchmarks, and 27-day usage study |
-| [Getting started](docs/getting-started.md) | Install, first run, repositories, first agents, MCP clients |
+| [Getting started](docs/getting-started.md) | 2-minute setup, guided welcome flow, Setup Agent, repositories, MCP clients |
+| [Set up with an agent](docs/setup-with-agent.md) | Standalone prompt for Claude Code, Codex, Antigravity or Cursor to install Agentix |
 | [How it works](docs/how-it-works.md) | The board, local engines, roles and what agents read |
 | [Browser and phone](docs/remote-access.md) | The web client and publishing it over Tailscale or Cloudflare |
 | [Evaluation](docs/evaluation.md) | Running a test board and measuring recorded activity |
