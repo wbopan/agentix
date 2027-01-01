@@ -179,7 +179,7 @@ extension AppModel {
             let freshForRead = hasDetail ? freshForDetail : freshForList
             if freshForRead, webReadSupport == false, manualUnread.peek(st.id) != true,
                visibleSessionIDs.contains(st.id), NotificationManager.shared.isSessionActivelyVisible(st.id), hasAnyUnread {
-                markRead(st.id)
+                markReadOnDisplay(st.id)
             } else if inPinnedList {
                 badgeDirty = true
                 if wasUnreadBefore != isUnreadAfter { badgeForce = true }

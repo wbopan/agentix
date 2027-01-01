@@ -596,12 +596,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         guard let sid = payload.sessionID, !sid.isEmpty else {
             return [.banner, .list, .sound]
         }
-        if isFrontmostForSuppression, isCurrentlyViewing(sessionID: sid) {
-            model?.markRead(sid, force: true)
-            model?.syncBadge(force: true)
-            clearDelivered(sessionID: sid)
-            return []
-        }
+        // Delivery can lag behind a manual mark or an unread reply above the
+        // viewport. Suppressing this banner says nothing about what was read.
+        if isFrontmostForSuppression, isCurrentlyViewing(sessionID: sid) { return [] }
         return [.banner, .list, .sound]
     }
 
@@ -645,7 +642,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     func isWindowActive(_ windowID: String?) -> Bool {
         guard isAppActive else { return false }
 #if os(macOS)
-        guard let windowID, !windowID.isEmpty else { return true }
+        // A second window can mount a chat before AppKit binds its identity.
+        // The binding callback checks again once the window is on screen.
+        guard let windowID, !windowID.isEmpty else { return false }
         return Self.queryVisibleWindowOrder().contains(windowID)
 #else
         guard let windowID, windowID != AppActivityState.primaryWindowID else { return true }
@@ -1210,7 +1209,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 MainActor.assumeIsolated { self?.syncMacActivityState(activeOverride: false) }
             }
         )
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification, NSWindow.didDeminiaturizeNotification] {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification,
+                     NSWindow.didDeminiaturizeNotification, NSWindow.didChangeOcclusionStateNotification] {
             appObservers.append(
                 center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.syncMacActivityState() }
@@ -1285,7 +1285,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private static func queryVisibleWindowOrder(excluding closingWindow: NSWindow? = nil) -> [String] {
-        MacWindows.visibleChatWindowIDs(excluding: closingWindow)
+        MacWindows.visibleChatWindowIDs(excluding: closingWindow, requireExposure: true)
     }
 
     private static func queryMacHasVisibleWindow(excluding closingWindow: NSWindow? = nil) -> Bool {
@@ -1293,7 +1293,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private static func hasActiveMacWindow() -> Bool {
-        MacWindows.hasVisibleChatWindow() && (NSApp.keyWindow != nil || NSApp.mainWindow != nil)
+        queryMacHasVisibleWindow() && (NSApp.keyWindow != nil || NSApp.mainWindow != nil)
     }
 #endif
 }

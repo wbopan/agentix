@@ -41,11 +41,14 @@ enum MacWindows {
 
     /// Visible, non-miniaturized chat window IDs ordered front-to-back (key window first, then main,
     /// then remaining visible chat windows). Excludes `closing` during `willCloseNotification`.
-    static func visibleChatWindowIDs(excluding closing: NSWindow? = nil) -> [String] {
+    /// Presence requires exposed content. Reopen and last-close handling still
+    /// count ordered windows behind another window or on a different Space.
+    static func visibleChatWindowIDs(excluding closing: NSWindow? = nil, requireExposure: Bool = false) -> [String] {
         var ordered: [NSWindow] = []
         var seen: Set<String> = []
         func appendIfVisible(_ w: NSWindow?) {
             guard let w, w !== closing, w.isVisible, !w.isMiniaturized else { return }
+            if requireExposure, !w.occlusionState.contains(.visible) || w.alphaValue == 0 { return }
             let id = windowID(for: w)
             if seen.insert(id).inserted { ordered.append(w) }
         }

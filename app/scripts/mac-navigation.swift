@@ -22,6 +22,7 @@ struct NavigationCheck {
         try drafts(dir)
         receipts()
         pinMoves()
+        try await occludedChats()
         try await windows(dir)
         try await documents()
         try await sidebar()
@@ -345,9 +346,39 @@ struct NavigationCheck {
         print("Pin ordering, leaf moves, stale snapshots and group promotion passed")
     }
 
+    // Keep the test windows outside every display even when AppKit constrains
+    // a new window to the screen containing the previous one.
+    final class OffscreenWindow: NSWindow {
+        override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect { rect }
+    }
+
+    static func occludedChats() async throws {
+        let model = AppModel()
+        let one = Nav(), two = Nav()
+        let a = window(one, model: model), b = window(two, model: model)
+        let manager = NotificationManager.shared
+        defer {
+            manager.syncMacActivityState(activeOverride: false)
+            a.close()
+            b.close()
+        }
+        try await waitUntil("Offscreen windows are still exposed") {
+            a.isVisible && b.isVisible && !a.occlusionState.contains(.visible) && !b.occlusionState.contains(.visible)
+        }
+        for (window, chat) in [(a, "one"), (b, "two")] {
+            manager.updateWindowState(windowID: MacWindows.windowID(for: window),
+                                      focusedSession: chat, visibleSessions: [chat])
+        }
+        manager.syncMacActivityState(activeOverride: true)
+        precondition(MacWindows.hasVisibleChatWindow(), "App reopen lost an ordered window")
+        precondition(manager.activelyVisibleSessionIDs.isEmpty && !manager.isSessionActivelyVisible("one"))
+        precondition(!manager.isWindowActive(MacWindows.windowID(for: b)))
+        print("Occluded windows remained open without reading their conversations")
+    }
+
     static func window(_ nav: Nav, model: AppModel) -> NSWindow {
         let frame = NSRect(x: -24000, y: -24000, width: 820, height: 600)
-        let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let window = OffscreenWindow(contentRect: frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         nav.appModel = model
         nav.split = true
