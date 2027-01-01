@@ -6,7 +6,8 @@ On hosts that track reading position, **New** marks the first unread reply in th
 loaded history. If the unread replies fit on screen, chat opens at the bottom.
 Otherwise it opens at the divider. The marker stays in place as you read.
 Reaching the last reply in an active window or sending a reply acknowledges
-the conversation. Scrolling through earlier messages keeps new replies below
+the conversation. An explicit unread mark from another device stays in place
+while you read. Scrolling through earlier messages keeps new replies below
 you. Use **Jump to latest** to catch up.
 
 In the browser, open **Find in conversation** with the search button or

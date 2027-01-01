@@ -22,12 +22,16 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
   let pendingLanding = false;
   let replies: Reply[] = [];
   let timer = 0, frame = 0;
+  // An entrance can start at zero height. In a short chat the body stays
+  // viewport-sized throughout, so only the reply itself reports its growth.
+  const tailSize = new ResizeObserver(schedule);
   function pause() {
     clearTimeout(timer);
     timer = 0;
   }
   function reset() {
     pause();
+    tailSize.disconnect();
     cancelAnimationFrame(frame);
     frame = 0;
     marker.remove();
@@ -46,6 +50,7 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
     const tail = replies.at(-1);
     if (!tail || tail.ts <= (acknowledged ?? 0) || !state.sessionId) return;
     acknowledged = tail.ts;
+    tailSize.disconnect();
     scroll.setUnreadCount(0);
     post({ action: "markReadReached", sessionId: state.sessionId, ts: tail.ts });
   }
@@ -103,7 +108,11 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
       replies = [];
       return;
     }
-    if (tail?.el !== prev?.el || tail?.ts !== prev?.ts) pause();
+    if (tail?.el !== prev?.el || tail?.ts !== prev?.ts) {
+      pause();
+      tailSize.disconnect();
+      if (tail) tailSize.observe(tail.el);
+    }
     if (since === undefined && tail && (!scroll.isStickToBottom() || !active())) since = acknowledged;
     if (since !== undefined && first) {
       const label = L(state.lang, "New", "新消息");

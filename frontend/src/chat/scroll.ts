@@ -1,7 +1,8 @@
 // Explicit scroll anchoring, floor spacer, visual viewport sync, dock height sync, arrival reveal,
 // back-to-bottom navigation state, composer state sync, and drag-and-drop file forwarding.
 import { installFileDropForwarder } from "./drop";
-import { L as LBase, userHistory } from "./format";
+import { createComposerState } from "./composer-state";
+import { L as LBase } from "./format";
 import { cardFold, layoutDocTop, motionMs, readerFoldAnchor, type FoldAnchor, type PinState } from "./motion";
 import { createWheelTracker } from "./wheel";
 import type { AppState, DockState, ProgressRow } from "./types";
@@ -520,29 +521,7 @@ export function createScrollController(deps: ScrollDeps) {
   }
 
   // ---- Composer state & dock sync ------------------------------------------
-  const composerState: {
-    canContinue: boolean;
-    stopping: boolean;
-    progress: { count: string; expanded: boolean; wide: boolean } | null;
-    history: string[];
-    below: string | null;
-    belowUnreadCount: number;
-  } = { canContinue: false, stopping: false, progress: null, history: [], below: null, belowUnreadCount: 0 };
-  let composerStateKey = "";
-  let composerStateQueued = false;
-
-  function pushComposerState(): void {
-    if (composerStateQueued) return;
-    composerStateQueued = true;
-    queueMicrotask(() => {
-      composerStateQueued = false;
-      composerState.history = appState.screen === "chat" ? userHistory(appState.itemsOrder) : [];
-      const key = JSON.stringify([appState.sessionId, composerState]);
-      if (key === composerStateKey) return;
-      composerStateKey = key;
-      postToSwift({ action: "composerState", sessionId: appState.sessionId, ...composerState });
-    });
-  }
+  const { composerState, pushComposerState } = createComposerState(appState, postToSwift);
 
   function trayHeight(): number {
     return pendingTray && !pendingTray.hidden ? Math.ceil(pendingTray.getBoundingClientRect().height) + 8 : 0;
@@ -757,7 +736,10 @@ export function createScrollController(deps: ScrollDeps) {
     }
     const dist = distanceFromBottom();
     if (stickToBottom || dist <= 60) belowUnread = false;
-    composer.setBelow(!stickToBottom && dist > 120 ? belowBadge() : null);
+    // The host draws this button outside the page. Leave room for its badge
+    // and keep it behind modal views even when the page is a short iframe.
+    const show = !stickToBottom && dist > 120 && innerHeight >= 56 && !document.querySelector("dialog[open]");
+    composer.setBelow(show ? belowBadge() : null);
   }
 
   function scheduleNavSync(): void {
@@ -813,6 +795,8 @@ export function createScrollController(deps: ScrollDeps) {
   }
 
   // ---- Window & ResizeObserver listeners -----------------------------------
+  document.addEventListener("toggle", scheduleNavSync, true);
+  document.addEventListener("close", scheduleNavSync, true);
   window.addEventListener("resize", () => {
     syncVisualViewport();
     if (appState.screen === "chat") {
@@ -853,6 +837,14 @@ export function createScrollController(deps: ScrollDeps) {
     lastScrollKey = lastReaderScroll = performance.now();
     if (/^(PageUp|Home|ArrowUp)$/.test(e.key) || (e.key === " " && e.shiftKey)) readerGoesUp();
   }, true);
+
+  root.addEventListener("focusin", e => {
+    // Chromium scrolls a keyboard target into view before focusin, WebKit
+    // follows it afterwards. Treat that scroll like keyboard navigation.
+    if (appState.screen !== "chat" || !(e.target instanceof Element) || !e.target.matches(":focus-visible")) return;
+    const rect = e.target.getBoundingClientRect();
+    if (window.scrollY !== lastScrollY || rect.top < 0 || rect.bottom > innerHeight) lastReaderScroll = performance.now();
+  });
 
   function isReaderScroll(): boolean {
     const now = performance.now();

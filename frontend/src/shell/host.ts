@@ -144,7 +144,6 @@ function chatMessage(f: Frame, m: ChatAction) {
         const listed = S.sessions.get(chat.id);
         for (const s of [chat.state, listed]) if (s) {
           s.readAt = Math.max(s.readAt || 0, res?.readAt || m.ts);
-          s.manualUnread = false;
         }
         changed();
       }).catch(() => { /* Leave the badge intact for the next visit. */ });

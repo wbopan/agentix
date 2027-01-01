@@ -106,6 +106,31 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await receive(page, { type: "patch", upsert: [{ ...items[0], id: "third", ord: 27, ts: 127 }] });
     await expect.poll(() => reads(page)).toEqual([126, 127].map(ts => ({ action: "markReadReached", sessionId: "chat", ts })));
   });
+  test("a short reply starts its read timer when the entrance opens from zero height", async ({ page }) => {
+    await open(page, { readTracking: true, items: [{ ...items[0], kind: "user", text: "Hello" }] });
+    await page.evaluate(() => {
+      // Hold the real entrance at its first frame, before the read check runs.
+      const observer = new MutationObserver(() => {
+        const row = document.querySelector('[data-block-id="incoming"]');
+        const opening = row?.getAnimations().find(a => a.effect instanceof KeyframeEffect &&
+          a.effect.getKeyframes().some(k => k.height === "0px"));
+        if (!opening) return;
+        observer.disconnect();
+        opening.pause();
+        opening.currentTime = 0;
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    await receive(page, { type: "patch", upsert: [{ ...items[1], id: "incoming", text: "Hello back" }] });
+    const row = page.locator('[data-block-id="incoming"]');
+    await expect(row).toBeAttached();
+    await expect.poll(() => row.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
+    await page.waitForTimeout(700);
+    expect(await reads(page)).toEqual([]);
+    await row.evaluate(el => el.getAnimations().filter(a => a.playState === "paused").forEach(a => a.play()));
+    await expect(row).toBeInViewport();
+    await expect.poll(() => reads(page)).toEqual([{ action: "markReadReached", sessionId: "chat", ts: 101 }]);
+  });
   test("a loading placeholder lands once on the unread boundary and refresh preserves the reader", async ({ page }) => {
     await open(page, { unreadBoundary: 106, items: [], state: "loading" });
     await receive(page, { type: "patch", state: "idle", loading: false, upsert: items });
@@ -311,6 +336,27 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await capsule.locator(".live-shell").click();
     expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "agentMenu").at(-1)))
       .toMatchObject({ sessionId: "chat", tab: "steps", itemId: "failure" });
+  });
+
+  test("an earlier control keeps keyboard focus in view through subsequent replies", async ({ page }) => {
+    const history = [
+      { id: "failure", ord: 1, kind: "error", text: "Request timed out\nTry again", ts: 1 },
+      ...items.map((item, i) => ({ ...item, ord: i + 2 })),
+    ];
+    await open(page, { items: history });
+    const details = page.locator(".failure-details");
+    await expect(details).not.toBeInViewport();
+    await details.focus();
+    await expect(details).toBeFocused();
+    await receive(page, { type: "patch", sessionId: "chat", upsert: [
+      { id: "later", ord: 100, ts: 160, kind: "agent", text: "A later reply" },
+    ] });
+    await expect(page.getByText("A later reply")).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerState").at(-1)?.below))
+      .toEqual(expect.any(String));
+    await expect(details).toBeInViewport();
+    await page.keyboard.press("Enter");
+    expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "agentMenu").at(-1)?.itemId)).toBe("failure");
   });
 
   test("the full error and the exact context boundary remain reachable after a later turn", async ({ page }) => {

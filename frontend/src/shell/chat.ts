@@ -138,7 +138,7 @@ export async function openChat(id: string, again?: boolean) {
   if (S.chat !== chat || chat.pending !== pending) return;
   const s = d.session;
   chat.seq = d.seq || 0;
-  chat.state = { ...chat.state, artifacts: [], progress: null, liveSummary: null, ...s, items: undefined };
+  chat.state = { ...chat.state, artifacts: [], progress: null, liveSummary: null, manualUnread: false, ...s, items: undefined };
   chat.hasOlder = !!d.hasOlder;
   chat.oldestId = d.oldestId || null;
   chat.loaded = true;
