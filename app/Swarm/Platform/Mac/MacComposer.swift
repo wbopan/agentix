@@ -23,6 +23,7 @@ final class ComposerView: NSView {
     var draftRevision = 0
     private(set) var page = ComposerPageState()
     let state = MacComposerState()
+    var draftUndoManager: UndoManager? { state.textView?.undoManager ?? undoManager }
 
     // `panelHost` spans the full column height above `bottomPad` so its top-left AppKit origin
     // never shifts when the composer grows or shrinks; `hitTest(_:)` gates pointer and scroll
@@ -345,7 +346,7 @@ final class ComposerView: NSView {
         state.animateTransitions = canMove
         let removed = state.annotations.remove(at: idx)
         let media = removed.attachmentID.flatMap { ChatMediaCache.shared.draft($0) }
-        offerUndo("Annotation removed") { composer in
+        offerUndo("Annotation removed", name: "Remove Annotation") { composer in
             _ = composer.addAnnotation(removed, attachment: media)
         }
         if let attID = removed.attachmentID { state.annotationThumbs.removeValue(forKey: attID) }
@@ -905,7 +906,7 @@ final class ComposerView: NSView {
             guard let idx = self.state.attachments.firstIndex(where: { $0.id == id }) else { return }
             let removed = self.state.attachments.remove(at: idx)
             self.rememberFiles(self.state.attachments.map(\.id))
-            self.offerUndo("Attachment removed") { composer in composer.addFiles([removed.attachment]) }
+            self.offerUndo("Attachment removed", name: "Remove Attachment") { composer in composer.addFiles([removed.attachment]) }
             self.relayout(animated: true)
         }
         state.onPreviewAttachment = { [weak self] id in

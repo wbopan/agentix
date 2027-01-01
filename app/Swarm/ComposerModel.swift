@@ -110,10 +110,10 @@ extension ComposerView {
         return true
     }
 
-    func offerUndo(_ title: String, restore: @escaping @MainActor (ComposerView) -> Void) {
+    func offerUndo(_ title: String, name: String, restore: @escaping @MainActor (ComposerView) -> Void) {
         let destination = draftID
         let revision = draftRevision
-        feedback?.show(title, label: "Undo") { [weak self] in
+        feedback?.offerUndo(title, name: name, manager: draftUndoManager) { [weak self] in
             guard let self, self.draftID == destination, self.draftRevision == revision,
                   !self.config.readOnly else { return }
             restore(self)

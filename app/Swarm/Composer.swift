@@ -33,6 +33,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let field = UIView()
     private let annotationShelf = ComposerAnnotationShelf()
     private let textView = ComposerTextView()
+    var draftUndoManager: UndoManager? { textView.undoManager ?? undoManager }
     private let placeholder = UILabel()
     private let voiceListeningPlaceholder = UILabel()
     private var showsVoiceListening = false
@@ -1122,7 +1123,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard let idx = annotations.firstIndex(where: { $0.id == id }) else { return }
         let removed = annotations.remove(at: idx)
         let media = removed.attachmentID.flatMap { ChatMediaCache.shared.draft($0) }
-        offerUndo("Annotation removed") { composer in
+        offerUndo("Annotation removed", name: "Remove Annotation") { composer in
             _ = composer.addAnnotation(removed, attachment: media)
         }
         if let attID = removed.attachmentID { annotationThumbs.removeValue(forKey: attID) }
@@ -1720,7 +1721,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard let idx = attachments.firstIndex(where: { $0.id == id }) else { return }
         let removed = attachments.remove(at: idx)
         rememberFiles(attachments.map(\.id))
-        offerUndo("Attachment removed") { composer in composer.addFiles([removed.attachment]) }
+        offerUndo("Attachment removed", name: "Remove Attachment") { composer in composer.addFiles([removed.attachment]) }
         renderAttachments()
         syncActionButton()
     }

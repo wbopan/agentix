@@ -1899,7 +1899,10 @@ struct KeyboardHost: ViewModifier {
         let keys = nav.keys
         return content
             .onChange(of: undo, initial: true) { _, u in keys.undo = u }
-            .onChange(of: model.serverGeneration) { _, _ in keys.invalidateAllArchiveUndo() }
+            .onChange(of: model.serverGeneration) { _, _ in
+                keys.invalidateAllArchiveUndo()
+                keys.feedback.clear()
+            }
             .task {
                 // Screenshots: `-palette all` (or ">", "@") opens the command center at launch.
                 if let prefix = UserDefaults.standard.string(forKey: "palette") {
