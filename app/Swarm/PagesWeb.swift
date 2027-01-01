@@ -185,27 +185,18 @@ final class PageWebHost {
         webView.stopLoading()
     }
 
-#if os(macOS)
-    /// Flushes any queued Wiki/instruction auto-saves before closing a window.
-    /// Returns true only when no unsaved, empty, conflicting, or failed drafts remain.
+    /// The editor vetoes a close for empty, conflicting or unsaved drafts.
     func flushPendingSaves() async -> Bool {
         guard ready else { return true }
-        do {
-            let result = try await webView.callAsyncJavaScript(
-                "return await (window.Page && window.Page.flushPendingSaves ? window.Page.flushPendingSaves() : { ok: true })",
-                arguments: [:],
-                in: nil,
-                in: .page
-            )
-            if let dict = result as? [String: Any], let ok = dict["ok"] as? Bool {
-                return ok
+        return await withCheckedContinuation { done in
+            webView.callAsyncJavaScript(
+                "return (await window.Page.flushPendingSaves()).ok === true",
+                arguments: [:], in: nil, in: .page
+            ) { result in
+                done.resume(returning: (try? result.get()) as? Bool == true)
             }
-            return false
-        } catch {
-            return false
         }
     }
-#endif
 
     private func run(_ js: String) {
         guard ready else { queue.append(js); return }

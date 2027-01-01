@@ -27,6 +27,39 @@ struct NavigationCheck {
         try await documents()
         try await sidebar()
         try await pdf()
+        try await wikiWindow()
+    }
+
+    static func wikiWindow() async throws {
+        let model = AppModel()
+        let window = window(Nav(), model: model)
+        let host = PageWebHost(page: "memory")
+        defer {
+            MacWindows.clearCloseGuard(for: window)
+            host.tearDown()
+            window.close()
+        }
+        host.webView.frame = window.contentView!.frame
+        window.contentView = host.webView
+        try await waitUntil("Wiki did not load") { !host.webView.isLoading && host.webView.url != nil }
+        let ready = try await host.webView.evaluateJavaScript("typeof window.Page?.flushPendingSaves === 'function'")
+        precondition(ready as? Bool == true, "Missing Wiki close check")
+        let clean: Bool = await withCheckedContinuation { done in
+            host.webView.callAsyncJavaScript("return (await Page.flushPendingSaves()).ok",
+                                            arguments: [:], in: nil, in: .page) { result in
+                done.resume(returning: (try? result.get()) as? Bool == true)
+            }
+        }
+        precondition(clean, "Unexpected pending edits in a new Wiki window")
+        let accepted = await host.flushPendingSaves()
+        precondition(accepted, "Native close denied despite a clean Wiki editor")
+        MacWindows.setCloseGuard(for: window) { [weak host] in
+            guard let host else { return false }
+            return await host.flushPendingSaves()
+        }
+        MacWindows.closeWindowSafely(window)
+        try await waitUntil("Clean Wiki window stayed open") { !window.isVisible }
+        print("Wiki save acknowledgement and guarded window close passed")
     }
 
     static func pdf() async throws {
