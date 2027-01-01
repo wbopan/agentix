@@ -173,6 +173,14 @@ struct ChatView: View {
         var backgroundTasks: [BackgroundTask]
     }
 
+    private var offlineNotice: String? {
+        guard let state = detail?.state, state.offline == true else { return nil }
+        let owner = state.machine ?? model.overviewBySession[sessionID]?.workspace.machine ?? API.machine(of: sessionID)
+        guard let owner, !owner.isEmpty else { return "Machine offline" }
+        let name = nav.machines.first { $0.id == owner && !$0.name.isEmpty }?.name ?? owner
+        return "\(name) is offline"
+    }
+
     private var syncToken: Int {
         Perf.time("ChatView.syncToken") { computeSyncToken() }
     }
@@ -204,6 +212,7 @@ struct ChatView: View {
         h.combine(model.reconnecting)
         h.combine(model.connectionTrouble)
         h.combine(model.connectionNotice)
+        h.combine(offlineNotice)
         h.combine(model.otherRouteTitle)
         h.combine(model.loadedOnce)
         h.combine(model.failed[sessionID])
@@ -749,12 +758,9 @@ struct ChatView: View {
         let working = detail?.state.working ?? false
         let question = detail?.state.question
         let readOnly = detail?.state.canSend == false
-        let machine = API.machine(of: sessionID)
-        let name = nav.machines.first(where: { $0.id == machine })?.name ?? machine
-        let offline = name.map { "\($0) is offline" } ?? "Machine offline"
-        let readOnlyText = detail?.state.offline == true ? offline
-            : detail?.state.subagent == true ? "Subagent of \(detail?.state.swarm.flatMap { model.summary($0)?.title } ?? "another agent")"
-            : "Read only: from the Antigravity app"
+        let readOnlyText = offlineNotice ?? (detail?.state.subagent == true
+            ? "Subagent of \(detail?.state.swarm.flatMap { model.summary($0)?.title } ?? "another agent")"
+            : "Read only: from the Antigravity app")
         let source = detail?.state.source ?? model.summary(sessionID)?.source
         let account = detail?.state.account ?? model.summary(sessionID)?.account
         let models = (detail?.state.models?.isEmpty == false ? detail?.state.models : nil)

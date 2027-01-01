@@ -916,6 +916,8 @@ public struct SessionState: Codable, Hashable, Sendable {
     public var canSend: Bool? = nil
     /// Set by the hub when it answers from its own copy because the conversation's machine is off.
     public var offline: Bool? = nil
+    /// Offline snapshots can identify their machine even without a live response header.
+    public var machine: String? = nil
     public var subagent: Bool? = nil
     /// Earliest upcoming scheduled wake-up (unix seconds), from board post(at) or agy schedule.
     public var nextWake: Double? = nil

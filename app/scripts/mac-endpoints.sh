@@ -36,7 +36,7 @@ for ((i=0; i<100; i++)); do
 .timeout 4000
 BEGIN IMMEDIATE;
 INSERT INTO sessions(id,machine,summary,detail,archived,worker,sort,stamp,item_count)
-SELECT 'paged','local',info,info,0,0,1000,'test',160
+SELECT 'paged','local',info,json_set(info,'$.machine','local'),0,0,1000,'test',160
 FROM (SELECT '{"id":"paged","title":"History","working":false,"waiting_on_you":false,"updated":1000,"preview":"Archive"}' AS info);
 WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<160)
 INSERT INTO items(session,id,ord,body)

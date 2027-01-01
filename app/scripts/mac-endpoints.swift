@@ -199,6 +199,8 @@ struct HubEndpointTest {
 
         let paged = try await model.api.detail("paged")
         precondition(paged.detail.items.count == 80 && paged.detail.hasOlder)
+        precondition(paged.detail.state.offline == true && paged.detail.state.machine == "local")
+        print("The offline snapshot retained its machine without a live connection")
         model.details["paged"] = paged.detail
         // Scroll and link navigation can reach the same cursor at once.
         // Both must see the complete page on return, regardless of execution order.
