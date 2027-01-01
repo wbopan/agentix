@@ -96,27 +96,35 @@ struct SwarmApp: App {
 /// Opens Settings: the Settings window on the Mac, the settings sheet on iPhone and iPad.
 #if os(macOS)
 typealias SettingsOpener = OpenSettingsAction
-#else
-typealias SettingsOpener = OpenWindowAction
-#endif
-
 extension EnvironmentValues {
-    var settingsOpener: SettingsOpener {
-#if os(macOS)
-        openSettings
-#else
-        openWindow
-#endif
-    }
+    var settingsOpener: SettingsOpener { openSettings }
 }
+#else
+struct SettingsOpener: Sendable {
+    var sceneID: String?
+}
+extension EnvironmentValues {
+    @Entry var settingsOpener = SettingsOpener()
+}
+#endif
 
 extension AppModel {
     func openSettings(_ open: SettingsOpener) {
 #if os(macOS)
         open()
 #else
+        settingsSceneID = open.sceneID ?? NotificationManager.shared.activeSceneID
         showSettings = true
 #endif
+    }
+
+    func settingsPresented(in nav: Nav?) -> Bool {
+#if os(iOS)
+        if let owner = settingsSceneID, owner != (nav?.sceneID ?? NotificationManager.shared.activeSceneID) {
+            return false
+        }
+#endif
+        return showSettings
     }
 }
 
@@ -2627,6 +2635,9 @@ struct RootView: View {
         columns
         .modifier(KeyboardHost())
         .modifier(WindowRoutes(launch: launch, nav: nav))
+#if os(iOS)
+        .environment(\.settingsOpener, SettingsOpener(sceneID: nav.sceneID))
+#endif
         .environment(nav)
         .onAppear {
             nav.appModel = model
@@ -2795,10 +2806,12 @@ struct RootView: View {
 
     var body: some View {
         let _ = Perf.count("body.RootView")
-        @Bindable var model = model
         mountedWindow
 #if os(iOS)
-        .sheet(isPresented: $model.showSettings) { SettingsView().environment(model) }
+        .sheet(isPresented: Binding(
+            get: { model.settingsPresented(in: nav) },
+            set: { if !$0 && model.settingsPresented(in: nav) { model.showSettings = false } }
+        )) { SettingsView().environment(model) }
 #endif
         .onChange(of: model.connected, initial: true) { _, isConnected in
             if isConnected { model.refreshOnboardingStatusIfNeeded() }
@@ -2873,7 +2886,10 @@ struct RootView: View {
             }
         }
 #else
-        .onDisappear { NotificationManager.shared.removeWindow(nav.sceneID) }
+        .onDisappear {
+            if model.settingsPresented(in: nav) { model.showSettings = false }
+            NotificationManager.shared.removeWindow(nav.sceneID)
+        }
 #endif
         .onChange(of: model.connected) { _, connected in Trace.log("connected", ["connected": connected]) }
         .onChange(of: nav.focusedSessionID) { _, focused in Trace.log("focus_chat", ["session": focused ?? ""]) }
@@ -2944,7 +2960,7 @@ struct RootView: View {
         if nav.hasPhoneCover {
             nav.dismissPhoneCover(in: nav.active)
         }
-        model.showSettings = false
+        if model.settingsPresented(in: nav) { model.showSettings = false }
         let targetID = nav.resolvedSessionID(route.sessionID)
         nav.open(targetID)
         model.consumePendingNotificationDrafts()

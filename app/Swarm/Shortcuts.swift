@@ -158,7 +158,11 @@ enum Cmd {
         return nil
     }
     static let settings = make("settings", "Settings", ["设置"], "gearshape", .general, ",") { ctx in
-        if let open = ctx.openWindow { ctx.model.openSettings(open) } else { ctx.model.showSettings = true }
+#if os(macOS)
+        if let open = ctx.openWindow { ctx.model.openSettings(open) }
+#else
+        ctx.model.openSettings(SettingsOpener(sceneID: ctx.nav.sceneID))
+#endif
         return nil
     }
     static let appearance = make("appearance", "Change Appearance", ["外观", "深色模式", "浅色模式"], "circle.lefthalf.filled", .general) { _ in
@@ -866,7 +870,7 @@ extension Nav {
             allowActiveRecording: allowActiveRecording
         )
 #else
-        let hasModalOrSheet = keys.dismissPreview != nil || Self.activeIOSPresentedViewController() != nil
+        let hasModalOrSheet = keys.dismissPreview != nil || Self.activeIOSPresentedViewController(in: self) != nil
         let mainCanVoice = (rootHost.composer?.canStartVoice == true)
             || (allowActiveRecording && rootHost.composer?.isRecording == true)
         let paneCanVoice = (loadedPaneHost?.composer?.canStartVoice == true)
@@ -1053,7 +1057,7 @@ extension Nav {
             || keys.renaming != nil
             || keys.archiveError != nil
             || model.actionError != nil
-            || model.showSettings
+            || model.settingsPresented(in: self)
             || model.bugDraft != nil
 #if os(macOS)
         open = open || step != nil
@@ -1070,7 +1074,7 @@ extension Nav {
         guard let window else { return false }
         return handleMacUnfocusedEnter(model: model, window: window, checkResponder: checkResponder)
 #else
-        let hasModalOrSheet = keys.dismissPreview != nil || Self.activeIOSPresentedViewController() != nil
+        let hasModalOrSheet = keys.dismissPreview != nil || Self.activeIOSPresentedViewController(in: self) != nil
         let target = SwarmRouting.unfocusedEnterTarget(
             hasActiveChat: active != nil,
             hasPage: page != nil,
@@ -1098,14 +1102,14 @@ extension Nav {
     }
 
 #if !os(macOS)
-    static func activeIOSPresentedViewController() -> UIViewController? {
+    static func activeIOSPresentedViewController(in nav: Nav?) -> UIViewController? {
+        // Several Stage Manager scenes can each have a key window. Never close
+        // a sheet in a sibling just because its scene happened to appear first.
+        let window = nav?.rootHost.webView.window ?? nav?.loadedPaneHost?.webView.window
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let keyWindow = scenes
             .filter { $0.activationState == .foregroundActive }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)
-            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
-            ?? scenes.first { $0.activationState == .foregroundActive }?.windows.first
+        let scene = window?.windowScene ?? (scenes.count == 1 ? scenes.first : nil)
+        let keyWindow = scene?.windows.first(where: \.isKeyWindow) ?? window
         var top = keyWindow?.rootViewController
         guard top?.presentedViewController != nil else { return nil }
         while let next = top?.presentedViewController { top = next }
@@ -1505,7 +1509,7 @@ struct SwarmCommands: Commands {
         // The Mac's Settings scene brings its own Settings… (⌘,).
         CommandGroup(replacing: .appSettings) {
             // Not through `item`: Settings opens with no chat window in front too.
-            Button("Settings…") { model.openSettings(openWindow) }
+            Button("Settings…") { model.openSettings(SettingsOpener(sceneID: nav?.sceneID)) }
                 .keyboardShortcut(",", modifiers: .command)
         }
 #endif
@@ -1623,12 +1627,12 @@ struct SwarmCommands: Commands {
     }
 #else
     private func activeIOSPresentedViewController() -> UIViewController? {
-        Nav.activeIOSPresentedViewController()
+        Nav.activeIOSPresentedViewController(in: nav)
     }
 
     private func iosCloseDecision() -> IOSCloseAction? {
         let hasSwiftUIModal = nav?.keys.dismissPreview != nil
-            || model.showSettings
+            || model.settingsPresented(in: nav)
             || model.bugDraft != nil
             || nav?.keys.picking != nil
             || nav?.keys.renaming != nil
@@ -1683,7 +1687,7 @@ struct SwarmCommands: Commands {
             }
             if let dismiss = nav?.keys.dismissPreview {
                 dismiss()
-            } else if model.showSettings {
+            } else if model.settingsPresented(in: nav) {
                 model.showSettings = false
             } else if nav?.keys.picking != nil {
                 nav?.keys.picking = nil

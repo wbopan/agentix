@@ -20,6 +20,9 @@ final class AppModel {
 
     /// The settings sheet on iPhone and iPad (the Mac opens its Settings window instead).
     var showSettings = false
+#if os(iOS)
+    var settingsSceneID: String?
+#endif
     var requestedSettingsPane: SettingsPane?
     /// Apple-native first-run onboarding sheet (`OnboardingView`).
     var showOnboarding = false

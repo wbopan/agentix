@@ -1,6 +1,7 @@
 // Link against the unsigned Debug app with scripts/mac-navigation.sh.
 import AppKit
 import SwiftUI
+import WebKit
 import AgentixCore
 @testable import Swarm
 
@@ -168,7 +169,8 @@ struct NavigationCheck {
             chat.setSession(sessionId: "second", title: "Second", state: "idle", working: false, loading: false,
                         placeholder: "Reply", question: nil, error: nil, readOnly: false, readOnlyText: "",
                         isWorker: false, model: nil, models: [],
-                        items: [Item(id: "m", ord: 1, kind: "user", text: "navigationfixture", ts: 10)],
+                        items: [Item(id: "m", ord: 1, kind: "user", text: "navigationfixture", ts: 10),
+                                Item(id: "answer", ord: 2, kind: "agent", text: "Result: navigationfixture", ts: 12)],
                         peers: [], peerStates: [:], peerLookFor: { _ in fatalError("Unexpected peer") },
                         hasOlder: false, draft: "")
         }
@@ -195,6 +197,20 @@ struct NavigationCheck {
         try await waitUntil("missing text not reported") { host.finder.count == "0" }
         host.finder.query = "navigationfixture"
         try await waitUntil("visible message not found") { host.finder.count != "0" }
+        let modern = try await host.webView.evaluateJavaScript("typeof window.ChatFind?.find === 'function'")
+        if modern as? Bool == true {
+            try await waitUntil("expected two distinct matches") { host.finder.count == "1/2" }
+            host.finder.step(1)
+            try await waitUntil("next match failed") { host.finder.count == "2/2" }
+            host.finder.step(1)
+            try await waitUntil("next did not wrap") { host.finder.count == "1/2" }
+            host.finder.step(-1)
+            try await waitUntil("previous did not wrap") { host.finder.count == "2/2" }
+            print("Transcript Find counts, stepping and wrapping passed")
+        } else {
+            precondition(host.finder.count.isEmpty)
+            print("WebKit Find fallback passed")
+        }
         host.finder.close()
         precondition(!host.finder.visible && host.finder.query.isEmpty)
         print("Bundled WebKit transcript, missing and present Find matches passed")
