@@ -32,6 +32,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         didSet { if keyboardUp != oldValue { setNeedsLayout() } }
     }
 
+    /// Extra room below the top safe area for the title and the active Find bar.
+    var transcriptTopInset: CGFloat = 0 {
+        didSet { if transcriptTopInset != oldValue { setNeedsLayout() } }
+    }
+
     // Panel
     private let panel = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
     private let field = UIView()
@@ -540,6 +545,30 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     private var fieldHeight: CGFloat { measureFieldHeight(forceReflow: false) }
 
+    private var panelChrome: CGFloat {
+        let m = ComposerMetrics.self
+        return 2 * m.pad + stripHeight + m.rowGap + m.toolbar
+    }
+
+    private var stackHeight: CGFloat {
+        let gap = ComposerMetrics.stackGap
+        let error: CGFloat = showsErrorPill ? 26 + gap : 0
+        return error + (voiceDraftRows.isEmpty ? 0 : CGFloat(voiceDraftRows.count) * 46 + gap - 6)
+    }
+
+    /// The dock lives inside a full-height host, even with a landscape keyboard.
+    /// Keep two lines of conversation above a collapsed editor in tight spaces.
+    private func textHeightLimit(expanded: Bool, quote: CGFloat) -> CGFloat {
+        let m = ComposerMetrics.self
+        guard let host = superview as? HostContainerView, host.bounds.height > 0 else { return .greatestFiniteMagnitude }
+        let safeTop = host.hostWebView?.safeAreaInsets.top ?? host.safeAreaInsets.top
+        let foot = bottomPadding(safeBottom: window?.safeAreaInsets.bottom ?? host.safeAreaInsets.bottom,
+                                 keyboardUpOverride: host.keyboardOverlap > 1)
+        let room = host.bounds.height - host.keyboardOverlap - safeTop - transcriptTopInset - foot
+        let remaining = room - panelChrome - stackHeight - quote
+        return max(m.field, floor(remaining - (expanded ? 0 : 2 * m.lineHeight)))
+    }
+
     private func measureFieldHeight(forceReflow: Bool) -> CGFloat {
         let m = ComposerMetrics.self
         let line = m.lineHeight
@@ -548,13 +577,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             let width = max(1, column.width - 2 * m.pad)
             let isEmpty = (voicePreview.attributedText?.length ?? 0) == 0
             let h = isEmpty ? m.field : voicePreview.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-            return quoteH + CGFloat(ComposerFieldHeight.clamped(
+            let height = CGFloat(ComposerFieldHeight.clamped(
                 measuredContentHeight: Double(h),
                 isEmpty: isEmpty,
                 minHeight: Double(m.field),
                 lineHeight: Double(line),
                 maxLines: m.maxLines
             ))
+            return quoteH + min(height, textHeightLimit(expanded: false, quote: quoteH))
         }
         if (textView.text ?? "").isEmpty { return quoteH + m.field }
         let width = max(1, column.width - 2 * m.pad)
@@ -566,13 +596,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         } else {
             content = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         }
-        return quoteH + CGFloat(ComposerFieldHeight.clamped(
+        let height = CGFloat(ComposerFieldHeight.clamped(
             measuredContentHeight: Double(content),
             isEmpty: false,
             minHeight: Double(m.field),
             lineHeight: Double(line),
             maxLines: m.maxLines + m.additionalLines(expanded: expandedDraft, height: superview?.bounds.height ?? 0)
         ))
+        return quoteH + min(height, textHeightLimit(expanded: expandedDraft, quote: quoteH))
     }
 
     private var stripHeight: CGFloat { attachments.isEmpty ? 0 : 56 + 12 }
@@ -580,17 +611,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// The panel and what stacks above it, without the padding under it.
     var contentHeight: CGFloat {
         guard config.screen != .none else { return 0 }
-        let m = ComposerMetrics.self
-        var h: CGFloat
-        if config.readOnly {
-            h = 46
-        } else {
-            h = 2 * m.pad + stripHeight + (fieldHeightCache > 0 ? fieldHeightCache : fieldHeight) + m.rowGap + m.toolbar
-        }
-        if showsErrorPill { h += 26 + m.stackGap }
-        for _ in voiceDraftRows { h += 40 + 6 }
-        if !voiceDraftRows.isEmpty { h += m.stackGap - 6 }
-        return h
+        if config.readOnly { return 46 + stackHeight }
+        return panelChrome + (fieldHeightCache > 0 ? fieldHeightCache : fieldHeight) + stackHeight
     }
 
     /// Guards against re-entering host layout while `ComposerView.layoutSubviews` is running.
@@ -1417,7 +1439,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             }
             items.append(UIMenu(title: "Microphone", image: UIImage(systemName: "mic"), children: choices))
         }
-        if expandedDraft || fieldHeightCache - quoteSectionHeight >= ComposerMetrics.field + 7 * ComposerMetrics.lineHeight - 1 {
+        let quote = quoteSectionHeight
+        let visibleText = fieldHeightCache - quote
+        let canExpand = !textView.text.isEmpty && min(textView.contentSize.height, textHeightLimit(expanded: true, quote: quote)) > visibleText + 1
+        if expandedDraft || canExpand {
             items.append(UIAction(title: expandedDraft ? "Collapse Composer" : "Expand Composer",
                                   image: UIImage(systemName: expandedDraft ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")) { [weak self] _ in
                 guard let self else { return }

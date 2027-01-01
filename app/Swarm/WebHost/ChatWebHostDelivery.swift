@@ -150,6 +150,9 @@ extension ChatWebHost {
     func updateEffectiveTopInset(force: Bool = false) {
         finder.syncClearance()
         let next = effectiveTopInset
+#if os(iOS)
+        composer?.transcriptTopInset = CGFloat(next)
+#endif
         guard force || abs(next - lastSentTopInset) > 0.5 else { return }
         lastSentTopInset = next
         sendInset(top: next, bottom: bottomInset)

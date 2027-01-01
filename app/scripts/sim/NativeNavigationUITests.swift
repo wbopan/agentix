@@ -39,6 +39,18 @@ final class NativeNavigationUITests: XCTestCase {
         XCTAssertTrue(expand.waitForNonExistence(timeout: 5))
         XCTAssertGreaterThan(field.frame.height, collapsed)
         XCTAssertEqual(field.value as? String, draft)
+        let menu = app.buttons["More Actions"].firstMatch
+        let title = app.navigationBars["Release Checklist"].firstMatch
+        let keyboard = app.keyboards.firstMatch
+        let hasMenu = menu.exists && menu.isHittable
+        XCTAssertTrue(keyboard.exists && (hasMenu || title.exists))
+        let headerBottom = hasMenu ? menu.frame.maxY : title.frame.maxY
+        XCTAssertGreaterThan(field.frame.minY, headerBottom, "Expanded text is behind the title bar")
+        XCTAssertLessThan(field.frame.maxY, keyboard.frame.minY, "Expanded text is behind the keyboard")
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Expanded draft with keyboard"
+        screenshot.lifetime = .keepAlways
+        self.add(screenshot)
         app.terminate()
         app.launch()
         waitForMessage("All checks passed and ready to ship", in: app)
