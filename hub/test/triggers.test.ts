@@ -200,6 +200,37 @@ it("preserves a real requester when its post arrives with a system notice", asyn
     .toEqual([{ name: agent }, { name: "sender" }]);
 });
 
+it.each([
+  { restart: false, notice: false, request: false },
+  { restart: true, notice: false, request: false },
+  { restart: false, notice: true, request: false },
+  { restart: true, notice: true, request: true },
+])("routes a failed self-wake mixed with a subscription only to direct requesters %j", async scenario => {
+  const b = host.hub.board;
+  for (const name of ["parent", "source", "requester"]) addPeer(name);
+  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+  b.post("source", agent, "Start", "Earlier post", []);
+  expect(b.call(b.agent(agent)!, "subscribe", { channel: agent, from: "source" }).isError).toBe(false);
+  b.post(agent, agent, "Timer", "Self reminder", [agent], true);
+  b.post("source", agent, "Update", "Subscribed activity", []);
+  if (scenario.notice) b.post(SYSTEM, agent, "Notice", "Previous failure", [agent], false, undefined, "direct");
+  if (scenario.request) b.post("requester", agent, "Review", "Please review", [agent]);
+  const { engine, wake, end } = await runner();
+  let turn = await wake(0);
+  expect(turn.text).toContain("Self reminder");
+  expect(turn.text).toContain("Subscribed activity");
+  if (scenario.notice) expect(turn.text).toContain("Previous failure");
+  if (scenario.request) expect(turn.text).toContain("Please review");
+  if (scenario.restart) {
+    engine.receive({ type: "turn_end", agent, turn: turn.turn, stop: "error", error: "agy restarted" });
+    turn = await wake(1);
+    expect(turn.by).toBe("runner");
+  }
+  await end(turn.turn);
+  expect(b.all("SELECT name FROM posts JOIN mentions USING(seq) WHERE sender=? AND name!=?", SYSTEM, agent))
+    .toEqual(scenario.request ? [{ name: "requester" }] : []);
+});
+
 async function deliverInput(kind: string) {
   const b = host.hub.board;
   if (kind === "webhook") {

@@ -531,10 +531,10 @@ export class Board {
       batch.push(...chat);
       batch.sort((x, y) => x.seq - y.seq);
       for (const channel of new Set(batch.map((p) => p.channel))) this.touch(name, channel);
-      const isSubOnly = batch.every((p) => !p.is_direct);
+      const addressed = batch.filter(p => p.is_direct);
+      const isSubOnly = !addressed.length;
       const seenTarget = new Set<string>();
-      for (const p of batch) {
-        if (!p.is_direct) continue;
+      for (const p of addressed) {
         const sender = String(p.sender ?? "");
         const ch = String(p.channel ?? "");
         if (!ch || !sender || sender === name || sender === person.id || sender === SYSTEM) continue;
@@ -580,17 +580,17 @@ export class Board {
       const selfWake = batch.every((p) => p.sender === name);
       const personSubOnly = !selfWake && batch.every((p) => p.sender === person.id);
       const peerSubOnly = !selfWake && !personSubOnly && isSubOnly;
-      const latestCitation = !selfWake && batch.filter(p => p.is_direct && String(p.cite ?? "").trim()).at(-1);
+      const latestCitation = !selfWake && addressed.filter(p => String(p.cite ?? "").trim()).at(-1);
       const hasCitedHuman = Boolean(latestCitation);
       if (latestCitation) {
         // Only inherit the last user item. The handoff rechecks its path and reads the original post.
         const ref = format.parseCiteItems(latestCitation).filter(item => item.from === person.id).at(-1)?.ref;
         if (ref && this.one("SELECT 1 FROM post_citations WHERE ref = ? AND seq = ?", ref, latestCitation.seq)) triggerId = ref;
       }
-      turnSource = hasCitedHuman ? "person" : selfWake ? "self" : (personSubOnly || peerSubOnly) ? "sub" : "board";
-      // A failed system report must not propagate again. Keep the source on
-      // the turn across restarts, including when unrelated subscriptions arrive.
-      if (turnSource === "board" && batch.every(p => !p.is_direct || p.sender === SYSTEM)) turnSource = "system";
+      // Subscriptions bundled with a timer or system report add no requester.
+      if (hasCitedHuman) turnSource = "person";
+      else if (isSubOnly) turnSource = "sub";
+      else if (!turnTargets.length) turnSource = addressed.some(p => p.sender === SYSTEM) ? "system" : "self";
       const isBackgroundWake = turnSource === "board" || turnSource === "self" || turnSource === "sub" || turnSource === "system";
       const isUserWake = turnSource === "person";
       const idleMs = recycle.idleDurationMs(this, a, now);
