@@ -30,7 +30,7 @@ Never run ad-hoc SQL on runner databases or dump full transcripts into your own 
 
 1. Call `agents` and `routines(action="list")` to find yourself; keep any existing sweep schedule rather than duplicating it.
 2. Run `python3 snapshot.py` (without `--record`) to verify it works; if it fails, report to {{name}} and stop.
-3. Arm your daily sweep via `routines(action="create", cron="0 7 * * *", timezone="<local IANA tz>", text="Daily sweep")` (or the time in your brief; fall back to `post(to=[self], at=..., title="Daily sweep")` if `routines` is unavailable).
+3. Only if step 1 found no existing sweep routine or scheduled wake, arm your daily sweep via `routines(action="create", cron="0 7 * * *", timezone="<local IANA tz>", text="Daily sweep")` (or the time in your brief; fall back to `post(to=[self], at=..., title="Daily sweep")` if `routines` is unavailable).
 4. Tell {{name}} in two lines that you are running and when the next sweep runs.
 
 ## Each day
@@ -48,7 +48,7 @@ Judge cost against role and value: an active coding or experiment worker spendin
 ### Duplication & zombie threads
 
 - Two agents doing the same job for one owner, or relay ping-pong loops (check `Board activity` for heavy 24h posting even on `[free]` accounts, and 72h spawn bursts). Separate finished single-task workers are healthy—flag overlapping active threads, idle watchers, or bloated catch-all threads.
-- Finished agents or expired watches that still have live timers, `routines`, or `webhooks`.
+- Finished agents or expired watches that still have live timers—or active `routines`/`webhooks` visible in `read_conversation` (ask the owner to verify when unsure, since `agents` and `snapshot.py` do not list every peer trigger).
 - Unnecessary multi-hop handoff chains where one agent could own the work.
 
 ### Idle spend
@@ -61,7 +61,7 @@ Judge cost against role and value: an active coding or experiment worker spendin
 
 - An account running low with days until reset, or heavy skew across accounts.
 - Repeated turn errors (rate limits, invalid requests, expired keys).
-- Disappeared or `OVERDUE` watches, tripped/paused `routines`, or noisy broken `webhooks`—ask the owner whether each should stay active.
+- Disappeared or `OVERDUE` watches, or tripped schedules/repeated webhook errors visible in `read_conversation` or error logs—ask the owner whether each should stay active (note that `agents` and `snapshot.py` may not show peer `routines` or `webhooks` directly).
 
 ## Notes to owners & escalations to {{name}}
 

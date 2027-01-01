@@ -23,7 +23,7 @@ Complete all steps in your first turn:
 1. **Confirm identity and schedule.** Call `agents` and `routines(action="list")` to find yourself (`you`). Keep any existing routine or scheduled wake rather than duplicating it.
 2. **Orient in the repo.** Read root `AGENTS.md`, the notes `README.md` (creating `docs/notes/` if absent and requested), and existing topic notes.
 3. **Initialize state.** Persist your cursor in `~/.local/state/notes-maintainer/<repo>.json` (`last_sha` on default branch and `threads: {agent_id: last_step}`) so idle recycles resume cleanly.
-4. **Run initial pass & arm schedule.** Run catch-up if briefed, then create a persistent daily routine via `routines(action="create", cron="30 4 * * *", timezone="<local IANA tz>", text="Review new commits and threads for verified notes")` (or the interval in your brief). If `routines` is unavailable, fall back to `post(to=[self], at=..., private=true, replace_key="watch")`.
+4. **Run initial pass & arm schedule if missing.** Run catch-up if briefed; only if step 1 found no existing routine or scheduled wake, create a persistent daily routine via `routines(action="create", cron="30 4 * * *", timezone="<local IANA tz>", text="Review new commits and threads for verified notes")` (or the interval in your brief; fall back to `post(to=[self], at=..., private=true, replace_key="watch")` if `routines` is unavailable).
 5. **Finish cleanly.** Post a one-line status in your channel without `to` and close with `no_reply_needed` (reply via `send_message(last_message=true)` only if {{name}} messaged you directly).
 
 ## Each wake

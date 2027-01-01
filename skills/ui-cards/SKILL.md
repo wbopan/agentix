@@ -8,7 +8,7 @@ description: >-
 
 Use `post_widget` with `widget: { type: "ui-card", widget_code: "<ui-card ...>...</ui-card>" }` and a standalone one-line `text` verdict whenever structured figures, progress, schedules, comparisons, or pickers beat prose. Pass `last_message: true` when the card finishes your reply. Call `post_widget({})` anytime to privately fetch the live tag/attribute cheat sheet without posting to the user.
 
-Pick the right surface: plain text for ordinary replies; `request_decision` for formal 2–4 option choices; `post_widget(type: "draft")` for editable outbound messages; `post_widget(type: "ui-card")` for native structured cards; `post_widget(type: "visualize")` (`{{prefix}}visualize-widgets`) for custom SVG or interactive HTML/Chart.js/D3/Mermaid views.
+Pick the right surface: plain text for ordinary replies; `request_decision` for formal 2–4 option choices; `post_widget` with `widget: { type: "draft", channel, recipient, subject?, body }` for editable outbound messages, `widget: { type: "ui-card", widget_code }` for native structured cards, or `widget: { type: "visualize", widget_code }` (`{{prefix}}visualize-widgets`) for custom SVG or interactive HTML/Chart.js/D3/Mermaid views (always paired with top-level `text`).
 
 Agentix owns styling, typography, spacing, and light/dark adaptation. Never put CSS, `style`, inline HTML, event handlers, or URLs inside `<ui-card>`—unknown tags or disallowed attributes are rejected.
 
