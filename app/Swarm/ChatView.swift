@@ -513,8 +513,9 @@ struct ChatView: View {
             .onChange(of: model.drafts.recoverable(sessionID).first, initial: true) { _, entry in
                 let keys = nav.keys
                 guard entry != nil, keys.draftReview?.session != sessionID else { return }
-                keys.feedback.show("Delivery unconfirmed", label: "Review") { [weak keys, weak model, sessionID] in
-                    guard model?.drafts.recoverable(sessionID).isEmpty == false else { return }
+                let drafts = model.drafts
+                keys.feedback.show("Delivery unconfirmed", label: "Review") { [weak keys, weak drafts, sessionID] in
+                    guard drafts?.recoverable(sessionID).isEmpty == false else { return }
                     keys?.draftReview = DraftReview(session: sessionID)
                 }
             }
