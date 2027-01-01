@@ -21,6 +21,8 @@ export function cardText({ agentTextHtml }: CardMembers) {
 
 export interface CardRenderCtx extends CardMembers {
   onReply: () => void;
+  scrollToItem: (id: string) => boolean;
+  revealCardTarget: (el: HTMLElement) => void;
   ownerHtml: (id: string) => string;
   trackFold: TrackCardFold;
   draftScope: string;

@@ -13,6 +13,7 @@ import { FoldingCard, type TrackCardFold } from "./FoldingCard";
 import type { CardReceipt } from "./types";
 
 export interface UiCardHostCallbacks {
+  revealCardTarget: (el: HTMLElement) => void;
   agentTextHtml: AgentHelpers["agentTextHtml"];
   agentNames: AgentHelpers["agentNames"];
   trackFold: TrackCardFold;
@@ -337,19 +338,21 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
   const [groupPicks, setGroupPicks] = useState<Record<string, string>>(initialState.groups);
   const [checklistPicks, setChecklistPicks] = useState<Record<string, string[]>>(initialState.checklists);
   const [copiedKey, setCopiedKey] = useState<string>("");
-  const [pendingPrompt, setPendingPrompt] = useState<string>("");
+  const [pendingPrompt, setPendingPrompt] = useState<{ text: string; trigger: HTMLButtonElement }>();
   const confirm = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!pendingPrompt || !confirm.current) return;
-    const trigger = document.activeElement;
     confirm.current.focus({ preventScroll: true });
-    confirm.current.scrollIntoView({ block: "nearest" });
-    return () => {
-      if (trigger instanceof HTMLButtonElement && trigger.isConnected && document.activeElement === document.body) {
-        trigger.focus({ preventScroll: true });
-      }
-    };
+    host.revealCardTarget(confirm.current);
   }, [pendingPrompt]);
+  const cancelPrompt = () => {
+    const trigger = pendingPrompt?.trigger;
+    setPendingPrompt(undefined);
+    if (trigger?.isConnected) {
+      trigger.focus({ preventScroll: true });
+      host.revealCardTarget(trigger);
+    }
+  };
 
   const selectionMap = useMemo(() => {
     const out: Record<string, string> = { ...groupPicks };
@@ -360,7 +363,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
   useEffect(() => {
     setGroupPicks(initialState.groups);
     setChecklistPicks(initialState.checklists);
-    setPendingPrompt("");
+    setPendingPrompt(undefined);
   }, [initialState]);
 
   useEffect(() => {
@@ -369,14 +372,14 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
     return () => window.clearTimeout(t);
   }, [copiedKey]);
 
-  const runAction = (action: UiAction | null, key: string, label: string, style: string) => {
+  const runAction = (trigger: HTMLButtonElement, action: UiAction | null, key: string, label: string, style: string) => {
     if (!action) return;
     if (action.kind === "copy") {
       host.onCopy(action.value, () => setCopiedKey(key));
       return;
     }
     if (action.kind === "prompt") {
-      setPendingPrompt(action.value);
+      setPendingPrompt({ text: action.value, trigger });
       return;
     }
     if (action.kind === "press") {
@@ -552,7 +555,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
           return (
             <button key={key} type="button" className="uic-item is-action"
               disabled={Boolean(host.receipt)}
-              onClick={() => runAction(action, key, a.title || action.value, "default")}>
+              onClick={e => runAction(e.currentTarget, action, key, a.title || action.value, "default")}>
               {inner}
             </button>
           );
@@ -811,13 +814,13 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
                 return (
                   <button key={i} type="button" role="radio" aria-checked={active ? "true" : "false"}
                     disabled={disabled} className={`uic-chip${active ? " is-active" : ""}`}
-                    onClick={() => {
+                    onClick={e => {
                       const nextGroups = { ...groupPicks, [name]: val };
                       setGroupPicks(nextGroups);
                       if (a.action) {
                         const nextMap = { ...selectionMap, [name]: val };
                         const act = parseUiAction(a.action, nextMap);
-                        runAction(act, `${key}:${i}`, opt.text || val, "default");
+                        runAction(e.currentTarget, act, `${key}:${i}`, opt.text || val, "default");
                       }
                     }}>
                     {memberText(opt.text || val, false)}
@@ -844,13 +847,13 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
               return (
                 <button key={i} type="button" role="checkbox" aria-checked={on ? "true" : "false"}
                   disabled={disabled} className={`uic-check-row${on ? " is-done" : ""}`}
-                  onClick={() => {
+                  onClick={e => {
                     const nextList = on ? checkedList.filter((item) => item !== val) : [...checkedList, val];
                     setChecklistPicks((prev) => ({ ...prev, [name]: nextList }));
                     if (a.action) {
                       const nextMap = { ...selectionMap, [name]: nextList.join(", ") };
                       const act = parseUiAction(a.action, nextMap);
-                      runAction(act, `${key}:${i}`, opt.text || val, "default");
+                      runAction(e.currentTarget, act, `${key}:${i}`, opt.text || val, "default");
                     }
                   }}>
                   <span className={`uic-check-box${on ? " is-on" : ""}`}>
@@ -917,7 +920,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
           return (
             <button key={bKey} type="button" className={`uic-btn kind-${kind} size-${size}${isCopied ? " is-copied" : ""}`}
               disabled={!action}
-              onClick={() => runAction(action, bKey, label, mappedStyle)}>
+              onClick={e => runAction(e.currentTarget, action, bKey, label, mappedStyle)}>
               {isCopied ? <UiIcon name="check" size={14} /> : null}
               <span>{isCopied ? L(host.lang, "Copied", "已复制") : memberText(label, false)}</span>
             </button>
@@ -938,21 +941,21 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
             if (e.nativeEvent.isComposing || e.repeat) return;
             if (e.key === "Escape") {
               e.preventDefault();
-              setPendingPrompt("");
+              e.stopPropagation();
+              cancelPrompt();
             } else if (e.key === "Enter" && e.target === e.currentTarget) {
               e.preventDefault();
               e.currentTarget.querySelector<HTMLButtonElement>(".primary")?.click();
             }
           }} aria-label={L(host.lang, "Confirm message", "确认发送消息")}>
-          <div className="widget-confirm-text">{pendingPrompt}</div>
+          <div key={pendingPrompt.text} className="widget-confirm-text" tabIndex={0}>{pendingPrompt.text}</div>
           <div className="widget-confirm-actions">
-            <button type="button" className="widget-confirm-btn" onClick={() => setPendingPrompt("")}>
+            <button type="button" className="widget-confirm-btn" onClick={cancelPrompt}>
               {L(host.lang, "Cancel", "取消")}
             </button>
             <button type="button" className="widget-confirm-btn primary" onClick={() => {
-              const text = pendingPrompt;
-              setPendingPrompt("");
-              host.onSendPrompt(text);
+              setPendingPrompt(undefined);
+              host.onSendPrompt(pendingPrompt.text);
             }}>
               {L(host.lang, "Send", "发送")}
             </button>

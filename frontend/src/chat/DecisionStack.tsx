@@ -87,7 +87,7 @@ function Decision({ d, ctx, ts, previous }: {
     <span dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(value, { interactive }) }} />;
   const quote = useRef<HTMLQuoteElement>(null);
   useEffect(() => {
-    if (showAnswer) quote.current?.scrollIntoView({ block: "nearest" });
+    if (showAnswer && quote.current) ctx.revealCardTarget(quote.current);
   }, [showAnswer]);
   const submit = async (input: DecisionAnswer) => {
     if (busy || sending.current) return;
@@ -185,9 +185,7 @@ function Decision({ d, ctx, ts, previous }: {
           {d.status === "closed_by_agent" && L(lang, "Agent note ", "助手记录 ")}
           {ref && <a href={"#" + ref} onClick={e => {
             e.preventDefault();
-            const target = document.querySelector<HTMLElement>(`[data-message-ref="${CSS.escape(ref)}"]`);
-            if (target) target.scrollIntoView({ block: "center" });
-            else reveal(!showAnswer);
+            if (!ctx.scrollToItem(ref)) reveal(!showAnswer);
           }}>{label && text(label, false)} {ref}</a>}
           {showAnswer && <blockquote ref={quote} data-answer-ref={ref}>{d.answer_text && text(d.answer_text)}</blockquote>}
         </div>}

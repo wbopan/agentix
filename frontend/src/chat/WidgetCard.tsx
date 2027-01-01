@@ -12,6 +12,7 @@ import type { ChatBlock } from "./types";
 import type { TrackCardFold } from "./FoldingCard";
 
 export interface WidgetRenderCtx {
+  revealCardTarget: (el: HTMLElement) => void;
   trackFold: TrackCardFold;
   draftScope: string;
   sessionId: string;
@@ -46,6 +47,11 @@ function VisualizeWidget({
   const [pendingPrompt, setPendingPrompt] = useState("");
   const [pendingLink, setPendingLink] = useState("");
   const [sentNotice, setSentNotice] = useState(false);
+  const confirm = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (confirm.current) ctx.revealCardTarget(confirm.current);
+  }, [pendingPrompt, pendingLink]);
 
   useEffect(() => {
     if (!sentNotice) return;
@@ -89,8 +95,8 @@ function VisualizeWidget({
         title={title || L(ctx.lang, "Interactive widget", "交互组件")}
       />
       {pendingPrompt ? (
-        <div className="widget-confirm" role="region" aria-label={L(ctx.lang, "Confirm message", "确认发送消息")}>
-          <div className="widget-confirm-text">{pendingPrompt}</div>
+        <div ref={confirm} className="widget-confirm" role="region" aria-label={L(ctx.lang, "Confirm message", "确认发送消息")}>
+          <div key={pendingPrompt} className="widget-confirm-text" tabIndex={0}>{pendingPrompt}</div>
           <div className="widget-confirm-actions">
             <button type="button" className="widget-confirm-btn" data-widget-confirm-cancel="1"
               onClick={() => setPendingPrompt("")}>
@@ -108,8 +114,8 @@ function VisualizeWidget({
           </div>
         </div>
       ) : pendingLink ? (
-        <div className="widget-confirm" role="region" aria-label={L(ctx.lang, "Confirm link", "确认打开链接")}>
-          <div className="widget-confirm-text" data-widget-link-url="1">{pendingLink}</div>
+        <div ref={confirm} className="widget-confirm" role="region" aria-label={L(ctx.lang, "Confirm link", "确认打开链接")}>
+          <div key={pendingLink} className="widget-confirm-text" tabIndex={0} data-widget-link-url="1">{pendingLink}</div>
           <div className="widget-confirm-actions">
             <button type="button" className="widget-confirm-btn" data-widget-link-cancel="1"
               onClick={() => setPendingLink("")}>
@@ -167,6 +173,7 @@ export function WidgetBlock({ block, ctx, daySep }: { block: ChatBlock; ctx: Wid
           root={parsedUiCard.root}
           host={{
             lang: ctx.lang,
+            revealCardTarget: ctx.revealCardTarget,
             agentTextHtml: ctx.agentTextHtml,
             agentNames: ctx.agentNames,
             trackFold: ctx.trackFold,

@@ -196,8 +196,19 @@ import "../fileview/main";
     const ref = agents.agentRef(id, false);
     return ref ? agents.agentChipHtml(ref, ref.label === ref.id ? esc("@" + ref.id) : null) : "";
   };
+  // Keep an explicit expansion in view without fighting the transcript's
+  // reading anchor. A long answer starts at its first line.
+  const revealCardTarget = (el: HTMLElement) => {
+    const box = el.getBoundingClientRect();
+    const top = scroll.getSafeTop() + 12;
+    const bottom = scroll.readableBottom() - 12;
+    if (box.top < top || box.height > bottom - top) scroll.jumpTo(scrollY + box.top - top);
+    else if (box.bottom > bottom) scroll.jumpTo(scrollY + box.bottom - bottom);
+  };
   const cardCtx = (): CardRenderCtx => ({
     ownerHtml,
+    scrollToItem: find.scrollToItem,
+    revealCardTarget,
     trackFold: scroll.trackCardFold,
     draftScope, sessionId: appState.sessionId || "",
     lang: appState.lang,
@@ -212,6 +223,7 @@ import "../fileview/main";
 
   const copyText = createChatCopy(appState, postToSwift);
   const widgetCtx = (): WidgetRenderCtx => ({
+    revealCardTarget,
     trackFold: scroll.trackCardFold,
     draftScope, sessionId: appState.sessionId || "",
     lang: appState.lang,

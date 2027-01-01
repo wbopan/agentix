@@ -778,7 +778,7 @@ export function createGestureController(deps: GestureDeps) {
   dock?.addEventListener("transitionend", repositionOnLayout);
 
   const INTERACTIVE_KEY_SELECTOR =
-    'input, textarea, select, button, a, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"], .live-card[tabindex="0"]';
+    'input, textarea, select, button, a, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"], .live-card[tabindex="0"], .widget-confirm';
 
   function pageOwnsKey(): boolean {
     const el = document.activeElement as HTMLElement | null;

@@ -51,11 +51,16 @@ Known members appear by name in cards. Select a linked name to open that chat.
 Inside a button the name is part of the label. Copying or sending the text
 keeps the original mention.
 
+If a card asks to send a message, review the confirmation above the composer.
+Long previews scroll so you can check the full text before choosing **Send**.
+
 On a decision card, **Not now** keeps the question open. **Resume** brings back
 the choices and your unsent reply. Arrow keys and number keys move focus between
 choices. Enter activates the focused choice. Ctrl/Command + Enter submits a
 custom reply from its text field. If a question is revised while you are
-editing it, review the new wording before reusing your answer.
+editing it, review the new wording before reusing your answer. Select the
+answer on a receipt to jump to the original reply. If that reply isn't in
+the loaded conversation, the receipt shows its text in place.
 
 On an [outbound draft](how-it-works.md#editable-drafts), **Send** starts a
 three-second countdown. **Undo** keeps the text for editing. Leaving the chat

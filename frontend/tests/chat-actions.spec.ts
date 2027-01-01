@@ -499,6 +499,84 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     expect(attempts).toEqual(["read", "send", "read", "read"]);
   });
 
+  test("a receipt jumps to the exact reply and stays there as the chat updates @gate", async ({ page }) => {
+    const ref = "owner#4";
+    const answer = "Confirm the final version.";
+    const messages = Array.from({ length: 36 }, (_, i) => ({
+      id: "q" + i, ord: i + 2, ts: i + 101, kind: "user", text: i === 23 ? answer : "Update " + i,
+      message_id: i === 23 ? ref : "other#" + i,
+    }));
+    await page.route("**/v1/decisions/msg_1", route => route.fulfill({ json: [
+      { ...decision, status: "answered_text", answer_message_id: ref, answer_text: answer },
+    ] }));
+    await visit(page, [tool({ bubbles: [], decision_ids: ["msg_1"] }), ...messages]);
+    const link = page.locator('.live-decision a[href="#owner#4"]');
+    const target = page.locator('[data-message-ref="owner#4"]');
+    await expect(link).toBeVisible();
+    await page.keyboard.press("Home");
+    await expect(link).toBeInViewport();
+    await expect(target).not.toBeInViewport();
+    // The jump should work even after any keyboard scroll has settled.
+    await page.waitForTimeout(720);
+    await link.click();
+    await expect(target).toBeInViewport();
+    await page.evaluate(() => window.SwarmChat!.receive({ type: "patch", upsert: [
+      { id: "next", ord: 40, ts: 140, kind: "agent", text: "Another reply" },
+    ] }));
+    await expect(page.getByText("Another reply")).toBeVisible();
+    await expect(target).toBeInViewport();
+    await expect(page.locator(".live-decision blockquote")).toHaveCount(0);
+  });
+
+  for (const type of ["ui-card", "visualize"] as const) {
+    phone(type + " keeps long prompts readable above the composer @gate", async ({ page }) => {
+      const prompt = "Summarize the current version. ".repeat(22) + "Use the final section.";
+      const widget_code = type === "ui-card"
+        ? '<ui-card><ui-actions><ui-button action="prompt: ' + prompt + '">Review</ui-button></ui-actions>' +
+          "<ui-text>Review the selected entries.</ui-text>".repeat(24) + "</ui-card>"
+        : '<button onclick="sendPrompt(\'' + prompt + '\')">Review</button><div style="height:720px">Results</div>';
+      const history = Array.from({ length: 20 }, (_, i) => ({
+        id: "q" + i, ord: i + 2, ts: i + 101, kind: "user", text: "Update " + i,
+      }));
+      await visit(page, [tool({ bubbles: [], widget: { type, widget_code } }), ...history]);
+      await page.evaluate(() => {
+        window.SwarmChat!.receive({ type: "init", lang: "en", platform: "ios", phone: true });
+        window.SwarmChat!.receive({ type: "dock", height: 115, settled: true });
+        window.SwarmChat!.scrollToItem!("tool", false);
+      });
+      const trigger = type === "ui-card" ? page.locator(".uic-actions button") : page.frameLocator(".widget-vis-frame").locator("button");
+      await expect(trigger).toBeInViewport();
+      await trigger.tap();
+      const region = page.getByRole("region", { name: "Confirm message" });
+      const preview = region.locator(".widget-confirm-text");
+      await expect(preview).toHaveText(prompt);
+      await expect.poll(() => region.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= innerHeight - 115;
+      })).toBe(true);
+      expect(await preview.evaluate(el => {
+        el.scrollTop = el.scrollHeight;
+        return el.scrollTop > 0 && getComputedStyle(el).overflowY === "auto" &&
+          Math.abs(el.scrollTop + el.clientHeight - el.scrollHeight) <= 1;
+      })).toBe(true);
+      await region.getByRole("button", { name: "Cancel" }).tap();
+      await expect(region).toHaveCount(0);
+      if (type === "ui-card") {
+        await expect(trigger).toBeFocused();
+        await expect(trigger).toBeInViewport();
+        await page.keyboard.press("Enter");
+        await expect(region).toBeFocused();
+        await page.keyboard.press("Tab");
+        await expect(preview).toBeFocused();
+        expect(await preview.evaluate(el => el.scrollTop)).toBe(0);
+        await page.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+        await expect(trigger).toBeInViewport();
+      }
+      expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "send"))).toEqual([]);
+    });
+  }
+
   test("answered decisions keep member names and the receipt link has just one target", async ({ page }) => {
     await page.route("**/v1/decisions/msg_1", route => route.fulfill({ json: [
       { ...decision, status: "answered_tap", chose: 0, answer_text: "Ask @peer", answer_message_id: "owner#4" },
