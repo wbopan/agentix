@@ -289,14 +289,29 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
     // It must not wait for an intersection or sit behind historical reads.
     const eager = block.newestDecision || attempt > 0;
     if (eager) void read();
+    // An explicitly searched page may never intersect the viewport. Use
+    // the same bounded queue and withdraw offscreen work when Find moves on.
+    const stack = container.current!;
+    let search: AbortSignal | undefined;
+    const stopSearch = () => {
+      search = undefined;
+      if (!visible) historyReads.delete(read);
+    };
+    const find = (event: Event) => {
+      if (current || request || search) return;
+      search = (event as CustomEvent<AbortSignal>).detail;
+      search.addEventListener("abort", stopSearch, { once: true });
+      enqueue();
+    };
+    stack.addEventListener("findDecision", find);
     let observed = false;
     const observer = new IntersectionObserver(entries => {
       visible = entries[entries.length - 1].isIntersecting;
-      if (!visible) historyReads.delete(read);
+      if (!visible && !search) historyReads.delete(read);
       else if (observed || !eager) resume();
       observed = true;
     });
-    observer.observe(container.current!);
+    observer.observe(stack);
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("decisionChanged", changed);
     const unsubscribe = subscribeStandalone();
@@ -306,6 +321,8 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
       request?.abort();
       clearTimeout(timer);
       observer.disconnect();
+      stack.removeEventListener("findDecision", find);
+      search?.removeEventListener("abort", stopSearch);
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("decisionChanged", changed);
       unsubscribe?.();

@@ -157,7 +157,10 @@ import "../fileview/main";
     setUserClampHeight: (vh) => clamps.setUserClampHeight(vh),
     syncPendingScrollable: () => pendingTrayCtrl.syncScrollable(),
     dismissLiveCard: () => liveArea?.dismissCard(),
-    onReaderScrollUpNearTop: () => reconciler?.onReaderNearTop(),
+    onReaderScroll: checkOlder => {
+      find.cancelSeek();
+      if (checkOlder) reconciler?.onReaderNearTop();
+    },
   });
 
   const themeHost = createThemeAndRichHost({
@@ -359,6 +362,7 @@ import "../fileview/main";
     if (!start && !end) return;
     e.preventDefault();
     unread.cancelLanding();
+    find.cancelSeek();
     if (start) scroll.jumpTo(0);
     else scroll.scrollToBottom(!reduceMotion.matches);
   });
@@ -582,6 +586,7 @@ import "../fileview/main";
       case "continueTurn": scroll.continueTurn(); break;
       case "scrollToBottom":
         unread.cancelLanding();
+        find.cancelSeek();
         scroll.setBelowUnread(false);
         scroll.scrollToBottom(!reduceMotion.matches);
         scroll.syncBackBottom();
@@ -631,7 +636,10 @@ import "../fileview/main";
         window.dispatchEvent(new CustomEvent("decisionChanged", { detail: msg.id }));
         break;
       case "olderFailed":
-        if (msg.sessionId === appState.sessionId) reconciler.olderFailed();
+        if (msg.sessionId === appState.sessionId) {
+          find.cancelSeek();
+          reconciler.olderFailed();
+        }
         break;
       case "hardwareKeyboard": scroll.setHardwareKeyboard(Boolean(msg.connected)); break;
       case "setTheme": applyTheme(String(msg.theme || "auto")); break;

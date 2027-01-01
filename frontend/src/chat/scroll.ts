@@ -22,7 +22,7 @@ export interface ScrollDeps {
   setUserClampHeight: (vh: number) => void;
   syncPendingScrollable: () => void;
   dismissLiveCard: () => void;
-  onReaderScrollUpNearTop: () => void;
+  onReaderScroll: (checkOlder: boolean) => void;
 }
 
 export function createScrollController(deps: ScrollDeps) {
@@ -884,9 +884,7 @@ export function createScrollController(deps: ScrollDeps) {
       else pinBlock();
       if (floorEasing) setFloorEasing(false);
       if (floorHeight() > 0) holdFloor(now);
-      if (appState.screen === "chat" && appState.hasOlder && !stickToBottom) {
-        deps.onReaderScrollUpNearTop();
-      }
+      if (appState.screen === "chat") deps.onReaderScroll(appState.hasOlder && !stickToBottom);
     } else if (!own && appState.screen === "chat") {
       followBottom(120);
     }

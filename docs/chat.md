@@ -18,8 +18,10 @@ Ctrl/Command + Shift + F. Enter and Shift + Enter move between matches.
 Matches update as cards load, fold and reopen. A successful jump takes
 precedence over the initial **New** position, even if a card is still loading.
 **Search earlier** loads another page of history. If the current page has no
-matches, Find jumps to the first match on the earlier page. **Retry search**
-keeps your query after a connection failure. Escape closes Find.
+matches, Find jumps to the first match it finds on the earlier page, including
+inside a decision that loads later. Scrolling, jumping elsewhere or changing the
+query cancels that jump. **Retry search** keeps your query after a connection
+failure. Escape closes Find.
 Home and End move to the edges of the loaded conversation outside text fields.
 
 Long code listings fold in the transcript. Finding a line inside one expands

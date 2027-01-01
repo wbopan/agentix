@@ -108,6 +108,105 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     });
   }
 
+  for (const action of ["wait", "scroll", "jump", "revise"] as const) {
+    test("Search earlier follows only the requested page while a decision loads: " + action + " @gate", async ({ page }) => {
+      const card = { blocks: [{ type: "section", text: "Review the checklist before publishing." }, ...decision.card.blocks] };
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      await page.route("**/v1/decisions/msg_1", async route => {
+        await held;
+        await route.fulfill({ json: [{ ...decision, card }] });
+      });
+      const rows = Array.from({ length: 60 }, (_, i) => ({
+        id: "later-" + i, ord: i + 2, ts: 102 + i, kind: "user", text: "Report " + i,
+      }));
+      const tail = page.getByText("Report 59", { exact: true });
+      const match = page.getByText("Review the checklist before publishing.", { exact: true });
+      try {
+        await visit(page, rows);
+        await expect(tail).toBeInViewport();
+        await page.evaluate(() => {
+          window.SwarmChat!.receive({ type: "patch", hasOlder: true });
+          window.ChatFind!.find("checklist");
+          window.ChatFind!.searchEarlier();
+        });
+        await expect.poll(() => page.evaluate(() => window.__swarmSent.filter(m => m.action === "loadOlder").length)).toBe(1);
+        await page.evaluate(item => window.SwarmChat!.receive({ type: "patch", hasOlder: false, upsert: [item] }),
+          tool({ bubbles: [], decision_ids: ["msg_1"] }));
+        await expect(page.locator("[data-read-pending]")).toHaveCount(1);
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        if (action === "scroll") {
+          await page.mouse.move(210, 310);
+          await page.mouse.wheel(0, -490);
+          await expect(tail).not.toBeInViewport();
+        } else if (action === "jump") {
+          expect(await page.evaluate(() => window.SwarmChat!.scrollToItem!("later-33", false))).toBe(true);
+        } else if (action === "revise") {
+          await page.evaluate(() => window.ChatFind!.find("checklis"));
+        }
+      } finally { release(); }
+      await expect(match).toBeVisible();
+      await expect.poll(() => page.evaluate(() => window.__swarmSent.findLast(m => m.action === "findResult")?.total)).toBe(1);
+      await page.waitForTimeout(350);
+      if (action === "wait") {
+        await expect(match).toBeInViewport();
+      } else {
+        await expect(match).not.toBeInViewport();
+        if (action === "jump") await expect(page.getByText("Report 33", { exact: true })).toBeInViewport();
+        if (action === "revise") await expect(tail).toBeInViewport();
+        await page.evaluate(() => window.ChatFind!.findJump());
+        await expect(match).toBeInViewport();
+      }
+    });
+  }
+
+  for (const mode of ["match", "cancel"] as const) {
+    test("Search earlier reads offscreen decisions through the history queue: " + mode + " @gate", async ({ page }) => {
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const fetched: string[] = [];
+      await page.route("**/v1/decisions/*", async route => {
+        const id = route.request().url().split("/").at(-1)!;
+        if (id !== "msg_99") {
+          fetched.push(id);
+          await held;
+        }
+        const text = id === "msg_1" ? "Archived sample" : "Request " + id;
+        const card = { blocks: [{ type: "section", text }, ...decision.card.blocks] };
+        await route.fulfill({ json: [{ ...decision, message_id: id, card }] });
+      });
+      const row = (n: number) => {
+        const id = "msg_" + n;
+        return { ...tool({ ids: [id], head_id: id, bubbles: [], decision_ids: [id] }), id: "tool-" + n, ord: n, ts: n };
+      };
+      const later = Array.from({ length: 50 }, (_, i) => ({
+        id: "reply-" + i, ord: i + 40, ts: i + 40, kind: "user", text: "Note " + i,
+      }));
+      try {
+        await visit(page, [...later, row(99)]);
+        await expect(page.getByText("Request msg_99")).toBeInViewport();
+        const items = Array.from({ length: mode === "match" ? 1 : 9 }, (_, i) => row(i + 1));
+        await page.evaluate(upsert => {
+          window.SwarmChat!.receive({ type: "patch", hasOlder: true });
+          window.ChatFind!.find("Archived sample");
+          window.ChatFind!.searchEarlier();
+          window.SwarmChat!.receive({ type: "patch", hasOlder: false, upsert });
+        }, items);
+        await expect.poll(() => fetched.length).toBe(mode === "match" ? 1 : 3);
+        if (mode === "cancel") await page.evaluate(() => window.ChatFind!.findClear());
+      } finally { release(); }
+      const target = page.getByText("Archived sample");
+      await expect(target).toBeVisible();
+      if (mode === "match") await expect(target).toBeInViewport();
+      else {
+        await expect(page.locator(".decision-stack[data-read-pending]")).toHaveCount(6);
+        await page.waitForTimeout(350);
+        expect(fetched).toHaveLength(3);
+        await expect(target).not.toBeInViewport();
+      }
+    });
+  }
+
   test("Find updates as a decision loads, defers and resumes @gate", async ({ page }) => {
     const card = { blocks: [{ type: "section", text: "Review the checklist before publishing." }, ...decision.card.blocks] };
     let release!: () => void;
@@ -734,6 +833,20 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
         const rect = el.getBoundingClientRect();
         return rect.top >= 0 && rect.bottom <= innerHeight - 115;
       })).toBe(true);
+      const visibleMatch = () => preview.evaluate(el => {
+        const active = CSS.highlights.get("chat-find-active");
+        if (!active) return false;
+        const hit = [...active][0].getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        return hit.top >= Math.max(0, box.top) && hit.bottom <= Math.min(innerHeight - 115, box.bottom) &&
+          el.contains(document.elementFromPoint(hit.x + hit.width / 2, hit.y + hit.height / 2));
+      });
+      expect(await page.evaluate(() => window.ChatFind!.find("final section").total)).toBe(1);
+      await expect.poll(visibleMatch).toBe(true);
+      await preview.evaluate(el => { el.scrollTop = 0; });
+      await page.evaluate(() => window.ChatFind!.findStep(1));
+      await expect.poll(visibleMatch).toBe(true);
+      await page.evaluate(() => window.ChatFind!.findClear());
       expect(await preview.evaluate(el => {
         el.scrollTop = el.scrollHeight;
         return el.scrollTop > 0 && getComputedStyle(el).overflowY === "auto" &&

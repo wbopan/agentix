@@ -1,6 +1,6 @@
 import type { ReconcilerController } from "./reconciler";
 import type { ScrollController } from "./scroll";
-import type { AppState } from "./types";
+import type { AppState, ChatBlock } from "./types";
 
 type Match = { block: HTMLElement; range: Range; offset: number };
 
@@ -53,12 +53,46 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
   let query = "";
   let results: Match[] = [];
   let index = -1;
-  let seekBefore: string | undefined;
+  let earlier: { before: string } | { pending: Set<HTMLElement>; reads: AbortController } | undefined;
   let frame = 0;
   let pulse: Animation | undefined;
   // Cards can load, fold or revise independently of a transcript update.
   // Observe only searchable cards, and only while a query is active.
   const cards = new MutationObserver(refresh);
+  function cancelSeek() {
+    if (earlier && "reads" in earlier) earlier.reads.abort();
+    earlier = undefined;
+  }
+  // Only follow the page explicitly requested by Search earlier. Its first
+  // render may contain placeholders, even after the last page has arrived.
+  function earlierHit(blocks: ChatBlock[]) {
+    if (!earlier) return false;
+    if ("before" in earlier) {
+      const { before } = earlier;
+      const end = blocks.findIndex(b => b.id === before);
+      if (end === 0 && state.hasOlder) return false;
+      const pending = new Set<HTMLElement>();
+      for (let i = 0; i < end; i++) {
+        const el = transcript.blockNodes.get(blocks[i].id)?.el;
+        if (el) pending.add(el);
+      }
+      const reads = new AbortController();
+      earlier = { pending, reads };
+      if (!results.length) {
+        for (const el of pending) {
+          el.querySelector(".decision-stack[data-read-pending]")?.dispatchEvent(
+            new CustomEvent("findDecision", { detail: reads.signal }));
+        }
+      }
+    }
+    const { pending } = earlier;
+    const hit = results.length > 0 && pending.has(results[0].block);
+    for (const el of pending) {
+      if (!el.isConnected || !el.querySelector("[data-read-pending]") || el.querySelector('[role="alert"]')) pending.delete(el);
+    }
+    if (results.length || !pending.size) cancelSeek();
+    return hit;
+  }
   function report() {
     const status = { index: index + 1, total: results.length, hasOlder: state.hasOlder };
     post({ action: "findResult", sessionId: state.sessionId, ...status });
@@ -67,6 +101,7 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
   function jump(el: HTMLElement, rect = el.getBoundingClientRect()) {
     // A jump can be clamped to the current bottom while a card is loading.
     // The reader still chose this destination over the initial unread marker.
+    cancelSeek();
     onNavigate();
     const top = scroll.getSafeTop();
     const height = Math.max(0, scroll.readableBottom() - top);
@@ -89,7 +124,7 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
         const r = active.range.getBoundingClientRect(), box = table.getBoundingClientRect();
         if (r.left < box.left || r.right > box.right) table.scrollLeft += r.left - box.left - 16;
       }
-      const detail = el.closest(".failure-body");
+      const detail = el.closest(".failure-body, .widget-confirm-text");
       if (detail) {
         const r = active.range.getBoundingClientRect(), box = detail.getBoundingClientRect();
         if (r.top < box.top || r.bottom > box.bottom) detail.scrollTop += r.top - box.top - 8;
@@ -104,23 +139,20 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
     cards.disconnect();
     const old = results[index];
     results = [];
-    if (move || !query) seekBefore = undefined;
+    if (move || !query) cancelSeek();
     CSS.highlights?.delete("chat-find");
     if (query) {
       const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
       const blocks = transcript.getLastBlocks();
       for (const b of blocks) {
-        // Only an explicit search for an earlier page may jump to its first
-        // hit. Appends and ordinary scroll-back should keep the reader still.
-        if (b.id === seekBefore && results.length) move = true;
         const el = transcript.blockNodes.get(b.id)?.el;
         if (!el?.isConnected || b.type === "live") continue;
         matches(el, pattern, results);
         if (b.type === "card" || b.type === "widget") {
-          cards.observe(el, { subtree: true, childList: true, characterData: true, attributeFilter: ["hidden", "aria-hidden"] });
+          cards.observe(el, { subtree: true, childList: true, characterData: true, attributeFilter: ["hidden", "aria-hidden", "data-read-pending"] });
         }
       }
-      if (!state.hasOlder || blocks[0]?.id !== seekBefore) seekBefore = undefined;
+      if (earlierHit(blocks)) move = true;
       if (typeof Highlight === "function" && CSS.highlights) {
         // WebKit checks the existing set on every add(). Batch the common case
         // while keeping the constructor call below browser argument limits.
@@ -156,7 +188,11 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
     getSelectionForFind() { return window.getSelection()?.toString() || ""; },
     searchEarlier() {
       const move = flushChanges();
-      if (query && !results.length && state.hasOlder) seekBefore = transcript.getLastBlocks()[0]?.id;
+      const before = transcript.getLastBlocks()[0]?.id;
+      if (query && !results.length && state.hasOlder && before) {
+        cancelSeek();
+        earlier = { before };
+      }
       if (state.hasOlder && !transcript.isFillingOlder()) transcript.resetOlderPaging();
       return show(move);
     },
@@ -186,5 +222,5 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
     }
     return true;
   }
-  return { api, refresh, clear, scrollToItem };
+  return { api, refresh, clear, cancelSeek, scrollToItem };
 }
