@@ -9,6 +9,9 @@ struct KeyboardShortcutsSheet: View {
         let items = [
             ("Dictate in an empty composer or reply", "Hold Space"),
             ("Go back or forward", "Swipe with two fingers"),
+            ("Browse pinned chats", "↑ ↓ in the sidebar"),
+            ("Collapse or expand a group", "← → in the sidebar"),
+            ("Move a pin", "⌥↑ ⌥↓ in the sidebar"),
             ("Nest a pin", "Drag it onto a chat"),
         ]
 #else
@@ -17,7 +20,9 @@ struct KeyboardShortcutsSheet: View {
             ("Nest a pin", "Drag its handle onto a chat in Reorder mode"),
         ]
 #endif
-        return (items + [("Reply to a passage", "Select text")]).filter { matches([$0.0, $0.1, "Gestures"]) }
+        return (items + [("Reply to a passage", "Select text")]).filter {
+            matches([$0.0, $0.1, "Sidebar & Gestures"])
+        }
     }
 
     private func matches(_ words: [String]) -> Bool {
@@ -54,7 +59,7 @@ struct KeyboardShortcutsSheet: View {
                     }
                 }
                 if !hints.isEmpty {
-                    Section("Gestures") {
+                    Section("Sidebar & Gestures") {
                         ForEach(hints, id: \.title) { hint in
                             LabeledContent(hint.title, value: hint.action)
                         }

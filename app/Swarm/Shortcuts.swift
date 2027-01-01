@@ -1487,6 +1487,9 @@ struct SwarmCommands: Commands {
     let model: AppModel
     @FocusedValue(Nav.self) private var nav
     @Environment(\.settingsOpener) private var openWindow
+#if os(macOS)
+    @Environment(\.openWindow) private var openChatWindow
+#endif
 
     var body: some Commands {
         // Remove default system groups whose shortcuts collide with Agentix's own:
@@ -1539,7 +1542,11 @@ struct SwarmCommands: Commands {
         CommandGroup(replacing: .newItem) {
             item(Cmd.goToEverything)
 #if os(macOS)
-            item(Cmd.newWindow)
+            // File → New Window must also work when Settings is the only window left.
+            Button(Cmd.newWindow.title) {
+                openChatWindow(id: MacWindows.mainWindowID, value: WindowLaunch())
+            }
+            .keyboardShortcut(Cmd.newWindow.key.map { KeyboardShortcut($0, modifiers: Cmd.newWindow.modifiers) })
 #else
             if Idiom.current == .pad && UIApplication.shared.supportsMultipleScenes {
                 item(Cmd.newWindow)

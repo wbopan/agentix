@@ -259,6 +259,48 @@ struct NavigationCheck {
         return window
     }
 
+    static func transcriptActions(_ host: ChatWebHost) async throws {
+        let supportsLanding = try await host.webView.evaluateJavaScript(
+            "typeof window.SwarmChat?.scrollToItem === 'function'")
+        if supportsLanding as? Bool == true {
+            let landing = try await host.webView.evaluateJavaScript("""
+                window.SwarmChat.scrollToItem('answer', false) && !window.SwarmChat.scrollToItem('missing', false)
+                """)
+            precondition(landing as? Bool == true, "Exact message landing failed")
+            print("Exact message landing and missing item detection passed")
+        }
+
+        let supportsActions = try await host.webView.evaluateJavaScript(
+            "window.SwarmChat?.supportsConnectionActions === true")
+        guard supportsActions as? Bool == true else { return }
+        var actions: [String] = []
+        host.onConnectionAction = { actions.append($0) }
+        host.otherRouteTitle = "Alternate"
+        defer {
+            host.deliver(["type": "patch", "sessionId": "second", "connection": ""])
+            host.onConnectionAction = nil
+            host.otherRouteTitle = nil
+        }
+        func tapButtons(_ notice: String, count: Int) async throws {
+            host.deliver(["type": "patch", "sessionId": "second", "connection": notice])
+            let buttons = try await host.webView.evaluateJavaScript("""
+                (() => {
+                    const buttons = [...document.querySelectorAll('#conn-pill button')];
+                    for (const button of buttons) button.click();
+                    return buttons.length;
+                })()
+                """)
+            precondition(buttons as? Int == count, "Unexpected number of connection actions")
+        }
+        try await tapButtons("Can’t reach Hub", count: 2)
+        try await waitUntil("Connection route actions did not reach native code") {
+            actions == ["retryConnection", "switchRoute"]
+        }
+        try await tapButtons("Sign In Required", count: 1)
+        try await waitUntil("Sign-in action did not reach native code") { actions.last == "openSettings" }
+        print("WebKit reconnect, alternate route and settings actions passed")
+    }
+
     static func windows(_ directory: URL) async throws {
         let model = AppModel()
         let one = Nav(), two = Nav()
@@ -367,6 +409,7 @@ struct NavigationCheck {
         precondition(!host.finder.visible && host.finder.query.isEmpty)
         precondition(host.effectiveTopInset == restingInset)
         print("Bundled WebKit transcript, missing and present Find matches passed")
+        try await transcriptActions(host)
 
         let sibling = two.rootHost.composer!
         model.drafts.publish("first edit", for: "second", from: host)
