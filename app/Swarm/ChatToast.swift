@@ -13,14 +13,19 @@ final class ToastCenter {
         let label: String?
         let action: (() -> Void)?
         var undo: UndoTarget?
+        var navigation = false
     }
 
     private var queue: [Notice] = []
     var first: Notice? { queue.first }
 
-    func show(_ text: String, label: String? = nil, action: (() -> Void)? = nil) {
+    func show(_ text: String, label: String? = nil, navigation: Bool = false, action: (() -> Void)? = nil) {
         if action == nil, queue.contains(where: { $0.text == text && $0.action == nil }) { return }
-        queue.append(Notice(text: text, label: label, action: action))
+        queue.append(Notice(text: text, label: label, action: action, navigation: navigation))
+    }
+
+    func dismissNavigation() {
+        queue.removeAll(where: \.navigation)
     }
 
     // One target per change. Expiry must never clear the editor's typing history,

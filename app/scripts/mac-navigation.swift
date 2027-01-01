@@ -314,7 +314,14 @@ struct NavigationCheck {
             SessionSummary(id: $0, title: $0, working: false, waitingOnYou: false,
                            pin: "toplevel", updated: 1, preview: "")
         }
+        one.keys.feedback.show("Saved")
+        one.keys.feedback.show("Earlier messages", label: "Keep Searching", navigation: true) {
+            fatalError("An old lookup survived navigation")
+        }
         one.open("first")
+        precondition(one.keys.feedback.first?.text == "Saved")
+        one.keys.feedback.dismiss(one.keys.feedback.first!.id)
+        precondition(one.keys.feedback.first == nil, "An older lookup is still queued")
         two.open("second")
         one.open("peer")
         precondition(one.current == "first" && one.paneMember == "peer" && two.current == "second")

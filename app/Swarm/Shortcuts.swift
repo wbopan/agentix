@@ -634,7 +634,9 @@ struct PaletteRequest: Identifiable {
 final class Keys {
     var showShortcuts = false
     var draftReview: DraftReview?
-    var messageTarget: MessageTarget?
+    var messageTarget: MessageTarget? {
+        didSet { feedback.dismissNavigation() }
+    }
     let feedback = ToastCenter()
     var openWindow: ((WindowLaunch) -> Void)?
     var signal: Signal<ChatCommand>?

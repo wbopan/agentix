@@ -196,5 +196,21 @@ struct HubEndpointTest {
         }
         precondition(sessions == ["current"])
         print("Hub action, settings, notification and telemetry isolation passed")
+
+        let paged = try await model.api.detail("paged")
+        precondition(paged.detail.items.count == 80 && paged.detail.hasOlder)
+        model.details["paged"] = paged.detail
+        // Scroll and link navigation can reach the same cursor at once.
+        // Both must see the complete page on return, regardless of execution order.
+        let readers = (1...2).map { _ in
+            Task { @MainActor in
+                await model.loadOlder("paged")
+                precondition(model.details["paged"]?.items.count == 160)
+                precondition(model.details["paged"]?.oldestId == "item-1")
+                precondition(model.details["paged"]?.hasOlder == false)
+            }
+        }
+        for reader in readers { await reader.value }
+        print("Concurrent lookups shared the earlier page on the local Hub")
     }
 }

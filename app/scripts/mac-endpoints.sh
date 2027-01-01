@@ -30,6 +30,19 @@ for ((i=0; i<100; i++)); do
   kill -0 "$hub" "$stall"
   port=$(sed -nE 's|^swarmd listening on http://127.0.0.1:([0-9]+).*|\1|p' "$work/hub.log")
   if [[ -n "$port" && -s "$work/stall.log" ]]; then
+    # Seed two pages of read-only history in this run's private SQLite database.
+    test -f "$work/data/hub.db"
+    sqlite3 -bail "$work/data/hub.db" <<'SQL'
+.timeout 4000
+BEGIN IMMEDIATE;
+INSERT INTO sessions(id,machine,summary,detail,archived,worker,sort,stamp,item_count)
+SELECT 'paged','local',info,info,0,0,1000,'test',160
+FROM (SELECT '{"id":"paged","title":"History","working":false,"waiting_on_you":false,"updated":1000,"preview":"Archive"}' AS info);
+WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<160)
+INSERT INTO items(session,id,ord,body)
+SELECT 'paged','item-' || n,n,json_object('id','item-' || n,'ord',n,'kind','user','text','Question ' || n,'ts',n) FROM seq;
+COMMIT;
+SQL
     HOME="$work" CFFIXED_USER_HOME="$work" "$bundle/MacOS/RouteCheck" "$port" "$work/data/token" "$work/stall.log"
     exit 0
   fi

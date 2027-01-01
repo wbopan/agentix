@@ -886,10 +886,25 @@ extension AppModel {
 
     func loadOlder(_ id: String) async {
         guard let current = details[id], current.hasOlder, let before = current.oldestId, !before.isEmpty else { return }
-        guard !loadingOlder.contains(id) else { return }
-        let gen = loadGeneration[id] ?? 0
-        loadingOlder.insert(id)
-        defer { loadingOlder.remove(id) }
+        // A link, a scroll and a second window can request the same page.
+        // Every caller needs the result before inspecting the next cursor.
+        let task: Task<Void, Never>
+        if let active = loadingOlder[id] {
+            task = active
+        } else {
+            let gen = loadGeneration[id] ?? 0
+            task = Task {
+                guard !Task.isCancelled, (loadGeneration[id] ?? 0) == gen,
+                      details[id]?.oldestId == before else { return }
+                await fetchOlderPage(id, before: before, generation: gen)
+            }
+            loadingOlder[id] = task
+        }
+        await task.value
+        if loadingOlder[id] == task { loadingOlder[id] = nil }
+    }
+
+    private func fetchOlderPage(_ id: String, before: String, generation gen: Int) async {
         var attempt = 0
         while let attemptTimeout = DetailLoadPolicy.olderTimeout(attempt: attempt) {
             do {

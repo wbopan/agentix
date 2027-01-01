@@ -711,7 +711,10 @@ final class AppModel {
         for id in loading.keys { loadGeneration[id, default: 0] &+= 1 }
         loading.removeAll()
         detailLoads = DetailLoadTracker()
-        for id in loadingOlder { loadGeneration[id, default: 0] &+= 1 }
+        for (id, task) in loadingOlder {
+            loadGeneration[id, default: 0] &+= 1
+            task.cancel()
+        }
         loadingOlder.removeAll()
         loadingPeers.removeAll()
         loadingOverview.removeAll()
@@ -859,7 +862,7 @@ final class AppModel {
     var loading: [String: Task<Void, Never>] = [:]
     var loadGeneration: [String: Int] = [:]
     @ObservationIgnored var detailLoads = DetailLoadTracker()
-    var loadingOlder = Set<String>()
+    @ObservationIgnored var loadingOlder: [String: Task<Void, Never>] = [:]
     var loadingPeers = Set<String>()
     var loadingOverview = Set<String>()
     @ObservationIgnored var overviewRefresh = OverviewRefreshState()

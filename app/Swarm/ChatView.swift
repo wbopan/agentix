@@ -955,11 +955,18 @@ struct ChatView: View {
                     syncHost(forceFull: false)
                     break
                 }
-                guard detail.hasOlder, remainingPages > 0 else { break }
+                guard detail.hasOlder else { break }
+                guard remainingPages > 0 else {
+                    pauseLookup(target, stalled: false)
+                    return
+                }
                 remainingPages -= 1
                 let before = detail.oldestId
                 await model.loadOlder(sessionID)
-                if model.details[sessionID]?.oldestId == before { break }
+                if let next = model.details[sessionID], next.hasOlder, next.oldestId == before {
+                    pauseLookup(target, stalled: true)
+                    return
+                }
             }
             for _ in 0..<12 {
                 guard !Task.isCancelled, presentedTarget == target else { return }
@@ -977,6 +984,18 @@ struct ChatView: View {
             nav.keys.feedback.show("Exact message unavailable. Showing text matches.")
         } else {
             nav.keys.feedback.show("Message unavailable")
+        }
+    }
+
+    // Bound work initiated by a link, without claiming an unsearched message is missing.
+    private func pauseLookup(_ target: MessageTarget, stalled: Bool) {
+        guard !Task.isCancelled, presentedTarget == target else { return }
+        nav.keys.messageTarget = nil
+        nav.keys.feedback.show(stalled ? "Couldn’t load earlier messages" : "More history available",
+                               label: stalled ? "Retry" : "Keep Searching", navigation: true) { [weak nav, weak host] in
+            guard let nav, host?.presentedSession == target.session,
+                  nav.windowVisibleSessionIDs.contains(target.session) else { return }
+            nav.keys.messageTarget = MessageTarget(session: target.session, item: target.item, query: target.query)
         }
     }
 

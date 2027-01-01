@@ -34,7 +34,8 @@ from the sidebar. The sidebar search field lets you narrow results to
 **Messages** or browse **Archived** conversations before typing.
 Both Command Center and sidebar search show message snippets. If searching
 the Hub fails, you can retry while keeping local results. A result with a
-message ID opens the matching message when available.
+message ID opens the matching message when available. For a very long
+conversation, choose **Keep Searching** to load another batch of earlier messages.
 If an older transcript renderer cannot jump to that ID, the app offers text matches.
 
 Use **Find in Chat** in the conversation menu or ⇧⌘F to search the active
