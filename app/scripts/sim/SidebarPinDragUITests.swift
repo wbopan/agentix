@@ -161,8 +161,8 @@ final class SidebarPinDragUITests: XCTestCase {
         }
         XCTAssertTrue(progress.waitForExistence(timeout: 5) && progress.isHittable)
         if pad {
-            // The simulator can drop modifiers on the first printable key after a
-            // tap. Verify text entry and clear it before sending the archive chord.
+            // Keep the full sequence on the hardware key path. Two characters
+            // distinguish a real Select All from a plain Backspace.
             let input = app.textViews["composer-input"].firstMatch
             XCTAssertTrue(input.waitForExistence(timeout: 5) && input.isHittable)
             XCTAssertEqual(input.value as? String ?? "", "")
@@ -170,10 +170,12 @@ final class SidebarPinDragUITests: XCTestCase {
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
             app.typeKey("x", modifierFlags: [])
             XCTAssertEqual((input.value as? String)?.lowercased(), "x")
+            app.typeKey("y", modifierFlags: [])
+            XCTAssertEqual((input.value as? String)?.lowercased(), "xy")
             app.typeKey("a", modifierFlags: .command)
-            app.typeText(XCUIKeyboardKey.delete.rawValue)
+            app.typeKey(.delete, modifierFlags: [])
             XCTAssertEqual(input.value as? String ?? "", "")
-            app.typeKey("A", modifierFlags: [.command, .shift])
+            app.typeKey("a", modifierFlags: [.command, .shift])
         } else {
             // The live capsule opens Steps. The agent menu is now on the
             // native title, outside the transcript and its scrolling content.
