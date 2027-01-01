@@ -986,4 +986,53 @@ struct API {
         let (data, response) = try await session.data(for: req)
         try Self.check(data, response)
     }
+
+    // MARK: Onboarding
+
+    func onboardingStatus() async throws -> OnboardingStatusResponse {
+        let req = try request("/v1/onboarding", timeout: 10)
+        let (data, response) = try await load(req)
+        try Self.check(data, response)
+        return try await Self.decode(OnboardingStatusResponse.self, from: data)
+    }
+
+    func startOnboarding(_ payload: OnboardingStartRequest) async throws -> OnboardingStartResponse {
+        let body = try JSONEncoder().encode(payload)
+        let req = try request("/v1/onboarding/start", method: "POST", body: body, timeout: 30)
+        let (data, response) = try await load(req, critical: true)
+        try Self.check(data, response)
+        return try await Self.decode(OnboardingStartResponse.self, from: data)
+    }
+
+    /// Probes an arbitrary candidate Hub address + token before committing it to UserDefaults.
+    static func probeOnboarding(base: String, token: String) async throws -> OnboardingStatusResponse {
+        let req = try makeRequest(base: base, token: token, "/v1/onboarding", method: "GET", body: nil, timeout: 8)
+        let (session, _) = currentRestSession()
+        let (data, response) = try await session.data(for: req)
+        try check(data, response)
+        return try await decode(OnboardingStatusResponse.self, from: data)
+    }
 }
+
+struct LocalHubCandidate: Equatable, Sendable {
+    let base: String
+    let token: String
+}
+
+#if os(macOS)
+/// Detects a local single-host Agentix Hub started via `./agentix up` on this Mac.
+enum LocalHubDetector {
+    static func detect() -> LocalHubCandidate? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let hubURL = home.appendingPathComponent(".config/agentix/hub")
+        let tokenURL = home.appendingPathComponent(".agentix/hub/token")
+        guard let rawBase = try? String(contentsOf: hubURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              let rawToken = try? String(contentsOf: tokenURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawBase.isEmpty, !rawToken.isEmpty,
+              HubEndpoints.valid(rawBase, alternate: false) else { return nil }
+        return LocalHubCandidate(base: rawBase, token: rawToken)
+    }
+}
+#endif

@@ -182,6 +182,16 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     GITHUB_WEBHOOK_SECRET: credentials.GITHUB_WEBHOOK_SECRET,
     STATE: env.STATE, APNS: credentials.APNS, APNS_TOPIC: credentials.APNS_TOPIC, pushPost: apns.post,
   });
+  // Preserve name/language set during first-run onboarding when restarted with default CLI person flags.
+  const savedOnboarding = hub.appState.onboarding();
+  if (who.name === "the user" && (savedOnboarding?.person_name || savedOnboarding?.person_lang)) {
+    setPerson(
+      who.id,
+      savedOnboarding.person_name ?? who.name,
+      who.pronoun,
+      savedOnboarding.person_lang ?? who.lang,
+    );
+  }
   if (options.local) storage.stop();
   else storage.restoreAlarm();
   const base = `http://${hostForUrl(options.host)}:${options.port}`;

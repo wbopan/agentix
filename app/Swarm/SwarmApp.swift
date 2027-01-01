@@ -34,6 +34,7 @@ struct SwarmApp: App {
                 }
                 model.consumePendingNotificationDrafts()
                 model.start()
+                model.presentOnboardingIfNeededOnLaunch()
 #if os(macOS)
                 MacWindows.reopenMainWindow = { openMainWindow(id: MacWindows.mainWindowID) }
 #endif
@@ -2754,6 +2755,19 @@ struct RootView: View {
 #if os(iOS)
         .sheet(isPresented: $model.showSettings) { SettingsView().environment(model) }
 #endif
+        .sheet(isPresented: $model.showOnboarding) {
+            OnboardingView().environment(model).environment(nav)
+        }
+        .onChange(of: model.connected, initial: true) { _, isConnected in
+            if isConnected { model.refreshOnboardingStatusIfNeeded() }
+        }
+        .onChange(of: model.boardIDs) { _, _ in
+            if let pending = model.pendingOnboardingAgent,
+               let sid = model.sessionID(forAgentName: pending) {
+                model.pendingOnboardingAgent = nil
+                nav.open(sid)
+            }
+        }
         .modifier(BugReportSheetHost())
         .onReceive(NotificationCenter.default.publisher(for: .deviceShaken)) { _ in
             BugReport.begin(model: model, nav: nav)
@@ -2907,8 +2921,12 @@ private struct Detail: View {
                 ContentUnavailableView {
                     Label(model.connected ? "Waiting for Everything" : "Not connected", systemImage: "network")
                 } description: {
-                    Text(model.lastError ?? "Connect a runner to start.")
+                    Text(model.lastError ?? "Connect a Hub to start.")
                 } actions: {
+                    if !model.connected {
+                        Button("Set Up Agentix") { model.showOnboarding = true }
+                            .buttonStyle(.borderedProminent)
+                    }
                     Button("Show Sidebar") { nav.toggle() }
                 }
             }

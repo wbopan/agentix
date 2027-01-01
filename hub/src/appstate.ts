@@ -26,6 +26,15 @@ export function appPref(key: string, value: unknown): unknown {
   return option;
 }
 
+export interface OnboardingState {
+  completed: boolean;
+  completed_at?: number;
+  setup_agent?: string;
+  goals?: string[];
+  person_name?: string;
+  person_lang?: "en" | "zh";
+}
+
 export class AppState {
   constructor(private sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, body TEXT NOT NULL)");
@@ -47,6 +56,25 @@ export class AppState {
 
   setHomeAgent(name: string): void {
     this.write("home_agent", name);
+  }
+
+  onboarding(): OnboardingState | undefined {
+    const value = this.read("onboarding");
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const obj = value as Partial<OnboardingState>;
+    if (typeof obj.completed !== "boolean") return undefined;
+    return {
+      completed: obj.completed,
+      ...(typeof obj.completed_at === "number" ? { completed_at: obj.completed_at } : {}),
+      ...(typeof obj.setup_agent === "string" && obj.setup_agent ? { setup_agent: obj.setup_agent } : {}),
+      ...(Array.isArray(obj.goals) ? { goals: obj.goals.filter((g): g is string => typeof g === "string") } : {}),
+      ...(typeof obj.person_name === "string" && obj.person_name ? { person_name: obj.person_name } : {}),
+      ...(obj.person_lang === "en" || obj.person_lang === "zh" ? { person_lang: obj.person_lang } : {}),
+    };
+  }
+
+  setOnboarding(state: OnboardingState): void {
+    this.write("onboarding", state);
   }
 
   /** The most recent local engine identity. */
