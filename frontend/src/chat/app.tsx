@@ -331,8 +331,8 @@ import "../fileview/main";
   });
 
   const tools = createMarkdownTools(scroll, copyText, effectiveTheme);
-  const find = createChatFind(appState, reconciler, scroll, postToSwift);
   const unread = createUnread(appState, reconciler, scroll, postToSwift);
+  const find = createChatFind(appState, reconciler, scroll, postToSwift, unread.cancelLanding);
   // Opening a disclosure at the tail should leave its heading under the pointer.
   root.addEventListener("click", e => {
     const summary = (e.target as Element).closest("summary");

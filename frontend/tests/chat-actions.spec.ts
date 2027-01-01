@@ -32,14 +32,19 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
   const test = base.extend({ browserName, viewport: { width: 560, height: 840 } });
   const phone = base.extend({ browserName, viewport: { width: 393, height: 680 }, hasTouch: true, isMobile: true });
 
-  for (const scenario of ["long", "short", "navigated", "end", "immediate"] as const) {
+  for (const scenario of ["long", "short", "navigated", "end", "immediate", "find", "item", "miss"] as const) {
     phone("opening an unread decision respects its loaded height and the reader: " + scenario + " @gate", async ({ page }) => {
       const text = scenario === "short" ? "Brief" : "Many lines of background. ".repeat(35).trim();
       const card = { blocks: [{ type: "section", text }, ...decision.card.blocks] };
       const history = Array.from({ length: 15 }, (_, i) => ({
         id: "history-" + i, kind: "user", text: "Earlier request " + i, ord: i, ts: i + 1,
       }));
+      const hasTarget = scenario === "find" || scenario === "item" || scenario === "miss";
       const items = [...history, { ...tool({ bubbles: [], decision_ids: ["msg_1"] }), ord: 16 }];
+      if (hasTarget) items.push({
+        ...tool({ ids: ["msg_2"], head_id: "msg_2", bubbles: ["Last landmark"] }), id: "ending", ord: 17, ts: 101,
+      });
+      const target = page.getByText("Last landmark", { exact: true });
       let release!: () => void;
       const held = new Promise<void>(resolve => { release = resolve; });
       await page.route("**/v1/decisions/msg_1", async route => {
@@ -67,24 +72,109 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
             top = await position();
             expect(top).toBeLessThan(initial);
           } else if (scenario === "end") await page.keyboard.press("End");
+          else if (hasTarget) {
+            // The destination is at the temporary bottom while the card loads.
+            if (scenario === "find") expect(await page.evaluate(() => window.ChatFind!.find("Last landmark").total)).toBe(1);
+            if (scenario === "item") expect(await page.evaluate(() => window.SwarmChat!.scrollToItem!("ending", false))).toBe(true);
+            if (scenario === "miss") {
+              expect(await page.evaluate(() => window.ChatFind!.find("missing").total)).toBe(0);
+              expect(await page.evaluate(() => window.SwarmChat!.scrollToItem!("missing", false))).toBe(false);
+            }
+            await expect(target).toBeInViewport();
+          }
           await page.waitForTimeout(850);
           expect(await reads()).toEqual([]);
         }
       } finally { release(); }
       const lastChoice = page.locator(".live-decision .icard-radio").last();
       await expect(lastChoice).toBeVisible();
+      if (scenario === "find" || scenario === "item") {
+        await expect.poll(reads).toEqual([101]);
+        await expect(marker).not.toBeInViewport();
+        await expect(target).toBeInViewport({ ratio: 1 });
+        return;
+      }
       if (scenario !== "short" && scenario !== "end") {
         await page.waitForTimeout(1050);
         expect.soft(await reads()).toEqual([]);
         if (scenario === "navigated") expect(Math.abs(await position() - top)).toBeLessThan(2);
         else await expect(marker).toBeInViewport();
         await expect(lastChoice).not.toBeInViewport();
+        if (hasTarget) await expect(target).not.toBeInViewport();
         await page.evaluate(() => window.SwarmChat!.receive({ type: "command", name: "scrollToBottom" }));
       }
       await expect(lastChoice).toBeInViewport();
-      await expect.poll(reads).toEqual([100]);
+      await expect.poll(reads).toEqual([hasTarget ? 101 : 100]);
     });
   }
+
+  test("Find updates as a decision loads, defers and resumes @gate", async ({ page }) => {
+    const card = { blocks: [{ type: "section", text: "Review the checklist before publishing." }, ...decision.card.blocks] };
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/v1/decisions/msg_1", async route => {
+      await held;
+      await route.fulfill({ json: [{ ...decision, card }] });
+    });
+    const result = () => page.evaluate(() => {
+      const latest = window.__swarmSent.findLast(m => m.action === "findResult");
+      const active = CSS.highlights.get("chat-find-active");
+      return [latest.index, latest.total, active ? [...active][0].toString() : null];
+    });
+    try {
+      await visit(page, [tool({ bubbles: [], decision_ids: ["msg_1"] })]);
+      await expect(page.locator("[data-read-pending]")).toHaveCount(1);
+      expect(await page.evaluate(() => window.ChatFind!.find("checklist").total)).toBe(0);
+    } finally { release(); }
+    await expect.poll(result).toEqual([1, 1, "checklist"]);
+    expect(await page.evaluate(() => window.ChatFind!.findStep(1).total)).toBe(1);
+    const defer = page.getByRole("button", { name: "Not now" });
+    await defer.click();
+    await expect.poll(result).toEqual([0, 0, null]);
+    await page.getByRole("button", { name: "Resume" }).click();
+    await expect.poll(result).toEqual([1, 1, "checklist"]);
+    // The native bar may advance as soon as React commits, before the next frame.
+    const step = await defer.evaluate(button => new Promise(resolve => {
+      const observer = new MutationObserver(() => {
+        if (button.getAttribute("aria-expanded") !== "false") return;
+        observer.disconnect();
+        const before = window.__swarmSent.length;
+        const status = window.ChatFind!.findStep(1);
+        resolve([status.total, window.__swarmSent.slice(before).filter(m => m.action === "findResult").length]);
+      });
+      observer.observe(button, { attributeFilter: ["aria-expanded"] });
+      button.click();
+    }));
+    expect(step).toEqual([0, 1]);
+    await page.evaluate(() => window.ChatFind!.findClear());
+    await page.getByRole("button", { name: "Resume" }).click();
+    await expect(defer).toBeVisible();
+    expect(await result()).toEqual([0, 0, null]);
+  });
+
+  test("Find keeps the active match when a previous decision folds @gate", async ({ page }) => {
+    const cards = ["First", "Second"].map((label, i) => ({
+      ...decision, message_id: "msg_" + (i + 1),
+      card: { blocks: [{ type: "section", text: label + " checklist" }, ...decision.card.blocks] },
+    }));
+    await page.route("**/v1/decisions/msg_1", route => route.fulfill({ json: cards }));
+    await visit(page, [tool({ bubbles: [], decision_ids: ["msg_1", "msg_2"] })]);
+    const first = page.locator(".live-decision").first();
+    const position = () => page.evaluate(() => {
+      const latest = window.__swarmSent.findLast(m => m.action === "findResult");
+      const active = CSS.highlights.get("chat-find-active");
+      const container = active && ([...active][0] as Range).startContainer.parentElement;
+      return [latest.index, latest.total, container?.closest("[data-card-msg]")?.getAttribute("data-card-msg")];
+    });
+    await expect(page.locator(".live-decision")).toHaveCount(2);
+    expect(await page.evaluate(() => window.ChatFind!.find("checklist").total)).toBe(2);
+    await page.evaluate(() => window.ChatFind!.findStep(1));
+    await expect.poll(position).toEqual([2, 2, "msg_2"]);
+    await first.getByRole("button", { name: "Not now" }).click();
+    await expect.poll(position).toEqual([1, 1, "msg_2"]);
+    await first.getByRole("button", { name: "Resume" }).click();
+    await expect.poll(position).toEqual([2, 2, "msg_2"]);
+  });
 
   test("suggestions respect blocked composers and only insert on supported hosts", async ({ page }) => {
     const items = [tool({ suggested_replies: ["Review first", "Send this"] })];

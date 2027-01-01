@@ -15,6 +15,8 @@ you. Use **Jump to latest** to catch up.
 
 In the browser, open **Find in conversation** with the search button or
 Ctrl/Command + Shift + F. Enter and Shift + Enter move between matches.
+Matches update as cards load, fold and reopen. A successful jump takes
+precedence over the initial **New** position, even if a card is still loading.
 **Search earlier** loads another page of history. If the current page has no
 matches, Find jumps to the first match on the earlier page. **Retry search**
 keeps your query after a connection failure. Escape closes Find.

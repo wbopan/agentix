@@ -49,19 +49,25 @@ function matches(block: HTMLElement, pattern: RegExp, out: Match[]) {
 }
 
 export function createChatFind(state: AppState, transcript: ReconcilerController, scroll: ScrollController,
-  post: (msg: Record<string, unknown>) => void) {
+  post: (msg: Record<string, unknown>) => void, onNavigate: () => void) {
   let query = "";
   let results: Match[] = [];
   let index = -1;
   let seekBefore: string | undefined;
   let frame = 0;
   let pulse: Animation | undefined;
+  // Cards can load, fold or revise independently of a transcript update.
+  // Observe only searchable cards, and only while a query is active.
+  const cards = new MutationObserver(refresh);
   function report() {
     const status = { index: index + 1, total: results.length, hasOlder: state.hasOlder };
     post({ action: "findResult", sessionId: state.sessionId, ...status });
     return status;
   }
   function jump(rect: DOMRect) {
+    // A jump can be clamped to the current bottom while a card is loading.
+    // The reader still chose this destination over the initial unread marker.
+    onNavigate();
     const top = scroll.getSafeTop();
     const height = Math.max(0, scroll.readableBottom() - top);
     scroll.jumpTo(scrollY + rect.top - top - Math.max(12, (height - rect.height) / 2));
@@ -93,6 +99,9 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
     return report();
   }
   function scan(move: boolean) {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    cards.disconnect();
     const old = results[index];
     results = [];
     if (move || !query) seekBefore = undefined;
@@ -105,7 +114,11 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
         // hit. Appends and ordinary scroll-back should keep the reader still.
         if (b.id === seekBefore && results.length) move = true;
         const el = transcript.blockNodes.get(b.id)?.el;
-        if (el?.isConnected && b.type !== "live") matches(el, pattern, results);
+        if (!el?.isConnected || b.type === "live") continue;
+        matches(el, pattern, results);
+        if (b.type === "card" || b.type === "widget") {
+          cards.observe(el, { subtree: true, childList: true, characterData: true, attributeFilter: ["hidden", "aria-hidden"] });
+        }
       }
       if (!state.hasOlder || blocks[0]?.id !== seekBefore) seekBefore = undefined;
       if (typeof Highlight === "function" && CSS.highlights) {
@@ -117,28 +130,40 @@ export function createChatFind(state: AppState, transcript: ReconcilerController
         CSS.highlights.set("chat-find", all);
       }
     }
-    index = !move && old ? results.findIndex(m => m.block === old.block && m.offset === old.offset) : -1;
+    index = -1;
+    if (!move && old) {
+      // Inserting a sibling in a stack shifts text offsets within the block.
+      index = results.findIndex(m => m.range.startContainer === old.range.startContainer && m.range.startOffset === old.range.startOffset);
+      if (index < 0) index = results.findIndex(m => m.block === old.block && m.offset === old.offset);
+    }
     if (index < 0 && results.length) index = 0;
-    return show(move);
+    return move;
+  }
+  // A key press can arrive before the observer or the next animation frame.
+  // Rebuild the ranges before stepping, then report only the final selection.
+  function flushChanges() {
+    return (frame || cards.takeRecords().length) ? scan(false) : false;
   }
   const api = {
-    find(text: string) { query = text; return scan(true); },
+    find(text: string) { query = text; return show(scan(true)); },
     findStep(delta: number) {
+      flushChanges();
       if (results.length) index = (index + (delta < 0 ? -1 : 1) + results.length) % results.length;
       return show(true);
     },
-    findJump() { return show(true); },
-    findClear() { query = ""; return scan(false); },
+    findJump() { flushChanges(); return show(true); },
+    findClear() { query = ""; return show(scan(false)); },
     getSelectionForFind() { return window.getSelection()?.toString() || ""; },
     searchEarlier() {
+      const move = flushChanges();
       if (query && !results.length && state.hasOlder) seekBefore = transcript.getLastBlocks()[0]?.id;
       if (state.hasOlder && !transcript.isFillingOlder()) transcript.resetOlderPaging();
-      return report();
+      return show(move);
     },
   };
   function refresh() {
     if (!query || frame) return;
-    frame = requestAnimationFrame(() => { frame = 0; if (query) scan(false); });
+    frame = requestAnimationFrame(() => { frame = 0; if (query) show(scan(false)); });
   }
   function clear() {
     pulse?.cancel();
