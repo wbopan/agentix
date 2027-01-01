@@ -1063,7 +1063,11 @@ test("failure and context links reveal their exact steps without sending or repl
   await expect(page.locator(".ad-event")).toContainText("Context recycled");
   await page.locator(".ad-close").click();
   await page.setViewportSize({ width: 610, height: 700 });
-  await frame.locator(".working-capsule .live-shell").click();
+  const capsule = frame.locator(".working-capsule .live-shell");
+  await expect(capsule).not.toBeInViewport();
+  await page.getByRole("button", { name: "Jump to latest" }).click();
+  await expect(capsule).toBeInViewport();
+  await capsule.click();
   await expect(page.locator(".ad-step.selected")).toBeInViewport();
   await expect(page.locator(".ad-step.selected .ad-step-pre")).toHaveText("No results");
   await page.locator(".ad-close").click();
@@ -1215,71 +1219,86 @@ test("a missing network hint still allows the feed to connect and reconnect", as
   } finally { await safari.close(); }
 });
 
-test("a stalled list refresh still times out and retries without AbortSignal.timeout", async ({ page, context }) => {
-  const id = await newConversation("Track reconnects");
-  await page.clock.install();
-  await signIn(page, "#/chat/" + id);
-  const frame = chatFrame(page);
-  await expect(frame.getByText("Track reconnects")).toBeVisible();
-  expect(await page.evaluate(() => {
-    Object.defineProperty(AbortSignal, "timeout", { value: undefined });
-    return typeof AbortSignal.timeout;
-  })).toBe("undefined");
-  const pill = frame.locator("#conn-pill");
-  await context.setOffline(true);
-  await expect(pill).toHaveText("Offline");
-  let waiting = false;
-  await page.route(url => url.pathname === "/v1/sessions", () => { waiting = true; }, { times: 1 });
-  await context.setOffline(false);
-  await expect.poll(() => waiting).toBe(true);
-  const retry = pill.getByRole("button", { name: "Retry" });
-  await page.clock.fastForward(15_000);
-  await expect(retry).toBeHidden();
-  await page.clock.fastForward(6_000);
-  await expect(retry).toBeVisible();
-  await retry.click();
-  await expect(pill).toBeHidden();
-  hub.emit({ type: "items", session: id, remove: [], upsert: [
-    { id: id + "-reply", ord: 5, kind: "agent", text: "Caught up", ts: Date.now() / 1000 },
-  ] });
-  await expect(frame.getByText("Caught up")).toBeVisible();
+// Stop the clock before each timeout. A slow click must never race the
+// automatic retry, and both paths must receive a new event from the Hub.
+for (const recovery of ["manual", "automatic"]) test.describe(recovery + " recovery", () => {
+  async function recover(page: Page) {
+    const pill = chatFrame(page).locator("#conn-pill");
+    const retry = pill.getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible();
+    if (recovery === "manual") {
+      await retry.click();
+      // The iframe bridge delivers the click on a zero-delay timer.
+      await page.clock.runFor(16);
+    } else await page.clock.fastForward(1500);
+    await expect(retry).toBeHidden();
+    await page.clock.resume();
+    await expect(pill).toBeHidden();
+  }
+
+  test("a stalled list refresh still times out and retries without AbortSignal.timeout", async ({ page, context }) => {
+    const id = await newConversation("Track reconnects");
+    await page.clock.install();
+    await signIn(page, "#/chat/" + id);
+    const frame = chatFrame(page);
+    await expect(frame.getByText("Track reconnects")).toBeVisible();
+    expect(await page.evaluate(() => {
+      Object.defineProperty(AbortSignal, "timeout", { value: undefined });
+      return typeof AbortSignal.timeout;
+    })).toBe("undefined");
+    const pill = frame.locator("#conn-pill");
+    await context.setOffline(true);
+    await expect(pill).toHaveText("Offline");
+    let waiting = false;
+    await page.route(url => url.pathname === "/v1/sessions", () => { waiting = true; }, { times: 1 });
+    await context.setOffline(false);
+    await expect.poll(() => waiting).toBe(true);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    await page.clock.fastForward(15_000);
+    await expect(pill.getByRole("button", { name: "Retry" })).toBeHidden();
+    await page.clock.fastForward(6_000);
+    await recover(page);
+    hub.emit({ type: "items", session: id, remove: [], upsert: [
+      { id: id + "-reply", ord: 5, kind: "agent", text: "Caught up", ts: Date.now() / 1000 },
+    ] });
+    await expect(frame.getByText("Caught up")).toBeVisible();
+  });
+
+  for (const loss of ["handshake", "heartbeat"]) test(`a silent socket ${loss} times out and the next real feed replaces it`, async ({ page }) => {
+    const id = await newConversation("Handshake");
+    let first = true, intercepted!: () => void;
+    const held = new Promise<void>(resolve => { intercepted = resolve; });
+    await page.routeWebSocket(/\/v1\/events\?/, ws => {
+      const server = ws.connectToServer();
+      if (!first) return;
+      first = false;
+      server.onMessage(data => {
+        if (loss === "handshake" || data === "pong") intercepted();
+        else ws.send(data);
+      });
+    });
+    await page.clock.install();
+    await signIn(page, "#/chat/" + id);
+    const frame = chatFrame(page);
+    await expect(frame.getByText("Handshake", { exact: true })).toBeVisible();
+    if (loss === "heartbeat") {
+      hub.emit({ type: "items", session: id, remove: [], upsert: [
+        { id: id + "-a1", ord: 5, kind: "agent", text: "First feed", ts: Date.now() / 1000 },
+      ] });
+      await expect(frame.getByText("First feed")).toBeVisible();
+      await page.clock.fastForward(26_000);
+    }
+    await held;
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    await page.clock.fastForward(21_000);
+    await recover(page);
+    hub.emit({ type: "items", session: id, remove: [], upsert: [
+      { id: id + "-a1", ord: 5, kind: "agent", text: "Fresh feed", ts: Date.now() / 1000 },
+    ] });
+    await expect(frame.getByText("Fresh feed")).toBeVisible();
+  });
 });
 
-for (const loss of ["handshake", "heartbeat"]) test(`a silent socket ${loss} times out and the next real feed replaces it`, async ({ page }) => {
-  const id = await newConversation("Handshake");
-  let first = true, intercepted!: () => void;
-  const held = new Promise<void>(resolve => { intercepted = resolve; });
-  await page.routeWebSocket(/\/v1\/events\?/, ws => {
-    const server = ws.connectToServer();
-    if (!first) return;
-    first = false;
-    server.onMessage(data => {
-      if (loss === "handshake" || data === "pong") intercepted();
-      else ws.send(data);
-    });
-  });
-  await page.clock.install();
-  await signIn(page, "#/chat/" + id);
-  const frame = chatFrame(page);
-  await expect(frame.getByText("Handshake", { exact: true })).toBeVisible();
-  if (loss === "heartbeat") {
-    hub.emit({ type: "items", session: id, remove: [], upsert: [
-      { id: id + "-a1", ord: 5, kind: "agent", text: "First feed", ts: Date.now() / 1000 },
-    ] });
-    await expect(frame.getByText("First feed")).toBeVisible();
-    await page.clock.fastForward(26_000);
-  }
-  await held;
-  await page.clock.fastForward(21_000);
-  const retry = frame.locator("#conn-pill").getByRole("button", { name: "Retry" });
-  await expect(retry).toBeVisible();
-  await retry.click();
-  await expect(frame.locator("#conn-pill")).toBeHidden();
-  hub.emit({ type: "items", session: id, remove: [], upsert: [
-    { id: id + "-a1", ord: 5, kind: "agent", text: "Fresh feed", ts: Date.now() / 1000 },
-  ] });
-  await expect(frame.getByText("Fresh feed")).toBeVisible();
-});
 test("web links open outside the transcript and retain the unsent reply", async ({ page, context }) => {
   const id = await newConversation("Follow a link");
   const url = hub.url + "/manifest.webmanifest";
