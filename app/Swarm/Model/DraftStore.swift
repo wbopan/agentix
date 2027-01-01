@@ -2,7 +2,7 @@ import AgentixCore
 import Foundation
 
 /// The scope is an opaque local identifier. A primary/alternate route change leaves it intact.
-/// Only composer text lives here. Attachment bytes and audio use their own caches.
+/// Only text and recovery flags live here. Attachment bytes and audio use their own caches.
 @MainActor
 final class DraftStore {
     private let file: URL
@@ -48,10 +48,12 @@ final class DraftStore {
     private struct Snapshot: Codable {
         let values: [String: String]
         let awaiting: [Interrupted]
+        let fileSessions: Set<String>?
     }
 
     private var values: [String: String] = [:]
     private var awaiting: [Interrupted] = []
+    private var fileSessions = Set<String>()
     // In-flight sends only become reviewable after a restart. The live app already
     // owns their retry state and must not offer a second path to send them.
     private let interrupted = Keyed<[Interrupted]>()
@@ -73,6 +75,8 @@ final class DraftStore {
             let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
             values = snapshot.values
             awaiting = snapshot.awaiting
+            fileSessions = snapshot.fileSessions ?? []
+            for session in fileSessions { cues[session] = true }
             for entry in awaiting {
                 interrupted[entry.session] = (interrupted.peek(entry.session) ?? []) + [entry]
             }
@@ -85,10 +89,26 @@ final class DraftStore {
         }
     }
 
-    var isEmpty: Bool { values.isEmpty && awaiting.isEmpty }
+    var isEmpty: Bool { values.isEmpty && awaiting.isEmpty && fileSessions.isEmpty }
     func hasDraft(_ session: String) -> Bool {
-        cues[session] == true || !recoverable(session).isEmpty || ChatMediaCache.shared.pendingFileIDs[session] != nil
+        cues[session] == true || !recoverable(session).isEmpty
     }
+    // Remember the presence of attachments, never their names, paths or contents.
+    // The in-memory file list survives chat and window changes but not a relaunch.
+    func consumeMissingFiles(_ session: String) -> Bool {
+        guard fileSessions.contains(session), ChatMediaCache.shared.pendingFileIDs.peek(session) == nil else { return false }
+        setFilePresence(false, in: session)
+        flush()
+        return true
+    }
+
+    private func setFilePresence(_ present: Bool, in session: String) {
+        guard present != fileSessions.contains(session) else { return }
+        if present { fileSessions.insert(session) } else { fileSessions.remove(session) }
+        cues[session] = present || values[session] != nil
+        dirty = true
+    }
+
     func recoverable(_ session: String) -> [Interrupted] { interrupted[session] ?? [] }
 
     /// Atomically hand off typed text to an unconfirmed send before emptying the editor.
@@ -96,6 +116,7 @@ final class DraftStore {
     func beginSend(_ session: String, text: String, hasAttachments: Bool, from sender: ChatWebHost? = nil) -> String {
         let id = UUID().uuidString.lowercased()
         retainSend(id, session: session, text: text, hasAttachments: hasAttachments)
+        if hasAttachments { setFilePresence(false, in: session) }
         // Use the last value seen by this editor. Sending can trim text,
         // expand mentions or occur before the final keystroke was synced.
         if let sender, sender.syncedDraft != (values[session] ?? "") {
@@ -130,7 +151,7 @@ final class DraftStore {
             let text = newValue.flatMap { $0.isEmpty ? nil : $0 }
             guard !session.isEmpty, values[session] != text else { return }
             values[session] = text
-            cues[session] = text != nil
+            cues[session] = text != nil || fileSessions.contains(session)
             dirty = true
             pending?.cancel()
             if text == nil {
@@ -180,6 +201,10 @@ final class DraftStore {
     /// File-only edits may not change the text at all. Forward those edits to other
     /// views of this draft without storing file data or replacing a divergent list.
     func publishFiles(_ files: [PendingFile], replacing previous: [String], for session: String, from sender: ChatWebHost) {
+        if files.isEmpty != previous.isEmpty {
+            setFilePresence(!files.isEmpty, in: session)
+            flush()
+        }
         for editor in editors.allObjects where editor !== sender && editor.draftStore === self {
             guard let composer = editor.composer, composer.config.screen == .chat,
                   composer.config.sessionId == session, !composer.config.readOnly else { continue }
@@ -190,6 +215,10 @@ final class DraftStore {
     func migrate(from old: String, to new: String) {
         guard old != new, !new.isEmpty else { return }
         for editor in editors.allObjects where editor.composer?.config.sessionId == old { editor.flushDraft() }
+        if fileSessions.contains(old) {
+            setFilePresence(false, in: old)
+            setFilePresence(true, in: new)
+        }
         for index in awaiting.indices where awaiting[index].session == old {
             awaiting[index].session = new
             dirty = true
@@ -223,7 +252,8 @@ final class DraftStore {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(Snapshot(values: values, awaiting: awaiting))
+            let snapshot = Snapshot(values: values, awaiting: awaiting, fileSessions: fileSessions.isEmpty ? nil : fileSessions)
+            let data = try JSONEncoder().encode(snapshot)
 #if os(iOS)
             try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
 #else

@@ -519,6 +519,10 @@ struct ChatView: View {
                     nav.keys.feedback.show("Microphone selection changed to automatic")
                 }
             }
+            .onChange(of: handlesCommands ? sessionID : nil, initial: true) { _, session in
+                guard let session, model.drafts.consumeMissingFiles(session) else { return }
+                nav.keys.feedback.show("Draft attachments couldn’t be restored. Add them again before sending.")
+            }
             .onChange(of: model.drafts.recoverable(sessionID).first, initial: true) { _, entry in
                 let keys = nav.keys
                 guard entry != nil, keys.draftReview?.session != sessionID else { return }

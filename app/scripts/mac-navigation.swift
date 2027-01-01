@@ -678,13 +678,17 @@ struct NavigationCheck {
         let memo = Attachment(name: "memo.txt", mime: "text/plain", data: Data("shared memo".utf8))
         precondition(host.composer!.addFiles([memo]) == 1)
         precondition(model.drafts.hasDraft("second"))
+        let relaunch = DraftStore()
+        precondition(relaunch.hasDraft("second") && !relaunch.consumeMissingFiles("second"))
         precondition(sibling.state.attachments.first?.attachment.data == memo.data,
                      "The second window is missing a file in the same draft")
         precondition(sibling.addFiles([memo]) == 0 && sibling.state.attachments.count == 1)
         sibling.clearDraft()
         precondition(host.composer!.state.attachments.isEmpty, "Clearing left a stale file in the other window")
-        precondition(!model.drafts.hasDraft("second"))
-        print("Attachment-only drafting and clearing in another window passed")
+        precondition(!model.drafts.hasDraft("second") && !DraftStore().hasDraft("second"))
+        precondition(relaunch.consumeMissingFiles("second"))
+        precondition(!relaunch.hasDraft("second") && !relaunch.consumeMissingFiles("second"))
+        print("Attachment-only drafting, cross-window clearing and a single relaunch warning passed")
 
         let recordings = VoiceDrafts.shared
         let recording = recordings.begin(chat: "second")
