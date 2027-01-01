@@ -392,6 +392,10 @@ struct NavigationCheck {
         precondition(MacWindows.swipeController(for: a) != nil &&
                      MacWindows.swipeController(for: a) !== MacWindows.swipeController(for: b))
         precondition(WindowLaunch(session: "first") != WindowLaunch(session: "first"))
+        let search = WindowLaunch(session: "first", message: "answer", searchQuery: "navigationfixture")
+        let restored = try JSONDecoder().decode(WindowLaunch.self, from: JSONEncoder().encode(search))
+        precondition(restored.message == "answer" && restored.searchQuery == "navigationfixture")
+        precondition(WindowLaunch(session: "first", searchQuery: "first").searchQuery == nil)
         model.sessions = ["first", "second"].map {
             SessionSummary(id: $0, title: $0, working: false, waitingOnYou: false,
                            pin: "toplevel", updated: 1, preview: "")

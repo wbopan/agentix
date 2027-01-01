@@ -197,6 +197,10 @@ struct HubEndpointTest {
         precondition(sessions == ["current"])
         print("Hub action, settings, notification and telemetry isolation passed")
 
+        let hits = try await model.api.searchSessions("Question 159", bodiesOnly: true)
+        precondition(hits.count == 1 && hits.first?.id == "paged" && hits.first?.sourceId == "item-159")
+        print("Hub message search returned the matching transcript item")
+
         let paged = try await model.api.detail("paged")
         precondition(paged.detail.items.count == 80 && paged.detail.hasOlder)
         precondition(paged.detail.state.offline == true && paged.detail.state.machine == "local")

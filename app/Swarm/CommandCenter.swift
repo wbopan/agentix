@@ -342,7 +342,7 @@ struct CommandCenter: View {
             switch row.kind {
             case .agent:
                 close()
-                open(WindowLaunch(session: row.id, message: row.message))
+                open(WindowLaunch(session: row.id, message: row.message, searchQuery: bodyQuery))
             case .command(let cmd):
                 guard let page = Page(rawValue: cmd.id) else { return }
                 close()

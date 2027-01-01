@@ -7,14 +7,17 @@ struct WindowLaunch: Codable, Hashable {
     let scope: String
     let session: String?
     let message: String?
+    let searchQuery: String?
     let page: String?
     let pane: Nav.Pane?
 
-    init(session: String? = nil, message: String? = nil, page: Page? = nil, pane: Nav.Pane? = nil) {
+    init(session: String? = nil, message: String? = nil, searchQuery: String? = nil,
+         page: Page? = nil, pane: Nav.Pane? = nil) {
         nonce = UUID()
         scope = API.serverScope
         self.session = session
         self.message = message
+        self.searchQuery = message == nil ? nil : searchQuery
         self.page = page?.rawValue
         self.pane = pane
     }
@@ -126,7 +129,7 @@ struct WindowRoutes: ViewModifier {
             if model.manualUnread.peek(target) == true { model.markRead(target, force: true) }
             nav.openInMain(target)
             if let item = launch.message {
-                nav.keys.messageTarget = MessageTarget(session: target, item: item)
+                nav.keys.messageTarget = MessageTarget(session: target, item: item, query: launch.searchQuery)
             }
             if let pane = launch.pane {
                 switch pane {
