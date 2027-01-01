@@ -4,6 +4,7 @@ import { InteractiveCard, type CardRenderCtx } from "./Cards";
 import { FoldingCard } from "./FoldingCard";
 import { draftStore } from "./draft-store";
 import { formatCardRelative, L, sameOriginFetchUrl } from "./format";
+import { withRequestTimeout } from "./local-request";
 import type { ChatBlock } from "./types";
 
 const path = (id: string) => sameOriginFetchUrl("/v1/decisions/" + id);
@@ -35,7 +36,9 @@ function subscribeStandalone() {
 async function answer(ctx: CardRenderCtx, id: string, input: DecisionAnswer) {
   const payload = JSON.stringify(input);
   if (location.protocol !== "swarm:") {
-    const res = await fetch(path(id), { method: "POST", headers: { "Content-Type": "application/json" }, body: payload, signal: AbortSignal.timeout(15000) });
+    const res = await withRequestTimeout(15_000, signal => fetch(path(id), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: payload, signal,
+    }));
     if (!res.ok) throw new Error(res.status >= 400 && res.status < 500 ? "Rejected" : "Unconfirmed");
     return;
   }

@@ -166,6 +166,40 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     const selector = question ? ".live-decision" : ".widget-draft";
     const initial = question ? [decision] : draft;
 
+    test(type + " submits once without AbortSignal.timeout and reconciles a late response", async ({ page }) => {
+      await page.clock.install();
+      await page.addInitScript(() => addEventListener("DOMContentLoaded", () => {
+        Object.defineProperty(AbortSignal, "timeout", { value: undefined });
+      }));
+      const posts: unknown[] = [];
+      const settled = question ? [{ ...decision, status: "answered_text", answer_message_id: "owner#4", answer_text: "Review" }] :
+        { ...draft, status: "submitted", body: "Review" };
+      let acknowledged = 0;
+      await page.route(url, async route => {
+        const payload = route.request().postDataJSON();
+        if (payload && payload.action !== "read") {
+          posts.push(payload);
+          return; // The server handled the request, but the response never arrives.
+        }
+        if (posts.length) acknowledged++;
+        await route.fulfill({ json: posts.length ? settled : initial });
+      });
+      await visit(page, items);
+      expect(await page.evaluate(() => typeof AbortSignal.timeout)).toBe("undefined");
+      const card = page.locator(selector);
+      await expect(card.locator("textarea")).toBeVisible();
+      await card.locator("textarea").fill("Review");
+      await card.locator("textarea").press("Control+Enter");
+      if (!question) await card.getByRole("button", { name: "Send now" }).click();
+      await expect.poll(() => posts.length).toBe(1);
+      await expect(card.locator("textarea")).toBeDisabled();
+      expect(acknowledged).toBe(0);
+      await page.clock.fastForward(16_000);
+      await expect.poll(() => acknowledged).toBeGreaterThan(0);
+      await expect(card).toContainText(question ? "Answered in chat" : "Submitted to Planner");
+      expect(posts).toEqual([question ? { text: "Review" } : { id: "msg_1", action: "send", body: "Review" }]);
+    });
+
     test(type + " edits stay in their tab across reloads and clear on confirmation @gate", async ({ page, context }) => {
       const posts: unknown[] = [];
       await context.route(url, route => {

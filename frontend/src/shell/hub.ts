@@ -1,22 +1,8 @@
 // The hub, as the shell reads it: /v1 and /api over this site, signed in by its cookie.
 import { camel } from "../shared/hub-data";
+import { withRequestTimeout } from "../chat/local-request";
 
 export interface HttpError extends Error { status?: number }
-
-// A stalled snapshot, including a partially received body, must not block
-// reconnects. Some embedded hosts support fetch without cancellation.
-async function readWithTimeout<T>(read: (signal?: AbortSignal) => Promise<T>): Promise<T> {
-  const controller = typeof AbortController === "function" ? new AbortController() : undefined;
-  let timer = 0;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = window.setTimeout(() => {
-      controller?.abort();
-      reject(new Error("Request timed out"));
-    }, 20_000);
-  });
-  try { return await Promise.race([read(controller?.signal), timeout]); }
-  finally { clearTimeout(timer); }
-}
 
 export async function api<T = unknown>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
   const headers = { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(extraHeaders || {}) };
@@ -25,7 +11,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
     return { r, text: r.status === 401 ? "" : await r.text() };
   };
   // Timing out a write would leave the sender unsure whether it arrived.
-  const { r, text } = method === "GET" ? await readWithTimeout(request) : await request();
+  const { r, text } = method === "GET" ? await withRequestTimeout(20_000, request) : await request();
   if (r.status === 401) { location.reload(); throw new Error("Signed out"); }
   let data: unknown = null;
   try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
