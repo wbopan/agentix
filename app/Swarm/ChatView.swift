@@ -284,7 +284,7 @@ struct ChatView: View {
     @ViewBuilder
     private func archivedBannerOverlay(topPadding: CGFloat) -> some View {
         Group {
-            if isArchivedSession {
+            if isArchivedSession && !host.finder.visible {
                 archivedBanner
                     .padding(.top, topPadding)
                     .transition(.edgeSlide(.top, reduceMotion: reduceMotion))

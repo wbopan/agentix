@@ -146,6 +146,7 @@ extension ChatWebHost {
     }
 
     func updateEffectiveTopInset(force: Bool = false) {
+        finder.syncClearance()
         let next = effectiveTopInset
         guard force || abs(next - lastSentTopInset) > 0.5 else { return }
         lastSentTopInset = next
@@ -606,6 +607,8 @@ extension ChatWebHost {
         guard webView.window != nil else { return }
         if minTopClearance > 0 {
             updateEffectiveTopInset()
+        } else {
+            finder.syncClearance()
         }
 #if os(iOS)
         // While a drag pulls the keyboard down, its place is the one tracked, not the last notification's.

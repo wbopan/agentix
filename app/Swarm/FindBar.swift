@@ -8,6 +8,7 @@ final class DocumentFind {
     private(set) var focus = 0
     private(set) var count = ""
     private(set) var earlier = false
+    private(set) var topClearance: CGFloat = 0
     private var revision = 0
     private var usedWebKit = false
     var query = "" {
@@ -16,8 +17,20 @@ final class DocumentFind {
 
     init(host: ChatWebHost) { self.host = host }
 
+    // The transcript extends under the title bar. UIKit includes that bar
+    // in the web view's safe area. AppKit passes the full inset explicitly.
+    func syncClearance() {
+        guard visible, let host else { return }
+        var top = CGFloat(host.effectiveTopInset)
+#if os(iOS)
+        top += host.webView.safeAreaInsets.top
+#endif
+        if abs(top - topClearance) > 0.5 { topClearance = max(0, top) }
+    }
+
     func show(selection: Bool = false) {
         visible = true
+        syncClearance()
         focus += 1
         if selection { run("getSelectionForFind") }
     }
@@ -111,7 +124,7 @@ struct FindOverlay: ViewModifier {
                 if host.finder.visible {
                     FindBar(find: host.finder)
                         .padding(.horizontal, 12)
-                        .padding(.top, max(0, CGFloat(host.topInset)) + 8)
+                        .padding(.top, host.finder.topClearance + 8)
                         .transition(.opacity)
                 }
             }

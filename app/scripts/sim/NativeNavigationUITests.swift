@@ -58,6 +58,9 @@ final class NativeNavigationUITests: XCTestCase {
         find.tap()
         let search = app.textFields["Find"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
+        let title = app.navigationBars["Release Checklist"].firstMatch
+        let bottom = menu.exists && menu.isHittable ? menu.frame.maxY : title.frame.maxY
+        XCTAssertGreaterThan(search.frame.minY, bottom, "Find must stay below the system bars")
         search.typeText("missingfixtureword")
         XCTAssertTrue(app.staticTexts["0"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["Close Find"].firstMatch.tap()
