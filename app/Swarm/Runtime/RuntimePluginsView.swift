@@ -24,7 +24,7 @@ struct RuntimePluginsView: View {
             if (store.plugins?.count ?? 0) > 10 || store.onlyActivePlugins {
                 Picker("Plugin activity", selection: $store.onlyActivePlugins) {
                     Text("All").tag(false)
-                    Text("Used this week").tag(true)
+                    Text("Used (7 days)").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -63,7 +63,7 @@ struct RuntimePluginsView: View {
                 if list.isEmpty {
                     RuntimeEmptyState(title: store.plugins?.isEmpty == true ? "No Plugins" : "No Matching Plugins")
                 } else if compact {
-                    RuntimeGroupCard(title: "This Week") {
+                    RuntimeGroupCard(title: "Calls in the Last 7 Days") {
                         ForEach(Array(list.enumerated()), id: \.element.id) { idx, plugin in
                             if idx > 0 { RuntimeHairline(leadingInset: 54) }
                             compactRow(plugin)
@@ -117,14 +117,8 @@ struct RuntimePluginsView: View {
                         .lineLimit(1)
                     HStack(spacing: 9) {
                         Text(subtitle)
-                        if plugin.enabled && plugin.isServer && plugin.isCheckable {
-                            if store.checkingPlugins.contains(plugin.name) {
-                                NativeSpinner(size: 11).accessibilityLabel("Checking")
-                            } else if let check = plugin.check {
-                                Label(check.resultLabel, systemImage: check.ok ? "checkmark.circle" : "exclamationmark.circle")
-                                    .labelStyle(.titleAndIcon)
-                                    .foregroundStyle(check.ok ? Color.ink2 : Color.red)
-                            }
+                        if plugin.enabled && plugin.isServer {
+                            pluginStateBadge(plugin)
                         }
                     }
                     .font(.caption)
@@ -152,9 +146,9 @@ struct RuntimePluginsView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Text("Plugin").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Calls this week").frame(width: 150, alignment: .leading)
+                Text("Calls (7 days)").frame(width: 150, alignment: .leading)
                 Text("Failed").frame(width: 100, alignment: .leading)
-                Text("Checks").frame(width: 130, alignment: .trailing)
+                Text("Checks (24h)").frame(width: 130, alignment: .trailing)
             }
             .font(.caption.weight(.medium))
             .foregroundStyle(Color.ink2)
@@ -247,17 +241,25 @@ struct RuntimePluginsView: View {
     private func pluginStateBadge(_ plugin: RuntimePlugin) -> some View {
         if !plugin.enabled {
             Text("Off").font(.caption).foregroundStyle(Color.ink2)
-        } else if !plugin.isServer {
+        } else if !plugin.isServer || !plugin.isCheckable {
             Text("Local").font(.caption).foregroundStyle(Color.ink2)
         } else if store.checkingPlugins.contains(plugin.name) {
-            NativeSpinner(size: 13)
+            NativeSpinner(size: compact ? 11 : 13).accessibilityLabel("Checking")
         } else if let recent = plugin.recent, !recent.isEmpty {
-            CheckStripView(checks: Array(recent.suffix(24)), slots: 24, mini: true)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(plugin.check?.resultLabel ?? "Recent checks")
-                .help(plugin.check?.resultLabel ?? "Recent checks")
+            if compact, let check = plugin.check {
+                Label(check.resultLabel, systemImage: check.ok ? "checkmark.circle" : "exclamationmark.circle")
+                    .labelStyle(.titleAndIcon)
+                    .foregroundStyle(check.ok ? Color.ink2 : Color.red)
+            } else {
+                CheckStripView(checks: Array(recent.suffix(24)), slots: 24, mini: true)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(plugin.check?.resultLabel ?? "Recent checks")
+                    .help(plugin.check?.resultLabel ?? "Recent checks")
+            }
         } else {
-            Text("Not checked").font(.caption).foregroundStyle(Color.ink2)
+            // The latest result can predate the runner's 24-hour check history.
+            Text(plugin.check == nil ? "Not checked" : "No checks in 24h")
+                .font(.caption).foregroundStyle(Color.ink2)
         }
     }
 }
@@ -343,14 +345,8 @@ struct RuntimePluginDetailCards: View {
                 let newerList = plugin.check?.isNewer(than: detail?.check) == true
                 let ck = newerList ? plugin.check : detail?.check
                 let running = store.checkingPlugins.contains(plugin.name)
-                let word = plugin.enabled ? ck?.resultLabel ?? "Not Checked" : "Off"
+                let word = plugin.enabled ? ck?.resultLabel ?? "Not checked" : "Off"
                 let failed = plugin.enabled && ck?.ok == false
-                let when: String = {
-                    guard let ck, let ts = ck.ts else { return "" }
-                    let hm = RuntimeFormat.clockHM(ts)
-                    if let s = ck.secs { return "\(hm), \(RuntimeFormat.secs(s))" }
-                    return hm
-                }()
                 let checks: [Bool?] = {
                     if !newerList, let list = detail?.checks, !list.isEmpty {
                         return Array(list.suffix(48)).map { $0?.ok }
@@ -364,12 +360,7 @@ struct RuntimePluginDetailCards: View {
                     Text(word)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(failed ? Color.red : Color.primary)
-                    if !when.isEmpty {
-                        Text(when)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(Color.ink2)
-                    }
-                    Spacer()
+                    Spacer(minLength: 4)
                     Button {
                         Task { await store.runCheck(plugin.name, api: model.api) }
                     } label: {
@@ -386,10 +377,21 @@ struct RuntimePluginDetailCards: View {
                         .background(Color.pillFill, in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .fixedSize()
                     .disabled(running || store.checksTotal > 0)
                 }
 
-                CheckStripView(checks: checks, slots: 48, mini: false)
+                if let ts = ck?.ts, ts > 0 {
+                    let duration = ck?.secs.map { ", " + RuntimeFormat.secs($0) } ?? ""
+                    Text("Last checked \(RuntimeFormat.shortDate(ts))\(duration)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Color.ink2)
+                }
+                if !checks.isEmpty {
+                    CheckStripView(checks: checks, slots: 48, mini: false)
+                } else if ck != nil {
+                    Text("No checks in 24h").font(.caption).foregroundStyle(Color.ink2)
+                }
 
                 if let ck {
                     let msg = (ck.ok ? ck.text : ck.error) ?? ""

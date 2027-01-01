@@ -7,9 +7,9 @@ agent's history and **Runtime** for the whole board.
 
 **Threads** separates requests for input, unread results and failures from ongoing work.
 Working threads appear newest first by creation time. A clock marks the next scheduled
-wake. Select a thread's icon to inspect the agent or its title to open the conversation.
-On Mac, hover for quick actions.
-Idle and archived conversations remain available below the active groups.
+wake. For an unarchived thread, select its icon to inspect the agent or its title to
+open the conversation. On Mac, hover for quick actions. Idle and archived conversations
+remain available below the active groups.
 
 **Files** marks deliverables awaiting review. **Scheduled** counts each visible wake,
 routine and webhook belonging to this conversation or its unarchived tracks once.
@@ -54,8 +54,9 @@ a trigger or run a routine once. A pending routine cannot run again until it fin
 If a change cannot be confirmed, refresh before trying it again. See
 [Private triggers](how-it-works.md#private-triggers) for delivery and failure handling.
 
-**Plugins** shows recent calls separately from the latest check result. Run all checks
-to see progress and a summary of healthy, failed and unavailable results.
+**Plugins** counts calls over seven days and shows checks from the last 24 hours.
+Open a plugin to see the date and result of its last check, even if it ran earlier.
+Run all checks to see progress and a summary of healthy, failed and unavailable results.
 
 **Processes** shows the sample time and resource usage for each machine. Expand a
 process group for individual entries.

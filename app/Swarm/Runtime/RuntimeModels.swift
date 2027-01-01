@@ -681,14 +681,6 @@ enum RuntimeFormat {
         return f.string(from: date)
     }
 
-    static func clockHM(_ ts: Double) -> String {
-        let date = Date(timeIntervalSince1970: ts)
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm"
-        return f.string(from: date)
-    }
-
     static func commonPrefix(_ names: [String]) -> String {
         guard names.count >= 2, var prefix = names.first else { return "" }
         for n in names {
