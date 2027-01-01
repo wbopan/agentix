@@ -13,6 +13,9 @@ struct ThreadsView: View {
     var sidebar = false
     @State private var drag = PinDrag()
     @State private var query = ""
+    @State private var searchPresented = false
+    @State private var scope: SearchScope = .all
+    private enum SearchScope: Hashable { case all, messages, archived }
     @State private var contentHits: [SearchHit] = []
     @State private var contentSearching = false
     @State private var searchFailed = false
@@ -20,6 +23,7 @@ struct ThreadsView: View {
 
     private struct SearchRequest: Hashable {
         let term: String
+        let scope: SearchScope
         let attempt: Int
     }
     /// Every board agent, pinned or not, so a search finds one by its name or task title.
@@ -34,7 +38,9 @@ struct ThreadsView: View {
     private var isReordering: Bool { false }
 #endif
 
-    private var searchingNow: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var searchingNow: Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || scope == .archived
+    }
 
     private func matchesQuery(_ s: SessionSummary) -> Bool {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -58,6 +64,7 @@ struct ThreadsView: View {
     private var renderedRows: [RenderedRow] {
         var out: [RenderedRow] = []
         let searching = searchingNow
+        if searching && scope != .all { return [] }
         for host in model.topLevelPins {
             let kids = model.pinnedChildren(of: host.id)
             if searching {
@@ -93,16 +100,24 @@ struct ThreadsView: View {
                 exitReordering(animated: false)
             }
 #if os(macOS)
-            .searchable(text: $query, placement: .sidebar)
+            .searchable(text: $query, isPresented: $searchPresented, placement: .sidebar)
 #else
-            .searchable(text: $query)
+            .searchable(text: $query, isPresented: $searchPresented)
 #endif
             .searchFocused($searching)
-            .task(id: SearchRequest(term: query, attempt: searchAttempt)) {
+            .searchScopes($scope, activation: .onSearchPresentation) {
+                Text("All").tag(SearchScope.all)
+                Text("Messages").tag(SearchScope.messages)
+                Text("Archived").tag(SearchScope.archived)
+            }
+            .onChange(of: searchPresented) { _, presented in
+                if !presented { scope = .all }
+            }
+            .task(id: SearchRequest(term: query, scope: scope, attempt: searchAttempt)) {
                 contentHits = []
                 searchFailed = false
                 let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard trimmed.count >= 2 else {
+                guard scope != .archived, trimmed.count >= (scope == .messages ? 1 : 2) else {
                     contentSearching = false
                     return
                 }
@@ -111,7 +126,7 @@ struct ThreadsView: View {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled else { return }
                 do {
-                    let hits = try await model.api.searchSessions(trimmed, limit: 20)
+                    let hits = try await model.api.searchSessions(trimmed, limit: 20, bodiesOnly: scope == .messages)
                     if !Task.isCancelled { contentHits = hits }
                 } catch {
                     if !Task.isCancelled { searchFailed = true }
@@ -215,10 +230,10 @@ struct ThreadsView: View {
     @ViewBuilder
     private func chatList(rows: [RenderedRow]) -> some View {
         let localIDs = Set(rows.map(\.id) + [model.homeSessionID].compactMap { $0 })
-        let nameHits = searchingNow ? agentHits(excluding: localIDs) : []
+        let nameHits = searchingNow && scope != .messages ? agentHits(excluding: localIDs) : []
         let shownIDs = localIDs.union(nameHits.map(\.id))
-        let remoteHits = searchingNow ? contentHits.filter {
-            ($0.sourceId != nil && $0.source != "title") || !shownIDs.contains($0.id)
+        let remoteHits = searchingNow && scope != .archived ? contentHits.filter {
+            scope == .messages || ($0.sourceId != nil && $0.source != "title") || !shownIDs.contains($0.id)
         } : []
         let hostOfSelection = selection.flatMap { model.hostSessionID(of: $0) }
         let editing = isReordering
@@ -256,8 +271,13 @@ struct ThreadsView: View {
                         ContentUnavailableView("Not connected", systemImage: "network.slash", description: Text(model.lastError ?? ""))
                             .transition(.arrive)
                     case .noResults:
-                        ContentUnavailableView.search(text: query)
-                            .transition(.arrive)
+                        if scope == .archived && query.trimmingCharacters(in: .whitespaces).isEmpty {
+                            ContentUnavailableView("No archived chats", systemImage: "archivebox")
+                                .transition(.arrive)
+                        } else {
+                            ContentUnavailableView.search(text: query)
+                                .transition(.arrive)
+                        }
                     case .none:
                         EmptyView()
                     }
@@ -272,7 +292,7 @@ struct ThreadsView: View {
     private func agentHits(excluding shown: Set<String>) -> [SearchHit] {
         let q = query.trimmingCharacters(in: .whitespaces)
         var seen = shown
-        let parsed = ArchiveUndo.parseArchivedSearch(q)
+        let parsed = ArchiveUndo.parseArchivedSearch(scope == .archived ? "archived " + q : q)
         var out: [SearchHit] = []
         if parsed.isArchivedQuery {
             let bySession = Dictionary(boardAgents.compactMap { a in a.session.map { ($0, a) } },
@@ -311,7 +331,7 @@ struct ThreadsView: View {
                     ts: ts
                 ))
             }
-            if !parsed.filterTerm.isEmpty {
+            if scope == .archived || !parsed.filterTerm.isEmpty {
                 return out
             }
         }
@@ -446,7 +466,7 @@ struct ThreadsView: View {
                         .deleteDisabled(true)
                     }
                 } header: {
-                    SectionHeader(title: "Agents", sidebar: sidebar)
+                    SectionHeader(title: scope == .archived ? "Archived" : "Agents", sidebar: sidebar)
                 }
             }
 
@@ -514,7 +534,7 @@ private struct PinRowChrome: ViewModifier {
         }
         .contextMenu {
             if !editing { AgentMenu(id: surface.id) }
-            if !searching, surface.tree.adjacentMove(surface.id, by: -1) != nil
+            if !editing, !searching, surface.tree.adjacentMove(surface.id, by: -1) != nil
                 || surface.tree.adjacentMove(surface.id, by: 1) != nil {
                 Menu("Move Pin", systemImage: "arrow.up.arrow.down") { moveButtons }
             }

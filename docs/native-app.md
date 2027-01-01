@@ -28,8 +28,10 @@ With title bar double-click set to Zoom, double-click there to resize or restore
 
 ### Finding conversations and messages
 
-Press ⌘K for Command Center or ⌘F for Search Chats. Both can show message
-snippets. A result with a message ID opens the matching message when available.
+Press ⌘P for Command Center or ⌘K to search messages. Press ⌘F to search
+from the sidebar. The sidebar search field lets you narrow results to
+**Messages** or browse **Archived** conversations before typing.
+Both Command Center and sidebar search can show message snippets. A result with a message ID opens the matching message when available.
 If an older transcript renderer cannot jump to that ID, the app offers text matches.
 
 Use **Find in Chat** in the conversation menu or ⇧⌘F to search the active
