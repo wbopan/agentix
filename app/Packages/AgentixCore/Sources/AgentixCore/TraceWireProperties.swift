@@ -157,6 +157,19 @@ public enum TraceWireProperties {
         return try? JSONDecoder().decode(RemoteOutput.self, from: Data(output.utf8))
     }
 
+    /// Prefer a diagnostic over progress output in the one-line error row.
+    /// The reader still has both unmodified streams.
+    public static func failureDetail(for item: Item) -> (message: String, exit: Int?) {
+        let tool = item.tool
+        let remote = remoteOutput(for: item)
+        let exit = remote?.exit ?? tool?.exit
+        let sources = [item.body, remote?.stderr, remote?.stdout ?? tool?.output, tool?.summary, tool?.command]
+        for case let message? in sources where message.contains(where: { !$0.isWhitespace }) {
+            return (message, exit)
+        }
+        return ("Run failed", exit)
+    }
+
     public static func wireObject(
         for item: Item,
         stripInbox: (String) -> String = { $0 }
@@ -262,6 +275,16 @@ public enum TraceWireProperties {
         return obj
     }
 
+    /// The field projection can unpack JSON, strip a message prefix and omit metadata.
+    /// Raw must preserve every value in the loaded item, including literal argument strings.
+    public static func itemJSON(for item: Item) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(item) else { return rawJSONString(for: item) }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The normalized request and response used by the Fields view.
     public static func rawJSONString(
         for item: Item,
         stripInbox: (String) -> String = { $0 }

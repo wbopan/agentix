@@ -352,10 +352,18 @@ extension TraceContentPresentation {
         static func literalPatch(_ source: String) -> String? {
             let parts = source.trimmingCharacters(in: .whitespacesAndNewlines)
                 .split(separator: "`", omittingEmptySubsequences: false)
-            guard parts.count == 3, ["await tools.apply_patch(", "text(await tools.apply_patch("].contains(String(parts[0])),
-                  [")", "))", ");", "));"].contains(String(parts[2])),
+            guard parts.count == 3 else { return nil }
+            let raw = parts[0].hasSuffix("String.raw")
+            let call = raw ? parts[0].dropLast("String.raw".count) : parts[0]
+            let closing: String
+            switch call {
+            case "await tools.apply_patch(": closing = ")"
+            case "text(await tools.apply_patch(": closing = "))"
+            default: return nil
+            }
+            guard parts[2] == closing || parts[2] == closing + ";",
                   parts[1].hasPrefix("*** Begin Patch"), parts[1].hasSuffix("*** End Patch"),
-                  !parts[1].contains("${"), !parts[1].contains("\\") else { return nil }
+                  !parts[1].contains("${"), raw || !parts[1].contains("\\") else { return nil }
             return String(parts[1])
         }
 
@@ -363,10 +371,18 @@ extension TraceContentPresentation {
             let lines = splitLines(text)
             guard lines.count <= 4_000 else { return nil }
             var inHunk = false
+            var remaining: (old: Int, new: Int)?
             var rows: [Line] = []
             var targets: [String] = []
             for line in lines {
                 if line.hasPrefix("*** ") || line.hasPrefix("diff --git ") || line.hasPrefix("@@") {
+                    // A unified diff may have no "diff --git" separator between files.
+                    // Honor hunk lengths so a --- or +++ within a hunk remains real content.
+                    guard remaining == nil else { return nil }
+                    if let header = line.prefixMatch(of: /^@@ -[0-9]+(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? @@/) {
+                        guard let old = Int(header.1 ?? "1"), let new = Int(header.2 ?? "1") else { return nil }
+                        remaining = (old, new)
+                    }
                     if line.hasPrefix("*** Update File: ") || line.hasPrefix("*** Add File: ") {
                         let prefix = line.hasPrefix("*** Update") ? "*** Update File: " : "*** Add File: "
                         targets.append(String(line.dropFirst(prefix.count)))
@@ -383,16 +399,27 @@ extension TraceContentPresentation {
                     if line.hasPrefix("+++ b/") { targets.append(String(line.dropFirst("+++ b/".count))) }
                     rows.append(.header(line))
                 } else if inHunk, line.hasPrefix("+") {
+                    remaining?.new -= 1
                     rows.append(.addition(String(line.dropFirst())))
                 } else if inHunk, line.hasPrefix("-") {
+                    remaining?.old -= 1
                     rows.append(.removal(String(line.dropFirst())))
                 } else if inHunk, line.hasPrefix(" ") {
+                    remaining?.old -= 1
+                    remaining?.new -= 1
                     rows.append(.context(String(line.dropFirst())))
                 } else {
                     rows.append(.header(line))
                 }
+                if let left = remaining {
+                    guard left.old >= 0 && left.new >= 0 else { return nil }
+                    if left.old == 0 && left.new == 0 {
+                        inHunk = false
+                        remaining = nil
+                    }
+                }
             }
-            guard rows.contains(where: {
+            guard remaining == nil, rows.contains(where: {
                 switch $0 {
                 case .addition, .removal: return true
                 default: return false

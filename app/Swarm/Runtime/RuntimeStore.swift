@@ -3,9 +3,11 @@ import Foundation
 import Observation
 import SwiftUI
 
-/// Observable store for the native SwiftUI Runtime page (Usage, Plugins, Processes).
+/// Runtime readings and shared environment settings.
 @MainActor @Observable
 final class RuntimeStore {
+    @ObservationIgnored private var latestRead: [String: UUID] = [:]
+
     // Usage
     var usage: RuntimeUsageSnapshot?
     var usageFetched: Date?
@@ -27,7 +29,6 @@ final class RuntimeStore {
     var pluginDetails: [String: RuntimePluginDetail] = [:]
     var pluginDetailsFetched: [String: Date] = [:]
     var pluginDetailErrors: [String: String] = [:]
-    @ObservationIgnored private var detailRequests: [String: UUID] = [:]
     var checkingPlugins = Set<String>()
     var selectedPlugin: String?
     var pluginSearchActive = false
@@ -72,6 +73,24 @@ final class RuntimeStore {
         }
     }
 
+    /// Pull-to-refresh, explicit retries and tab loads can overlap. Only the latest
+    /// read can publish data or an error for a path, including its reporting period.
+    private func snapshot<T: Decodable & Sendable>(_ path: String, api: API) async throws -> T {
+        try Task.checkCancellation()
+        let request = UUID()
+        latestRead[path] = request
+        let result: Result<T, Error>
+        do {
+            result = .success(try await api.get(path, timeout: 30))
+        } catch {
+            result = .failure(error)
+        }
+        guard latestRead[path] == request else { throw CancellationError() }
+        latestRead[path] = nil
+        try Task.checkCancellation()
+        return try result.get()
+    }
+
     // MARK: - Usage
 
     func loadUsage(api: API) async {
@@ -87,8 +106,7 @@ final class RuntimeStore {
 
     private func fetchUsageAccounts(api: API) async {
         do {
-            let u: RuntimeUsageSnapshot = try await api.get("/v1/usage", timeout: 30)
-            guard !Task.isCancelled else { return }
+            let u: RuntimeUsageSnapshot = try await snapshot("/v1/usage", api: api)
             usageFetched = .now
             usage = u
             usageError = nil
@@ -100,8 +118,7 @@ final class RuntimeStore {
 
     private func fetchAgentUsage(days: Int, api: API) async {
         do {
-            let r: RuntimeAgentUsageResponse = try await api.get("/v1/usage/agents?days=\(days)", timeout: 30)
-            guard !Task.isCancelled else { return }
+            let r: RuntimeAgentUsageResponse = try await snapshot("/v1/usage/agents?days=\(days)", api: api)
             agentsFetched[days] = .now
             agentUsage[days] = r.agents
             agentUsageErrors[days] = nil
@@ -137,8 +154,7 @@ final class RuntimeStore {
 
     func loadPlugins(api: API) async {
         do {
-            let r: RuntimePluginsOverviewResponse = try await api.get("/v1/plugins/overview", timeout: 30)
-            guard !Task.isCancelled else { return }
+            let r: RuntimePluginsOverviewResponse = try await snapshot("/v1/plugins/overview", api: api)
             pluginsFetched = .now
             plugins = r.plugins
             pluginsError = nil
@@ -153,18 +169,14 @@ final class RuntimeStore {
     }
 
     func loadPluginDetail(_ name: String, api: API) async {
-        let request = UUID()
-        detailRequests[name] = request
-        defer { if detailRequests[name] == request { detailRequests[name] = nil } }
         let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
         do {
-            let d: RuntimePluginDetail = try await api.get("/v1/plugins/\(encoded)?days=7", timeout: 30)
-            guard !Task.isCancelled, detailRequests[name] == request else { return }
+            let d: RuntimePluginDetail = try await snapshot("/v1/plugins/\(encoded)?days=7", api: api)
             pluginDetails[name] = d
             pluginDetailsFetched[name] = .now
             pluginDetailErrors[name] = nil
         } catch {
-            guard !Self.isCancellation(error), detailRequests[name] == request else { return }
+            guard !Self.isCancellation(error) else { return }
             pluginDetailErrors[name] = "Couldn’t refresh plugin details"
         }
     }
@@ -304,8 +316,7 @@ final class RuntimeStore {
 
     func loadProcesses(api: API) async {
         do {
-            let r: RuntimeProcessesResponse = try await api.get("/v1/processes", timeout: 30)
-            guard !Task.isCancelled else { return }
+            let r: RuntimeProcessesResponse = try await snapshot("/v1/processes", api: api)
             processesFetched = .now
             processes = r
             processesError = nil

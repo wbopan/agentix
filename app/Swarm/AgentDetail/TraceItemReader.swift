@@ -28,7 +28,21 @@ private final class PreparedTraceItem {
     init(_ item: Item) { self.item = item }
     lazy var overview = TraceContentPresentation.overview(for: item, stripInbox: StepText.inbox)
     lazy var fields = TraceWireProperties.partition(item: item, stripInbox: StepText.inbox)
-    lazy var raw = TraceWireProperties.rawJSONString(for: item, stripInbox: StepText.inbox)
+    lazy var raw = TraceWireProperties.itemJSON(for: item)
+    lazy var fieldsJSON = TraceWireProperties.rawJSONString(for: item, stripInbox: StepText.inbox)
+}
+
+extension StepText {
+    /// A legacy summary can already contain the verb that the default label prepends.
+    static func inspectorLine(_ item: Item, running: Bool) -> String {
+        guard let tool = item.tool else { return TraceWireProperties.displayName(for: item) }
+        let line = StepText.line(item, running: running)
+        if let summary = tool.summary, let verb = tool.verb?.isEmpty == false ? tool.verb : tool.name,
+           summary.hasPrefix(verb + " "), line == verb + " " + summary {
+            return summary
+        }
+        return line
+    }
 }
 
 // MARK: - Step reader
@@ -252,18 +266,18 @@ struct TraceItemReader: View {
                     .foregroundStyle(isError ? Color.red : Color.primary)
                     .lineLimit(1)
             }
+            .layoutPriority(1)
 
-            HStack(spacing: 7) {
-                if let ts = current.ts, ts > 0 {
-                    Text(clockHMS(ts))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 7) {
+                    if let ts = current.ts, ts > 0 { Text(clockHMS(ts)) }
+                    if let secs = current.tool?.secs, secs >= 0 { Text(StepText.duration(secs)) }
                 }
-                if let secs = current.tool?.secs, secs >= 0 {
-                    Text(StepText.duration(secs))
-                }
+                Color.clear.frame(width: 0, height: 0)
             }
             .font(.ui(size: 11))
             .monospacedDigit()
-            .foregroundStyle(Color(.tertiaryLabel))
+            .foregroundStyle(Color.ink2)
             .lineLimit(1)
 
             Spacer(minLength: 8)
@@ -277,10 +291,12 @@ struct TraceItemReader: View {
     }
 
     private func phoneMetaSubbar(current: Item) -> some View {
-        let summary = StepText.line(current, running: isLive)
+        let summary = StepText.inspectorLine(current, running: isLive)
         return HStack(spacing: 8) {
-            ToolIcon(name: StepText.icon(current), size: 16)
-                .foregroundStyle(Color.ink2)
+            if current.tool != nil {
+                ToolIcon(name: StepText.icon(current), size: 16)
+                    .foregroundStyle(Color.ink2)
+            }
             Text(summary)
                 .font(.ui(size: 11.5, weight: .medium))
                 .foregroundStyle(Color.primary)
@@ -290,12 +306,14 @@ struct TraceItemReader: View {
                 Text(StepText.duration(secs))
                     .font(.ui(size: 11))
                     .monospacedDigit()
-                    .foregroundStyle(Color(.tertiaryLabel))
+                    .foregroundStyle(Color.ink2)
+                    .fixedSize()
             } else if let ts = current.ts, ts > 0 {
                 Text(clockHM(ts))
                     .font(.ui(size: 11))
                     .monospacedDigit()
-                    .foregroundStyle(Color(.tertiaryLabel))
+                    .foregroundStyle(Color.ink2)
+                    .fixedSize()
             }
         }
         .padding(.horizontal, 16)
@@ -311,6 +329,7 @@ struct TraceItemReader: View {
                     withAnimation(reduceMotion ? nil : Motion.quick) { mode = opt }
                 } label: {
                     Text(opt.rawValue)
+                        .lineLimit(1)
                         .font(.ui(size: 10.5, weight: active ? .semibold : .medium))
                         .foregroundStyle(active ? Color.primary : Color.ink2)
                         .padding(.horizontal, 8)
@@ -323,12 +342,14 @@ struct TraceItemReader: View {
             }
         }
         .padding(2)
+        .fixedSize(horizontal: true, vertical: false)
         .background(Color.pillFill, in: .rect(cornerRadius: Corner.row))
     }
 
     private func copyButton(_ current: Item) -> some View {
         Button {
-            Pasteboard.string = cached?.item == current ? cached?.raw : PreparedTraceItem(current).raw
+            let prepared = cached.flatMap { $0.item == current ? $0 : nil } ?? PreparedTraceItem(current)
+            Pasteboard.string = mode == .fields ? prepared.fieldsJSON : prepared.raw
             Haptics.copied()
             withAnimation(reduceMotion ? nil : Motion.standard) { copied = true }
             Task {
@@ -344,7 +365,8 @@ struct TraceItemReader: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Copy JSON")
+        .accessibilityLabel(mode == .fields ? "Copy fields as JSON" : "Copy step as JSON")
+        .help(mode == .fields ? "Copy fields as JSON" : "Copy step as JSON")
     }
 
     @ViewBuilder

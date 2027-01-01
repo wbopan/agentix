@@ -158,18 +158,19 @@ struct EnvironmentView: View {
 
     private func loadForTab(_ current: String) async {
         let api = model.api
+        let runtime = store
         switch current {
         case "plugins":
-            await store.loadPlugins(api: api)
-            if !Task.isCancelled, store.envConfig == nil { await store.loadEnv(api: api) }
+            await runtime.loadPlugins(api: api)
+            if !Task.isCancelled, runtime === store, runtime.envConfig == nil { await runtime.loadEnv(api: api) }
         case "processes":
-            await store.loadProcesses(api: api)
+            await runtime.loadProcesses(api: api)
         case "automations":
             await automations.load(model)
         default:
             async let counts: Void = automations.load(model)
-            await store.loadUsage(api: api)
-            if !Task.isCancelled, store.plugins == nil { await store.loadPlugins(api: api) }
+            await runtime.loadUsage(api: api)
+            if !Task.isCancelled, runtime === store, runtime.plugins == nil { await runtime.loadPlugins(api: api) }
             await counts
         }
     }

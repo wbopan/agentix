@@ -130,6 +130,22 @@ final class InspectorTests: XCTestCase {
         XCTAssertNil(TraceActivity.target(in: items, range: 126..<140, near: 131, errorsOnly: false))
     }
 
+    func testRawItemPreservesTextMetadataAndStructuredToolArguments() throws {
+        var command = tool("custom", " { \"path\": \"a/b\" } \n", output: " { \"result\": 3.00 } \r\n")
+        command.tool?.secs = 0.000001
+        command.tool?.posts = [BoardReadPost(seq: 1, agent: "reader", title: "Review", text: "First\nLast", done: true)]
+        command.ts = 108
+        var inbox = Item(id: "w", ord: 0.5, kind: "inbox", text: "Your assignment (recorded on the board):\n\nRead  this. \n")
+        inbox.cite = "Quoted message"
+        inbox.attachments = ["file.txt"]
+        for item in [command, inbox] {
+            let raw = TraceWireProperties.itemJSON(for: item)
+            let decoded = try JSONDecoder().decode(Item.self, from: Data(raw.utf8))
+            XCTAssertEqual(decoded, item)
+            XCTAssertEqual(decoded.tool?.output.map { Data($0.utf8) }, item.tool?.output.map { Data($0.utf8) })
+        }
+    }
+
     func testShellAndLiteralJSON() {
         let payload = #"{"exit_code":1,"stdout":"a","stderr":"b"}"#
         let local = tool("Bash", #"{"command":"cat result.json"}"#, output: payload)
@@ -143,15 +159,46 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(parsed.exit, 1)
         XCTAssertTrue(TraceFilter.errors.matches(remote))
         XCTAssertFalse(TraceFilter.errors.matches(local))
+        XCTAssertEqual(TraceWireProperties.failureDetail(for: remote).message, "b")
+        XCTAssertEqual(TraceWireProperties.failureDetail(for: remote).exit, 1)
+        XCTAssertEqual(TraceWireProperties.failureDetail(for: local).message, payload)
         let wrapped = tool("call_mcp_tool", #"{"ServerName":"nodehub","ToolName":"node_exec","Arguments":{"command":"build"}}"#, output: payload)
         XCTAssertTrue(TraceFilter.errors.matches(wrapped))
         XCTAssertTrue(TraceFilter.commands.matches(wrapped))
         guard case .command(let request) = TraceContentPresentation.overview(for: wrapped) else { return XCTFail() }
         XCTAssertEqual(request.source, "build")
         XCTAssertEqual(request.exit, 1)
+        XCTAssertEqual(TraceWireProperties.failureDetail(for: wrapped).message, "b")
         XCTAssertFalse(TraceFilter.errors.matches(tool("mcp__other__node_exec", output: payload)))
         XCTAssertTrue(TraceFilter.commands.matches(local, query: "RESULT.json"))
         XCTAssertFalse(TraceFilter.edits.matches(remote))
+    }
+
+    func testFailurePreviewFallsBackWithoutDiscardingOutput() {
+        let command = tool("node_exec", output: #"{"exit_code":2,"stderr":" \n","stdout":"Missing file"}"#)
+        XCTAssertEqual(TraceWireProperties.failureDetail(for: command).message, "Missing file")
+        var quiet = tool("node_exec", output: #"{"exit_code":127,"stdout":""}"#)
+        quiet.tool?.command = "build"
+        XCTAssertEqual(TraceWireProperties.failureDetail(for: quiet).message, "build")
+        XCTAssertEqual(TraceWireProperties.failureDetail(for: quiet).exit, 127)
+        var local = tool("Bash", output: "Failed to start")
+        local.tool?.exit = 2
+        XCTAssertEqual(TraceWireProperties.failureDetail(for: local).exit, 2)
+        local.text = "Check your working directory"
+        XCTAssertEqual(TraceWireProperties.failureDetail(for: local).message, local.body)
+    }
+
+    func testTrackSubtitleAddsInformationWithoutDroppingTheOnlyValue() {
+        var track = OverviewTrack(name: "build", displayName: "Build", briefTitle: "Watch compiler output",
+                                  nextWakeTitle: "Build", workingDetail: "Build", waitingDetail: " Build ")
+        XCTAssertEqual(track.waitingSubtitle, "Watch compiler output")
+        XCTAssertEqual(track.workingSubtitle, "Watch compiler output")
+        track.nextWakeTitle = "Verify package"
+        XCTAssertEqual(track.waitingSubtitle, "Verify package")
+        track.nextWakeTitle = nil
+        track.briefTitle = ""
+        XCTAssertEqual(track.waitingSubtitle, "Build")
+        XCTAssertEqual(track.workingSubtitle, "Build")
     }
 
     func testEditsAndPatches() {
@@ -196,6 +243,40 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(value.added, 1)
         XCTAssertNil(TraceContentPresentation.overview(for: tool("apply_patch", "no valid patch")))
         XCTAssertNil(TraceContentPresentation.overview(for: tool("Edit", #"{"old_string":"a","new_string":"a\n"}"#)))
+    }
+
+    func testUnifiedFileHeadersDoNotInflateCountsOrCreateTheWrongLink() {
+        let patch = tool("apply_patch", """
+        --- a/first
+        +++ b/first
+        @@ -1 +1 @@
+        --- old
+        +++ new
+        --- a/second
+        +++ b/second
+        @@ -0,0 +1,2 @@
+        +First
+        +Second
+        """)
+        guard case .edit(let edit) = TraceContentPresentation.overview(for: patch) else { return XCTFail() }
+        XCTAssertNil(edit.path)
+        XCTAssertEqual(edit.added, 3)
+        XCTAssertEqual(edit.removed, 1)
+        XCTAssertTrue(edit.lines.contains(.removal("-- old")))
+        XCTAssertTrue(edit.lines.contains(.addition("++ new")))
+    }
+
+    func testLiteralRawPatchPreservesBackslashesButRejectsSubstitution() {
+        let raw = #"{"code":"text(await tools.apply_patch(String.raw`*** Begin Patch\n*** Add File: pattern\n+\\\\d+\n*** End Patch`))"}"#
+        var item = tool("exec", raw)
+        item.tool?.icon = "edit"
+        guard case .edit(let edit) = TraceContentPresentation.overview(for: item) else {
+            return XCTFail("Expected an uninterpolated raw patch")
+        }
+        XCTAssertEqual(edit.path, "pattern")
+        XCTAssertTrue(edit.lines.contains(.addition(#"\\d+"#)))
+        item.tool?.args = raw.replacingOccurrences(of: "d+", with: "${pattern}")
+        XCTAssertNil(TraceContentPresentation.overview(for: item))
     }
 
     func testWholeFileWritesAndPatchTargets() {

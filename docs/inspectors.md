@@ -34,8 +34,10 @@ reads or searches can be expanded in place. Selecting a step opens **Overview**,
 which shows the message, command output, error or edit when available. Select a file
 link to open its current source. A whole-file write shows the requested content when
 the previous version is unknown. Edit counts describe the requested lines.
-A turn total appears only when all successful edits have
-enough detail. **Fields** and **Raw** retain the structured fields and JSON for inspection.
+A turn total appears only when all successful edits have enough detail.
+**Fields** groups the request and response. **Raw** shows the full step loaded by the
+app, including timestamps, arguments and original output strings. The copy button
+copies that step as JSON, or the grouped values when viewing **Fields**.
 If a full step cannot be loaded, use **Retry** to fetch it again.
 
 ## Runtime

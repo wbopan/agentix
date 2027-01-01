@@ -237,7 +237,8 @@ struct RuntimeUsageView: View {
                 if idx > 0 { RuntimeHairline() }
                 let linked = hasSession(agent)
                 Button {
-                    if linked { nav.open(agent.id) }
+                    guard linked, !nav.isIgnoringDrawerTap else { return }
+                    nav.open(agent.id)
                 } label: {
                     Group {
                         if compact {

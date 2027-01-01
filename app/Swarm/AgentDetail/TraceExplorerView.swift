@@ -622,7 +622,7 @@ struct TraceExplorerView: View {
             }
             .font(.ui(size: 10.5))
             .monospacedDigit()
-            .foregroundStyle(Color(.tertiaryLabel))
+            .foregroundStyle(Color.ink2)
             .fixedSize()
             Rectangle().fill(Color.cardHairline).frame(height: 0.5)
         }
@@ -641,7 +641,7 @@ struct TraceExplorerView: View {
                 }
             }
             .font(.ui(size: 10.5, weight: .semibold))
-            .foregroundStyle(Color(.tertiaryLabel))
+            .foregroundStyle(Color.ink2)
             .lineLimit(1)
 
             Spacer(minLength: 6)
@@ -672,7 +672,7 @@ struct TraceExplorerView: View {
             }
             .font(.ui(size: 10.5))
             .monospacedDigit()
-            .foregroundStyle(Color(.tertiaryLabel))
+            .foregroundStyle(Color.ink2)
             .lineLimit(1)
         }
         .padding(.horizontal, 6)
@@ -808,7 +808,7 @@ struct TraceExplorerView: View {
                         .foregroundStyle(role == .error ? Color.red : (role == .thought ? Color.ink2 : Color.primary))
                         .agentSpans()
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                 }
                 if !parts.detail.isEmpty {
                     if parts.detailMono {
@@ -820,7 +820,7 @@ struct TraceExplorerView: View {
                     } else {
                         let detailColor: Color = role == .user
                             ? Color(platform: PlatformColor.userBubbleInk)
-                            : (role == .reply ? Color.primary : (role == .thought ? Color(.tertiaryLabel) : Color.ink2))
+                            : (role == .reply ? Color.primary : Color.ink2)
                         model.agentText(parts.detail, size: 12.5)
                             .agentSpans()
                             .font(.ui(size: 12.5, weight: role == .user ? .medium : .regular))
@@ -915,13 +915,13 @@ struct TraceExplorerView: View {
             Text(StepText.duration(s))
                 .font(.ui(size: 11))
                 .monospacedDigit()
-                .foregroundStyle(role == .error ? Color.red : Color(.tertiaryLabel))
+                .foregroundStyle(role == .error ? Color.red : Color.ink2)
                 .fixedSize()
         } else if let ts = item.ts, ts > 0 {
             Text(clockHM(ts))
                 .font(.ui(size: 11))
                 .monospacedDigit()
-                .foregroundStyle(Color(.tertiaryLabel))
+                .foregroundStyle(Color.ink2)
                 .fixedSize()
         }
     }
@@ -969,8 +969,11 @@ struct TraceExplorerView: View {
             let firstLine = head.split(maxSplits: 1, whereSeparator: \.isNewline).first.map(String.init) ?? ""
             return ("Thought", plainPreview(firstLine.replacingOccurrences(of: "**", with: "")), false)
         case .error:
-            let msg = item.body.isEmpty ? (item.tool?.output ?? "Run failed") : item.body
-            return ("Error", plainPreview(msg), false)
+            let failure = TraceWireProperties.failureDetail(for: item)
+            if let exit = failure.exit, exit != 0 {
+                return ("Exit \(exit)", literalPreview(failure.message), false)
+            }
+            return ("Error", plainPreview(failure.message), false)
         case .tool, .live:
             let t = item.tool
             let actArr = t?.act
@@ -980,7 +983,7 @@ struct TraceExplorerView: View {
                 act = literalPreview(pair[running ? 0 : 1], maxChars: 64)
                 detail = literalPreview(t?.detail ?? "")
             } else {
-                let line = StepText.line(item, running: running)
+                let line = StepText.inspectorLine(item, running: running)
                 if let sp = line.firstIndex(of: " ") {
                     act = literalPreview(String(line[..<sp]), maxChars: 64)
                     detail = literalPreview(String(line[line.index(after: sp)...]))

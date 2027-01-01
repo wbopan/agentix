@@ -25,6 +25,7 @@ struct TraceOverviewContent: View {
         if let openFile, let full = TraceContentPresentation.sourcePath(path, directory: directory) {
             Button { openFile(full) } label: {
                 Text(verbatim: path).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(Color.accentColor)
             }
             .buttonStyle(.borderless)
             .help(full)

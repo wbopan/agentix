@@ -269,33 +269,35 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         return sum
     }
 
+    /// A wake can inherit the thread title. Use the next available description
+    /// instead of repeating that title unless it is the only one we have.
+    private func subtitle(_ candidates: String?...) -> String {
+        let title = label
+        var fallback = ""
+        for case let candidate? in candidates {
+            let text = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            if text != title { return text }
+            fallback = text
+        }
+        return fallback
+    }
+
     /// Single-line subtitle for `Needs Attention` rows (`summary` first, fallback `briefTitle`).
     public var needsAttentionSubtitle: String {
-        for candidate in [summary, briefTitle] {
-            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        return ""
+        subtitle(summary, briefTitle)
     }
 
     /// Single-line subtitle for actively executing `Working` rows (`workingDetail`, then
     /// `waitingDetail` during SSE wake transitions before `/overview` reloads, then `briefTitle`).
     public var workingSubtitle: String {
-        for candidate in [workingDetail, waitingDetail, briefTitle, summary] {
-            let trimmed = (candidate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        return ""
+        subtitle(workingDetail, waitingDetail, briefTitle, summary)
     }
 
     /// Single-line subtitle for idle trigger-waiting rows (`waitingDetail`, then `nextWakeTitle`,
     /// then `briefTitle`, then `summary`).
     public var waitingSubtitle: String {
-        for candidate in [waitingDetail, nextWakeTitle, briefTitle, summary] {
-            let trimmed = (candidate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        return ""
+        subtitle(waitingDetail, nextWakeTitle, briefTitle, summary)
     }
 
     /// Converts to a `PeerAgent` so existing `AppModel.agentState(_:)` and `AppModel.looks(of:)` work uniformly.

@@ -124,7 +124,9 @@ struct TraceStatusStrip: View {
                     HStack {
                         Image(systemName: "exclamationmark.circle").foregroundStyle(Color.red)
                         Text(last.kind == "error" ? "Turn failed" : "Last tool failed")
-                        if let code = last.tool?.exit { Text("Exit \(code)").foregroundStyle(Color.ink2) }
+                        if let code = TraceWireProperties.failureDetail(for: last).exit, code != 0 {
+                            Text("Exit \(code)").foregroundStyle(Color.ink2)
+                        }
                         Spacer()
                         Text("Jump to error").foregroundStyle(Color.accentColor)
                     }
@@ -155,7 +157,7 @@ struct TraceStatusStrip: View {
         switch active.kind {
         case "thought": return "Thinking"
         case "agent", "commentary": return "Responding"
-        default: return StepText.line(active, running: true)
+        default: return StepText.inspectorLine(active, running: true)
         }
     }
 

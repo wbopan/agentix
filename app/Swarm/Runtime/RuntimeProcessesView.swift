@@ -271,7 +271,10 @@ struct RuntimeProcessesView: View {
                         }
                         if let detail = item.detail, !detail.isEmpty {
                             if let session = owner(of: detail) {
-                                Button { nav.open(session) } label: {
+                                Button {
+                                    guard !nav.isIgnoringDrawerTap else { return }
+                                    nav.open(session)
+                                } label: {
                                     HStack(spacing: 4) {
                                         BadgeMark(look: model.look(of: session), size: 13)
                                         Text(model.summary(session)?.title ?? session).font(.caption).lineLimit(1)

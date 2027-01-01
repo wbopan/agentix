@@ -665,13 +665,13 @@ struct PaneOverviewView: View {
                         .font(.ui(size: 12))
                         .monospacedDigit()
                 }
-                .foregroundStyle(Color(.tertiaryLabel))
+                .foregroundStyle(Color.ink2)
             }
             if !(isWaitOnly && hasWakeClock), let timeText = trackTimestamp(track) {
                 Text(timeText)
                     .font(.ui(size: 12))
                     .monospacedDigit()
-                    .foregroundStyle(Color(.tertiaryLabel))
+                    .foregroundStyle(Color.ink2)
             }
         }
     }
