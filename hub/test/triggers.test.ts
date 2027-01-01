@@ -198,6 +198,26 @@ it("keeps a one-shot due during an undelivered manual run", async () => {
   });
 });
 
+it("clears a board reminder before the local engine has a transcript", async () => {
+  const engine = new TestEngine("local");
+  attach(host.hub, engine);
+  const b = host.hub.board;
+  b.sql.exec("UPDATE agents SET pin='toplevel' WHERE name=?", agent);
+  const mark = () => request("/v1/sessions/existing/unread", "POST");
+  const read = () => request("/v1/sessions/existing/read", "POST");
+  expect((await mark()).status).toBe(200);
+  engine.hasTranscript = () => true;
+  expect((await read()).status).toBe(404);
+  expect(b.one("SELECT session FROM manual_unread")?.session).toBe(session);
+  engine.hasTranscript = () => false;
+  expect((await read()).status).toBe(200);
+  expect(await (await request("/v1/sessions")).json()).toMatchObject({
+    sessions: [{ is_home: true, manual_unread: false }, { id: session, manual_unread: false }],
+  });
+  expect(b.all("SELECT * FROM manual_unread")).toEqual([]);
+  expect((await request("/v1/sessions/unknown/read", "POST")).status).toBe(404);
+});
+
 it.each(["runner", "hub"])("carries a manual unread mark to the replacement session on %s recycle", async source => {
   const b = host.hub.board;
   b.sql.exec("UPDATE agents SET pin='toplevel' WHERE name=?", agent);

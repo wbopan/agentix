@@ -208,7 +208,14 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     if (marker && parts[2] === "unread") return sessions.markUnread(h, parts[1]);
     const revision = marker && parts[2] === "read"
       ? h.board.one("SELECT revision FROM manual_unread WHERE session=?", parts[1])?.revision : null;
-    const response = await sessions.one(h, request, parts[1], forwardUrl, copied);
+    let response = await sessions.one(h, request, parts[1], forwardUrl, copied);
+    // A pinned board session can exist before the local engine writes its
+    // first transcript. In that case the Hub owns the only read marker.
+    if (revision && response.status === 404 && h.local && !h.local.hasTranscript(parts[1])
+        && !h.archive.owner(parts[1]) && h.board.bySession(parts[1])?.machine === h.local.machine) {
+      void response.body?.cancel();
+      response = json({ ok: true, session_id: parts[1] });
+    }
     if (revision && response.ok) {
       h.board.sql.exec("DELETE FROM manual_unread WHERE session=? AND revision=?", parts[1], revision);
       h.broadcastEvent({ type: "list" });
