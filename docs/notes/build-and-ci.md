@@ -1,12 +1,12 @@
-description: Read before debugging CI flakes, Playwright @gate/WebKit traps, MCP RE2 schema checks, node:test discovery, offscreen Mac Debug harnesses, sandbox timezone mismatches, Xcode/RPATH/entitlements failures, guardrails ratchets, or runner-ts test isolation.
-updated: 2027-01-01
+description: Read before debugging CI flakes, Playwright @gate/WebKit traps, MCP RE2 schema checks, node:test discovery, offscreen Mac Debug harnesses, GitHub Pages/site builds, sandbox timezone mismatches, Xcode/RPATH/entitlements failures, guardrails ratchets, or runner-ts test isolation.
+updated: 2027-01-02
 
 # Build, test, CI, and verification recipes
 
 ## Committed web bundles and workspace linkage
 
 - **Root `npm ci` required for `@agentix/protocol` and `zod` (PR #66, #68, #245, #249)**: `hub/`, `protocol/`, and `runner-ts/` are npm workspaces. Running `npm ci` only inside `frontend/` fails `tsc` on `../protocol/src/api.ts: Cannot find module 'zod'`, and reusing stale worktree `node_modules` after protocol schema changes causes spurious `TS2339` errors. Run `npm ci` at the repository root (or in a clean `git archive` checkout).
-- **Built web assets are committed**: `frontend/build.mjs` compiles `frontend/src/` into `app/Swarm/Web/` and `web/`. Run `cd frontend && npm run check && npm run build -- --check` after any frontend change; CI fails immediately on bundle drift.
+- **Built web assets are committed**: `frontend/build.mjs` compiles `frontend/src/` into `app/Swarm/Web/` and `web/`—run `cd frontend && npm run check && npm run build -- --check` after any frontend edit. For the public site (`site/`, PR #272, #273), rebuild `site/assets/engine.js` via `cd site && npm run build` (`site/src/build.mjs`), and never hardcode a custom domain or assume `/agentix/` in `site/index.html` (`og:image`) or `site/404.html`: `.github/workflows/pages.yml` derives `BASE_URL` and `BASE_PATH` from `actions/configure-pages@v5` outputs so custom root domains and `*.github.io/<repo>/` subpaths both work with zero private domains in git.
 
 ## Apple builds, RPATH, and sandbox entitlements
 
