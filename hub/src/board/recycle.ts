@@ -76,6 +76,26 @@ export function boardSnapshot(b: Board, a: Row): string {
     parts.push(`## Armed scheduled wakes (still pending)\n${lines.join("\n")}`);
   }
 
+  const routines = b.all(`SELECT id,title,cron,timezone,next_run_at,consecutive_failures
+    FROM routines WHERE agent=? AND enabled=1 ORDER BY next_run_at LIMIT 12`, name);
+  const hooks = b.all("SELECT id,title,last_received_at FROM webhooks WHERE agent=? AND enabled=1 ORDER BY id LIMIT 12", name);
+  const active = [
+    ...routines.map(r => `- ${r.id} ${r.title} (${r.cron || "once"}, ${r.timezone}, next ${new Date(r.next_run_at).toISOString()}, failures ${r.consecutive_failures})`),
+    ...hooks.map(h => `- ${h.id} ${h.title} (last event: ${h.last_received_at ? new Date(h.last_received_at).toISOString() : "none"})`),
+  ];
+  if (active.length) parts.push("## Active routines and webhooks\n" + active.join("\n"));
+
+  const decisions = b.all(`SELECT d.owner,d.message_id,substr(u.text,1,140) AS question
+    FROM decisions d JOIN agents a ON a.name=d.owner JOIN user_messages u ON u.id=d.message_id
+    WHERE d.status='open' AND (a.name=? OR (a.spawned_by=? AND a.archived_at=0))
+    ORDER BY (a.name=?) DESC,u.seq DESC LIMIT 12`, name, name, name);
+  if (decisions.length) parts.push("## Open decisions\n" + decisions.map(d =>
+    `- @${d.owner} ${d.message_id}: ${JSON.stringify(d.question)}`).join("\n"));
+  const drafts = b.all(`SELECT u.id FROM user_messages u WHERE u.agent=? AND u.widget!=''
+    AND CASE WHEN json_valid(u.widget) THEN json_extract(u.widget,'$.type') END='draft'
+    AND NOT EXISTS (SELECT 1 FROM draft_receipts r WHERE r.id=u.id) ORDER BY u.seq DESC LIMIT 12`, name);
+  if (drafts.length) parts.push("## Drafts awaiting user action\n" + drafts.map(d => d.id).join(", "));
+
   const subsSet = b.subscribedAgents();
   const wakesMap = b.upcomingWakes();
   const owned = b.all("SELECT * FROM agents WHERE name != ? AND (pin = ? OR spawned_by = ?)", name, name, name)
@@ -86,7 +106,7 @@ export function boardSnapshot(b: Board, a: Row): string {
     const peerLines = owned.map((p) => {
       const wake = wakesMap.get(String(p.name));
       const pinTag = String(p.pin || "none") !== "none" ? `, pin:${p.pin}` : "";
-      return `- @${p.name} (${b.state(p)}, ${p.engine}/${p.model}${pinTag}): ${p.brief_title || p.display_name || "no title"}${wake ? ` [wake ${stamp(wake.at)}]` : ""}`;
+      return `- @${p.name} (${b.state(p)}, ${p.engine}/${p.model}${pinTag}): ${p.brief_title || p.display_name || "no title"}${wake ? ` [wake ${stamp(wake.at * 1000)}]` : ""}`;
     });
     parts.push(`## Active & pinned peers\n${peerLines.join("\n")}`);
   }

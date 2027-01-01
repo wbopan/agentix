@@ -2,7 +2,7 @@ import { CI_PREFIX } from "./ci";
 import { api, parseOr, Routine, Webhook } from "@agentix/protocol";
 import { CronExpressionParser } from "cron-parser";
 import type { Board } from "./board";
-import { refuse, type Row } from "./base";
+import { SYSTEM, refuse, type Row } from "./base";
 import { SCHEDULED } from "./schema";
 import { reserved } from "./home";
 
@@ -17,6 +17,22 @@ function next(cron: string, timezone: string, now: number): number {
   try {
     return CronExpressionParser.parse(cron, { tz: timezone, currentDate: new Date(now) }).next().getTime();
   } catch { return refuse("Invalid cron or timezone"); }
+}
+
+// Use negative ids for routine rows so existing clients can still key scheduled
+// entries by integer. Keep the private note out of public labels and previews.
+export function scheduledRows(b: Board): Row[] {
+  const now = b.now();
+  return b.all(`SELECT id,sender,channel,title,recipients,at,
+      CASE WHEN private_wake=1 THEN '' ELSE substr(text,1,512) END AS text,
+      NULL AS routine_id,NULL AS cron,NULL AS timezone,NULL AS consecutive_failures,NULL AS last_status
+    FROM later WHERE at>?
+    UNION ALL
+    SELECT -r.rowid,r.agent,coalesce(nullif(a.channel,''),a.name),coalesce(nullif(r.title,''),'Routine'),
+      json_array(r.agent),r.next_run_at,'',r.id,r.cron,r.timezone,r.consecutive_failures,r.last_status
+    FROM routines r JOIN agents a ON a.name=r.agent
+    WHERE r.enabled=1 AND r.next_run_at>? AND a.archived_at=0
+    ORDER BY at,id`, now, now);
 }
 
 export function target(b: Board, name: string) {
@@ -45,8 +61,19 @@ function result(b: Board, id: string, status: string) {
     enabled=CASE WHEN ? THEN 0 ELSE enabled END, next_run_at=CASE WHEN ? THEN NULL ELSE next_run_at END WHERE id=?`,
     status, failures, trip, trip, id);
   if (!trip && row.at && row.enabled && row.next_run_at) b.link.alarm?.(row.next_run_at);
-  if (failures === 3) enqueue(b, row.agent, "alert:" + id,
-    `Routine ${id} paused after 3 consecutive failures (last: ${status}). Check the cause before resuming.`);
+  if (failures !== 3) return;
+  const text = `Routine ${id} paused after 3 consecutive failures (last: ${status}). Check the cause before resuming.`;
+  const agent = b.agent(row.agent)!;
+  enqueue(b, row.agent, "alert:" + id, text);
+  const parent = agent.pin === "none" && agent.spawned_by && agent.spawned_by !== row.agent
+    ? target(b, agent.spawned_by) : null;
+  if (parent) enqueue(b, parent.name, "alert:" + id, `@${row.agent}: ${text}`);
+  // Pump only after the enclosing transaction commits. Never forward private wake notes.
+  return () => {
+    b.names();
+    if (parent) b.pump(parent.name);
+    else if (agent.pin === "none") b.post(SYSTEM, "issues", "Routine paused", `@${row.agent}: ${text}`, [], false, undefined, "channel");
+  };
 }
 
 // A deletion or resume may race a runner's negative acknowledgement.
@@ -62,14 +89,14 @@ export function activeTrigger(a: Row): string {
 }
 
 export function finishTrigger(b: Board, id: string, status: string) {
-  if (id.startsWith("r_")) b.atomic(() => result(b, id, status));
+  if (id.startsWith("r_")) b.atomic(() => result(b, id, status))?.();
   if (id.startsWith("h_")) b.sql.exec("UPDATE webhooks SET last_status=? WHERE id=?", status, id);
 }
 
 function run(b: Board, row: Row, scheduled: boolean) {
   const now = b.now();
   if (!scheduled && row.last_status === "pending") refuse("Routine already pending");
-  b.atomic(() => {
+  const notify = b.atomic(() => {
     let invalid = false;
     if (scheduled) {
       let due: number | null = null;
@@ -88,11 +115,14 @@ function run(b: Board, row: Row, scheduled: boolean) {
     if (!scheduled && !b.link.connected(a.machine)) return result(b, row.id, "offline");
     enqueue(b, row.agent, row.id, `Routine ${row.id}\n\n${row.text}`);
   });
+  notify?.();
   b.pump(row.agent);
 }
 
 export function runDue(b: Board, now: number) {
-  for (const r of b.all(`SELECT * FROM routines WHERE ${SCHEDULED} AND next_run_at<=? ORDER BY next_run_at`, now)) run(b, r, true);
+  const due = b.all(`SELECT * FROM routines WHERE ${SCHEDULED} AND next_run_at<=? ORDER BY next_run_at`, now);
+  for (const r of due) run(b, r, true);
+  if (due.length) b.names();
 }
 
 function token() {
@@ -102,8 +132,17 @@ function token() {
 export function manage(b: Board, kind: Kind, raw: Row, caller?: string) {
   const cmd = parseOr(api.TriggerCommand, raw, refuse);
   const { action } = cmd;
+  if (cmd.delay_minutes != null) {
+    if (cmd.at || cmd.cron || !["create", "update"].includes(action)) refuse("Use delay_minutes alone on create or update");
+    cmd.at = b.now() + cmd.delay_minutes * 60_000;
+  }
   const routine = kind === "routines";
-  const project = (r: Row) => (routine ? Routine : Webhook).parse({ ...r, enabled: !!r.enabled });
+  const project = (r: Row) => {
+    const row = { ...r, enabled: !!r.enabled };
+    if (!routine) return Webhook.parse(row);
+    const local = r.next_run_at ? new Date(r.next_run_at).toLocaleString("sv-SE", { timeZone: r.timezone }) : null;
+    return Routine.parse({ ...row, next_run_local: local && `${local} ${r.timezone}` });
+  };
   const agent = cmd.agent ?? caller;
   if (caller && caller !== agent) refuse("Manage your own triggers only");
   if (action === "list") {
@@ -117,18 +156,20 @@ export function manage(b: Board, kind: Kind, raw: Row, caller?: string) {
   const old = creating ? undefined : read();
   const owner = old?.agent ?? agent ?? refuse("Missing agent");
   if (agent && owner !== agent) refuse("Trigger belongs to another agent");
+  const title = cmd.title ?? old?.title ?? "";
   if (action === "delete") {
     b.atomic(() => {
       if (!routine) b.sql.exec("DELETE FROM webhook_receipts WHERE hook=?", id);
       b.sql.exec(`DELETE FROM ${kind} WHERE id=?`, id);
       b.sql.exec("DELETE FROM inbox WHERE trigger_id IN (?,?)", id, "alert:" + id);
     });
+    if (routine) b.names();
     return { deleted: id };
   }
   if (action === "run") {
     if (!routine) refuse("Only routines support Run Now");
     if (!target(b, owner)) refuse("An existing unarchived agent session is required");
-    run(b, old!, false);
+    run(b, { ...old, text: cmd.text ?? old!.text }, false);
     return project(read());
   }
   if (action === "rotate") {
@@ -143,11 +184,11 @@ export function manage(b: Board, kind: Kind, raw: Row, caller?: string) {
     if (cmd.text || cmd.cron || cmd.at || cmd.timezone) refuse("Schedule fields are only valid for routines");
     if (creating) {
       const secret = token();
-      b.sql.exec("INSERT INTO webhooks(id,agent,token,enabled) VALUES(?,?,?,?)", id, owner, secret, Number(enabled));
+      b.sql.exec("INSERT INTO webhooks(id,agent,token,enabled,title) VALUES(?,?,?,?,?)", id, owner, secret, Number(enabled), title);
       // MCP results can become transcript steps. Issue credentials only over authenticated HTTP.
       return caller ? { ...project(read()), issue_token: `POST /v1/webhooks/${id}/rotate` } : { ...project(read()), token: secret };
     }
-    b.sql.exec("UPDATE webhooks SET enabled=? WHERE id=?", Number(enabled), id);
+    b.sql.exec("UPDATE webhooks SET enabled=?,title=? WHERE id=?", Number(enabled), title, id);
   } else {
     if (old?.last_status === "pending" && (cmd.at || cmd.cron || cmd.timezone)) {
       refuse("Wait for the pending run to finish before replacing its schedule");
@@ -156,7 +197,7 @@ export function manage(b: Board, kind: Kind, raw: Row, caller?: string) {
     const text = cmd.text ?? old?.text ?? refuse("Missing text");
     const cron = cmd.cron ?? (cmd.at ? null : old?.cron ?? null);
     const at = cmd.at ? (typeof cmd.at === "number" ? cmd.at : Date.parse(cmd.at)) : cmd.cron ? null : old?.at ?? null;
-    const zone = cmd.timezone ?? old?.timezone ?? "UTC";
+    const zone = cmd.timezone ?? old?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     try { new Intl.DateTimeFormat("en", { timeZone: zone }); }
     catch { refuse("Invalid timezone"); }
     const now = b.now();
@@ -165,13 +206,14 @@ export function manage(b: Board, kind: Kind, raw: Row, caller?: string) {
     const due = cron ? next(cron, zone, now) : at;
     const deadline = enabled ? (old?.enabled && !cmd.cron && !cmd.at && !cmd.timezone ? old.next_run_at : due) : null;
     b.atomic(() => {
-      b.sql.exec(`INSERT INTO routines(id,agent,text,cron,at,timezone,enabled,next_run_at) VALUES(?,?,?,?,?,?,?,?)
-        ON CONFLICT(id) DO UPDATE SET text=excluded.text,cron=excluded.cron,at=excluded.at,timezone=excluded.timezone,
+      b.sql.exec(`INSERT INTO routines(id,agent,text,cron,at,timezone,enabled,next_run_at,title) VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET title=excluded.title,text=excluded.text,cron=excluded.cron,at=excluded.at,timezone=excluded.timezone,
         consecutive_failures=CASE WHEN enabled=0 AND excluded.enabled=1 THEN 0 ELSE consecutive_failures END,
-        enabled=excluded.enabled,next_run_at=excluded.next_run_at`, id, owner, text, cron, at, zone, Number(enabled), deadline);
+        enabled=excluded.enabled,next_run_at=excluded.next_run_at`, id, owner, text, cron, at, zone, Number(enabled), deadline, title);
       if (enabled && !old?.enabled) b.sql.exec("DELETE FROM inbox WHERE trigger_id=?", "alert:" + id);
     });
     if (deadline) b.link.alarm?.(deadline);
+    b.names();
   }
   return project(read());
 }
@@ -180,8 +222,8 @@ export function deliveryFailed(b: Board, input: Row) {
   if (!input.trigger_id.startsWith("r_")) return;
   b.atomic(() => {
     b.sql.exec("DELETE FROM inbox WHERE id=?", input.id);
-    result(b, input.trigger_id, "undelivered");
-  });
+    return result(b, input.trigger_id, "undelivered");
+  })?.();
 }
 
 export function inputs(b: Board, name: string) {

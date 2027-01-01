@@ -207,6 +207,12 @@ export const OverviewScheduled = z.object({
   agent_shape: z.string().nullable(),
   agent_color: z.string().nullable(),
   self_wake: z.boolean(),
+  routine_id: z.string().optional(),
+  cron: z.string().nullish(),
+  timezone: z.string().optional(),
+  paused: z.boolean().optional(),
+  consecutive_failures: z.number().optional(),
+  last_status: z.string().nullish(),
 });
 export type OverviewScheduled = z.infer<typeof OverviewScheduled>;
 
@@ -245,7 +251,7 @@ export const SearchConversations = z.strictObject({
 });
 export type SearchConversations = z.infer<typeof SearchConversations>;
 
-const trigger = z.object({ id: z.string().min(1), agent: z.string().min(1), enabled: z.boolean() });
+const trigger = z.object({ title: z.string().optional(), id: z.string().min(1), agent: z.string().min(1), enabled: z.boolean() });
 export const Routine = trigger.extend({
   text: z.string().min(1),
   cron: z.string().trim().min(1).nullable(),
@@ -255,6 +261,7 @@ export const Routine = trigger.extend({
   last_run_at: z.int().nullable(),
   last_status: z.string().nullable(),
   next_run_at: z.int().nullable(),
+  next_run_local: z.string().nullish(),
 }).refine(r => (r.cron === null) !== (r.at === null), "Specify either cron or at");
 export type Routine = z.infer<typeof Routine>;
 

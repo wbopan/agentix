@@ -1,6 +1,7 @@
 // Companion task Overview (`GET /v1/sessions/<id>/overview`): owned tracks with real status signals,
 // aggregated deliverables & references, scheduled watches, and workspace context.
 
+import { scheduledRows } from "../board/triggers";
 import type {
   OverviewDeliverable,
   OverviewScheduled,
@@ -18,13 +19,12 @@ import type { Hub } from "./hub";
 import { overviewArtifacts, sessionItems, sessionSummary, workspaceOf } from "./history";
 import {
   basenameOf,
-  cardHasActionButtons,
+  findPendingCardAgents,
   cleanLine,
   cleanLinkTitle,
   collectActiveCiWatches,
   collectLiveActiveSteps,
   collectOwnedRows,
-  collectUpcomingWakes,
   findLatestUserSteps,
   fsUrl,
   inferDeliverableKind,
@@ -61,41 +61,6 @@ function findLatestTitledPosts(h: Hub, agentNames: string[]): Map<string, { titl
     const title = cleanLine(r.title);
     if (title) {
       out.set(String(r.sender), { title, ts: Number(r.ts) || 0 });
-    }
-  }
-  return out;
-}
-
-/**
- * Within the configured expiry window, live decisions have independent status.
- * Only legacy cards infer an answer from the latest reply to that agent.
- */
-function findPendingCardAgents(h: Hub, agentNames: string[], nowMs: number): Set<string> {
-  const out = new Set<string>();
-  if (!agentNames.length) return out;
-  const minCreatedAt = nowMs - h.board.policies.overviewExpiryHours * 3600_000;
-  for (const r of h.board.all(
-    `SELECT um.agent, um.card, um.card_design
-     FROM user_messages um
-     JOIN agents a ON a.name = um.agent
-     LEFT JOIN decisions d ON d.message_id = um.id
-     WHERE um.card != ''
-       AND um.created_at >= ?
-       AND um.agent IN (SELECT value FROM json_each(?))
-       AND (d.status = 'open' OR (d.status IS NULL AND um.created_at > COALESCE((
-         SELECT max(p.ts)
-         FROM posts p
-         JOIN mentions m ON m.seq = p.seq
-         WHERE p.channel = COALESCE(NULLIF(a.channel, ''), a.name)
-           AND p.sender = ?
-           AND m.name = a.name
-       ), 0)))`,
-    minCreatedAt,
-    JSON.stringify(agentNames),
-    person.id,
-  )) {
-    if (cardHasActionButtons(r.card, r.card_design)) {
-      out.add(String(r.agent));
     }
   }
   return out;
@@ -541,7 +506,12 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     }
   }
 
-  const wakesMap = collectUpcomingWakes(h.board);
+  const schedules = scheduledRows(h.board);
+  const wakesMap = h.board.upcomingWakes(schedules);
+  for (const wake of wakesMap.values()) {
+    wake.title = cleanLine(wake.title);
+    wake.text = cleanLine(wake.text);
+  }
   const ciWatchesMap = collectActiveCiWatches(h.board);
 
   // Helper to hydrate a board agent row into an OverviewTrack + its deliverables/references.
@@ -945,7 +915,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
         agentMeta.set(t.name, { label: t.display_name, session: t.session, shape: t.shape, color: t.color });
       }
     }
-    for (const row of h.board.all("SELECT id, sender, channel, title, recipients, at FROM later WHERE at > ? ORDER BY at ASC", h.board.now())) {
+    for (const row of schedules) {
       let recipients: string[] = [];
       try { recipients = JSON.parse(String(row.recipients)); } catch { continue; }
       const sender = String(row.sender ?? "").trim();
@@ -959,6 +929,8 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
         const meta = agentMeta.get(resolved);
         scheduled.push({
           id: rowId,
+          ...(row.routine_id && { routine_id: row.routine_id, cron: row.cron, timezone: row.timezone,
+            paused: false, consecutive_failures: row.consecutive_failures, last_status: row.last_status }),
           at: Math.round(Number(row.at) / 1000),
           channel: String(row.channel ?? "").trim(),
           title: String(row.title ?? "").trim() || String(row.channel ?? "Scheduled check"),

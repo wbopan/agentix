@@ -19,6 +19,7 @@ CREATE INDEX IF NOT EXISTS ci_receipts_expiry ON ci_receipts (expires);
 
 // Defer references to messages until commit.
 const FEATURE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS draft_receipts (id TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS decisions (
   message_id TEXT NOT NULL PRIMARY KEY REFERENCES user_messages(id) DEFERRABLE INITIALLY DEFERRED,
   owner TEXT NOT NULL REFERENCES agents(name),
@@ -34,7 +35,7 @@ CREATE TABLE IF NOT EXISTS decision_projections (
 CREATE INDEX IF NOT EXISTS projections_source ON decision_projections(decision_id);
 CREATE TABLE IF NOT EXISTS routines (
   id TEXT NOT NULL PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(name), text TEXT NOT NULL,
-  cron TEXT, at INTEGER, timezone TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '', cron TEXT, at INTEGER, timezone TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
   consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_failures >= 0),
   last_run_at INTEGER, last_status TEXT, next_run_at INTEGER,
@@ -43,7 +44,7 @@ CREATE INDEX IF NOT EXISTS routines_agent ON routines(agent);
 CREATE INDEX IF NOT EXISTS routines_due ON routines(next_run_at) WHERE enabled=1;
 CREATE TABLE IF NOT EXISTS webhooks (
   id TEXT NOT NULL PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(name),
-  token TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(32)))),
+  title TEXT NOT NULL DEFAULT '', token TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(32)))),
   enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
   last_event_id TEXT, last_received_at INTEGER, window_start INTEGER,
   window_count INTEGER NOT NULL DEFAULT 0 CHECK(window_count >= 0));
@@ -231,6 +232,8 @@ export function migrate(sql: Sql, now = Date.now()): void {
   addCol("later", "replace_key", "TEXT");
   addCol("later", "private_wake", "INTEGER NOT NULL DEFAULT 0");
   sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS later_key ON later (sender, replace_key)");
+  addCol("routines", "title", "TEXT NOT NULL DEFAULT ''");
+  addCol("webhooks", "title", "TEXT NOT NULL DEFAULT ''");
   addCol("webhooks", "last_status", "TEXT");
   addCol("inbox", "trigger_id", "TEXT NOT NULL DEFAULT ''");
   addCol("inbox", "private_wake", "INTEGER NOT NULL DEFAULT 0");

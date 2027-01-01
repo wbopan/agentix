@@ -370,23 +370,27 @@ kill pauses both kinds and clears queued wakes. Reopening leaves them paused.
 
 An agent can use the MCP tools `routines` and `webhooks` for its own conversation. Both support
 `action` values `list`, `create`, `pause`, `resume` and `delete`. Supply the returned `id` for changes.
-Routines also support `update` and `run`. For example:
+Both accept an optional `title`. Routines also support `update` and `run`. For example:
 
 ```json
 {"action":"create","cron":"0 9 * * MON-FRI","timezone":"Asia/Tokyo","text":"Check the build queue."}
 ```
 
-Use a five-field minute-based cron expression and IANA time zone (default UTC), or replace cron with
-`at` as an ISO timestamp including its offset. HTTP also accepts Unix milliseconds. A one-shot disables
+Use a five-field cron expression with an IANA time zone. New schedules default to the Hub's local
+time zone. Existing schedules keep theirs. Check `timezone` and `next_run_local` in the result.
+For a one-shot, use `delay_minutes` (a positive integer) or `at` as an ISO timestamp with offset. HTTP also accepts Unix milliseconds. A one-shot disables
 itself when due. To rearm it, update both `at` and `enabled: true` or set a future time and then resume.
 Changing the time alone preserves the paused state. Wait for a pending run to finish before replacing its
 schedule. Missed cron ticks coalesce into one wake, including while the runner reconnects. Run Now keeps
-the existing schedule and rejects overlapping manual runs. A one-shot that comes due during a manual
+the existing schedule and rejects overlapping manual runs. A `text` override on MCP `run` applies only to that run.
+Overview and the sidebar include the next active routine alongside scheduled posts. Give routines short
+titles so they are easy to identify. The private wake note stays out of the schedule preview. A one-shot that comes due during a manual
 run waits for that run to finish unless paused or deleted. Pausing stops
 future ticks. A wake already queued can still run. An offline manual run fails immediately.
 
 Status reflects runner completion. Errors, cancellations and failed deliveries count as failures. Three
-consecutive failures pause a routine and queue one private notice for its agent. Resume resets the counter.
+consecutive failures pause a routine and queue a private notice for its agent. Unpinned agents also
+notify their active spawner or, if unavailable, the `issues` channel. Resume resets the counter.
 
 ### HTTP management
 

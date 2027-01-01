@@ -2,7 +2,7 @@
 // Inject engine outcomes at the embedded engine boundary. Takes up to a minute.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
+import { on, once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,11 +52,14 @@ async function wake() {
   return m;
 }
 async function check(frame) {
+  // A turn can emit the next wake and its acknowledgement in the same IPC
+  // read. Queue both before sending so a one-shot listener cannot miss the ack.
+  const replies = on(child, "message", { signal: deadline, close: ["exit"] });
   child.send(frame);
-  while (true) {
-    const [reply] = await once(child, "message", { signal: deadline });
+  for await (const [reply] of replies) {
     if (reply.type === "processed") return;
   }
+  throw new Error("Hub exited before acknowledging the runner frame");
 }
 const agents = () => db.prepare("SELECT name,session_id FROM agents ORDER BY name").all();
 try {

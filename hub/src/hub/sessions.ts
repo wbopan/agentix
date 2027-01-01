@@ -110,7 +110,7 @@ export function buildSessionList(h: Hub, list: Row | null, head: number): Row {
       pin_order: pinOrder,
       pin_folded: pinFolded,
       has_subs: subsSet.has(String(a.name)),
-      next_wake: wakesMap.get(String(a.name))?.at ?? base.next_wake ?? null,
+      next_wake: wakesMap.get(String(a.name))?.at ?? null,
     };
     flatSessions.push(row);
     if (pin === "toplevel") {

@@ -1,6 +1,8 @@
 // Helpers for Overview ownership traversal, URL filtering, path canonicalization, and deliverable merging.
 
 import type { OverviewDeliverable, OverviewDeliverableKind, OverviewWaitKind } from "@agentix/protocol";
+import type { Hub } from "./hub";
+import { person } from "../text";
 import { WORK, type Row } from "../board";
 import { stripHiddenBlocks } from "../messages";
 
@@ -294,37 +296,45 @@ export function collectOwnedRows(
   return owned;
 }
 
+/**
+ * Within the configured expiry window, live decisions have independent status.
+ * Only legacy cards infer an answer from the latest reply to that agent.
+ */
+export function findPendingCardAgents(h: Hub, agentNames: string[], nowMs: number): Set<string> {
+  const out = new Set<string>();
+  if (!agentNames.length) return out;
+  const minCreatedAt = nowMs - h.board.policies.overviewExpiryHours * 3600_000;
+  for (const r of h.board.all(
+    `SELECT um.agent, um.card, um.card_design
+     FROM user_messages um
+     JOIN agents a ON a.name = um.agent
+     LEFT JOIN decisions d ON d.message_id = um.id
+     WHERE um.card != ''
+       AND um.created_at >= ?
+       AND um.agent IN (SELECT value FROM json_each(?))
+       AND (d.status = 'open' OR (d.status IS NULL AND um.created_at > COALESCE((
+         SELECT max(p.ts)
+         FROM posts p
+         JOIN mentions m ON m.seq = p.seq
+         WHERE p.channel = COALESCE(NULLIF(a.channel, ''), a.name)
+           AND p.sender = ?
+           AND m.name = a.name
+       ), 0)))`,
+    minCreatedAt,
+    JSON.stringify(agentNames),
+    person.id,
+  )) {
+    if (cardHasActionButtons(r.card, r.card_design)) {
+      out.add(String(r.agent));
+    }
+  }
+  return out;
+}
+
 export interface UpcomingWakeInfo {
   at: number;
   title: string;
   text: string;
-}
-
-/** Earliest upcoming scheduled wake per recipient agent (unix seconds + cleaned title and body lead). */
-export function collectUpcomingWakes(
-  board: {
-    all(query: string, ...bindings: unknown[]): Row[];
-    find(idOrName: string): Row | undefined;
-    now(): number;
-  },
-): Map<string, UpcomingWakeInfo> {
-  const wakes = new Map<string, UpcomingWakeInfo>();
-  for (const row of board.all("SELECT recipients, at, title, text FROM later WHERE at > ? ORDER BY at ASC", board.now())) {
-    let recipients: string[] = [];
-    try { recipients = JSON.parse(String(row.recipients)); } catch { continue; }
-    for (const raw of recipients) {
-      const cleaned = String(raw).replace(/^@/, "").trim();
-      const name = String(board.find(cleaned)?.name ?? cleaned);
-      if (name && !wakes.has(name)) {
-        wakes.set(name, {
-          at: Math.round(Number(row.at) / 1000),
-          title: cleanLine(row.title),
-          text: cleanLine(row.text),
-        });
-      }
-    }
-  }
-  return wakes;
 }
 
 export interface ActiveCiWatchInfo {

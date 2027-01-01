@@ -56,16 +56,16 @@ export class Board {
   }
 
   /** Earliest upcoming scheduled wake (unix seconds + title) per recipient agent name. */
-  upcomingWakes(): Map<string, { at: number; title: string }> {
-    const wakes = new Map<string, { at: number; title: string }>();
-    for (const row of this.all("SELECT recipients, at, title FROM later WHERE at > ? ORDER BY at", this.now())) {
+  upcomingWakes(rows = triggers.scheduledRows(this)) {
+    const wakes = new Map<string, { at: number; title: string; text: string; self: boolean }>();
+    for (const row of rows) {
       let recipients: string[] = [];
       try { recipients = JSON.parse(String(row.recipients)); } catch { continue; }
       for (const raw of recipients) {
         const cleaned = String(raw).replace(/^@/, "").trim();
         const name = this.find(cleaned)?.name ?? cleaned;
         if (name && !wakes.has(name)) {
-          wakes.set(name, { at: Math.round(Number(row.at) / 1000), title: String(row.title ?? "").trim() });
+          wakes.set(name, { at: Math.round(Number(row.at) / 1000), title: String(row.title ?? "").trim(), text: row.text, self: row.sender === name });
         }
       }
     }
@@ -489,7 +489,11 @@ export class Board {
       if (resumed) turnTargets = null;
     } else if (direct.length) {
       text = direct.map((d) => d.text).join("\n\n");
-      if (privateWake) text = wakeHeader(name, "self") + text;
+      if (privateWake) {
+        const id = direct[0].trigger_id;
+        const kind = id.startsWith("r_") ? "routine" : id.startsWith("h_") ? "webhook" : id.startsWith("alert:") ? "alert" : "self";
+        text = wakeHeader(name, kind) + text;
+      }
       directIsSystem = privateWake || direct.every((d) => this.isSystemInput(String(d.text)));
       const msgIds = direct.map((d) => String(d.message_id || "").trim()).filter(Boolean);
       directMessageId = msgIds.length ? msgIds[msgIds.length - 1] : "";

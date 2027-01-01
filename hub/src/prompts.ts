@@ -131,14 +131,18 @@ export function tools(autoAttach = true) {
     ["channel", "title", "text"],
     EAGER_META,
   ),
-  tool("routines", "Manage private wakes in your existing session. Create with text and either cron or at. Run executes once without changing the schedule.", {
+  tool("routines", "Manage private wakes in your existing session. Create with text and one of cron, at or delay_minutes. Run executes once without changing the schedule.", {
     action: { type: "string", enum: ["list", "create", "update", "pause", "resume", "run", "delete"] },
     id: str("Routine ID for actions other than list and create."),
-    text: str("Wake note."), cron: str("Five-field cron expression."), timezone: str("IANA time zone (default UTC)."),
+    title: str("Short schedule label, visible in Overview."), text: str("Private note. On run, overrides this run only."),
+    cron: str("Five standard fields. Space runs at least five minutes apart unless faster checks are necessary."),
+    timezone: str("IANA time zone (defaults to the hub time zone)."),
+    delay_minutes: { type: "integer", minimum: 1, description: "One-shot delay from now." },
     at: str("One-shot ISO timestamp with offset."), enabled: { type: "boolean" },
   }, ["action"]),
   tool("webhooks", "Manage inbound events for your existing session. Creation returns the authenticated HTTP route for issuing a secret outside the transcript.", {
     action: { type: "string", enum: ["list", "create", "pause", "resume", "delete"] },
+    title: str("Short event source label."),
     id: str("Webhook ID for actions other than list and create."),
   }, ["action"]),
   tool(

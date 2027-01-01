@@ -1,3 +1,4 @@
+import { boardSnapshot } from "../src/board/recycle";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -145,6 +146,8 @@ it.each(["event", "alert"])("retries an undelivered %s with its private trigger 
   }
   const peer = await runner();
   const first = await peer.wake(0);
+  expect(first.text).toContain(kind === "event" ? "[Webhook event]" : "[Routine alert]");
+  expect(first.text).not.toContain("scheduled wake-up");
   await peer.end(first.turn, true);
   expect(b.all("SELECT trigger_id,private_wake FROM inbox")).toEqual([{ trigger_id: id, private_wake: 1 }]);
   expect(b.agent(agent)!.retry_at).toBeGreaterThan(0);
@@ -193,4 +196,70 @@ it("keeps a one-shot due during an undelivered manual run", async () => {
   expect(b.one("SELECT enabled,next_run_at,consecutive_failures FROM routines")).toEqual({
     enabled: 0, next_run_at: null, consecutive_failures: 1,
   });
+});
+
+it("merges routine deadlines with posts in the session list and overview and removes paused entries", async () => {
+  const b = host.hub.board;
+  b.sql.exec("UPDATE agents SET pin='toplevel' WHERE name=?", agent);
+  const r = await call("routines", { action: "create", at: Date.now() + 120000, text: "Private instructions" });
+  const at = Math.round(r.at / 1000);
+  expect(b.upcomingWakes().get(agent)?.at).toBe(at);
+  const overview = async () => (await request("/v1/sessions/existing/overview")).json();
+  expect(await overview()).toMatchObject({ scheduled: [{ routine_id: r.id, at, paused: false, consecutive_failures: 0 }] });
+  expect(JSON.stringify(await overview())).not.toContain("Private instructions");
+  expect(await (await request("/v1/sessions")).json()).toMatchObject({ sessions: [expect.objectContaining({ next_wake: at })] });
+  const earlier = Date.now() + 60000;
+  b.sql.exec("INSERT INTO later(sender,channel,title,text,recipients,at) VALUES(?,?,?,?,?,?)",
+    agent, agent, "Soon", "Check", JSON.stringify([agent]), earlier);
+  expect(b.upcomingWakes().get(agent)?.title).toBe("Soon");
+  expect(await overview()).toMatchObject({ scheduled: [{ title: "Soon" }, { routine_id: r.id }] });
+  await call("routines", { action: "pause", id: r.id });
+  expect(await overview()).toMatchObject({ scheduled: [{ title: "Soon" }] });
+  b.sql.exec("UPDATE later SET title='',private_wake=1");
+  expect(b.upcomingWakes().get(agent)?.text).toBe("");
+});
+
+it("round-trips labels, relative deadlines and timezone and runs a one-off override", async () => {
+  const before = Date.now();
+  const r = await call("routines", { action: "create", title: "Queue", text: "Normal", delay_minutes: 12 });
+  expect(r.title).toBe("Queue");
+  expect(r.at).toBeGreaterThanOrEqual(before + 720000);
+  expect(r.at).toBeLessThanOrEqual(Date.now() + 720000);
+  expect(r.timezone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  expect(r.next_run_local).toContain(r.timezone);
+  const peer = await runner();
+  const status = await call("routines", { action: "run", id: r.id, text: "Once" });
+  expect(status).toMatchObject({ text: "Normal", at: r.at });
+  const { text } = await peer.wake(0);
+  expect(text).toContain("Routine wake");
+  expect(text).toContain("Once");
+  expect(text).not.toContain("Normal");
+  const hook = await call("webhooks", { action: "create", title: "Builds" });
+  expect(hook.title).toBe("Builds");
+  expect((await request("/v1/routines", "POST", { agent, text: "x", delay_minutes: 1, cron: "0 1 * * *" })).status).toBe(400);
+});
+
+it("projects a worker's routine and queues a private pause alert to its active spawner", async () => {
+  const b = host.hub.board;
+  b.create("parent", { machine: "local", path: "." }, { engine: "codex", model: "default" }, "parent");
+  b.sql.exec("UPDATE agents SET session_id='lead' WHERE name='parent'");
+  b.sql.exec("UPDATE agents SET spawned_by='parent' WHERE name=?", agent);
+  const r = await call("routines", { action: "create", title: "Queue", text: "Private", cron: "15 8 * * *" });
+  const hook = await call("webhooks", { action: "create", title: "Build" });
+  const snapshot = boardSnapshot(b, b.agent(agent)!);
+  expect(snapshot).toContain(hook.id);
+  expect(snapshot).toContain(r.id);
+  expect(snapshot).not.toContain(b.one("SELECT token FROM webhooks")!.token);
+  expect(snapshot).not.toContain("Private");
+  expect(await (await request("/v1/sessions/lead/overview")).json()).toMatchObject({
+    tracks: [{ wait_kind: "schedule", next_wake_title: "Queue", next_wake: Math.round(r.next_run_at / 1000) }],
+    scheduled: [{ routine_id: r.id, agent_session: session, cron: r.cron }],
+  });
+  for (let n = 0; n < 4; n++) await call("routines", { action: "run", id: r.id });
+  expect(b.all("SELECT agent,private_wake FROM inbox ORDER BY id")).toEqual([
+    { agent, private_wake: 1 }, { agent: "parent", private_wake: 1 },
+  ]);
+  expect(b.upcomingWakes().has(agent)).toBe(false);
+  await call("routines", { action: "resume", id: r.id });
+  expect(b.all("SELECT * FROM inbox")).toEqual([]);
 });

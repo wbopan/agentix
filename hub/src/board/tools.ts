@@ -159,6 +159,7 @@ export function call(b: Board, me: Row, tool: string, args: Row): ToolResult {
     if (!handler) refuse(`no tool named ${tool}`);
     if (me.archived_at && tool === "spawn") refuse("unarchive before spawning");
     if (me.archived_at && ((tool === "subscribe" && args.channel && !args.remove) ||
+        ((tool === "routines" || tool === "webhooks") && args.action === "create") ||
         (tool === "watch_ci" && !args.remove) || (tool === "post" && args.at) ||
         (tool === "no_reply_needed" && args.reason === "holding_updates"))) {
       refuse("unarchive before scheduling or subscribing");
@@ -665,6 +666,7 @@ export function createTools(b: Board) {
       const enrich = (a: Row) => {
         const n = String(a.name);
         const lastActive = Math.max(Number(a.created) || 0, Number(a.last_step_at) || 0, lastPostMap.get(n) ?? 0);
+        a.wake = wakesMap.get(n);
         const active = a.status !== "idle" || subsSet.has(n) || wakesMap.has(n);
         const pinned = String(a.pin || "none") !== "none";
         return { a, lastActive, active, pinned };

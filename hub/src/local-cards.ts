@@ -51,7 +51,6 @@ function artifactState(b: Board, { session, path, key, json }: ArtifactStateRequ
 export function localCards(b: Board) {
   b.sql.exec(`CREATE TABLE IF NOT EXISTS artifact_state (
     session TEXT, path TEXT, key TEXT, value TEXT NOT NULL, PRIMARY KEY(session,path,key))`);
-  b.sql.exec("CREATE TABLE IF NOT EXISTS draft_receipts (id TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL)");
   return async (request: Request, path: string) => {
     if (request.method !== "POST" || !request.body) return new Response(null, { status: 405 });
     const reader = request.body.getReader();

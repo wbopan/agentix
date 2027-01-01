@@ -25,7 +25,7 @@ export function record(b: Board, a: Row, me?: Row): string {
 /** The first line of a record. */
 export function line(b: Board, a: Row, me?: Row): string {
   const label = [a.display_name && a.display_name !== a.name ? a.display_name : "", me?.name === a.name ? "you" : ""].filter(Boolean).join(", ");
-  const wake = b.one("SELECT min(at) AS at FROM later WHERE sender = ? AND recipients LIKE ?", a.name, `%"${a.name}"%`)?.at as number | null;
+  const wake = "wake" in a ? a.wake : b.upcomingWakes().get(a.name);
   const last = (a.last_step_at !== undefined
     ? (a.last_step_at as number | null)
     : (b.one("SELECT ts FROM steps WHERE agent = ? ORDER BY step DESC LIMIT 1", a.name)?.ts as number | null));
@@ -45,7 +45,7 @@ export function line(b: Board, a: Row, me?: Row): string {
     subText,
     b.one("SELECT 1 FROM ci_watches WHERE agent=? AND expires>? LIMIT 1", a.name, b.now()) ? "watching CI" : "",
     quiet >= 30 ? `quiet for ${quiet >= 120 ? `${Math.floor(quiet / 60)} h` : `${quiet} min`}` : "",
-    wake ? `wakes itself at ${stamp(wake)}` : "",
+    wake ? `${wake.self ? "wakes itself" : "wakes"} at ${stamp(wake.at * 1000)}${wake.title ? ` (${wake.title})` : ""}` : "",
   ].filter(Boolean).join(", ");
   return `- @${a.name}${label ? ` (${label})` : ""}: ${state}.${a.brief_title ? ` ${a.brief_title}` : ""}`;
 }
