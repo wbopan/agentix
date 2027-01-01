@@ -767,7 +767,7 @@ enum RuntimeFormat {
         case "codex": return ("Codex", .engineCodex)
         case "mcp": return ("Plugin servers", .purple)
         case "task": return ("Agent commands", .orange)
-        case "service": return ("Services", .green)
+        case "service": return ("Services", .indigo)
         case "drive": return ("Drive", .runtimeDrive)
         case "other": return ("Other", Color(.tertiaryLabel))
         default: return (kind, Color(.tertiaryLabel))

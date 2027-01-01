@@ -1,12 +1,43 @@
 import AgentixCore
 import SwiftUI
 
+@MainActor
+extension Nav {
+    func openTraceSource(_ path: String, session: String) {
+        // Resolve the file on the inspected session's machine even when a different
+        // conversation owns the pane. HTML edits open as code.
+        let machine = API.machine(of: session)
+        let ref = FileRef(path: path, machine: machine, forceSource: true)
+        openFile(ref, in: machine == nil ? session : active ?? session)
+    }
+}
+
 struct TraceOverviewContent: View {
     @Environment(AppModel.self) private var model
     let item: Item
     let content: TraceContentPresentation.Overview
     let openFile: ((String) -> Void)?
+    let directory: String?
     @State private var showDetails = false
+
+    @ViewBuilder
+    private func fileLabel(_ path: String) -> some View {
+        if let openFile, let full = TraceContentPresentation.sourcePath(path, directory: directory) {
+            Button { openFile(full) } label: {
+                Text(verbatim: path).lineLimit(1).truncationMode(.middle)
+            }
+            .buttonStyle(.borderless)
+            .help(full)
+        } else {
+            Text(verbatim: path).textSelection(.enabled)
+        }
+    }
+
+    private var separateFailure: String? {
+        if case .command = content { return nil }
+        guard TraceFilter.isError(item), let output = item.tool?.output, !output.isEmpty else { return nil }
+        return output
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -15,12 +46,8 @@ struct TraceOverviewContent: View {
                     .font(.ui(size: 13, weight: .medium))
                     .foregroundStyle(Color.red)
             }
-            if item.tool?.status == "failed", let output = item.tool?.output, !output.isEmpty {
-                if case .command = content {
-                    // Command output is rendered once, with the stream labels below.
-                } else {
-                    TraceOutputBlock(label: "Error", text: output, preferTail: true)
-                }
+            if let separateFailure {
+                TraceOutputBlock(label: "Error", text: separateFailure, preferTail: true)
             }
             switch content {
             case .prose(let title, let audience, let body):
@@ -55,18 +82,12 @@ struct TraceOverviewContent: View {
                     TraceOutputBlock(label: "Output", text: command.stdout,
                                      preferTail: TraceFilter.isError(item) || (command.exit ?? 0) != 0)
                 }
+            case .write(let path, let content):
+                fileLabel(path).font(.ui(size: 13, weight: .medium))
+                TraceOutputBlock(label: "Requested content", text: content)
             case .edit(let edit):
                 HStack {
-                    if let path = edit.path {
-                        if let openFile, path.hasPrefix("/") || path.hasPrefix("~/") {
-                            Button { openFile(path) } label: {
-                                Text(path).lineLimit(1).truncationMode(.middle)
-                            }
-                            .buttonStyle(.borderless)
-                        } else {
-                            Text(path).textSelection(.enabled)
-                        }
-                    }
+                    if let path = edit.path { fileLabel(path) }
                     Spacer(minLength: 4)
                     Text("+\(edit.added)").foregroundStyle(Color.green)
                     Text("−\(edit.removed)").foregroundStyle(Color.red)

@@ -6,6 +6,29 @@ final class InspectorTests: XCTestCase {
         Item(id: "t", ord: 1, kind: "tool", tool: ToolInfo(name: name, status: "done", output: output, args: args))
     }
 
+    func testTurnActionsIgnoreQueuedAndMidTurnInputs() {
+        let start = Item(id: "a", ord: 1, kind: "user", turnStart: true)
+        let queued = Item(id: "b", ord: 4, kind: "wake", queued: true)
+        let midTurn = Item(id: "c", ord: 2, kind: "inbox", turnStart: false)
+        let failed = Item(id: "d", ord: 3, kind: "user", local: "failed")
+        let items = [queued, start, failed, midTurn]
+        XCTAssertEqual(TraceLayout.latestTurnOpener(in: items)?.id, start.id)
+        let running = Item(id: "tool", ord: 1.5, kind: "tool", tool: ToolInfo(name: "Bash", status: "running"))
+        let layout = TraceLayout.build(from: items + [running], working: true)
+        XCTAssertEqual(layout.turns.count, 1)
+        XCTAssertEqual(layout.turns.first?.steps.map(\.id), [start.id, running.id, midTurn.id])
+        XCTAssertEqual(TraceLayout.activeRunningItem(in: items + [running], working: true, isWaitingTool: { _ in false })?.id, running.id)
+        for event in ["recycled", "moved"] {
+            let boundary = Item(id: "e", ord: 5, kind: "event", event: event)
+            XCTAssertNil(TraceLayout.latestTurnOpener(in: items + [boundary]))
+            let error = Item(id: "error", ord: 2.5, kind: "error")
+            XCTAssertEqual(TraceLayout.latestStep(in: [error] + items)?.id, error.id)
+            XCTAssertNil(TraceLayout.latestStep(in: [boundary, error] + items))
+            let current = Item(id: "f", ord: 6, kind: "wake")
+            XCTAssertEqual(TraceLayout.latestTurnOpener(in: [current, boundary] + items)?.id, current.id)
+        }
+    }
+
     func testExplorationRequiresExplicitSuccessAndExactName() {
         var read = tool("Read")
         XCTAssertTrue(TraceFilter.isExploration(read))
@@ -56,6 +79,41 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(legacy.bars, [2, 3])
     }
 
+    func testLiveFailureAfterLastSampleHasAnAddressWithoutInventingCallCounts() {
+        let step = Item(id: "latest", ord: 1, kind: "error", ts: 181)
+        let activity = TraceActivity(start: 60, seconds: 60, spend: [], calls: [1, 3], dots: [], items: [step], liveEnd: 181)
+        XCTAssertEqual(activity.calls, [1, 3])
+        XCTAssertEqual(activity.bars, [1, 3])
+        XCTAssertEqual(activity.errors, [2: 1])
+        XCTAssertEqual(activity.slotCount, 3)
+        XCTAssertEqual(activity.firstError[2], step.ts)
+    }
+
+    func testOfflineActivityOnlyCountsLoadedStepsAndSeparatesExitFailures() {
+        var exited = tool("Bash")
+        exited.ts = 168
+        exited.tool?.exit = 2
+        let steps = [
+            Item(id: "message", ord: 0, kind: "user", ts: 120),
+            Item(id: "error", ord: 2, kind: "error", ts: 168),
+            Item(id: "queued", ord: 4, kind: "inbox", ts: 130, queued: true),
+            Item(id: "note", ord: 3, kind: "note", ts: 155),
+            Item(id: "marker", ord: 5, kind: "event", ts: 180, event: "recycled"),
+            Item(id: "a", ord: 6, kind: "agent", ts: 190),
+            exited, exited
+        ]
+        let offline = TraceActivity(start: 120, seconds: 60, spend: [], calls: nil, dots: [],
+                                    items: steps, loadedStepSlots: 2)
+        XCTAssertNil(offline.calls)
+        XCTAssertEqual(offline.unit, .loadedSteps)
+        XCTAssertEqual(offline.bars, [3, 1])
+        XCTAssertEqual(offline.errors, [0: 2])
+        let sampled = TraceActivity(start: 120, seconds: 60, spend: [], calls: [2, 1],
+                                    dots: [.init(ts: 168, cat: "error", n: 2)], items: steps)
+        XCTAssertEqual(sampled.unit, .calls)
+        XCTAssertEqual(sampled.errors, [0: 3])
+    }
+
     func testTimelineTargetsOnlyLoadedStepsInTheSelectedSlot() {
         let items = [
             Item(id: "previous", ord: 1, kind: "error", ts: 119),
@@ -63,7 +121,8 @@ final class InspectorTests: XCTestCase {
             Item(id: "failed", ord: 3, kind: "tool", ts: 125, tool: ToolInfo(name: "Bash", status: "failed")),
             Item(id: "pending", ord: 4, kind: "user", ts: 131, queued: true),
             Item(id: "later", ord: 5, kind: "thought", ts: 140),
-            Item(id: "next", ord: 6, kind: "error", ts: 180)
+            Item(id: "next", ord: 6, kind: "error", ts: 180),
+            Item(id: "note", ord: 7, kind: "note", ts: 130)
         ]
         XCTAssertEqual(TraceActivity.target(in: items, range: 120..<180, near: 125, errorsOnly: true)?.id, "failed")
         XCTAssertEqual(TraceActivity.target(in: items, range: 120..<180, near: 138, errorsOnly: false)?.id, "later")
@@ -82,6 +141,15 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(parsed.stderr, "b")
         XCTAssertEqual(parsed.stdout, "a")
         XCTAssertEqual(parsed.exit, 1)
+        XCTAssertTrue(TraceFilter.errors.matches(remote))
+        XCTAssertFalse(TraceFilter.errors.matches(local))
+        let wrapped = tool("call_mcp_tool", #"{"ServerName":"nodehub","ToolName":"node_exec","Arguments":{"command":"build"}}"#, output: payload)
+        XCTAssertTrue(TraceFilter.errors.matches(wrapped))
+        XCTAssertTrue(TraceFilter.commands.matches(wrapped))
+        guard case .command(let request) = TraceContentPresentation.overview(for: wrapped) else { return XCTFail() }
+        XCTAssertEqual(request.source, "build")
+        XCTAssertEqual(request.exit, 1)
+        XCTAssertFalse(TraceFilter.errors.matches(tool("mcp__other__node_exec", output: payload)))
         XCTAssertTrue(TraceFilter.commands.matches(local, query: "RESULT.json"))
         XCTAssertFalse(TraceFilter.edits.matches(remote))
     }
@@ -93,18 +161,72 @@ final class InspectorTests: XCTestCase {
               case .edit(let b) = TraceContentPresentation.overview(for: patch) else { return XCTFail() }
         XCTAssertEqual(a.path, "p")
         XCTAssertEqual(a.lines, [.context("a"), .removal("b"), .addition("X"), .context("c")])
+        XCTAssertEqual(b.path, "file")
         XCTAssertEqual(b.added, 1)
         XCTAssertEqual(b.removed, 1)
         XCTAssertNil(TraceContentPresentation.overview(for: tool("Edit", "invalid")))
     }
 
+    func testWrappedLiteralPatchAndCompleteTurnCounts() {
+        let patch = #"{"code":"text(await tools.apply_patch(`*** Begin Patch\n*** Update File: sample\n-old\n+new\n+next\n*** End Patch`))"}"#
+        var wrapped = tool("exec", patch)
+        wrapped.tool?.icon = "edit"
+        wrapped.tool?.command = "sample"
+        XCTAssertTrue(TraceFilter.edits.matches(wrapped))
+        XCTAssertFalse(TraceFilter.commands.matches(wrapped))
+        let edit = tool("Edit", #"{"old_string":"a","new_string":"b"}"#)
+        XCTAssertEqual(TraceContentPresentation.editCounts(for: [edit, wrapped])?.added, 3)
+        XCTAssertEqual(TraceContentPresentation.editCounts(for: [edit, wrapped])?.removed, 2)
+        var missing = wrapped
+        missing.tool?.args = nil
+        XCTAssertNil(TraceContentPresentation.editCounts(for: [edit, missing]))
+        var dynamic = wrapped
+        dynamic.tool?.args = patch.replacingOccurrences(of: "+new", with: "+${value}")
+        XCTAssertNil(TraceContentPresentation.overview(for: dynamic))
+        var failed = wrapped
+        failed.tool?.status = "failed"
+        XCTAssertEqual(TraceContentPresentation.editCounts(for: [edit, failed])?.removed, 1)
+    }
+
     func testPatchHeadersAndLineEndingFallback() {
         let edit = tool("apply_patch", "*** Begin Patch\n*** Update File: dir/a.txt\n-old\n+new\n*** End Patch")
         guard case .edit(let value) = TraceContentPresentation.overview(for: edit) else { return XCTFail() }
+        XCTAssertEqual(value.path, "dir/a.txt")
         XCTAssertEqual(value.removed, 1)
         XCTAssertEqual(value.added, 1)
         XCTAssertNil(TraceContentPresentation.overview(for: tool("apply_patch", "no valid patch")))
         XCTAssertNil(TraceContentPresentation.overview(for: tool("Edit", #"{"old_string":"a","new_string":"a\n"}"#)))
+    }
+
+    func testWholeFileWritesAndPatchTargets() {
+        let write = tool("Write", #"{"file_path":"report.html","content":"<p>Updated</p>"}"#)
+        XCTAssertNotNil(TraceContentPresentation.overview(for: write))
+        XCTAssertNil(TraceContentPresentation.editCounts(for: [write]))
+        guard case .write(let path, let content) = TraceContentPresentation.overview(for: write) else { return XCTFail() }
+        XCTAssertEqual(path, "report.html")
+        XCTAssertEqual(content, "<p>Updated</p>")
+        let append = tool("write_file", #"{"Path":"/project/notes","Content":"Another line","Append":true}"#)
+        guard case .write(_, let suffix) = TraceContentPresentation.overview(for: append) else { return XCTFail() }
+        XCTAssertEqual(suffix, "Another line")
+        let multi = tool("apply_patch", "*** Begin Patch\n*** Update File: a\n+x\n*** Add File: b\n+y\n*** End Patch")
+        let moved = tool("apply_patch", "*** Begin Patch\n*** Update File: a\n*** Move to: src/b\n+x\n*** End Patch")
+        guard case .edit(let changes) = TraceContentPresentation.overview(for: multi),
+              case .edit(let move) = TraceContentPresentation.overview(for: moved) else { return XCTFail() }
+        XCTAssertNil(changes.path)
+        XCTAssertEqual(move.path, "src/b")
+        let incomplete = tool("apply_patch", "*** Begin Patch\n*** Update File: a\n+x\n*** Delete File: b\n*** End Patch")
+        XCTAssertNil(TraceContentPresentation.editCounts(for: [incomplete]))
+    }
+
+    func testSourcePathsResolveOnlyWithARemoteBase() {
+        let source = TraceContentPresentation.sourcePath
+        XCTAssertEqual(source("src/./Review.swift", "/project"), "/project/src/Review.swift")
+        XCTAssertEqual(source("/repo/a.html", "/other"), "/repo/a.html")
+        XCTAssertEqual(source("~/notes", nil), "~/notes")
+        XCTAssertNil(source("entry.swift", nil))
+        XCTAssertNil(source("entry.swift", "unknown"))
+        XCTAssertNil(source("cloud:/repo", "/repo"))
+        XCTAssertNil(source("bad\nname", "/repo"))
     }
 
     func testProseAndBoardContentRemainComplete() {
@@ -125,6 +247,30 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(TraceFilter.board.matches(wrapped, query: "title"))
     }
 
+    func testStructuredBoardMessagesAreSearchableWithoutArgumentsOrOutput() {
+        let reply = Item(id: "m", ord: 1, kind: "tool", tool: ToolInfo(
+            name: "user_message", status: "done", msg: .object(["bubbles": .array([.string("A new delivery")])])
+        ))
+        XCTAssertTrue(TraceFilter.board.matches(reply, query: "Delivery"))
+        let body = String(repeating: "A long post. ", count: 1_500) + "Final sentence"
+        let post = BoardReadPost(seq: 45, agent: "builder", title: "Follow up", text: body, done: false)
+        var read = Item(id: "r", ord: 2, kind: "tool", tool: ToolInfo(name: "read_board", status: "done", posts: [post]))
+        for term in ["builder", "follow up", "final sentence"] {
+            XCTAssertTrue(TraceFilter.board.matches(read, query: term), term)
+        }
+        XCTAssertFalse(TraceFilter.commands.matches(read, query: "builder"))
+        let raw = TraceWireProperties.rawJSONString(for: read)
+        XCTAssertTrue(raw.contains("Final sentence"))
+        XCTAssertTrue(raw.contains("builder"))
+        guard case .prose(_, _, let content) = TraceContentPresentation.overview(for: read) else {
+            return XCTFail("Structured posts must still have a readable body.")
+        }
+        for part in ["#45", "@builder", "Follow up", body] { XCTAssertTrue(content.contains(part)) }
+        read.tool?.output = "Full post with its original citation."
+        guard case .prose(_, _, let full) = TraceContentPresentation.overview(for: read) else { return XCTFail() }
+        XCTAssertEqual(full, read.tool?.output)
+    }
+
     func testCadenceKeepsTimezoneAndIrregularIntervals() throws {
         let local = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
         XCTAssertEqual(RoutineScheduleFormat.cadence("*/5 * * * *"), "Every 5 min")
@@ -143,10 +289,10 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(RoutineScheduleFormat.outcome("future status"), "future status")
     }
 
-    private func trigger(_ id: String, enabled: Bool = true, fields: String = "") throws -> AutomationTrigger {
+    private func trigger(_ id: String, agent: String = "review", enabled: Bool = true, fields: String = "") throws -> AutomationTrigger {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let json = #"{"id":"\#(id)","agent":"review","enabled":\#(enabled)\#(fields)}"#
+        let json = #"{"id":"\#(id)","agent":"\#(agent)","enabled":\#(enabled)\#(fields)}"#
         return try decoder.decode(AutomationTrigger.self, from: Data(json.utf8))
     }
 
@@ -174,6 +320,59 @@ final class InspectorTests: XCTestCase {
             XCTAssertNil(invalid.path(for: .run, now: now))
             XCTAssertNil(invalid.path(for: .pause, now: now))
         }
+    }
+
+    func testOverviewRefreshFailurePreservesLastSnapshotAndClearsOnRetry() {
+        var state = OverviewRefreshState()
+        XCTAssertTrue(state.beginFetch("a"))
+        XCTAssertFalse(state.finishFetch("a", startedAt: 10, succeeded: true))
+        XCTAssertTrue(state.beginFetch("a"))
+        XCTAssertFalse(state.beginFetch("a"))
+        XCTAssertTrue(state.finishFetch("a", startedAt: 20, succeeded: false))
+        XCTAssertEqual(state.failedRefreshes, ["a"])
+        XCTAssertEqual(state.snapshotStartedAt["a"], 10)
+        XCTAssertTrue(state.beginFetch("a"))
+        XCTAssertFalse(state.finishFetch("a", startedAt: 30, succeeded: true))
+        XCTAssertTrue(state.failedRefreshes.isEmpty)
+        XCTAssertEqual(state.snapshotStartedAt["a"], 30)
+        XCTAssertTrue(state.beginFetch("b"))
+        XCTAssertFalse(state.finishFetch("b", startedAt: 40, succeeded: false))
+        state.reset()
+        XCTAssertTrue(state.failedRefreshes.isEmpty)
+    }
+
+    func testScheduleMergesOwnedTriggersAndPreservesLegacyMultiRecipientWakes() throws {
+        let json = """
+        {"id":-9,"agent":"review","agent_label":"Review","sender":"review","channel":"tests",
+         "title":"Report","self_wake":true,"at":180000,"routine_id":"r_report","cron":"0 9 * * *",
+         "timezone":"UTC","paused":false,"consecutive_failures":1,"last_status":"offline"}
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let summary = try decoder.decode(OverviewScheduled.self, from: Data(json.utf8))
+        XCTAssertEqual(summary.automationID, "r_report")
+        XCTAssertEqual(summary.consecutiveFailures, 1)
+        let wakes = ["review", "test", "old", "archived"].map { agent in
+            OverviewScheduled(id: 3, at: 180000, channel: "tests", title: "Build", sender: "review",
+                              agent: agent, agentLabel: agent, agentSession: agent)
+        }
+        let overview = SessionOverview(session: "review", agent: "review", tracks: [
+            .init(name: "test", displayName: "Test", session: "test"),
+            .init(name: "old", displayName: "Old", status: .archived),
+            .init(name: "archived", displayName: "Archived", session: "archived")
+        ], scheduled: [summary] + wakes)
+        func merge(_ triggers: [AutomationTrigger]) -> [OverviewScheduleEntry] {
+            OverviewGrouping.mergedSchedule(overview: overview, currentAgent: nil,
+                                             triggers: triggers, archivedSessions: ["archived"])
+        }
+        XCTAssertEqual(merge([]).map(\.id), ["r_report", "3:review", "3:test"])
+        let triggers = try [
+            trigger("r_report"), trigger("h_test", agent: "test"), trigger("r_other", agent: "unrelated"),
+            trigger("r_archived", agent: "archived"), trigger("h_old", agent: "old")
+        ]
+        let entries = merge(triggers)
+        XCTAssertEqual(entries.map(\.id), ["3:review", "3:test", "r_report", "h_test"])
+        guard case .automation = entries[2] else { return XCTFail("Expected the actionable routine") }
     }
 
     func testScheduleDayBoundariesUseCalendarAndCorrectWireUnits() throws {

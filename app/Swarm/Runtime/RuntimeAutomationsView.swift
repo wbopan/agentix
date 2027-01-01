@@ -13,17 +13,20 @@ final class AutomationStore {
     private(set) var session: String?
     private var generation: Int?
     private var request = 0
+    private var changing = false
 
     func visible(in model: AppModel) -> [AutomationTrigger] {
         guard generation == model.serverGeneration else { return [] }
         return items.filter { trigger in
-            guard let sid = session ?? model.sessionID(forAgentName: trigger.agent) else { return false }
+            let owner = model.sessionID(forAgentName: trigger.agent)
+            guard let sid = session ?? owner, session == nil || owner == nil || owner == sid else { return false }
             return !model.archivedSessions.contains(sid)
         }
     }
 
     func load(_ model: AppModel, session: String? = nil,
               change: (AutomationTrigger, AutomationTrigger.Action)? = nil) async {
+        guard !Task.isCancelled else { return }
         let gen = model.serverGeneration
         let api = model.api
         if self.session != session || generation != gen {
@@ -33,11 +36,21 @@ final class AutomationStore {
             generation = gen
             fetched = nil
             failure = nil
-        } else if busy { return }
+        } else if changing || (busy && change != nil) {
+            // A tab change may cancel an in-flight GET. Its replacement must be allowed
+            // to load. Only a mutation needs exclusive access through the follow-up read.
+            return
+        }
         request += 1
         let ticket = request
         busy = true
-        defer { if ticket == request { busy = false } }
+        changing = change != nil
+        defer {
+            if ticket == request {
+                busy = false
+                changing = false
+            }
+        }
         var suffix = ""
         if let session {
             var query = URLComponents()
@@ -84,9 +97,54 @@ struct AutomationRefreshStatus: View {
             }
             .font(.caption)
             .foregroundStyle(Color.ink2)
-        } else if store.busy && store.fetched == nil {
+        } else if store.fetched == nil {
             RuntimeLoadingState()
         }
+    }
+}
+
+/// Counts and the list share the same snapshot, scope and archive rules.
+struct RuntimeAutomationCounts: View {
+    @Environment(AppModel.self) private var model
+    let store: AutomationStore
+    let open: () -> Void
+
+    var body: some View {
+        if store.failure != nil {
+            AutomationRefreshStatus(store: store)
+        } else if store.fetched != nil, model.loadedOnce || store.items.isEmpty || !model.boardIDs.isEmpty {
+            let items = store.visible(in: model)
+            Button(action: open) {
+                HStack {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) { counts(items) }
+                        VStack(alignment: .leading, spacing: 4) { counts(items) }
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .font(.subheadline)
+            .foregroundStyle(Color.ink2)
+            .padding(.horizontal, 4)
+            .accessibilityHint("Show automations")
+        }
+    }
+
+    @ViewBuilder
+    private func counts(_ items: [AutomationTrigger]) -> some View {
+        let routines = items.filter { $0.routine && !$0.ended(at: .now) }
+        let hooks = items.filter { !$0.routine }
+        let enabled = routines.filter(\.enabled).count
+        // A one-off schedule is disabled as soon as it fires, before its result arrives.
+        let pending = routines.filter { !$0.enabled && $0.pending }.count
+        let paused = routines.count - enabled - pending
+        let active = hooks.filter(\.enabled).count
+        let suffix = pending > 0 ? ", \(pending) pending" : ""
+        Text("Routines  \(enabled) active, \(paused) paused\(suffix)")
+        Text("Webhooks  \(active) active, \(hooks.count - active) paused")
     }
 }
 
@@ -96,6 +154,7 @@ struct AutomationRow: View {
     let trigger: AutomationTrigger
     let store: AutomationStore
     var showOwner = true
+    var onOpenOwner: ((String) -> Void)?
     var onChange: (() -> Void)?
     @State private var expanded = false
 
@@ -115,7 +174,7 @@ struct AutomationRow: View {
             if showOwner, let sid = model.sessionID(forAgentName: trigger.agent) {
                 Button {
                     guard !nav.isIgnoringDrawerTap else { return }
-                    nav.open(sid)
+                    openOwner(sid)
                 } label: {
                     AgentIcon(look: model.look(of: sid), size: 26, state: model.agentState(sid) ?? .idle)
                         .hitArea(.circle)
@@ -133,7 +192,7 @@ struct AutomationRow: View {
                 if showOwner {
                     Button {
                         guard !nav.isIgnoringDrawerTap, let sid = model.sessionID(forAgentName: trigger.agent) else { return }
-                        nav.open(sid)
+                        openOwner(sid)
                     } label: {
                         Text(model.sessionID(forAgentName: trigger.agent).flatMap { model.summary($0)?.title } ?? trigger.agent)
                             .font(.ui(size: 12, weight: .medium)).foregroundStyle(Color.ink2).lineLimit(1)
@@ -193,34 +252,38 @@ struct AutomationRow: View {
             .foregroundStyle(Color.ink2)
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 2) {
-                if trigger.routine {
-                    Button { perform(.run) } label: {
-                        Image(systemName: "play").frame(width: 28, height: 30).hitArea(.circle)
-                    }
-                    .disabled(!trigger.canRun)
-                    .help("Run Now")
-                    .accessibilityLabel("Run Now")
-                }
+            HStack(spacing: 4) {
                 if trigger.tripped && !trigger.ended(at: .now) {
                     Button("Resume") { perform(.resume) }
-                } else {
-                    Menu {
+                        .frame(minHeight: Idiom.isMac ? 28 : 44)
+                }
+                Menu {
+                    if trigger.routine {
+                        Button("Run Now", systemImage: "play") { perform(.run) }
+                            .disabled(!trigger.canRun)
+                    }
+                    if !trigger.tripped {
                         Button(trigger.enabled ? "Pause" : "Resume") { perform(trigger.enabled ? .pause : .resume) }
                             .disabled(trigger.path(for: trigger.enabled ? .pause : .resume, now: .now) == nil)
-                        Button("Copy ID") { Pasteboard.string = trigger.id; Haptics.copied() }
-                    } label: {
-                        Image(systemName: "ellipsis").frame(width: 28, height: 30).hitArea(.circle)
                     }
-                    .agentDetailQuietMenu()
-                    .accessibilityLabel("Automation actions")
+                    Button("Copy ID") { Pasteboard.string = trigger.id; Haptics.copied() }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(width: Idiom.isMac ? 28 : 44, height: Idiom.isMac ? 28 : 44)
+                        .hitArea(.circle)
                 }
+                .agentDetailQuietMenu()
+                .accessibilityLabel("Automation actions")
             }
             .buttonStyle(.borderless)
             .font(.ui(size: 12))
             .disabled(store.busy || store.failure != nil)
         }
         .padding(11)
+    }
+
+    private func openOwner(_ sid: String) {
+        if let onOpenOwner { onOpenOwner(sid) } else { nav.open(sid) }
     }
 
     private func perform(_ action: AutomationTrigger.Action) {
@@ -245,8 +308,12 @@ struct RuntimeAutomationsView: View {
     var body: some View {
         let items = store.visible(in: model)
         AutomationRefreshStatus(store: store)
-        if items.isEmpty, store.fetched != nil {
-            RuntimeEmptyState(title: "No Automations")
+        if items.isEmpty, store.fetched != nil, store.failure == nil {
+            if !store.items.isEmpty && !model.loadedOnce && model.boardIDs.isEmpty {
+                RuntimeEmptyState(title: "Waiting for the agent list")
+            } else {
+                RuntimeEmptyState(title: "No Automations")
+            }
         }
         group("Routines", items.filter(\.routine))
         group("Webhooks", items.filter { !$0.routine })

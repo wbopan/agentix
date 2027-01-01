@@ -25,6 +25,9 @@ final class RuntimeStore {
     var plugins: [RuntimePlugin]?
     var pluginsError: String?
     var pluginDetails: [String: RuntimePluginDetail] = [:]
+    var pluginDetailsFetched: [String: Date] = [:]
+    var pluginDetailErrors: [String: String] = [:]
+    @ObservationIgnored private var detailRequests: [String: UUID] = [:]
     var checkingPlugins = Set<String>()
     var selectedPlugin: String?
     var pluginSearchActive = false
@@ -145,18 +148,24 @@ final class RuntimeStore {
             pluginsError = "Couldn’t refresh plugins"
         }
         if let selected = selectedPlugin, !Task.isCancelled {
-            await loadPluginDetail(selected, api: api, quiet: true)
+            await loadPluginDetail(selected, api: api)
         }
     }
 
-    func loadPluginDetail(_ name: String, api: API, quiet: Bool = false) async {
+    func loadPluginDetail(_ name: String, api: API) async {
+        let request = UUID()
+        detailRequests[name] = request
+        defer { if detailRequests[name] == request { detailRequests[name] = nil } }
         let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
         do {
             let d: RuntimePluginDetail = try await api.get("/v1/plugins/\(encoded)?days=7", timeout: 30)
+            guard !Task.isCancelled, detailRequests[name] == request else { return }
             pluginDetails[name] = d
+            pluginDetailsFetched[name] = .now
+            pluginDetailErrors[name] = nil
         } catch {
-            guard !Self.isCancellation(error) else { return }
-            if !quiet { showToast(error.localizedDescription) }
+            guard !Self.isCancellation(error), detailRequests[name] == request else { return }
+            pluginDetailErrors[name] = "Couldn’t refresh plugin details"
         }
     }
 

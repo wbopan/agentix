@@ -124,6 +124,7 @@ public enum TraceWireProperties {
     }
 
     public static func stripMcpPrefix(_ raw: String) -> String {
+        guard raw.hasPrefix("mcp_") else { return raw }
         if let range = raw.range(of: #"^mcp__.+?__"#, options: .regularExpression) {
             let trimmed = String(raw[range.upperBound...])
             if !trimmed.isEmpty { return trimmed }
@@ -133,6 +134,27 @@ public enum TraceWireProperties {
             if !trimmed.isEmpty { return trimmed }
         }
         return raw
+    }
+
+    /// Only the remote execution tool defines this response envelope. A local command
+    /// printing JSON with the same keys is literal stdout.
+    struct RemoteOutput: Decodable {
+        let stdout: String
+        let stderr: String?
+        let exit: Int?
+        enum CodingKeys: String, CodingKey { case stdout, stderr, exit = "exit_code" }
+    }
+
+    static func remoteOutput(for item: Item) -> RemoteOutput? {
+        guard let tool = item.tool, let output = tool.output, !output.isEmpty else { return nil }
+        switch tool.name {
+        case "node_exec", "mcp__nodehub__node_exec": break
+        case "call_mcp_tool":
+            guard let args = decodeJSONObject(tool.args),
+                  args["ToolName"] == .string("node_exec"), args["ServerName"] == .string("nodehub") else { return nil }
+        default: return nil
+        }
+        return try? JSONDecoder().decode(RemoteOutput.self, from: Data(output.utf8))
     }
 
     public static func wireObject(
@@ -224,6 +246,17 @@ public enum TraceWireProperties {
                     res["result"] = .string(out)
                 }
             }
+        }
+        if t.output?.isEmpty != false, let posts = t.posts, !posts.isEmpty {
+            res["result"] = .array(posts.map { post in
+                var fields: [String: JSONValue] = [:]
+                if let seq = post.seq { fields["seq"] = .int(Int64(seq)) }
+                if let agent = post.agent { fields["agent"] = .string(agent) }
+                if let title = post.title { fields["title"] = .string(title) }
+                if let text = post.text { fields["text"] = .string(text) }
+                if let done = post.done { fields["done"] = .bool(done) }
+                return .object(fields)
+            })
         }
         if !res.isEmpty { obj["response"] = .object(res) }
         return obj
@@ -548,7 +581,7 @@ public enum TraceWireProperties {
         return String(raw.prefix(maxChars)) + "\n…"
     }
 
-    static func decodeJSONObject(_ text: String?) -> [String: JSONValue]? {
+    private static func decodeJSONObject(_ text: String?) -> [String: JSONValue]? {
         guard case .object(let obj)? = decodeJSONValue(text) else { return nil }
         return obj
     }

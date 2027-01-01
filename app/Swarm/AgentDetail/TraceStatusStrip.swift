@@ -1,6 +1,51 @@
 import AgentixCore
 import SwiftUI
 
+/// Compute the bell and the next wake from the same sources on every device.
+@MainActor
+struct AgentDetailSignals {
+    let badgeCount: Int
+    let hasPausedFailures: Bool
+    let nextWake: Double?
+
+    init(id: String, model: AppModel, info: SessionInfo?, automations: AutomationStore) {
+        let state = model.details[id]?.state
+        let rows = automations.visible(in: model)
+        let triggers = info?.triggers
+        let scheduled = triggers?.scheduledWakes ?? []
+        let configured = automations.fetched == nil ? triggers?.activeTriggers ?? 0 : rows.filter(\.badgeVisible).count
+        hasPausedFailures = rows.contains(where: \.tripped)
+        let archived = model.archivedSessions.contains(id)
+        let background = state?.backgroundTasks?.count ?? 0
+        let listeners = triggers?.subscriptions.count ?? 0
+        badgeCount = archived ? 0 : background + scheduled.count + listeners + configured
+
+        let now = Date.now.timeIntervalSince1970
+        var times = scheduled.map(\.at)
+        times += rows.filter(\.enabled).compactMap { $0.nextRunAt.map { $0 / 1000 } }
+        if triggers == nil, let next = state?.nextWake ?? model.summary(id)?.nextWake {
+            times.append(next)
+        }
+        nextWake = archived ? nil : times.filter { $0 > now }.min()
+    }
+}
+
+extension AgentFacts {
+    func canRecycle(in model: AppModel) -> Bool {
+        guard !isSubagent, boardID(model) != nil, !model.archivedSessions.contains(id),
+              !model.recyclingSessions.contains(id), let state = model.details[id]?.state else { return false }
+        let activity = model.agentState(id) ?? peer.map { model.agentState($0) } ?? .idle
+        return activity == .idle && !state.working && state.question == nil && !state.waitingOnYou
+            && state.offline != true && state.canSend != false && (state.backgroundTasks ?? []).isEmpty
+    }
+
+    /// An overlay may be dismissed several frames before its action can run.
+    static func recycleIfIdle(_ id: String, model: AppModel, generation: Int) async {
+        guard model.serverGeneration == generation, AgentFacts(id: id, model: model).canRecycle(in: model) else { return }
+        await model.recycle(id)
+    }
+}
+
 struct TraceStatusStrip: View {
     @Environment(AppModel.self) private var model
     let id: String
@@ -11,18 +56,31 @@ struct TraceStatusStrip: View {
     @State private var confirming = false
     @State private var stopping = false
     @State private var stopFailed = false
-    @State private var stopTurn: String?
+    @State private var stopTurn: StopTarget?
+
+    private struct StopTarget: Equatable {
+        let id: String
+        let opener: String
+        let generation: Int
+    }
+
+    private func target(_ opener: Item?) -> StopTarget? {
+        guard let state = model.details[id]?.state, state.working, !state.waitingOnYou, state.question == nil,
+              !model.archivedSessions.contains(id), state.canSend != false, state.offline != true,
+              let opener else { return nil }
+        return StopTarget(id: id, opener: opener.id, generation: model.serverGeneration)
+    }
 
     var body: some View {
         let detail = model.details[id]
         let items = detail?.items ?? []
         let working = detail?.state.working == true
-        let last = items.last { !TraceLayout.isUnstartedPending($0) && $0.kind != "event" }
+        let last = working ? nil : TraceLayout.latestStep(in: items)
         let active = TraceLayout.activeRunningItem(in: items, working: working, isWaitingTool: StepText.waits)
-        let turn = items.last { ["user", "inbox", "wake"].contains($0.kind) && $0.turnStart != false && !TraceLayout.isUnstartedPending($0) }
-        let key = working ? turn?.id : nil
-        Group {
-            if state == .asking || detail?.state.question != nil {
+        let turn = TraceLayout.latestTurnOpener(in: items)
+        let key = target(turn)
+        VStack(spacing: 0) {
+            if state == .asking || detail?.state.waitingOnYou == true || detail?.state.question != nil {
                 Button(action: openQuestion) {
                     HStack {
                         Image(systemName: "questionmark.circle").foregroundStyle(Color.orange)
@@ -49,7 +107,7 @@ struct TraceStatusStrip: View {
                         }
                     }
                     Spacer(minLength: 4)
-                    if detail?.state.offline != true && detail?.state.canSend != false {
+                    if let key {
                         Button(stopping ? "Stopping…" : stopFailed ? "Retry stop" : "Stop") {
                             stopTurn = key
                             confirming = true
@@ -86,6 +144,7 @@ struct TraceStatusStrip: View {
         .padding(.bottom, 6)
         .onChange(of: key) { _, _ in
             confirming = false
+            stopTurn = nil
             stopping = false
             stopFailed = false
         }
@@ -101,17 +160,14 @@ struct TraceStatusStrip: View {
     }
 
     private func stop() {
-        let target = stopTurn
-        let generation = model.serverGeneration
+        guard let pending = stopTurn else { return }
         stopping = true
         Haptics.interrupt()
         Task {
-            guard generation == model.serverGeneration, let detail = model.details[id], detail.state.working,
-                  detail.items.last(where: {
-                      ["user", "inbox", "wake"].contains($0.kind) && $0.turnStart != false && !TraceLayout.isUnstartedPending($0)
-                  })?.id == target else { stopping = false; return }
+            guard let items = model.details[id]?.items,
+                  target(TraceLayout.latestTurnOpener(in: items)) == pending else { stopping = false; return }
             let sent = await model.cancel(id)
-            guard generation == model.serverGeneration, target == stopTurn else { return }
+            guard model.serverGeneration == pending.generation, pending == stopTurn else { return }
             if !sent { stopping = false; stopFailed = true; Haptics.error() }
         }
     }

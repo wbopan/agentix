@@ -4,10 +4,8 @@ import SwiftUI
 /// share, check strip, inline detail expansion (wide), and pushed detail view (compact).
 struct RuntimePluginsView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @Bindable var store: RuntimeStore
-
-    private var compact: Bool { sizeClass == .compact }
+    let compact: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -55,15 +53,11 @@ struct RuntimePluginsView: View {
             }
 
             if store.plugins == nil {
-                if let err = store.pluginsError {
-                    RuntimeEmptyState(title: "Plugins Unavailable", subtitle: err)
-                } else {
-                    RuntimeLoadingState()
-                }
+                if store.pluginsError == nil { RuntimeLoadingState() }
             } else {
                 let list = store.orderedPlugins
                 if list.isEmpty {
-                    RuntimeEmptyState(title: "No Plugins")
+                    RuntimeEmptyState(title: store.plugins?.isEmpty == true ? "No Plugins" : "No Matching Plugins")
                 } else if compact {
                     RuntimeGroupCard(title: "This Week") {
                         ForEach(Array(list.enumerated()), id: \.element.id) { idx, plugin in
@@ -122,8 +116,10 @@ struct RuntimePluginsView: View {
                         .foregroundStyle(Color.ink2)
                 }
                 Spacer(minLength: 8)
-                if let calls, calls > 0 {
-                    failReadout(fails: plugin.fails ?? 0, calls: calls)
+                if let calls, calls > 0, let failures = plugin.fails {
+                    Text("\(RuntimeFormat.share(Double(failures) / Double(calls))) failed")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(failures > 0 ? Color.red : Color.ink2)
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
@@ -208,20 +204,9 @@ struct RuntimePluginsView: View {
                 .opacity(plugin.enabled ? 1 : 0.55)
 
                 if open {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if let detail = store.pluginDetails[plugin.name] {
-                            RuntimePluginDetailCards(store: store, plugin: plugin, detail: detail, compact: false)
-                        } else {
-                            HStack {
-                                Spacer()
-                                NativeSpinner(size: 14)
-                                Spacer()
-                            }
-                            .padding(.vertical, 12)
-                        }
-                    }
-                    .padding(14)
-                    .background(Color.bubble)
+                    RuntimePluginDetailCards(store: store, plugin: plugin, compact: false)
+                        .padding(14)
+                        .background(Color.bubble)
                 }
             }
         }
@@ -235,7 +220,7 @@ struct RuntimePluginsView: View {
     private func failReadout(fails: Int, calls: Int) -> some View {
         let rate = Double(fails) / Double(max(1, calls))
         return HStack(spacing: 6) {
-            RuntimeProgressBar(fraction: min(1, rate * 2), tint: rate > 0 ? .red : .secondary, height: 4)
+            RuntimeProgressBar(fraction: rate, tint: rate > 0 ? .red : .secondary, height: 4)
                 .frame(width: 44)
             Text(RuntimeFormat.share(rate))
                 .font(.caption.monospacedDigit())
@@ -288,14 +273,7 @@ struct RuntimePluginDetailView: View {
                 }
                 .padding(.horizontal, 4)
 
-                let detail = store.pluginDetails[plugin.name]
-                RuntimePluginDetailCards(
-                    store: store,
-                    plugin: plugin,
-                    detail: detail ?? RuntimePluginDetail(enabled: plugin.enabled, check: plugin.check, checks: nil, tools: nil),
-                    compact: true,
-                    toolsLoading: plugin.isServer && detail == nil
-                )
+                RuntimePluginDetailCards(store: store, plugin: plugin, compact: true)
             }
         } else {
             RuntimeEmptyState(title: "No Tool Selected")
@@ -307,23 +285,26 @@ struct RuntimePluginDetailCards: View {
     @Environment(AppModel.self) private var model
     let store: RuntimeStore
     let plugin: RuntimePlugin
-    let detail: RuntimePluginDetail
     let compact: Bool
-    var toolsLoading: Bool = false
+    private var detail: RuntimePluginDetail? { store.pluginDetails[plugin.name] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            let error = store.pluginDetailErrors[plugin.name]
+            RuntimeRefreshNotice(date: store.pluginDetailsFetched[plugin.name], error: error) {
+                await store.loadPluginDetail(plugin.name, api: model.api)
+            }
             statusCard
             if plugin.isServer {
-                if toolsLoading {
+                if detail != nil {
+                    toolsCard
+                } else if error == nil {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("MCP Tools").font(.subheadline.weight(.semibold))
                         HStack { Spacer(); NativeSpinner(size: 14); Spacer() }.padding(.vertical, 8)
                     }
                     .padding(14)
                     .background(Color.paper, in: .rect(cornerRadius: Corner.tile))
-                } else {
-                    toolsCard
                 }
             }
             contentsCard
@@ -341,7 +322,7 @@ struct RuntimePluginDetailCards: View {
                     .font(.caption)
                     .foregroundStyle(Color.ink2)
             } else {
-                let ck = detail.check ?? plugin.check
+                let ck = detail?.check ?? plugin.check
                 let running = store.checkingPlugins.contains(plugin.name)
                 let word = !plugin.enabled ? "Off" : ck == nil ? "Not Checked" : ck!.ok ? "Healthy" : RuntimeFormat.checkFailure(ck!.error)
                 let failed = plugin.enabled && ck?.ok == false
@@ -352,7 +333,7 @@ struct RuntimePluginDetailCards: View {
                     return hm
                 }()
                 let checks: [Bool?] = {
-                    if let list = detail.checks, !list.isEmpty {
+                    if let list = detail?.checks, !list.isEmpty {
                         return Array(list.suffix(48)).map { $0?.ok }
                     }
                     return Array((plugin.recent ?? []).suffix(48))
@@ -416,7 +397,7 @@ struct RuntimePluginDetailCards: View {
     }
 
     private var toolsCard: some View {
-        let tools = detail.tools ?? []
+        let tools = detail?.tools ?? []
         let prefix = RuntimeFormat.commonPrefix(tools.map(\.name))
 
         return VStack(alignment: .leading, spacing: 0) {

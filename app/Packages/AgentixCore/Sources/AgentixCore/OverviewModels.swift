@@ -661,6 +661,28 @@ public enum OverviewGrouping {
         return out
     }
 
+    /// Board-wide lists add paused routines and webhooks to an owner's scheduled work.
+    /// Keep the server's summary when that list is unavailable, but never show both copies.
+    public static func mergedSchedule(
+        overview: SessionOverview,
+        currentAgent: String?,
+        triggers: [AutomationTrigger],
+        archivedSessions: Set<String>
+    ) -> [OverviewScheduleEntry] {
+        let archived = Set(overview.tracks.filter { track in
+            track.status == .archived || track.session.map(archivedSessions.contains) == true
+        }.map(\.name))
+        let watches = overview.scheduled.filter {
+            !archived.contains($0.agent) && $0.agentSession.map(archivedSessions.contains) != true
+        }
+        var owners = Set(overview.tracks.map(\.name) + watches.map(\.agent))
+        if let name = overview.agent ?? currentAgent, !archivedSessions.contains(overview.session) { owners.insert(name) }
+        let owned = triggers.filter { owners.contains($0.agent) && !archived.contains($0.agent) }
+        let known = Set(owned.map(\.id))
+        let remaining = watches.filter { $0.automationID.map(known.contains) != true }
+        return remaining.map(OverviewScheduleEntry.watch) + owned.map(OverviewScheduleEntry.automation)
+    }
+
     /// Merges server-aggregated deliverables with locally loaded `ArtifactSummary` items using
     /// merge semantics so `needsReview`, `relPath`, `summary`, `size`, and `/brain/` URLs are
     /// preserved across duplicate entries.
@@ -906,6 +928,7 @@ public struct OverviewRefreshState: Sendable {
     public private(set) var lastWakeAt: [String: Double] = [:]
     public private(set) var inFlight: Set<String> = []
     public private(set) var pendingRerun: Set<String> = []
+    public private(set) var failedRefreshes: Set<String> = []
 
     public init() {}
 
@@ -927,6 +950,9 @@ public struct OverviewRefreshState: Sendable {
         inFlight.remove(parentID)
         if succeeded {
             snapshotStartedAt[parentID] = max(snapshotStartedAt[parentID] ?? 0, startedAt)
+            failedRefreshes.remove(parentID)
+        } else {
+            failedRefreshes.insert(parentID)
         }
         return pendingRerun.remove(parentID) != nil
     }
@@ -954,6 +980,7 @@ public struct OverviewRefreshState: Sendable {
         lastWakeAt.removeAll()
         inFlight.removeAll()
         pendingRerun.removeAll()
+        failedRefreshes.removeAll()
     }
 }
 

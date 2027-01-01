@@ -30,21 +30,9 @@ struct UnifiedTraceStudioView: View {
 
     private var facts: AgentFacts { AgentFacts(id: id, model: model) }
     private var liveItems: [Item] { model.details[id]?.items ?? [] }
-    private var working: Bool { model.details[id]?.state.working ?? false }
-
     @State private var automations = AutomationStore()
-
-    private var canRecycle: Bool {
-        !facts.isSubagent && facts.boardID(model) != nil && !model.archivedSessions.contains(id)
-            && !state.isBusy && !working && model.details[id] != nil
-            && (model.details[id]?.state.backgroundTasks ?? []).isEmpty && !recycling
-    }
-
-    private var nextWake: Double? {
-        let wakes = (info?.triggers?.scheduledWakes ?? []).map(\.at)
-        let routines = automations.visible(in: model).compactMap { $0.nextRunAt.map { $0 / 1000 } }
-        let now = Date.now.timeIntervalSince1970
-        return (wakes + routines).filter { $0 > now }.min()
+    private var signals: AgentDetailSignals {
+        AgentDetailSignals(id: id, model: model, info: info, automations: automations)
     }
 
     init(
@@ -60,9 +48,10 @@ struct UnifiedTraceStudioView: View {
     }
 
     var body: some View {
+        let generation = model.serverGeneration
         VStack(spacing: 0) {
             studioHeader
-            TraceStatusStrip(id: id, state: state, nextWake: nextWake) { item in
+            TraceStatusStrip(id: id, state: state, nextWake: signals.nextWake) { item in
                 if let item, TraceFilter.isError(item) { jump = TraceJump(.step(item.id)) }
                 else { jump = TraceJump(.live) }
             } openQuestion: {
@@ -93,7 +82,10 @@ struct UnifiedTraceStudioView: View {
                 splitMode: true,
                 jump: jump,
                 openFile: { path in
-                    dismissAndRun { nav.openFile(FileRef(path: path, machine: API.machine(of: id)), in: nav.active) }
+                    dismissAndRun {
+                        guard generation == model.serverGeneration else { return }
+                        nav.openTraceSource(path, session: id)
+                    }
                 }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -124,12 +116,9 @@ struct UnifiedTraceStudioView: View {
         let agent = facts
         let canEdit = !agent.isSubagent
         let modelLabel = formattedModelName(info: info, fallback: model.summary(id)?.model)
-        let bgCount = model.details[id]?.state.backgroundTasks?.count ?? 0
-        let wakeCount = info?.triggers?.scheduledWakes.count ?? 0
-        let subCount = info?.triggers?.subscriptions.count ?? 0
-        let rows = automations.visible(in: model)
-        let count = automations.fetched == nil ? (info?.triggers?.activeTriggers ?? 0) : rows.filter(\.badgeVisible).count
-        let triggerCount = bgCount + wakeCount + subCount + count
+        let signals = self.signals
+        let triggerCount = signals.badgeCount
+        let generation = model.serverGeneration
 
         return ModalInspectorHeader {
             HStack(spacing: ui(10)) {
@@ -188,9 +177,11 @@ struct UnifiedTraceStudioView: View {
                             infoLoadFailed = false
                             infoReloadNonce += 1
                         },
-                        onRecycle: canRecycle ? {
+                        onRecycle: !recycling && facts.canRecycle(in: model) ? {
                             showContextPopover = false
-                            dismissAndRun { Task { await model.recycle(id) } }
+                            dismissAndRun {
+                                Task { await AgentFacts.recycleIfIdle(id, model: model, generation: generation) }
+                            }
                         } : nil
                     )
                     .padding(16)
@@ -211,7 +202,7 @@ struct UnifiedTraceStudioView: View {
                             } label: {
                                 HStack(spacing: 4.5) {
                                     Image(systemName: "bell")
-                                        .foregroundStyle(rows.contains(where: \.tripped) ? Color.orange : Color.primary)
+                                        .foregroundStyle(signals.hasPausedFailures ? Color.orange : Color.primary)
                                         .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
                                     Text("\(triggerCount)")
                                         .font(.ui(size: ModalMetrics.capsuleFontSize, weight: .medium))
@@ -229,7 +220,6 @@ struct UnifiedTraceStudioView: View {
 
                             AgentDetailMoreMenu(
                                 id: id,
-                                state: state,
                                 recycling: $recycling,
                                 clustered: true,
                                 dismissAndRun: dismissAndRun
@@ -238,7 +228,6 @@ struct UnifiedTraceStudioView: View {
                     } else {
                         AgentDetailMoreMenu(
                             id: id,
-                            state: state,
                             recycling: $recycling,
                             showTriggersAction: {
                                 showContextPopover = false
@@ -252,7 +241,8 @@ struct UnifiedTraceStudioView: View {
                 }
                 .popover(isPresented: $showTriggersPopover, arrowEdge: .top) {
                     ScrollView {
-                        TriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun, automations: automations)
+                        TriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun,
+                                      automations: automations, infoLoadFailed: infoLoadFailed)
                             .padding(16)
                     }
                     .frame(width: ui(350), height: ui(320))
@@ -274,7 +264,6 @@ struct AgentDetailMoreMenu: View {
     @Environment(Nav.self) private var nav
 
     let id: String
-    let state: AgentState
     @Binding var recycling: Bool
     var showTriggersAction: (() -> Void)? = nil
     var triggerCount: Int = 0
@@ -286,8 +275,8 @@ struct AgentDetailMoreMenu: View {
     var body: some View {
         let isArchived = model.archivedSessions.contains(id)
         let pinned = !isArchived && agent.pinned
-        let hasBackgroundTasks = !(model.details[id]?.state.backgroundTasks ?? []).isEmpty
-        let canRecycle = agent.boardID(model) != nil && !isArchived && !state.isBusy && !hasBackgroundTasks && !recycling
+        let canRecycle = !recycling && agent.canRecycle(in: model)
+        let generation = model.serverGeneration
 
         Menu {
             if let showTriggersAction {
@@ -324,7 +313,8 @@ struct AgentDetailMoreMenu: View {
                         recycling = true
                         Task {
                             defer { recycling = false }
-                            await model.recycle(targetID)
+                            await AgentFacts.recycleIfIdle(targetID, model: model, generation: generation)
+                            guard generation == model.serverGeneration else { return }
                             if let dismissAndRun, model.summary(targetID) == nil || nav.active != targetID {
                                 dismissAndRun {}
                             }

@@ -58,7 +58,7 @@ public enum TraceContentPresentation {
     /// Allowlisted collaboration, messaging, and delegation tools whose primary payload consists
     /// of authored natural-language paragraphs rather than raw external dumps.
     private static let proseToolNames: Set<String> = [
-        "send_message", "user_message", "update_message",
+        "send_message", "user_message", "update_message", "request_decision", "post_widget",
         "post", "post_message",
         "spawn", "swarm",
         "invoke_subagent", "agent",
@@ -349,17 +349,38 @@ extension TraceContentPresentation {
             return lines
         }
 
-        static func patch(_ text: String) -> [Line]? {
+        static func literalPatch(_ source: String) -> String? {
+            let parts = source.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(separator: "`", omittingEmptySubsequences: false)
+            guard parts.count == 3, ["await tools.apply_patch(", "text(await tools.apply_patch("].contains(String(parts[0])),
+                  [")", "))", ");", "));"].contains(String(parts[2])),
+                  parts[1].hasPrefix("*** Begin Patch"), parts[1].hasSuffix("*** End Patch"),
+                  !parts[1].contains("${"), !parts[1].contains("\\") else { return nil }
+            return String(parts[1])
+        }
+
+        static func patch(_ text: String, path: String?) -> Edit? {
             let lines = splitLines(text)
             guard lines.count <= 4_000 else { return nil }
             var inHunk = false
             var rows: [Line] = []
+            var targets: [String] = []
             for line in lines {
                 if line.hasPrefix("*** ") || line.hasPrefix("diff --git ") || line.hasPrefix("@@") {
+                    if line.hasPrefix("*** Update File: ") || line.hasPrefix("*** Add File: ") {
+                        let prefix = line.hasPrefix("*** Update") ? "*** Update File: " : "*** Add File: "
+                        targets.append(String(line.dropFirst(prefix.count)))
+                    } else if line.hasPrefix("*** Move to: "), !targets.isEmpty {
+                        targets[targets.count - 1] = String(line.dropFirst("*** Move to: ".count))
+                    } else if line.hasPrefix("*** Delete File:") {
+                        // This patch format omits the old contents. Do not report partial counts.
+                        return nil
+                    }
                     inHunk = line.hasPrefix("@@") || line.hasPrefix("*** Add File:")
                         || line.hasPrefix("*** Update File:") || line.hasPrefix("*** Move to:")
                     rows.append(.header(line))
                 } else if !inHunk && (line.hasPrefix("--- ") || line.hasPrefix("+++ ")) {
+                    if line.hasPrefix("+++ b/") { targets.append(String(line.dropFirst("+++ b/".count))) }
                     rows.append(.header(line))
                 } else if inHunk, line.hasPrefix("+") {
                     rows.append(.addition(String(line.dropFirst())))
@@ -371,19 +392,44 @@ extension TraceContentPresentation {
                     rows.append(.header(line))
                 }
             }
-            return rows.contains(where: {
+            guard rows.contains(where: {
                 switch $0 {
                 case .addition, .removal: return true
                 default: return false
                 }
-            }) ? rows : nil
+            }) else { return nil }
+            let singlePath = targets.count > 1 ? nil : path ?? targets.first
+            return Edit(path: singlePath, lines: rows)
         }
+    }
+
+    /// Count only complete, successful edit requests. Transcript summaries omit most
+    /// arguments, so an incomplete turn has no total rather than an understated one.
+    public static func editCounts(for steps: [Item]) -> (added: Int, removed: Int)? {
+        var added = 0, removed = 0
+        for step in steps where step.tool?.status == "done" && TraceFilter.category(step) == .edits {
+            guard step.live != true, !TraceFilter.isError(step), step.tool?.args != nil,
+                  case .edit(let edit) = overview(for: step) else { return nil }
+            added += edit.added
+            removed += edit.removed
+        }
+        return added + removed > 0 ? (added, removed) : nil
+    }
+
+    /// Interpret paths on the remote machine. Never resolve them against the app's directory.
+    public static func sourcePath(_ path: String, directory: String?) -> String? {
+        guard !path.isEmpty, !path.contains(where: \.isNewline), !path.hasSuffix("/") else { return nil }
+        if path.hasPrefix("/") || path.hasPrefix("~/") { return path }
+        guard let directory, directory.hasPrefix("/"), !path.hasPrefix("~"),
+              !path.contains("://"), FileRef.split(path).machine == nil else { return nil }
+        return PaneTab.normalizedFilePath(directory + "/" + path)
     }
 
     public enum Overview: Sendable {
         case prose(title: String?, audience: String?, body: String)
         case command(Command)
         case edit(Edit)
+        case write(path: String, content: String)
         case error(String)
     }
 
@@ -415,24 +461,33 @@ extension TraceContentPresentation {
             let command = tool.command ?? string("command", "CommandLine", "cmd", "input", "code")
                 ?? strings("command").joined(separator: " ")
             guard !command.isEmpty else { return nil }
-            var output = tool.output ?? "", stderr = ""
-            var exit = tool.exit
-            // Only a remote command has a documented response envelope. Local stdout can
-            // itself contain arbitrary JSON, including strings named "stderr" and "exit_code".
-            if key == "node_exec", let result = TraceWireProperties.decodeJSONObject(tool.output),
-               case .string(let out)? = result["stdout"] {
-                output = out
-                if case .string(let err)? = result["stderr"] { stderr = err }
-                if case .int(let code)? = result["exit_code"] { exit = Int(exactly: code) }
-            }
+            let remote = TraceWireProperties.remoteOutput(for: item)
+            let output = remote?.stdout ?? tool.output ?? ""
+            let stderr = remote?.stderr ?? ""
+            let exit = remote?.exit ?? tool.exit
             let location = [string("node_id"), string("workdir", "cwd", "Cwd", "working_directory") ?? tool.cwd]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  ")
             return .command(Command(source: command, location: location.isEmpty ? nil : location,
                                     exit: exit, stdout: output, stderr: stderr))
         case .edits:
             let path = string("file_path", "Path", "path", "TargetFile")
-            if let patch = string("patch", "input", "diff", "raw"), patch.utf8.count <= 256_000,
-               let lines = Edit.patch(patch) { return .edit(Edit(path: path, lines: lines)) }
+            if key == "write_file" || key == "write", let path, let content = string("Content", "content") {
+                // A replacement or append may not include the old file. Show the literal request.
+                return .write(path: path, content: content)
+            }
+            if let source = string("patch", "input", "diff", "raw", "code", "script"),
+               source.utf8.count <= 256_000 {
+                let patch: String
+                if key == "exec" {
+                    // A wrapper's command may just be a filename. Only inspect a single,
+                    // uninterpolated, literal patch. Leave dynamic programs in Fields.
+                    guard let literal = Edit.literalPatch(source) else { return nil }
+                    patch = literal
+                } else {
+                    patch = source
+                }
+                if let edit = Edit.patch(patch, path: path) { return .edit(edit) }
+            }
             var pairs = [args]
             if case .array(let edits)? = args["edits"] ?? args["Edits"] ?? args["ReplacementChunks"] {
                 pairs = edits.compactMap { if case .object(let pair) = $0 { pair } else { nil } }
@@ -451,6 +506,21 @@ extension TraceContentPresentation {
             if !lines.isEmpty { return .edit(Edit(path: path, lines: lines)) }
             return nil
         case .board:
+            if (key == "read_board" || tool.posts != nil), !TraceFilter.isError(item) {
+                // The original response retains citations the runner's post previews may have clipped.
+                let body: String
+                if let output = tool.output, !output.isEmpty {
+                    body = output
+                } else {
+                    body = (tool.posts ?? []).map { post in
+                        let header = [post.seq.map { "#\($0)" }, post.agent.map { $0.isEmpty ? "" : "@\($0)" }, post.title]
+                            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  ")
+                        return [header, post.text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+                    }.joined(separator: "\n\n")
+                }
+                guard !body.isEmpty else { return nil }
+                return .prose(title: nil, audience: string("channel").map { "#" + $0 }, body: body)
+            }
             let bubbles = strings("bubbles")
             let message = bubbles.isEmpty
                 ? string("text", "message", "Message", "brief", "prompt", "body", "reason") ?? tool.post ?? item.userMessageText

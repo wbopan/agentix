@@ -12,7 +12,10 @@ struct EnvironmentView: View {
     @State private var automations = AutomationStore()
     @State private var refreshToken = 0
 
-    private var compact: Bool { sizeClass == .compact }
+    // Desktop windows have a regular size class even when the sidebar leaves little room
+    // for the fixed metric columns and a legible name.
+    @State private var narrowWindow = false
+    private var compact: Bool { sizeClass == .compact || narrowWindow }
 
     private var pushedPluginName: String? {
         guard compact, tab == "plugins" else { return nil }
@@ -55,13 +58,16 @@ struct EnvironmentView: View {
                 } else {
                     switch tab {
                     case "plugins":
-                        RuntimePluginsView(store: store)
+                        RuntimePluginsView(store: store, compact: compact)
                     case "processes":
-                        RuntimeProcessesView(store: store)
+                        RuntimeProcessesView(store: store, compact: compact)
                     case "automations":
                         RuntimeAutomationsView(store: automations)
                     default:
-                        RuntimeUsageView(store: store)
+                        RuntimeAutomationCounts(store: automations) {
+                            tabSelection.wrappedValue = "automations"
+                        }
+                        RuntimeUsageView(store: store, compact: compact)
                     }
                 }
             }
@@ -70,6 +76,7 @@ struct EnvironmentView: View {
             .padding(.horizontal, compact ? 16 : 24)
             .padding(.vertical, 16)
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 620 } action: { narrowWindow = $0 }
         .refreshable {
             await loadForTab(tab)
         }
@@ -106,7 +113,7 @@ struct EnvironmentView: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     if tab == "plugins" {
                         Button("Search Plugins", systemImage: "magnifyingglass") {
-                            withAnimation(Motion.quick) {
+                            withAnimation(reduceMotion ? nil : Motion.quick) {
                                 store.pluginSearchActive.toggle()
                                 if !store.pluginSearchActive { store.pluginQuery = "" }
                             }
@@ -160,8 +167,10 @@ struct EnvironmentView: View {
         case "automations":
             await automations.load(model)
         default:
+            async let counts: Void = automations.load(model)
             await store.loadUsage(api: api)
             if !Task.isCancelled, store.plugins == nil { await store.loadPlugins(api: api) }
+            await counts
         }
     }
 }

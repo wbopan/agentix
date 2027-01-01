@@ -84,6 +84,33 @@ public enum TraceLayout {
         return false
     }
 
+    /// Keep fallback activity and scroll targets in sync with rows the trace can render.
+    fileprivate static func isStep(_ item: Item) -> Bool {
+        switch item.kind {
+        case "user", "inbox", "wake", "tool", "thought", "agent", "commentary", "error": true
+        default: false
+        }
+    }
+
+    /// A queued input, mid-turn message, or earlier session must never become the target
+    /// of an action on the current turn. Live tails need not arrive in ordinal order.
+    public static func latestTurnOpener(in items: [Item]) -> Item? {
+        latestStep(in: items, openerOnly: true)
+    }
+
+    /// End the status strip at a session boundary, even before the next turn arrives.
+    public static func latestStep(in items: [Item], openerOnly: Bool = false) -> Item? {
+        let last = items.lazy.filter { item in
+            if item.kind == "event" { return ["recycled", "moved"].contains(item.event ?? "") }
+            guard !isUnstartedPending(item) else { return false }
+            if openerOnly {
+                return ["user", "inbox", "wake"].contains(item.kind) && item.turnStart != false
+            }
+            return isStep(item)
+        }.max { $0.ord < $1.ord }
+        return last?.kind == "event" ? nil : last
+    }
+
     /// Sorts transcript items by `ord` and drops live echoes that already have a committed copy.
     public static func orderedItems(from raw: [Item]) -> [Item] {
         let sorted = raw.sorted { $0.ord < $1.ord }
@@ -167,11 +194,16 @@ public enum TraceLayout {
                 continue
             }
             if ["user", "inbox", "wake"].contains(item.kind) {
+                // Steers and additional board posts are visible inputs within the same turn.
+                if item.turnStart == false {
+                    curSteps.append(item)
+                    continue
+                }
                 if curOpener != nil || !curSteps.isEmpty { flush(isLatest: false) }
                 curOpener = item
                 continue
             }
-            if ["tool", "thought", "agent", "commentary", "error"].contains(item.kind) {
+            if isStep(item) {
                 curSteps.append(item)
             }
         }
@@ -201,7 +233,7 @@ public enum TraceLayout {
         guard working else { return nil }
         let active = orderedItems(from: items).filter { !isUnstartedPending($0) }
         let currentTurnStart = active.lastIndex(where: {
-            ["user", "inbox", "wake"].contains($0.kind)
+            ($0.turnStart != false && ["user", "inbox", "wake"].contains($0.kind))
                 || ($0.kind == "event" && ["compacted", "recycled", "moved"].contains($0.event ?? ""))
         }).map { active.index(after: $0) } ?? active.startIndex
         let currentTurnSteps = active[currentTurnStart...]
@@ -225,13 +257,14 @@ public enum TraceFilter: String, CaseIterable, Sendable {
 
     public static func isError(_ item: Item) -> Bool {
         item.kind == "error" || item.local == "failed" || item.tool?.status == "failed"
-            || (item.tool?.exit ?? 0) != 0
+            || (item.tool?.exit ?? 0) != 0 || (TraceWireProperties.remoteOutput(for: item)?.exit ?? 0) != 0
     }
 
     public static func isExploration(_ item: Item) -> Bool {
         guard item.kind == "tool", item.live != true, item.local == nil,
               let tool = item.tool, tool.status == "done", !isError(item),
-              tool.command == nil, tool.post == nil, tool.msg == nil else { return false }
+              tool.command == nil, tool.post == nil, tool.msg == nil, tool.posts == nil,
+              tool.artifact == nil, tool.member == nil else { return false }
         // Match known read operations exactly. A third-party tool ending in "read" is not proof.
         switch tool.name?.lowercased() {
         case "read_file", "read", "view_file", "grep", "grep_search", "glob", "list_files",
@@ -247,21 +280,28 @@ public enum TraceFilter: String, CaseIterable, Sendable {
         default: guard item.kind == "tool", Self.category(item) == self else { return false }
         }
         guard !query.isEmpty else { return true }
+        func found(_ text: String?) -> Bool { text?.localizedCaseInsensitiveContains(query) == true }
         let t = item.tool
-        return [item.body, item.sender, item.title, item.channel, item.cite, t?.name, t?.command,
-                t?.cwd, t?.summary, t?.detail, t?.post, t?.args, t?.output].contains {
-            $0?.localizedCaseInsensitiveContains(query) == true
-        }
+        let fields: [String?] = [item.body, item.sender, item.title, item.channel, item.cite, t?.name, t?.command,
+                                 t?.cwd, t?.summary, t?.detail, t?.post, t?.member, t?.args, t?.output]
+        if fields.contains(where: found) { return true }
+        // Compact history can keep structured messages without the original arguments or output.
+        if found(item.userMessageText) { return true }
+        return t?.posts?.contains { found($0.agent) || found($0.title) || found($0.text) } == true
     }
 
     public static func category(_ item: Item) -> Self? {
+        guard item.kind == "tool", let tool = item.tool else { return nil }
+        if tool.post != nil || tool.msg != nil || tool.posts != nil { return .board }
         let raw = TraceWireProperties.rawToolName(for: item)
         let key = TraceWireProperties.stripMcpPrefix(raw).lowercased()
+        if key == "exec", tool.icon == "edit" { return .edits }
         switch key {
-        case "edit", "edit_file", "multiedit", "apply_patch", "write", "write_file", "replace_file_content": return .edits
+        case "edit", "edit_file", "multiedit", "apply_patch", "write", "write_file", "replace_file_content", "multi_replace_file_content": return .edits
         case "run_command", "bash", "exec", "exec_command", "shell", "shell_command", "node_exec", "container_exec": return .commands
         case "post", "post_message", "send_message", "user_message", "spawn", "swarm", "invoke_subagent",
-             "read_board", "update_message", "subscribe", "no_reply_needed", "request_decision", "post_widget": return .board
+             "read_board", "update_message", "subscribe", "no_reply_needed", "request_decision", "post_widget",
+             "ask_question", "report_issue": return .board
         default: return raw.hasPrefix("mcp__agentix__") ? .board : nil
         }
     }
@@ -270,7 +310,12 @@ public enum TraceFilter: String, CaseIterable, Sendable {
 /// The runner counts model calls separately from transcript rows. Its error dots aggregate
 /// one UTC minute each and may overlap the loaded transcript or lag the live tail.
 public struct TraceActivity: Sendable {
+    public enum Unit: Sendable { case calls, cost, loadedSteps }
+    public let unit: Unit
     public let bars: [Double]
+    /// A live error can arrive after the sampled calls. Keep its slot addressable
+    /// without implying the runner measured zero calls in that interval.
+    public let slotCount: Int
     public let calls: [Int]?
     public let errors: [Int: Int]
     public let firstError: [Int: Double]
@@ -281,7 +326,7 @@ public struct TraceActivity: Sendable {
         var distance = Double.infinity
         for item in items {
             guard let ts = item.ts, range.contains(ts), item.local == nil,
-                  !TraceLayout.isUnstartedPending(item), item.kind != "event",
+                  !TraceLayout.isUnstartedPending(item), TraceLayout.isStep(item),
                   !errorsOnly || TraceFilter.isError(item) else { continue }
             let delta = abs(ts - near)
             if delta < distance {
@@ -293,15 +338,40 @@ public struct TraceActivity: Sendable {
     }
 
     public init(start: Double, seconds: Double, spend: [Double], calls: [Int]?,
-                dots: [SessionInfo.Timeline72h.CallDot], items: [Item]) {
+                dots: [SessionInfo.Timeline72h.CallDot], items: [Item], loadedStepSlots: Int = 0,
+                liveEnd: Double? = nil) {
         let counts = calls.flatMap { !$0.isEmpty && (spend.isEmpty || $0.count == spend.count) ? $0 : nil }
         self.calls = counts
-        let values = counts?.map(Double.init) ?? spend
-        bars = values
+        var values = counts?.map(Double.init) ?? spend
+        let showSteps = values.isEmpty && loadedStepSlots > 0
+        if showSteps { values = Array(repeating: 0, count: loadedStepSlots) }
+        unit = showSteps ? .loadedSteps : counts == nil ? .cost : .calls
+
+        func index(_ ts: Double) -> Int? {
+            guard seconds > 0, let i = Int(exactly: floor((ts - start) / seconds)), i >= 0 else { return nil }
+            if i < values.count { return i }
+            guard !showSteps, let liveEnd, ts <= liveEnd else { return nil }
+            return i
+        }
         var minutes: [Double: (time: Double, count: Int)] = [:]
+        var errors: [Int: Int] = [:], first: [Int: Double] = [:]
+        func record(_ time: Double, count: Int) {
+            guard let slot = index(time) else { return }
+            errors[slot, default: 0] += count
+            first[slot] = min(time, first[slot] ?? time)
+        }
+
         var seen = Set<String>()
-        for item in items where TraceFilter.isError(item) && item.local == nil {
-            guard let ts = item.ts, ts.isFinite, seen.insert(item.id).inserted else { continue }
+        for item in items where item.local == nil && TraceLayout.isStep(item) {
+            guard let ts = item.ts, ts.isFinite, !TraceLayout.isUnstartedPending(item),
+                  let slot = index(ts), seen.insert(item.id).inserted else { continue }
+            if showSteps { values[slot] += 1 }
+            // Runner dots count explicit failure records only. A nonzero exit without
+            // a failed status is an additional failure, even in a minute with a dot.
+            guard item.kind == "error" || item.tool?.status == "failed" else {
+                if TraceFilter.isError(item) { record(ts, count: 1) }
+                continue
+            }
             let key = floor(ts / 60)
             let existing = minutes[key]
             minutes[key] = (min(existing?.time ?? ts, ts), (existing?.count ?? 0) + 1)
@@ -311,14 +381,9 @@ public struct TraceActivity: Sendable {
             let existing = minutes[key]
             minutes[key] = (existing?.time ?? dot.ts, max(existing?.count ?? 0, dot.n))
         }
-        var errors: [Int: Int] = [:], first: [Int: Double] = [:]
-        for (time, count) in minutes.values {
-            let index = floor((time - start) / seconds)
-            guard index >= 0, index < Double(values.count) else { continue }
-            let slot = Int(index)
-            errors[slot, default: 0] += count
-            first[slot] = min(time, first[slot] ?? time)
-        }
+        for (time, count) in minutes.values { record(time, count: count) }
+        bars = values
+        slotCount = max(values.count, (errors.keys.max() ?? -1) + 1)
         self.errors = errors
         firstError = first
     }

@@ -220,6 +220,11 @@ struct ContextUsagePanel: View {
             .padding(.vertical, 4)
         } else {
             VStack(alignment: .leading, spacing: ui(14)) {
+                if infoLoadFailed, let info, let onRetryInfo {
+                    RuntimeRefreshNotice(date: AgentCardInfoCache.timestamp(info.id), error: "Couldn’t refresh usage") {
+                        onRetryInfo()
+                    }
+                }
                 contextSection
                 Rectangle()
                     .fill(Color.cardHairline)
@@ -341,7 +346,7 @@ struct ContextUsagePanel: View {
     }
 }
 
-// MARK: - Decoupled Triggers Panel (Active & Upcoming Only)
+// MARK: - Triggers
 
 struct TriggersPanel: View {
     @Environment(Nav.self) private var nav
@@ -353,6 +358,7 @@ struct TriggersPanel: View {
     var dismissAndRun: ((@escaping @MainActor () -> Void) -> Void)? = nil
 
     let automations: AutomationStore
+    let infoLoadFailed: Bool
     @State private var showAllSubs = false
 
     var body: some View {
@@ -362,7 +368,8 @@ struct TriggersPanel: View {
         let subs = info?.triggers?.subscriptions ?? []
         let visibleSubs = showAllSubs ? subs : Array(subs.prefix(3))
         let hiddenSubCount = max(0, subs.count - visibleSubs.count)
-        let isEmpty = bgTasks.isEmpty && wakes.isEmpty && subs.isEmpty && triggers.isEmpty && automations.failure == nil && !automations.busy
+        let loaded = automations.fetched != nil && automations.failure == nil && info != nil && !infoLoadFailed
+        let isEmpty = loaded && bgTasks.isEmpty && wakes.isEmpty && subs.isEmpty && triggers.isEmpty
 
         let summaryText: String = {
             var parts: [String] = []
@@ -370,7 +377,7 @@ struct TriggersPanel: View {
             if !bgTasks.isEmpty { parts.append("\(bgTasks.count) running") }
             if !wakes.isEmpty { parts.append("\(wakes.count) check-in\(wakes.count == 1 ? "" : "s")") }
             if !subs.isEmpty { parts.append("\(subs.count) sub\(subs.count == 1 ? "" : "s")") }
-            return parts.isEmpty ? "Quiet" : parts.joined(separator: ", ")
+            return isEmpty ? "Quiet" : parts.joined(separator: ", ")
         }()
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -385,6 +392,12 @@ struct TriggersPanel: View {
                     .foregroundStyle(Color(.tertiaryLabel))
             }
 
+            if infoLoadFailed {
+                Text(info == nil ? "Check-ins and subscriptions unavailable" : "Check-ins and subscriptions may be out of date")
+                    .font(.caption).foregroundStyle(Color.ink2)
+            } else if info == nil {
+                NativeSpinner(size: 11)
+            }
             AutomationRefreshStatus(store: automations)
             if !triggers.isEmpty {
                 VStack(spacing: 0) {
@@ -394,7 +407,7 @@ struct TriggersPanel: View {
                     }
                 }
                 .background(Color.pillFill, in: .rect(cornerRadius: Corner.block))
-                if triggers.contains(where: { $0.pending }) {
+                if automations.failure == nil && triggers.contains(where: { $0.pending }) {
                     Button("Refresh") { Task { await automations.load(model, session: id) } }
                         .controlSize(.small)
                         .disabled(automations.busy)
@@ -489,7 +502,7 @@ struct TriggersPanel: View {
                 .background(Color.pillFill, in: .rect(cornerRadius: Corner.block))
             }
         }
-        .task(id: id) { await automations.load(model, session: id) }
+        .task(id: "\(id)|\(model.serverGeneration)") { await automations.load(model, session: id) }
     }
 
     private var triggerRowDivider: some View {

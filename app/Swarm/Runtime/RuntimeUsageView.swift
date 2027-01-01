@@ -5,22 +5,15 @@ import SwiftUI
 struct RuntimeUsageView: View {
     @Environment(Nav.self) private var nav
     @Environment(AppModel.self) private var model
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: RuntimeStore
+    let compact: Bool
 
     private let maxVisibleAgents = 12
-    private var compact: Bool { sizeClass == .compact }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            RuntimeRefreshNotice(date: store.usageFetched, error: store.usageError) {
-                await store.loadUsage(api: model.api)
-            }
             accountsSection
-            RuntimeRefreshNotice(date: store.agentsFetched[store.usageDays], error: store.agentUsageErrors[store.usageDays]) {
-                await store.loadUsage(api: model.api)
-            }
             agentsSection
         }
     }
@@ -33,7 +26,7 @@ struct RuntimeUsageView: View {
                 Text("Accounts").font(.subheadline.weight(.semibold))
                 Spacer()
                 if store.usage?.accounts.contains(where: { account in
-                    account.windows.contains { RuntimeFormat.pace($0, at: account.updated ?? 0) != nil }
+                    account.windows.contains { RuntimeFormat.pace($0, at: sampledAt(account) ?? 0) != nil }
                 }) == true {
                     HStack(spacing: 4) {
                         Capsule().fill(Color.primary).frame(width: 2, height: 10)
@@ -44,9 +37,12 @@ struct RuntimeUsageView: View {
             .foregroundStyle(Color.ink2)
             .padding(.horizontal, 4)
 
+            RuntimeRefreshNotice(date: store.usageFetched, error: store.usageError) {
+                await store.loadUsage(api: model.api)
+            }
             if let usage = store.usage {
                 if usage.accounts.isEmpty {
-                    RuntimeMetricTile(name: "Accounts", primary: "", secondary: "No accounts")
+                    emptyCard("No accounts")
                 } else {
                     let columns = [GridItem(.adaptive(minimum: compact ? 175 : 224), spacing: 12)]
                     LazyVGrid(columns: columns, spacing: compact ? 10 : 12) {
@@ -55,18 +51,20 @@ struct RuntimeUsageView: View {
                         }
                     }
                 }
-            } else if let err = store.usageError {
-                RuntimeMetricTile(name: "Accounts", primary: "", secondary: err)
-            } else {
+            } else if store.usageError == nil {
                 RuntimeLoadingState()
             }
         }
     }
 
+    private func sampledAt(_ snapshot: RuntimeUsageSnapshot.Account) -> TimeInterval? {
+        snapshot.updated ?? (snapshot.account.stale == true ? nil : store.usageFetched?.timeIntervalSince1970)
+    }
+
     private func accountTile(_ snapshot: RuntimeUsageSnapshot.Account) -> some View {
         let account = snapshot.account
         let windows = snapshot.windows
-        let time = snapshot.updated ?? (account.stale == true ? nil : store.usageFetched?.timeIntervalSince1970)
+        let time = sampledAt(snapshot)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text(account.name).font(.subheadline.weight(.semibold))
@@ -148,28 +146,29 @@ struct RuntimeUsageView: View {
             }
             .padding(.horizontal, 4)
 
+            RuntimeRefreshNotice(date: store.agentsFetched[store.usageDays], error: store.agentUsageErrors[store.usageDays]) {
+                await store.loadUsage(api: model.api)
+            }
             if let rows = store.agentUsage[store.usageDays] {
                 let positive = rows.filter { $0.cost > 0 }.sorted { $0.cost > $1.cost }
                 let total = positive.reduce(0) { $0 + $1.cost }
                 if total <= 0 {
-                    emptyAgentCard("No usage")
+                    emptyCard("No usage")
                 } else {
                     engineSplitBar(positive, total: total)
                     agentTableCard(positive, total: total)
                 }
-            } else if let err = store.agentUsageErrors[store.usageDays] {
-                emptyAgentCard(err, isError: true)
-            } else {
+            } else if store.agentUsageErrors[store.usageDays] == nil {
                 RuntimeLoadingState()
             }
         }
     }
 
-    private func emptyAgentCard(_ text: String, isError: Bool = false) -> some View {
+    private func emptyCard(_ text: String) -> some View {
         HStack {
             Text(text)
                 .font(.subheadline)
-                .foregroundStyle(isError ? Color.red : Color(.tertiaryLabel))
+                .foregroundStyle(Color(.tertiaryLabel))
             Spacer()
         }
         .padding(14)
@@ -200,10 +199,23 @@ struct RuntimeUsageView: View {
         return RuntimeStackedSplitBar(parts: segments)
     }
 
+    private func hasSession(_ agent: RuntimeAgentUsage) -> Bool {
+        !agent.id.hasPrefix("other:") && (model.boardIDs[agent.id] != nil || model.summary(agent.id) != nil)
+    }
+
+    @ViewBuilder
+    private func agentLabel(_ agent: RuntimeAgentUsage) -> some View {
+        if hasSession(agent) {
+            AgentIcon(look: model.look(of: agent.id), size: 22, state: model.agentState(agent.id) ?? .idle)
+        } else {
+            Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(Color.ink2)
+        }
+        Text(agent.displayName).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
+    }
+
     private func agentTableCard(_ list: [RuntimeAgentUsage], total: Double) -> some View {
         let top = store.showAllAgents ? list : Array(list.prefix(maxVisibleAgents))
         let rest = store.showAllAgents ? [] : Array(list.dropFirst(maxVisibleAgents))
-        let maxCost = max(0.0001, top.first?.cost ?? 1)
         let restCost = rest.reduce(0) { $0 + $1.cost }
         let restLabel = "\(rest.count) other \(rest.count == 1 ? "agent" : "agents")"
 
@@ -223,15 +235,15 @@ struct RuntimeUsageView: View {
 
             ForEach(Array(top.enumerated()), id: \.element.id) { idx, agent in
                 if idx > 0 { RuntimeHairline() }
-                let linked = !agent.id.hasPrefix("other:") && model.summary(agent.id) != nil
+                let linked = hasSession(agent)
                 Button {
                     if linked { nav.open(agent.id) }
                 } label: {
                     Group {
                         if compact {
-                            compactAgentRow(agent, total: total, maxCost: maxCost)
+                            compactAgentRow(agent, total: total)
                         } else {
-                            wideAgentRow(agent, total: total, maxCost: maxCost)
+                            wideAgentRow(agent, total: total)
                         }
                     }
                     .contentShape(.rect)
@@ -268,48 +280,32 @@ struct RuntimeUsageView: View {
         )
     }
 
-    private func compactAgentRow(_ agent: RuntimeAgentUsage, total: Double, maxCost: Double) -> some View {
+    private func compactAgentRow(_ agent: RuntimeAgentUsage, total: Double) -> some View {
         let meta = RuntimeFormat.engineDisplay(agent.engine)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                if model.summary(agent.id) != nil {
-                    AgentIcon(look: model.look(of: agent.id), size: 22, state: model.agentState(agent.id) ?? .idle)
-                } else {
-                    Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(Color.ink2)
-                }
-                Text(agent.displayName)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                agentLabel(agent)
                 Spacer()
                 Text(RuntimeFormat.share(agent.cost / total))
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(Color.ink2)
             }
-            RuntimeProgressBar(fraction: max(0.01, agent.cost / maxCost), tint: meta.color, height: 4)
+            RuntimeProgressBar(fraction: agent.cost / total, tint: meta.color, height: 4)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
     }
 
-    private func wideAgentRow(_ agent: RuntimeAgentUsage, total: Double, maxCost: Double) -> some View {
+    private func wideAgentRow(_ agent: RuntimeAgentUsage, total: Double) -> some View {
         let meta = RuntimeFormat.engineDisplay(agent.engine)
         return HStack(spacing: 12) {
             HStack(spacing: 8) {
-                if model.summary(agent.id) != nil {
-                    AgentIcon(look: model.look(of: agent.id), size: 22, state: model.agentState(agent.id) ?? .idle)
-                } else {
-                    Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(Color.ink2)
-                }
-                Text(agent.displayName)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                agentLabel(agent)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 8) {
-                RuntimeProgressBar(fraction: max(0.01, agent.cost / maxCost), tint: meta.color, height: 5)
+                RuntimeProgressBar(fraction: agent.cost / total, tint: meta.color, height: 5)
                     .frame(width: 110)
                 Text(RuntimeFormat.share(agent.cost / total))
                     .font(.subheadline.monospacedDigit())

@@ -118,6 +118,27 @@ struct PaneOverviewView: View {
             || !openDesktopMachines.isEmpty
     }
 
+    private var refreshFailed: Bool { model.overviewRefresh.failedRefreshes.contains(focusID) }
+
+    private var refreshNotice: some View {
+        HStack {
+            if let stamp = model.overviewFetchedAt[focusID] {
+                let date = Date(timeIntervalSince1970: stamp).formatted(date: .abbreviated, time: .shortened)
+                Text("Couldn’t refresh Overview. Last updated \(date).")
+            } else {
+                Text("Couldn’t refresh Overview.")
+            }
+            Spacer(minLength: 6)
+            Button("Retry") {
+                guard !nav.isIgnoringDrawerTap else { return }
+                model.scheduleOverviewRefresh(for: focusID)
+            }
+            .buttonStyle(.borderless)
+            .disabled(model.loadingOverview.contains(focusID))
+        }
+        .font(.caption).foregroundStyle(Color.ink2)
+    }
+
     private var filesTabCount: Int {
         deliverableParts.recent.count + overview.workspace.files.count + overview.references.count
     }
@@ -126,6 +147,9 @@ struct PaneOverviewView: View {
         let _ = Perf.count("body.PaneOverviewView")
         let filters = availableFilters
         let activeFilter = effectiveFilter
+        // The refresh tracker is value state. Follow its observable request lifetime even
+        // on a failed request, which deliberately leaves the previous snapshot unchanged.
+        let loading = model.loadingOverview.contains(focusID)
         ScrollView {
             if hasAnyContent {
                 LazyVStack(alignment: .leading, spacing: 18) {
@@ -133,6 +157,7 @@ struct PaneOverviewView: View {
                         filterStrip(filters: filters, selected: activeFilter)
                     }
 
+                    if refreshFailed { refreshNotice }
                     switch activeFilter {
                     case .all:
                         allContent
@@ -145,6 +170,10 @@ struct PaneOverviewView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, topPadding)
                 .padding(.bottom, 34)
+            } else if refreshFailed {
+                refreshNotice.padding(.horizontal, 16).padding(.top, topPadding + 16)
+            } else if loading {
+                NativeSpinner(size: 14).padding(.top, topPadding + 48)
             } else {
                 ContentUnavailableView(
                     "Nothing Attached Yet",
@@ -210,7 +239,7 @@ struct PaneOverviewView: View {
             if phase == .active { now = Date().timeIntervalSince1970 }
         }
 #endif
-        .task(id: "\(scopeID)|\(current)") {
+        .task(id: "\(scopeID)|\(current)|\(model.serverGeneration)") {
             now = Date().timeIntervalSince1970
             Task { await nav.loadMachines() }
             async let ov: () = model.loadOverview(focusID)
@@ -292,7 +321,7 @@ struct PaneOverviewView: View {
         if ov.isCoordinator {
             let sections = trackSections
 
-            if sections.needsAttention.isEmpty && sections.working.isEmpty && model.overviewFetchedAt[focusID] != nil {
+            if !refreshFailed, sections.needsAttention.isEmpty, sections.working.isEmpty, model.overviewFetchedAt[focusID] != nil {
                 Text("All quiet").font(.ui(size: 13)).foregroundStyle(Color.ink2)
             }
 
@@ -420,17 +449,12 @@ struct PaneOverviewView: View {
     // MARK: - Scheduled Tab Content
 
     private var scheduledContent: some View {
-        let ov = overview
-        let archived = Set(ov.tracks.filter { $0.status == .archived }.map(\.name))
-        let owners = Set(ov.tracks.map(\.name) + ov.scheduled.map(\.agent) + [ov.agent ?? model.boardIDs[focusID] ?? ""])
-            .subtracting(archived)
-        let triggers = automationStore.visible(in: model).filter { owners.contains($0.agent) }
-        let known = Set(triggers.map(\.id))
-        let watches = ov.scheduled.filter {
-            !archived.contains($0.agent) && !model.archivedSessions.contains($0.agentSession ?? "")
-                && !known.contains($0.automationID ?? "")
-        }
-        let rows = watches.map(OverviewScheduleEntry.watch) + triggers.map(OverviewScheduleEntry.automation)
+        let rows = OverviewGrouping.mergedSchedule(
+            overview: overview,
+            currentAgent: model.boardIDs[focusID],
+            triggers: automationStore.visible(in: model),
+            archivedSessions: model.archivedSessions
+        )
         let groups = Dictionary(grouping: rows) { $0.section(now: Date(timeIntervalSince1970: now)) }
         return VStack(alignment: .leading, spacing: 14) {
             AutomationRefreshStatus(store: automationStore)
@@ -443,7 +467,7 @@ struct PaneOverviewView: View {
                                 switch row {
                                 case .watch(let watch): scheduledRow(watch)
                                 case .automation(let trigger):
-                                    AutomationRow(trigger: trigger, store: automationStore) {
+                                    AutomationRow(trigger: trigger, store: automationStore, onOpenOwner: onOpenPeer) {
                                         model.scheduleOverviewRefresh(for: focusID)
                                     }
                                 }
@@ -452,7 +476,7 @@ struct PaneOverviewView: View {
                     }
                 }
             }
-            if rows.isEmpty && !automationStore.busy {
+            if rows.isEmpty && automationStore.fetched != nil && automationStore.failure == nil {
                 ContentUnavailableView("No Scheduled Watches", systemImage: "clock")
             }
         }

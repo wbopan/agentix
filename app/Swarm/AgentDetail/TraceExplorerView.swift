@@ -432,7 +432,7 @@ struct TraceExplorerView: View {
                 liveFollowTask = Task { @MainActor in
                     await Task.yield()
                     guard !Task.isCancelled, working, autoFollowLive else { return }
-                    withAnimation(Motion.quick) {
+                    withAnimation(reduceMotion ? nil : Motion.quick) {
                         proxy.scrollTo(newBottom, anchor: .bottom)
                     }
                 }
@@ -652,8 +652,15 @@ struct TraceExplorerView: View {
                 } else if turn.steps.contains(where: TraceFilter.isError) {
                     Image(systemName: "exclamationmark.circle").foregroundStyle(Color.red)
                         .accessibilityLabel("Contains errors")
-                } else if turn.steps.last?.tool?.name == "no_reply_needed" {
+                } else if let last = turn.steps.last, TraceWireProperties.displayName(for: last) == "no_reply_needed" {
                     Text("Silent")
+                }
+                if !turn.isRunning, let edits = TraceContentPresentation.editCounts(for: turn.steps) {
+                    HStack(spacing: 3) {
+                        Text("+\(edits.added)").foregroundStyle(Color.green)
+                        Text("−\(edits.removed)").foregroundStyle(Color.red)
+                    }
+                    .help("Lines in successful edit requests")
                 }
                 if !turn.isRunning, let duration = turn.durationSeconds {
                     Text(StepText.duration(duration))
