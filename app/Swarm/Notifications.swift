@@ -744,7 +744,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 await postLocalReplyFailure(
                     title: payload.title ?? "Agentix",
                     subtitle: "Question expired",
-                    body: text,
+                    body: "Your answer was saved as a draft.",
                     sessionID: sessionID
                 )
             }
@@ -754,8 +754,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             saveFailedReplyDraft(sessionID: sessionID, text: text)
             await postLocalReplyFailure(
                 title: payload.title ?? "Agentix",
-                subtitle: "Reply not sent",
-                body: text,
+                subtitle: "Delivery unconfirmed",
+                body: "Your reply was saved as a draft. Check the chat before resending.",
                 sessionID: sessionID
             )
         }

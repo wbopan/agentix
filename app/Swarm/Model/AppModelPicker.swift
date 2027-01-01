@@ -149,10 +149,7 @@ extension AppModel {
 
     /// Both the session list and the send response can be first to announce a replacement.
     func recordReplacement(from oldID: String, to newID: String) {
-        if let carryDraft = drafts.removeValue(forKey: oldID), !carryDraft.isEmpty,
-           (drafts[newID] ?? "").isEmpty {
-            drafts[newID] = carryDraft
-        }
+        drafts.migrate(from: oldID, to: newID)
         ChatMediaCache.shared.migrateDraftAnnotations(from: oldID, to: newID)
         createdNew[oldID] = newID
     }

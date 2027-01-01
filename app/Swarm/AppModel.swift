@@ -588,7 +588,14 @@ final class AppModel {
     }
 
     /// Unsent composer text keyed by session id.
-    var drafts: [String: String] = [:]
+    private(set) var drafts = DraftStore()
+
+    private func reportDraftErrors() {
+        drafts.onFailure = { [weak self] in
+            self?.actionError = ActionError(title: "Drafts couldn’t be saved",
+                                            message: "Keep this window open or copy your text before leaving.")
+        }
+    }
     /// Bumped whenever a failed background notification reply injects a draft.
     var draftRevision = 0
     /// Currently visible conversation ids (main column + right pane); ref-counted across transitions.
@@ -623,12 +630,12 @@ final class AppModel {
             let current = drafts[sid]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if current.isEmpty {
                 drafts[sid] = text
-            } else if current != text {
+            } else if current != text && !current.hasSuffix("\n" + text) {
                 drafts[sid] = current + "\n" + text
             }
             changed = true
         }
-        d.removeObject(forKey: NotificationConstants.pendingDraftsKey)
+        if drafts.flush() { d.removeObject(forKey: NotificationConstants.pendingDraftsKey) }
         if changed { draftRevision += 1 }
     }
 
@@ -692,13 +699,15 @@ final class AppModel {
         unsentPayloads.removeAll()
         awaitingReply.removeAll()
         removedItems.removeAll()
-        drafts.removeAll()
+        drafts.flush()
         sharedPrefsSynced = false
         sharedPrefs.removeAll()
         savedLooks.removeAll()
         API.switchServer()
+        drafts = DraftStore()
         NotificationManager.shared.resetForServerSwitch()
         actionError = nil
+        reportDraftErrors()
         ChatMediaCache.resetForServerSwitch()
         VoiceDrafts.resetForServerSwitch()
         sessions = []
@@ -877,6 +886,7 @@ final class AppModel {
         Task.detached(priority: .background) { ChatMediaCache.trimDisk() }
         endpoints = API.configuredEndpoints
         token = API.configuredToken
+        reportDraftErrors()
         Looks.sessionLook = { [weak self] id in self.flatMap { m in m.summary(id).map { Looks.session($0, agent: m.boardIDs[id] ?? m.boardRetired[id]) } } }
         details.onChange = { [weak self] id in self?.refreshSummary(id) }
         listed.onChange = { [weak self] id in self?.refreshSummary(id) }

@@ -58,7 +58,7 @@ final class DocumentFind {
             if (typeof api?.[method] !== 'function') return null;
             return (await api[method](method === 'find' ? query : delta)) ?? {};
             """, arguments: ["method": method, "query": term, "delta": delta],
-            in: nil, contentWorld: .page) { [weak self, weak web] response in
+            in: nil, in: .page) { [weak self, weak web] response in
             guard let self, let web, visible, current == revision else { return }
             let result = try? response.get()
             if let selection = result as? String {

@@ -27,10 +27,50 @@ extension ComposerView {
     func prepareAttachments(_ load: @escaping @MainActor () async -> [Attachment]) {
         guard config.screen == .chat, !config.readOnly else { return }
         let destination = draftID
+        attachmentLoads += 1
         Task { [weak self] in
             let files = await load()
-            guard let self, draftID == destination, !config.readOnly else { return }
-            addFiles(files)
+            guard let self, draftID == destination else { return }
+            attachmentLoads -= 1
+            guard !config.readOnly else { return }
+            if files.isEmpty { feedback?.show("Couldn’t add attachments") }
+            else { addFiles(files) }
+        }
+    }
+
+    func prepareFiles(_ urls: [URL]) {
+        guard config.screen == .chat, !config.readOnly else { return }
+        let destination = draftID
+        attachmentLoads += 1
+        Task { [weak self] in
+            let batch = await ImagePrep.fileBatch(urls)
+            guard let self, draftID == destination else { return }
+            attachmentLoads -= 1
+            guard !config.readOnly else { return }
+            addFiles(batch.files)
+            for reason in batch.reasons.sorted() { feedback?.show(reason) }
+        }
+    }
+
+    func canSubmitAttachments(_ ids: [String]) -> Bool {
+        if attachmentLoads > 0 {
+            feedback?.show("Preparing attachments…")
+            return false
+        }
+        guard ids.allSatisfy({ ChatMediaCache.shared.draft($0) != nil }) else {
+            feedback?.show("An attachment is unavailable. Remove it or add it again.")
+            return false
+        }
+        return true
+    }
+
+    func offerUndo(_ title: String, restore: @escaping @MainActor (ComposerView) -> Void) {
+        let destination = draftID
+        let revision = draftRevision
+        feedback?.show(title, label: "Undo") { [weak self] in
+            guard let self, self.draftID == destination, self.draftRevision == revision,
+                  !self.config.readOnly else { return }
+            restore(self)
         }
     }
 }
@@ -130,6 +170,12 @@ enum ComposerMetrics {
     /// The embedded quote pill's corners, concentric with `field` (`radius - pad`).
     static var quoteRadius: CGFloat { (radius - pad) - quoteInset }
     static let maxLines = 8
+
+    static func additionalLines(expanded: Bool, height: CGFloat) -> Int {
+        guard expanded, lineHeight > 0, height.isFinite else { return 0 }
+        let availableLines = Int((height * 0.55 - field) / lineHeight) + 1
+        return max(0, availableLines - maxLines)
+    }
     /// Above the docked keyboard and at each side of the panel while it is up (iPhone).
     static let keyboardGap: CGFloat = 10
     /// Between rows stacked above the panel (an error, kept recordings).

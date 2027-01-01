@@ -441,7 +441,7 @@ struct ChatView: View {
             }
             .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 if case .success(let urls) = result, let composer = host.composer, composer.draftID == fileDraftID {
-                    composer.prepareAttachments { await ImagePrep.files(urls) }
+                    composer.prepareFiles(urls)
                 }
             }
             .onChange(of: nav.keys.signal) { _, signal in
@@ -556,6 +556,7 @@ struct ChatView: View {
 
     private func bindHost() {
         let generation = model.serverGeneration
+        host.composer?.feedback = nav.keys.feedback
         host.apiProvider = { [model] in model.api }
         host.mentionProvider = Mentions.provider(model)
         host.composer?.agentRows = { [model] session, query in await Mentions.rows(session: session, query: query, model: model) }
@@ -881,6 +882,7 @@ struct ChatView: View {
         }
         // Wait for the actual transcript, including a cold WebKit mount. Never inject a link
         // into the script or send the jump to a host now showing a different conversation.
+        var remainingPages = 8
         for _ in 0..<100 {
             guard !Task.isCancelled, nav.keys.messageTarget == target else { return }
             if host.isReady, host.presentedSession == sessionID, let detail {
@@ -889,7 +891,8 @@ struct ChatView: View {
                     syncHost(forceFull: false)
                     break
                 }
-                guard detail.hasOlder else { break }
+                guard detail.hasOlder, remainingPages > 0 else { break }
+                remainingPages -= 1
                 let before = detail.oldestId
                 await model.loadOlder(sessionID)
                 if model.details[sessionID]?.oldestId == before { break }
@@ -902,7 +905,7 @@ struct ChatView: View {
                   host.presentedSession == sessionID else { return }
             let result = try? await host.webView.callAsyncJavaScript(
                 "return window.SwarmChat?.scrollToItem?.(item, true) ?? null",
-                arguments: ["item": target.item], in: nil, contentWorld: .page)
+                arguments: ["item": target.item], in: nil, in: .page)
             if result as? Bool == true { return }
             if !(result is Bool) { break }
             try? await Task.sleep(for: .milliseconds(100))
@@ -918,6 +921,10 @@ struct ChatView: View {
         case .send(let rawText, let mode, let incoming):
             let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             let files = incoming.compactMap { $0.resolve() }
+            guard files.count == incoming.count else {
+                nav.keys.feedback.show("Message not sent. An attachment is unavailable.")
+                return
+            }
             guard !text.isEmpty || !files.isEmpty else { return }
             model.drafts[sessionID] = ""
             // Enter = steer (invert: false), Cmd+Enter = queue (invert: true).

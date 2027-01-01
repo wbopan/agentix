@@ -58,20 +58,35 @@ enum ImagePrep {
     }
 
     /// Files from the importer, normalized for sending.
-    @MainActor static func files(_ urls: [URL]) async -> [Attachment] {
+    static func fileBatch(_ urls: [URL]) async -> (files: [Attachment], reasons: Set<String>) {
         var out: [Attachment] = []
+        var reasons = Set<String>()
+        if urls.count > maxAttachments { reasons.insert("Up to \(maxAttachments) attachments per message") }
         for url in urls.prefix(maxAttachments) {
             let scoped = url.startAccessingSecurityScopedResource()
-            let data = try? Data(contentsOf: url)
-            if scoped { url.stopAccessingSecurityScopedResource() }
-            guard let data else { continue }
-            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
-                ?? sniffMIME(data) ?? "application/octet-stream"
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let meta = try? url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .fileSizeKey])
+            if meta?.isDirectory == true {
+                reasons.insert("Folders can’t be attached")
+                continue
+            }
+            let type = UTType(filenameExtension: url.pathExtension)
+            if type?.conforms(to: .image) != true, (meta?.fileSize ?? 0) > maxFileBytes {
+                reasons.insert("File exceeds the 8 MB limit")
+                continue
+            }
+            guard meta?.isRegularFile != false, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+                reasons.insert("Couldn’t read a file")
+                continue
+            }
+            let mime = type?.preferredMIMEType ?? sniffMIME(data) ?? "application/octet-stream"
             if let att = await normalizeAsync(data: data, name: url.lastPathComponent, mime: mime) {
                 out.append(att)
+            } else {
+                reasons.insert("Couldn’t prepare a file")
             }
         }
-        return out
+        return (out, reasons)
     }
 
     static func sniffMIME(_ data: Data) -> String? {

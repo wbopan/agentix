@@ -19,6 +19,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private(set) var config = ComposerConfig()
     // A promotion changes the session ID in place and keeps the same draft.
     private(set) var draftID = UUID()
+    weak var feedback: ToastCenter?
+    var attachmentLoads = 0
+    var draftRevision = 0
     private(set) var page = ComposerPageState()
     /// The keyboard is docked under the composer (iPhone and iPad): the sides and foot tighten.
     var keyboardUp = false {
@@ -398,6 +401,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if changed {
             flushDraft()
             draftID = UUID()
+            attachmentLoads = 0
+            expandedDraft = false
             // The host keeps the recording (`suspendVoiceInput`); its text comes back as a kept draft.
             if voice.phase != .idle { exitVoice(restore: true, animateVoiceTransition: false) }
             attachments = []
@@ -560,7 +565,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             isEmpty: false,
             minHeight: Double(m.field),
             lineHeight: Double(line),
-            maxLines: m.maxLines
+            maxLines: m.maxLines + m.additionalLines(expanded: expandedDraft, height: superview?.bounds.height ?? 0)
         ))
     }
 
@@ -906,6 +911,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if !userEdit { syncFieldHeight(animated: animated, forceReflow: true) }
         if userEdit { scheduleDraftSync() }
     }
+    private var expandedDraft = false
     private var fieldHeightCache: CGFloat = 0
 
     func textViewDidChange(_ textView: UITextView) {
@@ -1029,6 +1035,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     func clearDraft(animated: Bool = false) {
+        draftRevision += 1
+        expandedDraft = false
         draftTask?.cancel()
         draftTask = nil
         historyIndex = -1
@@ -1102,6 +1110,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     func removeAnnotation(id: String) {
         guard let idx = annotations.firstIndex(where: { $0.id == id }) else { return }
         let removed = annotations.remove(at: idx)
+        let media = removed.attachmentID.flatMap { ChatMediaCache.shared.draft($0) }
+        offerUndo("Annotation removed") { composer in
+            _ = composer.addAnnotation(removed, attachment: media)
+        }
         if let attID = removed.attachmentID { annotationThumbs.removeValue(forKey: attID) }
         syncDraftAnnotationsCache()
         renderAnnotations(animated: true)
@@ -1227,6 +1239,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         motionHeld = false
         closeComplete()
         mentions = []
+        let ids = attachments.map { $0.id } + annotations.compactMap(\.attachmentID)
+        guard canSubmitAttachments(ids) else { return }
         let composed = AnnotationCodec.compose(annotations: annotations, body: raw)
         let body = Self.appendVoiceRecordings(composed, voiceRecordings)
         voiceRecordings = []
@@ -1376,6 +1390,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             UIAction(title: "Photos", image: UIImage(systemName: "photo")) { [weak self] _ in self?.onEvent?(.pickPhotos) },
             UIAction(title: "Files", image: UIImage(systemName: "paperclip")) { [weak self] _ in self?.onEvent?(.pickFiles) },
         ]
+        if expandedDraft || fieldHeightCache - quoteSectionHeight >= ComposerMetrics.field + 7 * ComposerMetrics.lineHeight - 1 {
+            items.append(UIAction(title: expandedDraft ? "Collapse Composer" : "Expand Composer",
+                                  image: UIImage(systemName: expandedDraft ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")) { [weak self] _ in
+                guard let self else { return }
+                self.expandedDraft.toggle()
+                self.syncFieldHeight(animated: true, forceReflow: true)
+            })
+        }
         if actionKind != .voice {
             items.append(UIAction(title: "Voice input", image: UIImage(systemName: "waveform")) { [weak self] _ in
                 self?.startVoice(hold: false, at: nil)
@@ -1417,6 +1439,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         showError(nil)
         var added = 0
         for entry in list {
+            if attachments.contains(where: {
+                $0.attachment.name == entry.attachment.name && $0.attachment.data == entry.attachment.data
+            }) {
+                feedback?.show("Already attached")
+                continue
+            }
             let totalAtts = attachments.count + annotations.filter { $0.attachmentID != nil }.count
             if totalAtts >= ImagePrep.maxAttachments {
                 showError("Up to \(ImagePrep.maxAttachments) attachments per message")
@@ -1651,7 +1679,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     private func removeAttachmentByID(_ id: String) {
         guard let idx = attachments.firstIndex(where: { $0.id == id }) else { return }
-        attachments.remove(at: idx)
+        let removed = attachments.remove(at: idx)
+        offerUndo("Attachment removed") { composer in composer.addFiles([removed.attachment]) }
         renderAttachments()
         syncActionButton()
     }

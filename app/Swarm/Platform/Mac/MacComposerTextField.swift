@@ -378,7 +378,7 @@ final class MacComposerTextView: NSTextView {
         let maxH = CGFloat(ComposerFieldHeight.maxHeight(
             minHeight: Double(m.field),
             lineHeight: Double(line),
-            maxLines: m.maxLines
+            maxLines: m.maxLines + m.additionalLines(expanded: self.state?.expandedDraft == true && self.state?.voicePhase == .idle, height: window?.contentView?.bounds.height ?? 0)
         ))
         guard let state, let lm = layoutManager, let tc = textContainer else { return true }
         guard let usableWidth = ComposerFieldHeight.usableTextContainerWidth(
@@ -419,7 +419,7 @@ final class MacComposerTextView: NSTextView {
         let maxH = CGFloat(ComposerFieldHeight.maxHeight(
             minHeight: Double(m.field),
             lineHeight: Double(line),
-            maxLines: m.maxLines
+            maxLines: m.maxLines + m.additionalLines(expanded: self.state?.expandedDraft == true && self.state?.voicePhase == .idle, height: window?.contentView?.bounds.height ?? 0)
         ))
         let next: CGFloat
         let fitsWithoutScrolling: Bool
@@ -445,7 +445,7 @@ final class MacComposerTextView: NSTextView {
                 isEmpty: false,
                 minHeight: Double(m.field),
                 lineHeight: Double(line),
-                maxLines: m.maxLines
+                maxLines: m.maxLines + m.additionalLines(expanded: self.state?.expandedDraft == true && self.state?.voicePhase == .idle, height: window?.contentView?.bounds.height ?? 0)
             ))
         } else {
             next = m.field

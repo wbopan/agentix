@@ -197,6 +197,7 @@ enum MacWindows {
         guard let chatNav = nav(for: window) else { return }
         chatNav.rootHost.flushDraft()
         chatNav.loadedPaneHost?.flushDraft()
+        chatNav.appModel?.drafts.flush()
     }
 
     /// Flushes chat drafts and awaits any registered pre-close guard (such as Wiki auto-saves)
@@ -298,6 +299,12 @@ enum MacWindows {
     private static func installLifecycleObservers() {
         guard !observersInstalled else { return }
         observersInstalled = true
+        _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                                   object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                for window in chatWindows { flushDrafts(in: window) }
+            }
+        }
         NotificationCenter.default.addObserver(
             lifecycleObserver,
             selector: #selector(WindowLifecycleObserver.handleWillClose(_:)),

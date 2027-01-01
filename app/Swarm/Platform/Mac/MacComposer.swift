@@ -18,6 +18,9 @@ final class ComposerView: NSView {
     private(set) var config = ComposerConfig()
     // A promotion changes the session ID in place and keeps the same draft.
     private(set) var draftID = UUID()
+    weak var feedback: ToastCenter?
+    var attachmentLoads = 0
+    var draftRevision = 0
     private(set) var page = ComposerPageState()
     let state = MacComposerState()
 
@@ -161,6 +164,8 @@ final class ComposerView: NSView {
         if changed {
             flushDraft()
             draftID = UUID()
+            attachmentLoads = 0
+            state.expandedDraft = false
             if state.voicePhase != .idle { exitVoice(restore: true, animateVoiceTransition: false) }
             state.attachments = []
             state.annotations = []
@@ -259,6 +264,8 @@ final class ComposerView: NSView {
     }
 
     func clearDraft(animated: Bool = false) {
+        draftRevision += 1
+        state.expandedDraft = false
         let canAnimate = animated && canMove
         state.animateTransitions = canAnimate
         draftTask?.cancel()
@@ -335,6 +342,10 @@ final class ComposerView: NSView {
         guard let idx = state.annotations.firstIndex(where: { $0.id == id }) else { return }
         state.animateTransitions = canMove
         let removed = state.annotations.remove(at: idx)
+        let media = removed.attachmentID.flatMap { ChatMediaCache.shared.draft($0) }
+        offerUndo("Annotation removed") { composer in
+            _ = composer.addAnnotation(removed, attachment: media)
+        }
         if let attID = removed.attachmentID { state.annotationThumbs.removeValue(forKey: attID) }
         if state.inspectedAnnotationID == id { state.inspectedAnnotationID = nil }
         if state.annotations.isEmpty { state.measuredShelfHeight = 0 }
@@ -380,6 +391,12 @@ final class ComposerView: NSView {
         showError(nil)
         var added = 0
         for entry in list {
+            if state.attachments.contains(where: {
+                $0.attachment.name == entry.attachment.name && $0.attachment.data == entry.attachment.data
+            }) {
+                feedback?.show("Already attached")
+                continue
+            }
             let totalAtts = state.attachments.count + state.annotations.filter { $0.attachmentID != nil }.count
             if totalAtts >= ImagePrep.maxAttachments {
                 showError("Up to \(ImagePrep.maxAttachments) attachments per message")
@@ -406,6 +423,8 @@ final class ComposerView: NSView {
         motionHeld = false
         closeComplete()
         mentions = []
+        let ids = state.attachments.map(\.id) + state.annotations.compactMap(\.attachmentID)
+        guard canSubmitAttachments(ids) else { return }
         let composed = AnnotationCodec.compose(annotations: state.annotations, body: raw)
         let body = Self.appendVoiceRecordings(composed, voiceRecordings)
         voiceRecordings = []
@@ -869,7 +888,9 @@ final class ComposerView: NSView {
         state.onRemoveAttachment = { [weak self] id in
             guard let self else { return }
             self.state.animateTransitions = self.canMove
-            self.state.attachments.removeAll { $0.id == id }
+            guard let idx = self.state.attachments.firstIndex(where: { $0.id == id }) else { return }
+            let removed = self.state.attachments.remove(at: idx)
+            self.offerUndo("Attachment removed") { composer in composer.addFiles([removed.attachment]) }
             self.relayout(animated: true)
         }
         state.onPreviewAttachment = { [weak self] id in
@@ -989,7 +1010,7 @@ final class ComposerView: NSView {
     private func importAttachments(from pb: NSPasteboard) -> Bool {
         guard !config.readOnly, config.screen == .chat else { return false }
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            prepareAttachments { await ImagePrep.files(urls) }
+            prepareFiles(urls)
             return true
         }
         guard Self.hasPasteableImage(pb) else { return false }

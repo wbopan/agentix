@@ -84,6 +84,7 @@ final class MacComposerState {
     /// rides the panel's top edge on the panel's own spring.
     var downBottom: CGFloat = 0
     var animateTransitions = false
+    var expandedDraft = false
     var measuredFieldHeight: CGFloat = ComposerMetrics.field
     var textScale: CGFloat = ComposerMetrics.textScale
     var isDropTargeted = false

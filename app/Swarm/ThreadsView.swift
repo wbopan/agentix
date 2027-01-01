@@ -718,6 +718,12 @@ private struct PinnedChildRow: View {
                 .lineLimit(1)
                 .padding(.leading, RowMetrics.gap)
             Spacer(minLength: 6)
+            if !selected && !showingMore && !reordering && model.drafts.hasDraft(session.id) {
+                Image(systemName: "pencil.line")
+                    .font(.caption)
+                    .foregroundStyle(Color.ink2)
+                    .accessibilityLabel("Unsent draft")
+            }
         }
         .padding(.leading, RowMetrics.childLead)
         .padding(.trailing, trailingClearance)
@@ -1073,6 +1079,12 @@ struct SidebarRow<Items: View>: View {
                 .lineLimit(1)
                 .padding(.leading, RowMetrics.gap)
             Spacer(minLength: 6)
+            if !selected && !showingMore && !reordering && model.drafts.hasDraft(session.id) {
+                Image(systemName: "pencil.line")
+                    .font(.caption)
+                    .foregroundStyle(Color.ink2)
+                    .accessibilityLabel("Unsent draft")
+            }
         }
         .padding(.trailing, trailingClearance)
         .frame(minHeight: RowMetrics.height)

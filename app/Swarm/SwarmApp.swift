@@ -2631,6 +2631,11 @@ struct RootView: View {
             if live || compact == nil { applySize(size) }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                nav.rootHost.flushDraft()
+                nav.loadedPaneHost?.flushDraft()
+                model.drafts.flush()
+            }
             nav.setSceneActive(phase == .active)
             guard phase == .active else { return }
             activeSince = Date()

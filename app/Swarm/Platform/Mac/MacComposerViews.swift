@@ -344,6 +344,15 @@ struct MacComposerPanelView: View {
             Menu {
                 Button { state.onPickPhotos?() } label: { Label("Photos", systemImage: "photo") }
                 Button { state.onPickFiles?() } label: { Label("Files", systemImage: "paperclip") }
+                if state.expandedDraft || state.measuredFieldHeight >= m.field + 7 * m.lineHeight - 1 {
+                    Button {
+                        state.expandedDraft.toggle()
+                        state.textView?.recomputeHeight()
+                    } label: {
+                        Label(state.expandedDraft ? "Collapse Composer" : "Expand Composer",
+                              systemImage: state.expandedDraft ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    }
+                }
                 if state.actionKind != .voice {
                     Button { state.onStartVoice?() } label: { Label("Voice input", systemImage: "waveform") }
                 }
