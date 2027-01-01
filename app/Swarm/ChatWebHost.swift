@@ -1168,6 +1168,10 @@ final class ChatWebHost {
     }
 
     func fileCommand(_ command: String, extra: [String: Any] = [:]) {
+        if command == "find", finder.visible {
+            finder.show()
+            return
+        }
         var payload = extra
         payload["type"] = "fileCommand"
         payload["command"] = command

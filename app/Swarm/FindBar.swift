@@ -41,10 +41,12 @@ final class DocumentFind {
     }
 
     func show(selection: Bool = false) {
+        let switchingFromFile = !visible && host?.contentKey?.hasPrefix("file:") == true
         visible = true
         host?.updateEffectiveTopInset()
         focus += 1
         if selection { run("getSelectionForFind") }
+        else if switchingFromFile { run("takeFileFind") }
     }
 
     func close() {
@@ -79,8 +81,15 @@ final class DocumentFind {
         if term.isEmpty { count = ""; earlier = false }
         web.callAsyncJavaScript("""
             const api = window.ChatFind;
-            if (method === 'getSelectionForFind')
-                return api?.getSelectionForFind?.() ?? String(window.getSelection() || '');
+            if (method === 'getSelectionForFind' || method === 'takeFileFind') {
+                // Keep an existing file query when the keyboard opens the native bar.
+                const input = document.getElementById('fv-find-input');
+                const value = method === 'getSelectionForFind'
+                    ? api?.getSelectionForFind?.() ?? String(window.getSelection() || '')
+                    : input?.value ?? '';
+                if (input) window.SwarmChat?.fileCommand?.({ command: 'closeFind' });
+                return value;
+            }
             if (typeof api?.[method] !== 'function') return null;
             return (await api[method](method === 'find' ? query : delta)) ?? {};
             """, arguments: ["method": method, "query": term, "delta": delta],

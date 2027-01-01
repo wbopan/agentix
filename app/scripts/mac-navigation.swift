@@ -21,6 +21,74 @@ struct NavigationCheck {
         receipts()
         pinMoves()
         try await windows(dir)
+        try await documents()
+    }
+
+    static func documents() async throws {
+        let model = AppModel()
+        let nav = Nav()
+        let surface = window(nav, model: model)
+        defer { surface.close() }
+        let host = nav.artifactHost
+        let file = FileRef(path: "/sample/notes.txt", machine: "local")
+        nav.openInMain("docs")
+        nav.openFile(file, in: "docs")
+        nav.keys.paneFocused = true
+        nav.syncPaneHostVisibility()
+        precondition(nav.activeFinder === host.inner.finder && nav.detachablePane?.pane == nav.pane)
+        let root = NSHostingView(rootView: ArtifactWebView(host: host)
+            .modifier(FindOverlay(host: host.inner, identity: file.path)))
+        root.frame = surface.contentView!.frame
+        surface.contentView = root
+        host.setInsets(top: 34, bottom: 12)
+        host.setFile(["path": file.path, "name": "notes.txt", "text": "Document filefixture",
+                      "truncated": false, "isDir": false], swapKey: file.path, theme: "light")
+        try await verifyDocument("filefixture", in: host)
+        let document = ArtifactSummary(id: "note", name: "Note", relPath: "note.md", kind: "markdown")
+        nav.openArtifact(document.relPath, in: "docs")
+        nav.syncPaneHostVisibility()
+        precondition(nav.activeFinder === host.inner.finder && nav.detachablePane?.pane == nav.pane)
+        host.setArtifact(sessionId: "docs", artifact: document, content: "# Report\n\nSample artifactfixture", theme: "light")
+        try await verifyDocument("artifactfixture", in: host)
+        nav.openFile(FileRef(path: "/sample/chart.png", machine: "local"), in: "docs")
+        precondition(nav.activeFinder == nil)
+        print("WebKit file and Markdown artifact Find, window targets and image exclusion passed")
+    }
+
+    static func verifyDocument(_ text: String, in host: ArtifactWebHost) async throws {
+        try await waitUntil("Document renderer did not start") { host.inner.isReady }
+        let deadline = ContinuousClock.now + .seconds(15)
+        while true {
+            let body = try await host.webView.evaluateJavaScript("document.body.innerText") as? String
+            if body?.contains(text) == true { break }
+            precondition(ContinuousClock.now < deadline, "Missing document content")
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let find = host.inner.finder
+        let file = host.inner.contentKey?.hasPrefix("file:") == true
+        let hasFileField = "document.querySelector('#fv-find-input') !== null"
+        if file {
+            host.fileCommand("find")
+            let opened = try await host.webView.evaluateJavaScript("""
+                const field = document.getElementById('fv-find-input');
+                if (field) field.value = 'filefixture';
+                Boolean(field)
+                """) as? Bool
+            precondition(opened == true, "The file's original Find command was not dispatched")
+        }
+        find.show()
+        if file {
+            try await waitUntil("Existing file search was lost") { find.query == text }
+            host.fileCommand("find")
+            let duplicate = try await host.webView.evaluateJavaScript(hasFileField) as? Bool
+            precondition(duplicate == false, "Two search fields are open in one document")
+        }
+        find.query = "unmatchedword"
+        try await waitUntil("Incorrect match in document") { find.count == "0" }
+        find.query = text
+        try await waitUntil("Missing document match") { find.count != "0" }
+        find.close()
+        precondition(find.query.isEmpty && !find.visible && host.inner.effectiveTopInset == 34)
     }
 
     static func drafts(_ directory: URL) throws {
