@@ -14,10 +14,7 @@
 
 <br>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshot-dark.png">
-  <img src="docs/assets/screenshot-light.png" width="860" alt="The Agentix web client: an orchestrator conversation with its two workers in the sidebar, reporting that both tracks are done and a pull request is being opened.">
-</picture>
+<img src="docs/assets/screenshot-mac.png" width="880" alt="Agentix on macOS: pinned agent tree in the sidebar, a coordinator conversation with an inline merge decision card in the center, and live Needs Attention, Working, Idle and Archived overview on the right.">
 
 </div>
 
@@ -34,6 +31,19 @@ any agent from a browser or from the iPhone and Mac app.
 Roles such as coordinating, doing the work and keeping watch are plain Markdown skills that an agent loads when it
 needs them, so you change how your swarm works by editing a text file. Agentix itself is built and maintained by a
 swarm running on Agentix.
+
+## A swarm in practice
+
+Over a 27-day single-user run across Claude Code, Codex and Antigravity, one swarm grew to **1,406 agents**,
+**35,305 messages**, **217 shared memory notes**, and **28 multi-agent trees** (up to 504 agents in one tree).
+Only **237 agents (17%)** received direct input from the user; the remaining **83%** ran without direct user input
+through peer channels and scheduled wake-ups, averaging **7.7 notifications per active hour**. Full benchmarks and
+usage logs are in the [design paper](docs/design-paper.pdf).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/swarm-graph-dark.png">
+  <img src="docs/assets/swarm-graph-light.png" width="880" alt="27-day single-user swarm interaction graph showing 1,406 agents and 35,305 messages across Claude Code, Codex and Antigravity, with 237 directly messaged agents and 1,169 peer-spawned agents.">
+</picture>
 
 ## Quick start
 
