@@ -193,16 +193,7 @@ final class ComposerView: NSView {
         if let draft {
             if next.screen == .chat {
                 let split = AnnotationCodec.split(draft)
-                let restored: [DraftAnnotation]
-                if let sid = next.sessionId,
-                   !split.annotations.isEmpty,
-                   let cached = ChatMediaCache.shared.draftAnnotations(for: sid),
-                   !cached.isEmpty {
-                    restored = Self.validRestoredAnnotations(cached)
-                } else {
-                    restored = Self.validRestoredAnnotations(split.annotations)
-                }
-                state.annotations = restored
+                state.annotations = restoredAnnotations(split.annotations, session: next.sessionId)
                 state.annotationThumbs = [:]
                 state.inspectedAnnotationID = nil
                 rehydrateAnnotationThumbs()
@@ -369,14 +360,6 @@ final class ComposerView: NSView {
         ChatMediaCache.shared.saveDraftAnnotations(state.annotations, for: sid)
     }
 
-    private static func validRestoredAnnotations(_ list: [DraftAnnotation]) -> [DraftAnnotation] {
-        list.filter { ann in
-            guard ann.kind == .region else { return true }
-            guard let attID = ann.attachmentID, ChatMediaCache.shared.draft(attID) != nil else { return false }
-            return true
-        }
-    }
-
     private func rehydrateAnnotationThumbs() {
         for ann in state.annotations {
             guard let attID = ann.attachmentID, state.annotationThumbs[attID] == nil,
@@ -405,6 +388,7 @@ final class ComposerView: NSView {
                 showError("Up to \(ImagePrep.maxAttachments) attachments per message")
                 break
             }
+            ChatMediaCache.shared.saveDraft(entry.attachment, key: entry.id)
             let thumb = entry.attachment.isImage ? PlatformImage.decoded(entry.attachment.data) : nil
             state.attachments.append(MacComposerAttachment(id: entry.id, attachment: entry.attachment, thumb: thumb))
             added += 1
@@ -417,7 +401,7 @@ final class ComposerView: NSView {
 
     @discardableResult
     func addFiles(_ items: [Attachment]) -> Int {
-        appendAttachments(items.map { (ChatMediaCache.shared.saveDraft($0), $0) })
+        appendAttachments(items.map { ($0.id.uuidString, $0) })
     }
 
     func canReplaceSharedDraft(_ previous: String) -> Bool {
@@ -434,7 +418,7 @@ final class ComposerView: NSView {
         guard !config.readOnly, config.screen != .none, state.voicePhase == .idle else { return }
         let raw = expandMentions(state.text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard AnnotationCodec.canSend(text: raw, attachmentCount: state.attachments.count, annotations: state.annotations) else { return }
-        guard canSubmitAttachments(state.annotations.compactMap(\.attachmentID)) else { return }
+        guard canSubmitAttachments(state.annotations) else { return }
         motionHeld = false
         closeComplete()
         mentions = []
@@ -1101,7 +1085,7 @@ final class ComposerView: NSView {
         let index = historyIndex
         let split = AnnotationCodec.split(value)
         state.animateTransitions = canMove
-        state.annotations = Self.validRestoredAnnotations(split.annotations)
+        state.annotations = restoredAnnotations(split.annotations)
         state.annotationThumbs = [:]
         state.inspectedAnnotationID = nil
         rehydrateAnnotationThumbs()

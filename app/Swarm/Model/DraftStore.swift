@@ -78,7 +78,7 @@ final class DraftStore {
     }
 
     func retainSend(_ id: String, session: String, text: String, hasAttachments: Bool) {
-        guard !text.isEmpty, !awaiting.contains(where: { $0.id == id }) else { return }
+        guard !text.isEmpty || hasAttachments, !awaiting.contains(where: { $0.id == id }) else { return }
         awaiting.append(Interrupted(id: id, session: session, text: text, hasAttachments: hasAttachments))
         dirty = true
     }

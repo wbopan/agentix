@@ -64,9 +64,11 @@ struct AgentMenu: View {
                 nav.keys.draftReview = DraftReview(session: id)
             })
         }
-        if nav.active == id || nav.paneMember == id {
+        let inPane = nav.isRightPaneVisible && nav.paneMember == id
+        let mainVisible = nav.page == nil && nav.active == id
+            && !(nav.isRightPaneVisible && (!nav.split || nav.paneCoversMain))
+        if mainVisible || inPane {
             out.append(Action(title: "Find in Chat", icon: "magnifyingglass") {
-                let inPane = nav.paneMember == id
                 if !inPane && nav.showThreads { nav.showThreads = false }
                 nav.keys.paneFocused = inPane
                 (inPane ? nav.loadedPaneHost : nav.rootHost)?.finder.show()

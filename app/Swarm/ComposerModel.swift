@@ -68,13 +68,36 @@ extension ComposerView {
         }
     }
 
-    func canSubmitAttachments(_ ids: [String]) -> Bool {
+    /// Parsed drafts contain filenames, but only live annotations have a local crop ID.
+    /// Keep the note visible when its image has been evicted or the app was relaunched.
+    func restoredAnnotations(_ parsed: [DraftAnnotation], session: String? = nil) -> [DraftAnnotation] {
+        guard !parsed.isEmpty else { return [] }
+        var result = parsed
+        if let session, let cached = ChatMediaCache.shared.draftAnnotations(for: session),
+           AnnotationCodec.compose(annotations: cached, body: "") == AnnotationCodec.compose(annotations: parsed, body: "") {
+            result = cached
+        }
+        if !hasRegionImages(result) {
+            feedback?.show("An annotation is missing its image. Recreate or remove it before sending.")
+        }
+        return result
+    }
+
+    private func hasRegionImages(_ annotations: [DraftAnnotation]) -> Bool {
+        annotations.allSatisfy { annotation in
+            guard annotation.kind == .region else { return true }
+            guard let id = annotation.attachmentID else { return false }
+            return ChatMediaCache.shared.draft(id) != nil
+        }
+    }
+
+    func canSubmitAttachments(_ annotations: [DraftAnnotation]) -> Bool {
         if attachmentLoads > 0 {
             feedback?.show("Preparing attachments…")
             return false
         }
-        guard ids.allSatisfy({ ChatMediaCache.shared.draft($0) != nil }) else {
-            feedback?.show("An attachment is unavailable. Remove it or add it again.")
+        guard hasRegionImages(annotations) else {
+            feedback?.show("Recreate the missing image annotation or remove it before sending.")
             return false
         }
         return true

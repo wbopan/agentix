@@ -433,16 +433,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if let draft {
             if next.screen == .chat {
                 let split = AnnotationCodec.split(draft)
-                let restored: [DraftAnnotation]
-                if let sid = next.sessionId,
-                   !split.annotations.isEmpty,
-                   let cached = ChatMediaCache.shared.draftAnnotations(for: sid),
-                   !cached.isEmpty {
-                    restored = Self.validRestoredAnnotations(cached)
-                } else {
-                    restored = Self.validRestoredAnnotations(split.annotations)
-                }
-                annotations = restored
+                annotations = restoredAnnotations(split.annotations, session: next.sessionId)
                 annotationThumbs = [:]
                 rehydrateAnnotationThumbs()
                 syncDraftAnnotationsCache()
@@ -1146,14 +1137,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         ChatMediaCache.shared.saveDraftAnnotations(annotations, for: sid)
     }
 
-    private static func validRestoredAnnotations(_ list: [DraftAnnotation]) -> [DraftAnnotation] {
-        list.filter { ann in
-            guard ann.kind == .region else { return true }
-            guard let attID = ann.attachmentID, ChatMediaCache.shared.draft(attID) != nil else { return false }
-            return true
-        }
-    }
-
     private func rehydrateAnnotationThumbs() {
         for ann in annotations {
             guard let attID = ann.attachmentID, annotationThumbs[attID] == nil,
@@ -1258,7 +1241,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard !config.readOnly, config.screen != .none, voice.phase == .idle else { return }
         let raw = expandMentions(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard AnnotationCodec.canSend(text: raw, attachmentCount: attachments.count, annotations: annotations) else { return }
-        guard canSubmitAttachments(annotations.compactMap(\.attachmentID)) else { return }
+        guard canSubmitAttachments(annotations) else { return }
         motionHeld = false
         closeComplete()
         mentions = []
@@ -1489,6 +1472,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                 showError("Up to \(ImagePrep.maxAttachments) attachments per message")
                 break
             }
+            ChatMediaCache.shared.saveDraft(entry.attachment, key: entry.id)
             let thumb = entry.attachment.isImage ? UIImage(data: entry.attachment.data)?.preparingThumbnail(of: CGSize(width: 168, height: 168)) : nil
             attachments.append((entry.id, entry.attachment, thumb))
             added += 1
@@ -1503,7 +1487,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// Images and files from paste or a drop, normalized like the pickers' and staged as draft media.
     @discardableResult
     func addFiles(_ items: [Attachment]) -> Int {
-        appendAttachments(items.map { (ChatMediaCache.shared.saveDraft($0), $0) })
+        appendAttachments(items.map { ($0.id.uuidString, $0) })
     }
 
     private func renderAttachments(animated: Bool = true) {
@@ -1848,7 +1832,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let index = historyIndex
         if config.screen == .chat {
             let split = AnnotationCodec.split(value)
-            annotations = Self.validRestoredAnnotations(split.annotations)
+            annotations = restoredAnnotations(split.annotations)
             annotationThumbs = [:]
             rehydrateAnnotationThumbs()
             syncDraftAnnotationsCache()

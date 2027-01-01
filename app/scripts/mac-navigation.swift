@@ -43,6 +43,11 @@ struct NavigationCheck {
         restarted.resolve(first)
         restarted["two"] = nil
         precondition(DraftStore(file: url).isEmpty)
+        let attachment = restarted.beginSend("one", text: "", hasAttachments: true)
+        let fileOnly = DraftStore(file: url)
+        precondition(fileOnly.recoverable("one").map(\.id) == [attachment])
+        fileOnly.resolve(attachment)
+        precondition(DraftStore(file: url).isEmpty)
 
         let broken = directory.appendingPathComponent("unreadable.json")
         let source = Data("incomplete".utf8)
@@ -141,6 +146,15 @@ struct NavigationCheck {
         one.paneCoversMain = true
         precondition(one.windowVisibleSessionIDs == ["peer"])
         one.paneCoversMain = false
+        one.keys.paneFocused = true
+        let rightHost = one.paneHost
+        one.syncPaneHostVisibility()
+        precondition(one.activeFinder === rightHost.finder)
+        one.pane = .members
+        precondition(one.activeFinder == nil)
+        one.pane = .member("peer")
+        one.keys.paneFocused = false
+        precondition(one.activeFinder === one.rootHost.finder)
         one.open("second")
         one.goBackMain()
         precondition(one.current == "first" && two.current == "second" && !two.canGoBackMain)
@@ -204,6 +218,13 @@ struct NavigationCheck {
         let editor = host.composer!
         let firstConfig = ComposerConfig(screen: .chat, sessionId: "first")
         let secondConfig = ComposerConfig(screen: .chat, sessionId: "second")
+        let region = DraftAnnotation(kind: .region, source: .init(kind: "pdf", label: "Notes"),
+                                     rect: .init(x: 0, y: 0, w: 0.5, h: 0.5),
+                                     attachmentName: "region.jpg", note: "Keep this note")
+        let previous = AnnotationCodec.compose(annotations: [region], body: "Draft")
+        editor.configure(firstConfig, draft: previous)
+        precondition(editor.state.annotations.first?.note == region.note)
+        precondition(!editor.canSubmitAttachments(editor.state.annotations))
         editor.configure(firstConfig, draft: "editing")
         precondition(!editor.restoreSend(text: "other", files: batch.files))
         precondition(editor.text == "editing")

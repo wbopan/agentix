@@ -83,17 +83,21 @@ final class DocumentFind {
 
 extension Nav {
     var activeFinder: DocumentFind? {
-        if isRightPaneVisible, (!split || keys.paneFocused || paneCoversMain),
-           !rootHost.webView.containsFirstResponder {
+        guard active != nil, page == nil else { return nil }
+        if isRightPaneFocused {
             switch pane {
+            case .member:
+                guard let host = loadedPaneHost, !host.isHidden else { return nil }
+                return host.finder
+            case .file(let file) where file.isImage || file.isMedia || file.isPDF || file.isQuickLook:
+                return nil
             case .file, .artifact:
                 guard let host = loadedArtifactHost?.inner, !host.isHidden else { return nil }
                 return host.finder
-            default: break
+            default: return nil
             }
         }
-        if isPaneActive { return loadedPaneHost?.finder }
-        return active == nil ? nil : rootHost.finder
+        return rootHost.isHidden ? nil : rootHost.finder
     }
 }
 

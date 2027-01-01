@@ -20,15 +20,19 @@ struct DraftReviewSheet: View {
                 Section {
                     ForEach(entries) { entry in
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(entry.text).textSelection(.enabled)
+                            if !entry.text.isEmpty {
+                                Text(entry.text).textSelection(.enabled)
+                            }
                             if entry.hasAttachments {
                                 Text("Add attachments again before resending.").foregroundStyle(.secondary)
                             }
                             HStack {
-                                Button(copied == entry.id ? "Copied" : "Copy Text") {
-                                    Pasteboard.string = entry.text
-                                    copied = entry.id
-                                    Haptics.copied()
+                                if !entry.text.isEmpty {
+                                    Button(copied == entry.id ? "Copied" : "Copy Text") {
+                                        Pasteboard.string = entry.text
+                                        copied = entry.id
+                                        Haptics.copied()
+                                    }
                                 }
                                 Spacer()
                                 Button("Remove Copy", role: .destructive) {

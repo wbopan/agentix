@@ -87,6 +87,7 @@ struct VoiceInputPane: View {
     @AppStorage(Prefs.voiceSpeechGain) private var voiceSpeechGain = SettingsDefaults.voiceSpeechGain
     @AppStorage(Prefs.holdSpaceToDictate) private var holdSpaceToDictate = SettingsDefaults.holdSpaceToDictate
     @AppStorage(Prefs.holdSpaceDelayMs) private var holdSpaceDelayMs = SettingsDefaults.holdSpaceDelayMs
+    @State private var showingShortcuts = false
     @AppStorage(Haptics.arrivalPreference) private var arrivals = false
     @AppStorage(Prefs.hapticsEnabled) private var hapticsEnabled = SettingsDefaults.hapticsEnabled
 
@@ -123,6 +124,10 @@ struct VoiceInputPane: View {
         }
 #endif
 
+        Section {
+            Button("Keyboard Shortcuts…") { showingShortcuts = true }
+                .sheet(isPresented: $showingShortcuts) { KeyboardShortcutsSheet() }
+        }
         SettingsAdvancedButton(pane: .voice, data: data)
     }
 
