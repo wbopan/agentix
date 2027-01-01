@@ -944,6 +944,9 @@ export function createHoverController(deps: HoverControllerDeps): HoverControlle
     suppress(2, e.clientX, e.clientY);
   }, true);
   root.addEventListener("contextmenu", e => suppress(6, e.clientX, e.clientY), true);
+  document.addEventListener("toggle", e => {
+    if (e.target instanceof HTMLDialogElement && e.target.open) suppress(2);
+  }, true);
   // Keep the logical Reply/Copy target current after a wheel gesture, without
   // measuring passing bubbles during momentum or showing the bar at rest.
   let wheelEnd = 0;

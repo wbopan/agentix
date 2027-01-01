@@ -451,6 +451,7 @@ import "../fileview/main";
     const data = value && typeof value === "object" ? value as Record<string, unknown> : null;
     const state = data?.state;
     const text = typeof value === "string" ? value : state === "offline" ? L("Offline", "已离线") :
+      state === "stale" ? L("Conversation out of date", "对话未能更新") :
       state === "stalled" ? L("Cannot reach Hub", "无法连接 Hub") : state === "authFailed" ? L("Sign in required", "请重新登录") :
       state === "reconnecting" ? L("Reconnecting…", "正在重连…") : "";
     appState.linkDown = Boolean(text);
@@ -471,6 +472,7 @@ import "../fileview/main";
         action(L("Retry", "重试"), "retryConnection");
         if (data?.canSwitchRoute === true) action(String(data.alternateLabel || L("Switch route", "切换线路")), "switchRoute");
       } else if (state === "authFailed") action(L("Settings", "设置"), "openSettings");
+      else if (state === "stale") action(L("Retry", "重试"), "retryLoad");
     }
     window.SwarmMotion?.present(connPill, Boolean(text), "pill", { speed: CHAT_MOTION_SPEED });
   }
@@ -505,7 +507,10 @@ import "../fileview/main";
     if ("progress" in msg) appState.progress = (msg.progress as ProgressState) || null;
     if ("liveSummary" in msg) appState.liveSummary = (msg.liveSummary as AppState["liveSummary"]) || null;
     if (Array.isArray(msg.backgroundTasks)) appState.backgroundTasks = msg.backgroundTasks;
-    if ("connection" in msg) renderConnection(msg.connection);
+    if ("connection" in msg) {
+      renderConnection(msg.connection);
+      unread.schedule();
+    }
 
     if (typeof msg.state === "string") {
       appState.loading = msg.state === "loading";

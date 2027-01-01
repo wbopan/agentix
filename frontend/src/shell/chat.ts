@@ -67,9 +67,14 @@ export function serializeItem(raw: unknown): Record<string, unknown> {
   return out;
 }
 
+export function connectionState() {
+  if (S.connection) return { state: S.connection };
+  return S.chat?.refreshFailed ? { state: "stale" } : "";
+}
+
 export function sessionMeta(st: ShellSession) {
   return {
-    connection: S.connection ? { state: S.connection } : "",
+    connection: connectionState(),
     title: plain(st.title),
     working: !!st.working,
     state: { working: !!st.working, question: st.question || null, canSend: st.canSend !== false },
@@ -87,39 +92,64 @@ const items = (chat: Chat) => [...chat.items.values()].map(serializeItem);
 
 const readBoundary = (s: ShellSession) => (s.unreadAt || 0) > (s.readAt || 0) ? s.readAt || 0 : undefined;
 
+// Apply edits to the visible chat as they arrive. While the snapshot is in
+// flight, remember just those edits so a late response cannot undo them.
+export function updateChat(chat: Chat, apply: (target: Chat) => void, seq = 0) {
+  if (seq && seq <= chat.seq) return false;
+  apply(chat);
+  chat.pending?.push({ seq, apply });
+  return true;
+}
+
+function showChat(chat: Chat) {
+  const s = chat.state;
+  toChat({
+    type: "setSession", sessionId: chat.id, loading: false, refreshing: !!chat.pending,
+    unreadBoundary: readBoundary(s), hasOlder: chat.hasOlder, items: items(chat),
+    artifacts: s.artifacts || [], progress: s.progress || null, liveSummary: s.liveSummary || null,
+    ...sessionMeta(s),
+  });
+}
+
 export async function openChat(id: string, again?: boolean) {
-  if (!again && S.chat && S.chat.id === id && S.chat.loaded) {
-    toChat({ type: "setSession", sessionId: id, items: items(S.chat), unreadBoundary: readBoundary(S.chat.state), hasOlder: S.chat.hasOlder, ...sessionMeta(S.chat.state) });
-    return;
-  }
-  const previous = again && S.chat?.id === id && S.chat.loaded ? S.chat : null;
-  const chat: Chat = { id, items: new Map(), state: S.sessions.get(id) || { id, title: "" }, hasOlder: false, oldestId: null, loaded: false, seq: 0 };
+  const chat: Chat = S.chat?.id === id ? S.chat :
+    { id, items: new Map(), state: S.sessions.get(id) || { id, title: "" }, hasOlder: false, oldestId: null, loaded: false, seq: 0 };
+  if (!again && chat.loaded) return showChat(chat);
   S.chat = chat;
-  if (previous) toChat({ type: "patch", sessionId: id, refreshing: true });
+  const pending: NonNullable<Chat["pending"]> = [];
+  chat.pending = pending;
+  chat.refreshFailed = false;
+  if (chat.loaded) toChat({ type: "patch", sessionId: id, refreshing: true, connection: connectionState(), error: null });
   else toChat({ type: "setSession", sessionId: id, items: [], loading: true, ...sessionMeta(chat.state) });
   changed();
+  let d: SessionPageResponse;
   try {
-    const d = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(id)}?limit=80`);
-    if (S.chat !== chat) return;
-    const s: Partial<ShellSession> = d.session || {};
-    chat.seq = d.seq || 0;
-    chat.state = { ...chat.state, ...s, items: undefined };
-    chat.hasOlder = !!d.hasOlder;
-    chat.oldestId = d.oldestId || null;
-    chat.loaded = true;
-    for (const it of s.items || []) chat.items.set(it.id, it);
-    toChat({
-      type: "setSession", sessionId: id, loading: false, refreshing: false, unreadBoundary: readBoundary(chat.state), hasOlder: chat.hasOlder, items: items(chat),
-      artifacts: s.artifacts || [], progress: s.progress || null, liveSummary: s.liveSummary || null,
-      ...sessionMeta(chat.state),
-    });
-    changed();
+    const limit = Math.max(80, chat.items.size);
+    d = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(id)}?limit=${limit}`);
+    if (!d?.session || d.session.id !== id || !Array.isArray(d.session.items)) throw new Error("Unexpected conversation response");
   } catch (e) {
-    if (S.chat !== chat) return;
-    if (previous) S.chat = previous;
-    toChat({ type: "patch", sessionId: id, loading: false, refreshing: false, error: (e as Error).message });
+    if (S.chat !== chat || chat.pending !== pending) return;
+    chat.pending = undefined;
+    chat.refreshFailed = chat.items.size > 0;
+    toChat({ type: "patch", sessionId: id, loading: false, refreshing: false, connection: connectionState(), error: (e as Error).message });
     changed();
+    return;
   }
+  if (S.chat !== chat || chat.pending !== pending) return;
+  const s = d.session;
+  chat.seq = d.seq || 0;
+  chat.state = { ...chat.state, artifacts: [], progress: null, liveSummary: null, ...s, items: undefined };
+  chat.hasOlder = !!d.hasOlder;
+  chat.oldestId = d.oldestId || null;
+  chat.loaded = true;
+  const next = new Map((s.items || []).map(it => [it.id, it]));
+  for (const it of chat.items.values()) if (it.local) next.set(it.id, it);
+  chat.items = next;
+  for (const change of pending) if (!change.seq || change.seq > chat.seq) change.apply(chat);
+  chat.pending = undefined;
+  showChat(chat);
+  renderDetailIfOpen();
+  changed();
 }
 
 export async function loadOlder() {
@@ -353,9 +383,9 @@ export async function send(text: string, queue: boolean): Promise<boolean> {
     if (chat && S.chat === chat) {
       chat.items.delete(localItem.id);
       const upsert: Record<string, unknown>[] = [];
-      if (it && !chat.items.has(it.id)) {
-        chat.items.set(it.id, it);
-        upsert.push(serializeItem(it));
+      if (it) {
+        if (!chat.items.has(it.id)) upsert.push(serializeItem(it));
+        updateChat(chat, target => { if (!target.items.has(it.id)) target.items.set(it.id, it); });
       }
       toChat({ type: "patch", sessionId: r.id, upsert, remove: [localItem.id] });
     }

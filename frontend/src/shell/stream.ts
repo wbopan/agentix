@@ -3,7 +3,7 @@
 // through. The hub sends {"h": status} and then {"e": text}, whole `data:` events (hub/src/feed.ts);
 // "ping" is answered by the hub without waking it and keeps tunnels open.
 import { camel } from "../shared/hub-data";
-import { openChat, sessionMeta, serializeItem, toChat } from "./chat";
+import { connectionState, openChat, sessionMeta, serializeItem, toChat, updateChat } from "./chat";
 import { loadList, refreshList } from "./data";
 import { renderDetailIfOpen } from "./detail";
 import { changed, routeChat, S, type ShellItem, type ShellSession } from "./store";
@@ -29,6 +29,7 @@ interface StreamEvent {
 
 let stream: WebSocket | null = null;
 let pinger = 0;
+let watchdog = 0;
 let reconnectTimer = 0;
 let resetTimer = 0;
 let reconnectDelay = 1000;
@@ -70,6 +71,7 @@ window.addEventListener("offline", () => {
   clearTimeout(reconnectTimer);
   reconnectTimer = 0;
   clearInterval(pinger);
+  clearTimeout(watchdog);
   stream?.close();
   stream = null;
   setConnection("offline");
@@ -82,16 +84,36 @@ export function connect() {
   if (!navigator.onLine) return setConnection("offline");
   if (stream) stream.close();
   clearInterval(pinger);
+  clearTimeout(watchdog);
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(`${scheme}//${location.host}/v1/events?since=${S.seq}&boot=${encodeURIComponent(S.boot)}`);
   stream = ws;
   let pending = "";
+  function stalled() {
+    if (stream !== ws) return;
+    clearInterval(pinger);
+    stream = null;
+    ws.close();
+    setConnection("stalled");
+    scheduleReconnect();
+  }
+  // An open socket need not have delivered the Hub's status frame yet.
+  // A missing pong later on is the same visible failure as a lost handshake.
+  watchdog = window.setTimeout(stalled, 20_000);
   ws.onmessage = (m) => {
-    if (stream !== ws || typeof m.data !== "string" || m.data === "pong") return;
+    if (stream !== ws || typeof m.data !== "string") return;
+    if (m.data === "pong") { clearTimeout(watchdog); return; }
     let frame: FeedFrame;
     try { frame = JSON.parse(m.data) as FeedFrame; } catch (_) { return; }
     if (frame.h !== undefined) {
       if (frame.h === 200) {
+        clearTimeout(watchdog);
+        clearInterval(pinger);
+        pinger = window.setInterval(() => {
+          if (stream !== ws) return;
+          watchdog = window.setTimeout(stalled, 20_000);
+          try { ws.send("ping"); } catch { stalled(); }
+        }, 25_000);
         reconnectDelay = 1000;
         setConnection("");
         toChat({ type: "decisionChanged" });
@@ -109,13 +131,10 @@ export function connect() {
       event(camel<StreamEvent>(ev));
     }
   };
-  ws.onopen = () => {
-    if (stream !== ws) return;
-    pinger = window.setInterval(() => { try { ws.send("ping"); } catch (_) { /* closing */ } }, 25000);
-  };
   ws.onclose = () => {
     if (stream !== ws) return;
     clearInterval(pinger);
+    clearTimeout(watchdog);
     stream = null;
     scheduleReconnect();
   };
@@ -123,7 +142,7 @@ export function connect() {
 
 function setConnection(state: typeof S.connection) {
   S.connection = state;
-  if (S.chat) toChat({ type: "patch", sessionId: S.chat.id, connection: state ? { state } : "" });
+  if (S.chat) toChat({ type: "patch", sessionId: S.chat.id, connection: connectionState() });
 }
 
 function event(e: StreamEvent) {
@@ -136,6 +155,8 @@ function event(e: StreamEvent) {
       break;
     case "reset":
       toChat({ type: "decisionChanged" });
+      if (typeof e.seq === "number") S.seq = e.seq;
+      if (chat) chat.seq = 0;
       if (e.boot) S.boot = e.boot;
       refreshList();
       clearTimeout(resetTimer);
@@ -148,10 +169,11 @@ function event(e: StreamEvent) {
       break;
     case "list": case "pins": refreshList(); break;
     case "items":
-      if (!here || (e.seq && e.seq <= chat!.seq)) break;
-      for (const id of e.remove || []) chat!.items.delete(id);
-      for (const it of e.upsert || []) chat!.items.set(it.id, it);
-      toChat({ type: "patch", sessionId: chat!.id, upsert: (e.upsert || []).map(serializeItem), remove: e.remove || [] });
+      if (!here || !updateChat(chat, target => {
+        for (const id of e.remove || []) target.items.delete(id);
+        for (const it of e.upsert || []) target.items.set(it.id, it);
+      }, e.seq)) break;
+      toChat({ type: "patch", sessionId: chat.id, upsert: (e.upsert || []).map(serializeItem), remove: e.remove || [] });
       renderDetailIfOpen();
       break;
     case "state": {
@@ -160,16 +182,22 @@ function event(e: StreamEvent) {
       const prev = S.sessions.get(st.id);
       if (prev) { S.sessions.set(st.id, { ...prev, ...st }); changed(); }
       else if (st.pin && st.pin !== "none") refreshList();
-      if (chat && st.id === chat.id && !(e.seq && e.seq <= chat.seq)) {
-        chat.state = { ...chat.state, ...st, models: st.models || chat.state.models };
+      if (chat && st.id === chat.id && updateChat(chat, target => {
+        target.state = { ...target.state, ...st, models: st.models || target.state.models };
+      }, e.seq)) {
         toChat({ type: "patch", sessionId: chat.id, ...sessionMeta(chat.state) });
         changed();
       }
       break;
     }
-    case "progress": if (here) toChat({ type: "patch", sessionId: chat!.id, progress: e.progress || null }); break;
-    case "liveSummary": if (here) toChat({ type: "patch", sessionId: chat!.id, liveSummary: e.liveSummary || null }); break;
-    case "artifacts": if (here) toChat({ type: "patch", sessionId: chat!.id, artifacts: e.artifacts || [] }); break;
+    case "progress": case "liveSummary": case "artifacts": {
+      const patch = e.type === "artifacts" ? { artifacts: e.artifacts || [] }
+        : e.type === "progress" ? { progress: e.progress || null } : { liveSummary: e.liveSummary || null };
+      if (here && updateChat(chat, target => Object.assign(target.state, patch), e.seq)) {
+        toChat({ type: "patch", sessionId: chat.id, ...patch });
+      }
+      break;
+    }
     default: break;
   }
 }

@@ -95,6 +95,8 @@ export interface Chat {
   oldestId: string | null;
   loaded: boolean;
   loadingOlder?: boolean;
+  refreshFailed?: boolean;
+  pending?: { seq: number; apply: (target: Chat) => void }[];
   seq: number;
 }
 

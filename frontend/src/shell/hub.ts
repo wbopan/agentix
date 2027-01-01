@@ -5,7 +5,10 @@ export interface HttpError extends Error { status?: number }
 
 export async function api<T = unknown>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
   const headers = { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(extraHeaders || {}) };
-  const r = await fetch(path, { method, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  // A stalled snapshot must not hold the reconnect loop indefinitely.
+  // Leave writes alone: timing out a send does not tell us whether it arrived.
+  const signal = method === "GET" ? AbortSignal.timeout(20_000) : undefined;
+  const r = await fetch(path, { method, signal, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) });
   // The cookie went (signed out elsewhere, or the key changed): the sign-in page.
   if (r.status === 401) { location.reload(); throw new Error("Signed out"); }
   const text = await r.text();

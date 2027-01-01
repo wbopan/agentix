@@ -22,20 +22,25 @@ export function draftStore<T>(scope: string, session: string, kind: string, id =
       }
     },
     write(value?: T) {
-      try {
-        if (durable) {
-          const record = JSON.stringify({ value, expires: Date.now() + lifetime });
-          // A conversation can be open in two tabs with different follow-ups.
-          // Preserve the tab's own text on reload, and keep a durable last edit.
-          if (kind === "composer") sessionStorage.setItem(key, record);
-          if (value === undefined) localStorage.removeItem(key);
-          else localStorage.setItem(key, record);
-          fallback.delete(key);
-          return;
+      if (!durable) {
+        if (value === undefined) fallback.delete(key);
+        else fallback.set(key, value);
+        return;
+      }
+      const record = JSON.stringify({ value, expires: Date.now() + lifetime });
+      // Each tab can have a different follow-up. Its own edit takes precedence
+      // on reload unless that store failed to save the more recent value.
+      if (kind === "composer") {
+        try { sessionStorage.setItem(key, record); }
+        catch {
+          try { sessionStorage.removeItem(key); } catch { /* Tab storage is blocked. */ }
         }
-      } catch { /* Preserve edits for this visit even on a quota failure. */ }
-      if (!durable && value === undefined) fallback.delete(key);
-      else fallback.set(key, value);
+      }
+      try {
+        if (value === undefined) localStorage.removeItem(key);
+        else localStorage.setItem(key, record);
+        fallback.delete(key);
+      } catch { fallback.set(key, value); }
     },
   };
 }

@@ -1062,3 +1062,126 @@ test("inserting a suggestion retains the current text and quote, while direct se
   await expect(field).toHaveValue("Already typed\nFriday");
   await expect(page.locator(".composer-quote-text")).toHaveText("What day?");
 });
+test("a delayed refresh reconciles newer stream edits, removals and working state", async ({ page }) => {
+  const id = await newConversation("Before refresh");
+  const original = hub.sessions.get(id)!;
+  const reply = { id: id + "-a1", ord: 5, kind: "agent", text: "Earlier reply", ts: Date.now() / 1000 };
+  original.items.push(reply, { ...reply, id: id + "-a2", ord: 6, text: "Withdrawn reply" });
+  await signIn(page, "#/chat/" + id);
+  const frame = chatFrame(page);
+  await expect(frame.getByText("Withdrawn reply")).toBeVisible();
+  const path = "/v1/sessions/" + id + "?limit=80";
+  let fetched!: () => void, release!: () => void;
+  const ready = new Promise<void>(resolve => { fetched = resolve; });
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await page.route(url => url.pathname + url.search === path, async route => {
+    const response = await route.fetch();
+    fetched();
+    await hold;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  try {
+    original.items[0].text = "Refreshed snapshot";
+    hub.emit({ type: "reset", boot: "test-boot" });
+    await ready;
+    await expect(frame.getByText("Before refresh")).toBeVisible();
+    hub.emit({ type: "items", session: id, remove: [id + "-a2"], upsert: [{ ...reply, text: "Revised reply" }] });
+    hub.emit({ type: "state", session: id, state: { id, working: true } });
+    await expect(frame.getByText("Revised reply")).toBeVisible();
+    await expect(page.locator("#stop")).toBeVisible();
+    release();
+    await expect(frame.getByText("Refreshed snapshot")).toBeVisible();
+    await expect.soft(frame.getByText("Revised reply")).toBeVisible();
+    await expect.soft(frame.getByText("Withdrawn reply")).toHaveCount(0);
+    await expect.soft(page.locator("#stop")).toBeVisible();
+  } finally { release(); }
+});
+
+test("a failed refresh keeps live edits and provides a retry without losing the draft", async ({ page }) => {
+  const id = await newConversation("Last known snapshot");
+  await signIn(page, "#/chat/" + id);
+  const frame = chatFrame(page);
+  await expect(frame.getByText("Last known snapshot")).toBeVisible();
+  await page.fill("#draft", "Keep this");
+  const path = "/v1/sessions/" + id + "?limit=80";
+  let fetched!: () => void, release!: () => void;
+  const ready = new Promise<void>(resolve => { fetched = resolve; });
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await page.route(url => url.pathname + url.search === path, async route => {
+    fetched();
+    await hold;
+    await route.abort();
+  }, { times: 1 });
+  try {
+    hub.emit({ type: "reset", boot: "test-boot" });
+    await ready;
+    const newReply = { id: id + "-a1", ord: 5, kind: "agent", text: "Live reply", ts: Date.now() / 1000 };
+    hub.sessions.get(id)!.items.push(newReply);
+    hub.emit({ type: "items", session: id, remove: [], upsert: [newReply] });
+    await expect(frame.getByText("Live reply")).toBeVisible();
+    release();
+    const retry = frame.locator("#conn-pill").getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible();
+    await expect(frame.getByText("Last known snapshot")).toBeVisible();
+    await expect(frame.getByText("Live reply")).toBeVisible();
+    hub.sessions.get(id)!.items[0].text = "Recovered snapshot";
+    await retry.click();
+    await expect(frame.getByText("Recovered snapshot")).toBeVisible();
+    await expect(retry).toBeHidden();
+    await expect(frame.getByText("Live reply")).toBeVisible();
+    await expect(page.locator("#draft")).toHaveValue("Keep this");
+  } finally { release(); }
+});
+
+test("a tab storage quota error still saves the latest edit for reload", async ({ page }) => {
+  const id = await newConversation("Storage fallback");
+  await signIn(page, "#/chat/" + id);
+  const field = page.locator("#draft");
+  await field.fill("Previous text");
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (this === sessionStorage) throw new DOMException("Full", "QuotaExceededError");
+      return write.call(this, key, value);
+    };
+  });
+  await field.fill("Most recent edit");
+  await page.reload();
+  await expect(field).toHaveValue("Most recent edit");
+});
+
+for (const loss of ["handshake", "heartbeat"]) test(`a silent socket ${loss} times out and the next real feed replaces it`, async ({ page }) => {
+  const id = await newConversation("Handshake");
+  let first = true, intercepted!: () => void;
+  const held = new Promise<void>(resolve => { intercepted = resolve; });
+  await page.routeWebSocket(/\/v1\/events\?/, ws => {
+    const server = ws.connectToServer();
+    if (!first) return;
+    first = false;
+    server.onMessage(data => {
+      if (loss === "handshake" || data === "pong") intercepted();
+      else ws.send(data);
+    });
+  });
+  await page.clock.install();
+  await signIn(page, "#/chat/" + id);
+  const frame = chatFrame(page);
+  await expect(frame.getByText("Handshake", { exact: true })).toBeVisible();
+  if (loss === "heartbeat") {
+    hub.emit({ type: "items", session: id, remove: [], upsert: [
+      { id: id + "-a1", ord: 5, kind: "agent", text: "First feed", ts: Date.now() / 1000 },
+    ] });
+    await expect(frame.getByText("First feed")).toBeVisible();
+    await page.clock.fastForward(26_000);
+  }
+  await held;
+  await page.clock.fastForward(21_000);
+  const retry = frame.locator("#conn-pill").getByRole("button", { name: "Retry" });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(frame.locator("#conn-pill")).toBeHidden();
+  hub.emit({ type: "items", session: id, remove: [], upsert: [
+    { id: id + "-a1", ord: 5, kind: "agent", text: "Fresh feed", ts: Date.now() / 1000 },
+  ] });
+  await expect(frame.getByText("Fresh feed")).toBeVisible();
+});

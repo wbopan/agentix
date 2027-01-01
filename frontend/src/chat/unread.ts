@@ -40,7 +40,7 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
   function active() {
     const html = document.documentElement;
     return state.screen === "chat" && !document.hidden && !html.matches(".window-blurred, .host-hidden") &&
-      !state.loading && !state.refreshing && !scroll.isArriving() && !document.querySelector("dialog[open]");
+      !state.loading && !state.refreshing && !state.linkDown && !scroll.isArriving() && !document.querySelector("dialog[open]");
   }
   function acknowledge() {
     const tail = replies.at(-1);

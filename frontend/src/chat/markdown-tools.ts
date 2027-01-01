@@ -31,9 +31,9 @@ export function createMarkdownTools(scroll: ScrollController, copy: (text: strin
     for (const entry of entries) edges(entry.target as HTMLElement);
   });
   function close() {
+    // Let the close event reach the document before detaching the dialog.
+    // The read timer may now resume even if the viewport did not move.
     viewer?.close();
-    viewer?.remove();
-    viewer = undefined;
   }
   function enhance(container: HTMLElement, lang: Lang) {
     const label = (en: string, zh: string) => L(lang, en, zh);
@@ -120,7 +120,8 @@ export function createMarkdownTools(scroll: ScrollController, copy: (text: strin
         dialog.append(bar, body);
         dialog.addEventListener("close", () => {
           dialog.remove();
-          if (viewer === dialog) viewer = undefined;
+          if (viewer !== dialog) return;
+          viewer = undefined;
           if (trigger.isConnected) trigger.focus({ preventScroll: true });
         });
         dialog.addEventListener("keydown", e => e.stopPropagation());

@@ -49,6 +49,23 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await receive(page, { type: "setSession", sessionId: "next", state: "idle", items, unreadBoundary: 123 });
     await expect.poll(() => reads(page)).toEqual([{ action: "markReadReached", sessionId: "next", ts: 124 }]);
   });
+  test("the read timer starts only after reconnecting and closing an expanded view", async ({ page }) => {
+    await open(page, { unreadBoundary: 99, connection: { state: "offline" },
+      items: [{ ...items[0], text: fence("text", "Unseen while offline") }] });
+    await expect(page.locator(".unread-sep")).toBeInViewport();
+    await page.waitForTimeout(750);
+    expect(await reads(page)).toEqual([]);
+    await page.getByRole("button", { name: "Expand", exact: true }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await receive(page, { type: "patch", sessionId: "chat", connection: "" });
+    await page.waitForTimeout(750);
+    expect(await reads(page)).toEqual([]);
+    await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.waitForTimeout(250);
+    expect(await reads(page)).toEqual([]);
+    await expect.poll(() => reads(page)).toEqual([{ action: "markReadReached", sessionId: "chat", ts: 100 }]);
+  });
   test("an already read chat tracks incoming replies without repositioning the reader", async ({ page }) => {
     await open(page, { readTracking: true });
     await expect(page.locator(".unread-sep")).toHaveCount(0);

@@ -169,7 +169,7 @@ function chatMessage(f: Frame, m: ChatAction) {
     case "retryConnection": if (m.sessionId === S.chat?.id) void retryConnection(); break;
     case "send": if (m.text && (!m.sessionId || m.sessionId === S.chat?.id)) send(m.text, m.mode === "queue"); break;
     case "loadOlder": loadOlder(); break;
-    case "retryLoad": if (S.chat) openChat(S.chat.id, true); break;
+    case "retryLoad": if (S.chat && (!m.sessionId || S.chat.id === m.sessionId)) openChat(S.chat.id, true); break;
     case "answer": if (S.chat) api("POST", `/v1/requests/${encodeURIComponent(m.questionId)}`, JSON.parse(m.payload || "{}")).catch(() => {}); break;
     case "openSession": case "openMember": if (m.sessionId) openConversation(m.sessionId); break;
     case "agentMenu": openAgentDetail(m.sessionId || S.chat?.id, m.tab === "steps" ? "steps" : "status", m.itemId); break;
