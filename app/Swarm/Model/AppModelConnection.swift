@@ -1082,7 +1082,7 @@ extension AppModel {
         let projected = optimistic.applyToPeers(list, now: Date().timeIntervalSince1970)
         var badgeChanged = false
         for p in projected {
-            if let sid = p.session, (p.unreadAt != nil || p.readAt != nil) {
+            if let sid = p.session, p.unreadAt != nil || p.readAt != nil || p.manualUnread != nil {
                 observeManualUnread(sid, p.manualUnread, seq: nil)
                 if recordReadState(sid, unreadAt: p.unreadAt, readAt: p.readAt) { badgeChanged = true }
             }

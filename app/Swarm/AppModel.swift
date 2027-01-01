@@ -376,14 +376,16 @@ final class AppModel {
     @ObservationIgnored var webReadSupport: Bool?
 
     func resetManualReadClock() { manualSeq.removeAll() }
-    @ObservationIgnored private var readWrites: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var readWrites: [String: (id: UUID, manual: Bool, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var confirmedManual: [String: Bool] = [:]
 
     /// Manual marks are independent of both clock-based reply watermarks. A list requested
     /// before the write must not reverse it while the corresponding stream event is in flight.
     func observeManualUnread(_ id: String, _ value: Bool?, seq: Int?) {
-        guard let value, readWrites[id] == nil else { return }
+        guard let value, readWrites[id]?.manual != true else { return }
         if let last = manualSeq[id], (seq ?? -1) <= last { return }
         manualSeq[id] = seq
+        confirmedManual[id] = value
         manualUnread[id] = value
     }
 
@@ -404,27 +406,30 @@ final class AppModel {
         let device = NotificationManager.deviceID
         let token = UUID()
         let predecessor = readWrites[id]?.task
+        let manual = unread || previous
         let task = Task { [weak self] in
             await predecessor?.value
             guard let self, generation == self.serverGeneration else { return }
             defer {
                 if self.readWrites[id]?.id == token { self.readWrites[id] = nil }
             }
+            // An earlier viewport receipt cannot supersede a later manual marker.
+            if !manual && self.manualUnread.peek(id) == true { return }
             do {
                 if unread { try await client.markUnread(id) }
                 else { try await client.markRead(id, deviceID: device) }
-                guard generation == self.serverGeneration, self.readWrites[id]?.id == token else { return }
+                guard generation == self.serverGeneration, manual else { return }
+                self.confirmedManual[id] = unread
                 self.manualSeq[id] = max(self.manualSeq[id] ?? 0, self.seq)
             } catch {
-                guard generation == self.serverGeneration, self.readWrites[id]?.id == token,
-                      unread || previous else { return }
-                self.manualUnread[id] = previous
+                guard generation == self.serverGeneration, self.readWrites[id]?.id == token, manual else { return }
+                self.manualUnread[id] = self.confirmedManual[id] ?? false
                 self.syncBadge(force: true)
                 self.actionError = ActionError(title: "Couldn’t update read status",
                                               message: "Check your connection and Hub version.")
             }
         }
-        readWrites[id] = (token, task)
+        readWrites[id] = (token, manual, task)
     }
 
     /// Returns whether a listed conversation changed unread status, for batched badge sync.
@@ -694,6 +699,7 @@ final class AppModel {
         // A restored Hub may reuse session IDs with different read and reply timestamps.
         readStates = Keyed<ReadState>()
         manualUnread = Keyed<Bool>()
+        confirmedManual.removeAll()
         manualSeq.removeAll()
         readWrites.removeAll()
         requestedSettingsPane = nil

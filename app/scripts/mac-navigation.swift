@@ -149,7 +149,7 @@ struct NavigationCheck {
         precondition(field.hasMarkedText())
         field.cancelOperation(nil)
         precondition(host.finder.visible && !two.rootHost.finder.visible)
-        field.unmarkText()
+        precondition(!field.hasMarkedText() && field.string.isEmpty)
         field.cancelOperation(nil)
         precondition(!host.finder.visible)
         print("Isolated native Find field and input method cancellation passed")

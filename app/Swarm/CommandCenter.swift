@@ -1403,8 +1403,14 @@ private final class MacPaletteTextView: NSTextView {
     }
 
     override func cancelOperation(_ sender: Any?) {
-        guard !hasMarkedText() else {
-            super.cancelOperation(sender)
+        if hasMarkedText() {
+            // NSTextView does not implement cancelOperation: on every system. Cancel just
+            // the composition, leaving both the committed query and the panel intact.
+            imeUpdateDepth += 1
+            inputContext?.discardMarkedText()
+            if hasMarkedText() { insertText("", replacementRange: markedRange()) }
+            imeUpdateDepth -= 1
+            syncMarkedTextState()
             return
         }
         onBack?(true)
