@@ -568,6 +568,13 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       await expect(undo).toBeFocused();
       await page.waitForTimeout(450);
       expect(await undo.evaluate(available)).toBe(true);
+      // The native jump button sits 10 points above the dock. Its 36-point
+      // face and four-point hit outset must clear the full action row.
+      expect(await undo.evaluate(button => {
+        const state = window.__swarmSent.findLast(m => m.action === "composerState");
+        const row = button.closest(".widget-confirm-actions")!.getBoundingClientRect();
+        return state?.below != null && row.bottom <= innerHeight - 390 - 50;
+      })).toBe(true);
       if (mode === "shortcut") await undo.tap();
       else await page.keyboard.press("Escape");
       await expect(subject).toBeFocused();

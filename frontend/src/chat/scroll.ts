@@ -941,6 +941,7 @@ export function createScrollController(deps: ScrollDeps) {
     getSafeTop,
     getSafeBottom,
     readableBottom,
+    hasJumpButton: () => composerState.below !== null,
     hasHardwareKeyboard,
     setHardwareKeyboard,
     syncVisualViewport,

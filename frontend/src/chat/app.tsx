@@ -201,7 +201,9 @@ import "../fileview/main";
   const revealCardTarget = (el: HTMLElement) => {
     const box = el.getBoundingClientRect();
     const top = scroll.getSafeTop() + 12;
-    const bottom = scroll.readableBottom() - 12;
+    // The floating jump button sits above the dock. Keep the whole action
+    // row clear of its hit area on both centered and trailing hosts.
+    const bottom = scroll.readableBottom() - (scroll.hasJumpButton() ? 56 : 12);
     if (box.top < top || box.height > bottom - top) scroll.jumpTo(scrollY + box.top - top, el);
     else if (box.bottom > bottom) scroll.jumpTo(scrollY + box.bottom - bottom, el);
   };
