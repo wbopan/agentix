@@ -168,7 +168,8 @@ final class ComposerUITests: XCTestCase {
             wait(0.8)
         }
         let voiceFrame = voice.frame
-        app.typeText("Compare the two runs and tell me which one to keep")
+        let sample = "Compare the two runs and tell me which one to keep"
+        app.typeText(sample)
         wait(0.6)
         XCTAssertTrue(app.buttons["Send"].firstMatch.waitForExistence(timeout: 5), "typing must reveal the Send button")
         XCTAssertFalse(voice.exists, "waveform still occupies the toolbar while editing")
@@ -184,6 +185,18 @@ final class ComposerUITests: XCTestCase {
             mark("end")
             wait(0.5)
         }
+
+        // Leaving the app now persists the draft. Exercise the opposite transition
+        // before the next launch, without sending anything to the test server.
+        let input = app.textViews["composer-input"].firstMatch
+        guard input.value as? String == sample else {
+            XCTFail("Unexpected text in the composer after editing")
+            return
+        }
+        input.tap()
+        input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: sample.count))
+        XCTAssertTrue(voice.waitForExistence(timeout: 5), "clearing the draft must restore voice input")
+        XCTAssertFalse(app.buttons["Send"].exists)
     }
 
     func testProgressOverlay() throws {

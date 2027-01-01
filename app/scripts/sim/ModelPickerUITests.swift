@@ -43,7 +43,13 @@ final class ModelPickerUITests: XCTestCase {
     }
 
     private func close(_ app: XCUIApplication) {
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
+        // A portrait phone's status bar can extend below 6% of the display.
+        // Tap the dimmed strip beside the panel, inside the app's hit region.
+        let engine = app.segmentedControls.buttons["Claude"].firstMatch
+        XCTAssertTrue(engine.isHittable)
+        XCTAssertGreaterThan(engine.frame.minX, 5)
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 5, dy: engine.frame.midY)).tap()
         XCTAssertTrue(app.segmentedControls.buttons["Claude"].waitForNonExistence(timeout: 5))
     }
 
