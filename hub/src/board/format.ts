@@ -11,21 +11,24 @@ export function formatSub(s: Row): string {
   return parts.length ? `${channel} (${parts.join(", ")})` : channel;
 }
 
+export function selfWakeAt(b: Board, a: Row): number | null {
+  return b.one("SELECT min(at) AS at FROM later WHERE sender = ? AND recipients LIKE ?", a.name, `%"${a.name}"%`)?.at as number | null;
+}
+
 /** An agent as tools show it: a list item of two lines. */
-export function record(b: Board, a: Row, me?: Row): string {
+export function record(b: Board, a: Row, me?: Row, wake = selfWakeAt(b, a)): string {
   const last = a.last_post && b.one("SELECT channel, n FROM posts WHERE seq = ?", a.last_post);
   const where = [
     `${a.machine}:${a.cwd}`, `${a.engine}/${a.model}`,
     last ? `last post ${b.cite(last, "")}` : "",
     a.session_id ? `conversation ${a.session_id}` : "",
   ].filter(Boolean).join(", ");
-  return `${line(b, a, me)}\n  ${where}`;
+  return `${line(b, a, me, wake)}\n  ${where}`;
 }
 
 /** The first line of a record. */
-export function line(b: Board, a: Row, me?: Row): string {
+export function line(b: Board, a: Row, me?: Row, wake = selfWakeAt(b, a)): string {
   const label = [a.display_name && a.display_name !== a.name ? a.display_name : "", me?.name === a.name ? "you" : ""].filter(Boolean).join(", ");
-  const wake = b.one("SELECT min(at) AS at FROM later WHERE sender = ? AND recipients LIKE ?", a.name, `%"${a.name}"%`)?.at as number | null;
   const last = (a.last_step_at !== undefined
     ? (a.last_step_at as number | null)
     : (b.one("SELECT ts FROM steps WHERE agent = ? ORDER BY step DESC LIMIT 1", a.name)?.ts as number | null));

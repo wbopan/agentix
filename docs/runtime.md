@@ -217,7 +217,9 @@ Keep missing outcomes separate from recorded misses. A refused or failed steer p
   It sends counts, last activity and uncommitted or external Wiki changes (skipping the maintainer's own commits)
   after ten messages or twelve quiet minutes.
   It waits for a scheduled wake and an `idle` or `ready` maintainer. An unread reply
-  (`ready`) does not block catch-up. The watcher keeps pending work until the board confirms
+  (`ready`) does not block catch-up. Upgrade the Hub before the watcher so the `agents` channel
+  listing includes `status` and `self_wake` in `_meta["agentix/agents"]` by agent ID.
+  The watcher keeps pending work until the board confirms
   delivery. Inspect `~/.local/state/memory-maintainer/watch.json` or run
   `python3 runtime/watch_memory.py --preview` without writing state or posting.
 - Preview idle worktrees with `python3 runtime/wt_cleanup.py --dry-run --json`. Omitting

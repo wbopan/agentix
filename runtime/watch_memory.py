@@ -6,7 +6,6 @@ import fcntl
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -301,21 +300,19 @@ def board(tool, **args):
     result = subprocess.run([sys.executable, str(Path(__file__).with_name("board.py")), "-o", "json", "--session", "watch-memory", tool,
                              "--json", json.dumps(args)], capture_output=True, text=True,
                             timeout=35, check=True)
-    return json.loads(result.stdout)["text"]
+    return json.loads(result.stdout)
 
 
 def deliver(data):
-    # Include archived records so a paused maintainer can be distinguished from a missing one.
+    # Names and titles can contain status and timer text. Use only the Hub's channel metadata.
     listing = board("agents", channel=TARGET, all=True)
-    record = re.search(rf"^- @{TARGET}(?: \(.*?\))?: (.*)$", listing, re.MULTILINE)
+    record = listing.get("_meta", {}).get("agentix/agents", {}).get(TARGET)
     if record is None:
         raise RuntimeError("cannot confirm maintainer status")
-    # Only inspect the state fields before the brief title. "ready" is an unread reply.
-    # Kill clears the maintainer's own Dream timer. Don't resurrect it.
-    fields = record[1].partition(". ")[0].split(", ")
-    if fields[0] not in ("idle", "ready") or not fields[-1].startswith("wakes itself at "):
+    # "ready" is an unread reply. Kill clears the Dream timer, so require a self-wake.
+    if record.get("status") not in ("idle", "ready") or record.get("self_wake") is not True:
         return False
-    receipt = board("post", **data)
+    receipt = board("post", **data)["text"]
     if not receipt.startswith(f"Posted {TARGET}#") or not any(
             f"@{TARGET} {status}" in receipt for status in ("was idle", "is working", "is offline")):
         raise RuntimeError("no delivery receipt for memory batch")

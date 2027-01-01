@@ -590,13 +590,25 @@ class RuntimeTest(unittest.TestCase):
         state.write_text(json.dumps({"pending": {"sample": {"count": 10, "last": int(time.time())}}}))
         self.cli("python3", "runtime/watch_memory.py", "--once")
         self.assertEqual(json.loads(state.read_text())["pending"]["sample"]["count"], 10)
+
+        def update_maintainer(**changes):
+            self.cli("agentix-board", "--session", "test", "update", "--json",
+                     json.dumps({"agent": "memory-maintainer", **changes}))
+
+        update_maintainer(name="Wiki (daily): ready, wakes itself at 2099-01-01 08:00", archived=True)
+        self.assertEqual(self.cli("python3", "runtime/watch_memory.py", "--once"), "")
+        self.assertEqual(json.loads(state.read_text())["pending"]["sample"]["count"], 10)
+        with closing(sqlite3.connect(self.home / ".agentix/hub/hub.db")) as db:
+            self.assertTrue(db.execute("SELECT archived_at FROM agents WHERE name='memory-maintainer'").fetchone()[0])
+        update_maintainer(name="Wiki (daily): Review", archived=False,
+                          brief_title="Report (daily): ready, wakes itself at 2099-01-01 08:00")
         self.cli("agentix-board", "--session", "maintainer-session", "post", "--json",
                  json.dumps({"channel": "memory-maintainer", "to": ["memory-maintainer"],
                              "title": "Dream", "text": "Dream", "at": "2099-01-01T00:00:00Z"}))
         self.wait(keep, lambda: "maintainer-session" in json.loads(names.read_text())["wakes"])
         listing = self.cli("agentix-board", "--session", "watch-memory", "agents", "--json",
                            '{"channel":"memory-maintainer"}')
-        self.assertRegex(listing, r"- @memory-maintainer: ready, .*wakes itself at ")
+        self.assertIn("- @memory-maintainer (Wiki (daily): Review): ready, wakes itself at ", listing)
         self.assertIn("Posted memory-maintainer#", self.cli("python3", "runtime/watch_memory.py", "--once"))
         self.assertEqual(json.loads(state.read_text())["pending"], {})
         history = self.cli("agentix-board", "--session", "test", "read", "--json", '{"channel":"memory-maintainer"}')
