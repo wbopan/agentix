@@ -19,6 +19,7 @@ final class ComposerView: NSView {
     // A promotion changes the session ID in place and keeps the same draft.
     private(set) var draftID = UUID()
     weak var feedback: ToastCenter?
+    let draftScope = API.serverScope
     var attachmentLoads = 0
     var draftRevision = 0
     var queuedDictationRevision: Int?
@@ -372,8 +373,17 @@ final class ComposerView: NSView {
     }
 
     @discardableResult
-    func appendAttachments(_ list: [(id: String, attachment: Attachment)]) -> Int {
-        guard !list.isEmpty else { return 0 }
+    func appendAttachments(_ list: [PendingFile], replacing previous: [String]? = nil) -> Int {
+        guard draftScope == API.serverScope else { return 0 }
+        if let previous {
+            guard previous == state.attachments.map(\.id),
+                  list.count + state.annotations.filter({ $0.attachmentID != nil }).count <= ImagePrep.maxAttachments
+            else { return 0 }
+            draftRevision += 1
+            state.attachments = []
+        } else if list.isEmpty {
+            return 0
+        }
         motionHeld = false
         state.animateTransitions = canMove
         showError(nil)
@@ -395,7 +405,7 @@ final class ComposerView: NSView {
             state.attachments.append(MacComposerAttachment(id: entry.id, attachment: entry.attachment, thumb: thumb))
             added += 1
         }
-        rememberFiles(state.attachments.map(\.id))
+        if previous == nil { rememberFiles(state.attachments.map { ($0.id, $0.attachment) }) }
         historyIndex = -1
         relayout(animated: true)
         return added
@@ -898,7 +908,7 @@ final class ComposerView: NSView {
             self.state.animateTransitions = self.canMove
             guard let idx = self.state.attachments.firstIndex(where: { $0.id == id }) else { return }
             let removed = self.state.attachments.remove(at: idx)
-            self.rememberFiles(self.state.attachments.map(\.id))
+            self.rememberFiles(self.state.attachments.map { ($0.id, $0.attachment) })
             self.offerUndo("Attachment removed", name: "Remove Attachment") { composer in composer.addFiles([removed.attachment]) }
             self.relayout(animated: true)
         }

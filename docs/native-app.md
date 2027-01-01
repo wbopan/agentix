@@ -58,6 +58,7 @@ moving a single chat between groups.
 A pencil beside a chat indicates an unfinished draft. The app saves unsent
 text locally, including when you close the window. Other windows showing the
 same chat pick up edits when their text still matches the previous draft.
+Adding or removing a file also updates windows that share the same attachment list.
 For long drafts, choose **+ → Expand Composer**. Attachments stay in memory
 and may need to be added again after a restart. If you stop dictation and
 press ⌘Return while it finishes, the app queues the final text. Switching

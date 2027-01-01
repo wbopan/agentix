@@ -145,6 +145,16 @@ final class DraftStore {
         }
     }
 
+    /// File-only edits may not change the text at all. Forward those edits to other
+    /// views of this draft without storing file data or replacing a divergent list.
+    func publishFiles(_ files: [PendingFile], replacing previous: [String], for session: String, from sender: ChatWebHost) {
+        for editor in editors.allObjects where editor !== sender && editor.draftStore === self {
+            guard let composer = editor.composer, composer.config.screen == .chat,
+                  composer.config.sessionId == session, !composer.config.readOnly else { continue }
+            composer.appendAttachments(files, replacing: previous)
+        }
+    }
+
     func migrate(from old: String, to new: String) {
         guard old != new, !new.isEmpty else { return }
         for editor in editors.allObjects where editor.composer?.config.sessionId == old { editor.flushDraft() }

@@ -21,6 +21,8 @@ struct ComposerConfig: Equatable {
     var hasModels = false
 }
 
+typealias PendingFile = (id: String, attachment: Attachment)
+
 extension ComposerView {
     /// The host reuses one composer across conversations. Capture the destination before
     /// starting asynchronous file access or image conversion, including for transcript drops.
@@ -30,7 +32,7 @@ extension ComposerView {
         attachmentLoads += 1
         Task { [weak self] in
             let files = await load()
-            guard let self, draftID == destination else { return }
+            guard let self, draftID == destination, draftScope == API.serverScope else { return }
             attachmentLoads -= 1
             guard !config.readOnly else { return }
             if files.isEmpty { feedback?.show("Couldn’t add attachments") }
@@ -44,7 +46,7 @@ extension ComposerView {
         attachmentLoads += 1
         Task { [weak self] in
             let batch = await ImagePrep.fileBatch(urls)
-            guard let self, draftID == destination else { return }
+            guard let self, draftID == destination, draftScope == API.serverScope else { return }
             attachmentLoads -= 1
             guard !config.readOnly else { return }
             addFiles(batch.files)
@@ -52,9 +54,14 @@ extension ComposerView {
         }
     }
 
-    func rememberFiles(_ ids: [String]) {
-        guard config.screen == .chat, let session = config.sessionId else { return }
-        ChatMediaCache.shared.pendingFileIDs[session] = ids.isEmpty ? nil : ids
+    func rememberFiles(_ files: [PendingFile]) {
+        guard config.screen == .chat, let session = config.sessionId, draftScope == API.serverScope else { return }
+        let ids = files.map(\.id)
+        let cache = ChatMediaCache.shared
+        let previous = cache.pendingFileIDs.peek(session) ?? []
+        guard previous != ids else { return }
+        cache.pendingFileIDs[session] = ids.isEmpty ? nil : ids
+        onEvent?(.filesChanged(session: session, previous: previous, files: files))
     }
 
     func restoreFiles() {
@@ -177,6 +184,7 @@ enum ComposerEvent {
     /// The agent's badge above the composer: back to the end of the chat.
     case scrollToBottom
     case draftChanged(String)
+    case filesChanged(session: String, previous: [String], files: [PendingFile])
     case pickPhotos
     case pickFiles
     /// The panel's frame in the composer's coordinates.

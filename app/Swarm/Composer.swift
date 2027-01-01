@@ -20,6 +20,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     // A promotion changes the session ID in place and keeps the same draft.
     private(set) var draftID = UUID()
     weak var feedback: ToastCenter?
+    let draftScope = API.serverScope
     var attachmentLoads = 0
     var draftRevision = 0
     var queuedDictationRevision: Int?
@@ -1457,8 +1458,17 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     // MARK: Attachments
 
     @discardableResult
-    func appendAttachments(_ list: [(id: String, attachment: Attachment)]) -> Int {
-        guard !list.isEmpty else { return 0 }
+    func appendAttachments(_ list: [PendingFile], replacing previous: [String]? = nil) -> Int {
+        guard draftScope == API.serverScope else { return 0 }
+        if let previous {
+            guard previous == attachments.map(\.id),
+                  list.count + annotations.filter({ $0.attachmentID != nil }).count <= ImagePrep.maxAttachments
+            else { return 0 }
+            draftRevision += 1
+            attachments = []
+        } else if list.isEmpty {
+            return 0
+        }
         motionHeld = false
         showError(nil)
         var added = 0
@@ -1479,7 +1489,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             attachments.append((entry.id, entry.attachment, thumb))
             added += 1
         }
-        rememberFiles(attachments.map(\.id))
+        if previous == nil { rememberFiles(attachments.map { ($0.id, $0.attachment) }) }
         historyIndex = -1
         renderAttachments()
         syncActionButton()
@@ -1706,7 +1716,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private func removeAttachmentByID(_ id: String) {
         guard let idx = attachments.firstIndex(where: { $0.id == id }) else { return }
         let removed = attachments.remove(at: idx)
-        rememberFiles(attachments.map(\.id))
+        rememberFiles(attachments.map { ($0.id, $0.attachment) })
         offerUndo("Attachment removed", name: "Remove Attachment") { composer in composer.addFiles([removed.attachment]) }
         renderAttachments()
         syncActionButton()

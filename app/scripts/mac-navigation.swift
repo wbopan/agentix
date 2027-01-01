@@ -227,6 +227,17 @@ struct NavigationCheck {
         model.drafts.resolve(send)
         print("Cross-window draft updates, conflict protection and clearing on send passed")
 
+        let memo = Attachment(name: "memo.txt", mime: "text/plain", data: Data("shared memo".utf8))
+        precondition(host.composer!.addFiles([memo]) == 1)
+        precondition(model.drafts.hasDraft("second"))
+        precondition(sibling.state.attachments.first?.attachment.data == memo.data,
+                     "The second window is missing a file in the same draft")
+        precondition(sibling.addFiles([memo]) == 0 && sibling.state.attachments.count == 1)
+        sibling.clearDraft()
+        precondition(host.composer!.state.attachments.isEmpty, "Clearing left a stale file in the other window")
+        precondition(!model.drafts.hasDraft("second"))
+        print("Attachment-only drafting and clearing in another window passed")
+
         let recordings = VoiceDrafts.shared
         let recording = recordings.begin(chat: "second")
         recordings.endCapture(recording)

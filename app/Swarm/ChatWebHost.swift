@@ -1316,6 +1316,8 @@ final class ChatWebHost {
         case .scrollToBottom:
             onInteraction?()
             sendOrQueue(["type": "command", "name": "scrollToBottom"])
+        case .filesChanged(let session, let previous, let files):
+            draftStore?.publishFiles(files, replacing: previous, for: session, from: self)
         case .draftChanged(let text):
             onAction?(.draftChanged(sessionId: composerConfig.sessionId ?? "", text: text))
         case .pickPhotos:
