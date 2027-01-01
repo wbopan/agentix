@@ -1259,8 +1259,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             }
         }
         onEvent?(.send(text: body, mode: mode == "queue" ? "queue" : "steer", attachments: atts))
+        // The send already handed its draft to the store. Clearing only this
+        // editor must not publish a second, unconditional deletion.
         clearDraft(animated: true)
-        onEvent?(.draftChanged(""))
     }
 
     static func appendVoiceRecordings(_ text: String, _ paths: [String]) -> String {

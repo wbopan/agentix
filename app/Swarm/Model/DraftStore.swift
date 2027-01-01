@@ -96,7 +96,13 @@ final class DraftStore {
     func beginSend(_ session: String, text: String, hasAttachments: Bool, from sender: ChatWebHost? = nil) -> String {
         let id = UUID().uuidString.lowercased()
         retainSend(id, session: session, text: text, hasAttachments: hasAttachments)
-        publish("", for: session, from: sender)
+        // Use the last value seen by this editor. Sending can trim text,
+        // expand mentions or occur before the final keystroke was synced.
+        if let sender, sender.syncedDraft != (values[session] ?? "") {
+            sender.syncedDraft = ""
+        } else {
+            publish("", for: session, from: sender)
+        }
         flush()
         return id
     }
@@ -141,8 +147,10 @@ final class DraftStore {
     /// Mirror text to other windows showing this draft. A second editor may already have
     /// uncommitted typing or an active dictation. It retains ownership of those changes.
     func publish(_ draft: String, for session: String, from sender: ChatWebHost? = nil) {
+        guard !session.isEmpty else { return }
+        sender?.syncedDraft = draft
         let previous = values[session] ?? ""
-        guard draft != previous, !session.isEmpty else { return }
+        guard draft != previous else { return }
         self[session] = draft
         for editor in editors.allObjects where editor !== sender {
             editor.applySharedDraft(draft, replacing: previous, for: session)

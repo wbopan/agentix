@@ -359,6 +359,9 @@ final class ChatWebHost {
     var mentionProvider: (() async -> Data)?
     var onAction: ((WebAction) -> Void)?
     weak var draftStore: DraftStore?
+    /// Last text this editor accepted or published. A sibling can move ahead while
+    /// this editor has marked text, imports a file or records a voice note.
+    var syncedDraft = ""
     /// Optional delivery handler for text annotations on composerless hosts (`FileViewer`,
     /// `ArtifactPaneView`) that reports whether the annotation was actually accepted by the target
     /// composer so the inline Reply box never dismisses on a failed delivery.
@@ -1268,6 +1271,7 @@ final class ChatWebHost {
         // configure synchronously flushes the previous chat's pending draft via handleComposer.
         composer.configure(next, draft: draft)
         composerConfig = next
+        if let draft { syncedDraft = draft }
         let animated = sameSession && draft == nil
         syncComposerLayout(animated: animated)
     }

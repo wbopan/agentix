@@ -540,6 +540,35 @@ struct NavigationCheck {
         precondition(sibling.text.isEmpty && host.composer!.text.isEmpty)
         print("Notification replies updated only matching drafts and preserved divergent input")
 
+        // A file import temporarily prevents the first editor from accepting
+        // shared text. Sending that file must not delete the other draft.
+        let importURL = directory.appendingPathComponent("import.txt")
+        try Data("sample".utf8).write(to: importURL, options: .withoutOverwriting)
+        let other = "Editing during import"
+        var fileSend: String?
+        host.onAction = { [weak host] action in
+            switch action {
+            case .send(let text, _, let files):
+                precondition(text.isEmpty && files.count == 1)
+                fileSend = model.drafts.beginSend("second", text: text, hasAttachments: true, from: host)
+            case .draftChanged(let session, let text):
+                model.drafts.publish(text, for: session, from: host)
+            default: break
+            }
+        }
+        host.composer!.prepareFiles([importURL])
+        precondition(host.composer!.attachmentLoads == 1)
+        model.drafts.publish(other, for: "second")
+        precondition(host.composer!.text.isEmpty && sibling.text == other)
+        try await waitUntil("File import did not finish") { host.composer!.state.attachments.count == 1 }
+        host.composer!.submit("steer")
+        precondition(fileSend != nil && sibling.text == other && model.drafts["second"] == other)
+        precondition(DraftStore()["second"] == other, "Sending an attachment erased the other editor's draft")
+        model.drafts.resolve(fileSend!)
+        model.drafts.publish("", for: "second")
+        host.onAction = nil
+        print("Concurrent import and send preserved the other window's text on disk and in its editor")
+
         let memo = Attachment(name: "memo.txt", mime: "text/plain", data: Data("shared memo".utf8))
         precondition(host.composer!.addFiles([memo]) == 1)
         precondition(model.drafts.hasDraft("second"))
