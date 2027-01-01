@@ -16,11 +16,12 @@ On Mac, press ⌘Return in Command Center to open the selected agent or page in 
 
 ## Finding conversations and messages
 
-Press ⌘P for Command Center or ⌘K to search messages. Press ⌘F to search
-from the sidebar. The sidebar search field lets you narrow results to
+Press ⌘P for Command Center or ⌘K to search only message text. In message
+search, Return opens the matching message even when another chat has the
+same name as the search term. Press ⌘F to search from the sidebar. The sidebar search field lets you narrow results to
 **Messages** or browse **Archived** conversations before typing.
 Both Command Center and sidebar search show message snippets. If searching
-the Hub fails, you can retry while keeping local results. A result with a
+the Hub fails, you can retry. Local matches remain available in the mixed lists. A result with a
 message ID opens the matching message when available, including in another
 window opened with ⌘Return. In a long conversation, choose **Keep Searching**
 to load another batch of earlier messages.

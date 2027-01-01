@@ -4,8 +4,8 @@ import SwiftUI
 import AppKit
 #endif
 
-/// ⌘K / ⌘P / ⇧⌘P / ⌘O: one field for every agent and every command (VS Code's command palette). Without a prefix it
-/// mixes agents and commands; ">" keeps to commands, "@" to agents. Commands act on the agent shown
+/// ⌘K searches message bodies. ⌘P mixes commands, agents and matching messages.
+/// In that list, ">" keeps to commands, "@" to agents. Commands act on the agent shown
 /// at the left of the field: the conversation the keyboard was in, or an agent picked with ⇥. A
 /// command that needs more (a name, a model, a section) carries on in the same field.
 struct CommandCenter: View {
@@ -18,6 +18,7 @@ struct CommandCenter: View {
     let step: CommandStep?
 
     @State private var query: String
+    @State private var messagesOnly: Bool
     /// Moves when the field gets a mode prefix (">", "@") that the caret must stay after.
     @State private var prefixSignal: Int
     /// Bumped whenever the search field must take (or re-take) keyboard focus.
@@ -59,6 +60,7 @@ struct CommandCenter: View {
 
     init(request: PaletteRequest, step: CommandStep?) {
         self.request = request
+        _messagesOnly = State(initialValue: request.messagesOnly)
         self.step = step
         _stack = State(initialValue: step.map { [$0] } ?? [])
         if case .input(_, _, let initial, _)? = step {
@@ -124,11 +126,24 @@ struct CommandCenter: View {
     // MARK: Rows
 
     private var bodyQuery: String {
-        guard stack.isEmpty, !query.hasPrefix(">"), !query.hasPrefix("@") else { return "" }
+        guard stack.isEmpty, messagesOnly || !(query.hasPrefix(">") || query.hasPrefix("@")) else { return "" }
         return query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private func searchRow(_ hit: SearchHit) -> Row {
+        Row(id: hit.id, kind: .agent, title: hit.title, detail: hit.snippet,
+            mark: .conversation(hit.id), archived: index.archived.contains(hit.id),
+            message: hit.source == "title" ? nil : hit.sourceId,
+            matchedAt: hit.source == "title" ? nil : hit.ts)
+    }
+
     private var rows: [Row] {
+        // A similarly named chat or command must never steal Return from a
+        // message match, even while the request is still in flight.
+        if messagesOnly {
+            guard !bodyQuery.isEmpty, matchedQuery == bodyQuery else { return [] }
+            return matches.filter { $0.source != "title" }.map(searchRow)
+        }
         if let top = stack.last {
             guard case .pick(_, let choices) = top else { return [] }
             let all = choices.map { c in
@@ -158,10 +173,7 @@ struct CommandCenter: View {
                 result[i].matchedAt = hit.source == "title" ? nil : hit.ts
             } else {
                 positions[hit.id] = result.count
-                result.append(Row(id: hit.id, kind: .agent, title: hit.title, detail: hit.snippet,
-                                  mark: .conversation(hit.id), archived: index.archived.contains(hit.id),
-                                  message: hit.source == "title" ? nil : hit.sourceId,
-                                  matchedAt: hit.source == "title" ? nil : hit.ts))
+                result.append(searchRow(hit))
             }
         }
         return result
@@ -464,6 +476,8 @@ struct CommandCenter: View {
                 .padding(.vertical, 4)
                 .background(Color.primary.opacity(0.07), in: Capsule())
                 .fixedSize()
+        } else if messagesOnly {
+            Image(systemName: "magnifyingglass").foregroundStyle(Color.ink2)
         } else if let target, query.first != "@" {
             let agent = AgentFacts(id: target, model: model)
             AgentSpan(look: agent.look, name: agent.name, size: 14, height: 26)
@@ -586,7 +600,7 @@ struct CommandCenter: View {
         switch stack.last {
         case .input(_, let placeholder, _, _)?: placeholder
         case .pick?: "Search"
-        case nil: "Agents and Commands"
+        case nil: messagesOnly ? "Search Messages" : "Agents and Commands"
         }
     }
 
@@ -673,6 +687,7 @@ struct CommandCenter: View {
     private func retarget(_ rows: [Row]) -> Bool {
         guard stack.isEmpty, picked < rows.count, case .agent = rows[picked].kind else { return false }
         target = rows[picked].id
+        messagesOnly = false
         query = ">"
         prefixSignal += 1
         focusToken &+= 1

@@ -501,6 +501,13 @@ struct NavigationCheck {
         precondition(MacWindows.nav(for: a) === one && MacWindows.nav(for: b) === two)
         precondition(MacWindows.swipeController(for: a) != nil &&
                      MacWindows.swipeController(for: a) !== MacWindows.swipeController(for: b))
+        let context = CommandContext(nav: one, model: model, openWindow: nil, target: nil)
+        _ = Cmd.searchMessages.run(context)
+        precondition(one.keys.palette?.messagesOnly == true)
+        _ = Cmd.commandCenter.run(context)
+        precondition(one.keys.palette?.messagesOnly == false)
+        _ = Cmd.commandCenter.run(context)
+        precondition(one.keys.palette == nil)
         precondition(WindowLaunch(session: "first") != WindowLaunch(session: "first"))
         let search = WindowLaunch(session: "first", message: "answer", searchQuery: "navigationfixture")
         let restored = try JSONDecoder().decode(WindowLaunch.self, from: JSONEncoder().encode(search))

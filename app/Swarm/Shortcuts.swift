@@ -130,7 +130,7 @@ enum Cmd {
         return nil
     }
     static let searchMessages = make("searchMessages", "Search Messages", [], "magnifyingglass", .general, "k", listed: false) {
-        $0.nav.keys.openPalette()
+        $0.nav.keys.openPalette(messagesOnly: true)
         return nil
     }
     static let commandCenter = make("commandCenter", "Command Center", ["命令中心"], "command", .general, "p", listed: false) {
@@ -627,6 +627,7 @@ struct PaletteRequest: Identifiable {
     var id = UUID()
     /// "" for agents and commands, ">" for commands, "@" for agents.
     var prefix = ""
+    var messagesOnly = false
 }
 
 /// The keyboard's share of a window's state.
@@ -770,13 +771,13 @@ final class Keys {
     func send(_ command: ChatCommand) { signal = Signal(value: command) }
 
     /// Opens the command center, or closes it when it is open in the same list.
-    func openPalette(_ prefix: String = "", step: CommandStep? = nil) {
-        if step == nil, let open = palette, open.prefix == prefix {
+    func openPalette(_ prefix: String = "", step: CommandStep? = nil, messagesOnly: Bool = false) {
+        if step == nil, let open = palette, open.prefix == prefix, open.messagesOnly == messagesOnly {
             palette = nil
             return
         }
         paletteStep = step
-        palette = PaletteRequest(prefix: prefix)
+        palette = PaletteRequest(prefix: prefix, messagesOnly: messagesOnly)
     }
 }
 
