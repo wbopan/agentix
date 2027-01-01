@@ -133,7 +133,9 @@ extension ChatWebHost {
         sendOrQueue(msg)
     }
 
-    var effectiveTopInset: Double {
+    var effectiveTopInset: Double { headerInset + finder.reservedHeight }
+
+    var headerInset: Double {
         guard minTopClearance > 0 else { return topInset }
 #if os(macOS)
         // On macOS, WKWebView's CSS env(safe-area-inset-top) stays 0 even when NSView.safeAreaInsets.top

@@ -210,7 +210,9 @@ struct NavigationCheck {
         precondition(!host.finder.visible)
         print("Isolated native Find field and input method cancellation passed")
 
+        let restingInset = host.effectiveTopInset
         host.finder.show()
+        try await waitUntil("Find covered the first line") { host.effectiveTopInset > restingInset }
         host.finder.query = "neverappearsinthisdocument"
         try await waitUntil("missing text not reported") { host.finder.count == "0" }
         host.finder.query = "navigationfixture"
@@ -231,6 +233,7 @@ struct NavigationCheck {
         }
         host.finder.close()
         precondition(!host.finder.visible && host.finder.query.isEmpty)
+        precondition(host.effectiveTopInset == restingInset)
         print("Bundled WebKit transcript, missing and present Find matches passed")
 
         let sibling = two.rootHost.composer!

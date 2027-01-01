@@ -65,6 +65,10 @@ final class NativeNavigationUITests: XCTestCase {
         XCTAssertGreaterThan(search.frame.minY, bottom, "Find must stay below the system bars")
         search.typeText("missingfixtureword")
         XCTAssertTrue(app.staticTexts["0"].firstMatch.waitForExistence(timeout: 5))
+        let first = app.webViews.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@", "Summarize release checklist")).firstMatch
+        XCTAssertTrue(first.exists)
+        XCTAssertGreaterThan(first.frame.minY, search.frame.maxY, "Find covered the first message")
         app.buttons["Close Find"].firstMatch.tap()
         XCTAssertTrue(search.waitForNonExistence(timeout: 5))
         // XCUIApplication.open launches with the current launch arguments. Only

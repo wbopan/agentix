@@ -9,6 +9,8 @@ final class DocumentFind {
     private(set) var count = ""
     private(set) var earlier = false
     private(set) var topClearance: CGFloat = 0
+    @ObservationIgnored private var measuredHeight: Double = 0
+    var reservedHeight: Double { visible ? measuredHeight : 0 }
     private var revision = 0
     private var usedWebKit = false
     var query = "" {
@@ -21,16 +23,26 @@ final class DocumentFind {
     // in the web view's safe area. AppKit passes the full inset explicitly.
     func syncClearance() {
         guard visible, let host else { return }
-        var top = CGFloat(host.effectiveTopInset)
+        var top = CGFloat(host.headerInset)
 #if os(iOS)
         top += host.webView.safeAreaInsets.top
 #endif
         if abs(top - topClearance) > 0.5 { topClearance = max(0, top) }
     }
 
+    // A short document cannot scroll its first line out from under the bar.
+    // Give WebKit the measured height, including any Search Earlier control.
+    func reserve(_ height: CGFloat) {
+        guard visible else { return }
+        let next = Double(height.rounded(.up)) + 8
+        guard next != measuredHeight else { return }
+        measuredHeight = next
+        host?.updateEffectiveTopInset()
+    }
+
     func show(selection: Bool = false) {
         visible = true
-        syncClearance()
+        host?.updateEffectiveTopInset()
         focus += 1
         if selection { run("getSelectionForFind") }
     }
@@ -38,6 +50,7 @@ final class DocumentFind {
     func close() {
         guard visible else { return }
         visible = false
+        host?.updateEffectiveTopInset()
         query = ""
         count = ""
         earlier = false
@@ -123,6 +136,9 @@ struct FindOverlay: ViewModifier {
             .overlay(alignment: .topTrailing) {
                 if host.finder.visible {
                     FindBar(find: host.finder)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            host.finder.reserve(height)
+                        }
                         .padding(.horizontal, 12)
                         .padding(.top, host.finder.topClearance + 8)
                         .transition(.opacity)
