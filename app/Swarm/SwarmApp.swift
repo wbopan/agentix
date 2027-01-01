@@ -3033,17 +3033,11 @@ private struct Detail: View {
         .splitCover(nav.pendingSplit, spinnerSize: .large)
 #endif
         .fadeSwap(nav.page)
-        .onChange(of: model.homeSessionID, initial: true) { previous, home in
-            guard let home, nav.page == nil, nav.current == nil || nav.current == previous else { return }
-            if let previous, nav.current == previous,
-               SwarmRouting.resolvedSession(previous, replacements: model.createdNew) == home {
-                nav.followRecycledCurrent(from: previous, to: home)
-            } else {
-                nav.open(home)
-            }
+        .onChange(of: model.homeSessionID, initial: true) { previous, _ in
+            nav.restoreDefaultHome(model, replacing: previous)
         }
-        .onChange(of: nav.current) { _, current in
-            if current == nil, nav.page == nil, let home = model.homeSessionID { nav.open(home) }
+        .onChange(of: nav.needsDefaultHome) { _, needed in
+            if needed { nav.restoreDefaultHome(model) }
         }
         .onChange(of: nav.recycledPaneReplacements(in: model.createdNew), initial: true) { _, updates in
             if !updates.isEmpty {

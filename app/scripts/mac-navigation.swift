@@ -23,12 +23,42 @@ struct NavigationCheck {
         receipts()
         pinMoves()
         channelNumbers()
+        defaultHome()
         try await occludedChats()
         try await windows(dir)
         try await documents()
         try await sidebar()
         try await pdf()
         try await wikiWindow()
+    }
+
+    static func defaultHome() {
+        let model = AppModel()
+        model.sessions = ["first", "second"].map {
+            SessionSummary(id: $0, title: $0, working: false, waitingOnYou: false,
+                           pin: "toplevel", updated: 1, preview: "")
+        }
+        model.boardIDs = ["first": "editor"]
+        model.homeAgent = "editor"
+        let initial = Nav()
+        initial.appModel = model
+        model.observeManualUnread("first", true, seq: 1)
+        let pending = UUID()
+        initial.keys.pendingLink = pending
+        initial.restoreDefaultHome(model)
+        precondition(initial.current == nil && initial.keys.pendingLink == pending && !initial.needsDefaultHome,
+                     "The first list overrode a pending link")
+        initial.keys.pendingLink = nil
+        precondition(initial.needsDefaultHome)
+        initial.restoreDefaultHome(model)
+        precondition(initial.current == "first" && model.hasUnread("first"), "Home consumed its manual mark")
+        initial.open("second")
+        initial.restoreDefaultHome(model)
+        precondition(initial.current == "second" && model.hasUnread("first"))
+        initial.home()
+        initial.restoreDefaultHome(model)
+        precondition(initial.current == "first" && model.hasUnread("first"))
+        print("Default Home preserves pending links and manual unread markers")
     }
 
     static func channelNumbers() {

@@ -636,7 +636,7 @@ final class Keys {
     var showShortcuts = false
     var pdfFind: (file: FileRef, finder: DocumentFind)?
     var draftReview: DraftReview?
-    @ObservationIgnored var pendingLink: UUID?
+    var pendingLink: UUID?
     @ObservationIgnored weak var wikiHost: PageWebHost?
     var pageLink: DeepLink?
     var waitingSession: String?

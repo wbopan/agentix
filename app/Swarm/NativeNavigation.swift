@@ -51,6 +51,22 @@ struct MessageTarget: Equatable {
 }
 
 extension Nav {
+    var needsDefaultHome: Bool { current == nil && page == nil && keys.pendingLink == nil }
+
+    /// The initial list and an external link can arrive in either order. Choosing
+    /// the default column is passive, even if the user marked Home unread.
+    func restoreDefaultHome(_ model: AppModel, replacing previous: String? = nil) {
+        guard let home = model.homeSessionID, page == nil, current == nil || current == previous else { return }
+        if let previous, current == previous,
+           SwarmRouting.resolvedSession(previous, replacements: model.createdNew) == home {
+            followRecycledCurrent(from: previous, to: home)
+        } else if keys.pendingLink == nil {
+            keys.pageLink = nil
+            keys.messageTarget = nil
+            openInMain(home)
+        }
+    }
+
     /// The pinned list can arrive before the directory of retired sessions.
     /// Share the in-flight directory request for unknown IDs. A newer navigation
     /// or a change of Hub always supersedes the pending destination.
