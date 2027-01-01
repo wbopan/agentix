@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)
 
-[Website](https://wbopan.github.io/agentix/) · [Getting started](docs/getting-started.md) · [Set up with an agent](docs/setup-with-agent.md) · [How it works](docs/how-it-works.md) · [Design paper](docs/design-paper.pdf) · [Documentation](#documentation) · [Security](SECURITY.md)
+[Website](https://swarm.wenbo.io) · [Getting started](docs/getting-started.md) · [Set up with an agent](docs/setup-with-agent.md) · [How it works](docs/how-it-works.md) · [Design paper](docs/design-paper.pdf) · [Documentation](#documentation) · [Security](SECURITY.md)
 
 <br>
 
@@ -127,7 +127,7 @@ More in [How Agentix works](docs/how-it-works.md).
 | [`home/`](home) | What every agent reads, and the first files of the shared memory |
 | [`web/`](web) | The browser client, served by the hub |
 | [`app/`](app) | The native SwiftUI app for iPhone, iPad and Mac |
-| [`site/`](site) | The public website, published at [wbopan.github.io/agentix](https://wbopan.github.io/agentix/) |
+| [`site/`](site) | The public website, published at [swarm.wenbo.io](https://swarm.wenbo.io) |
 
 ## Contributing
 
