@@ -73,7 +73,7 @@ export function tools(autoAttach = true) {
           required: ["kind", "ref"],
         },
       },
-      notify: { type: "boolean", description: `Whether to push a mobile notification when this agent is pinned and unfolded (default: true). Pass false for quiet updates.` },
+      notify: { type: "boolean", description: `Mark unread and allow a mobile alert if pinned and unfolded. Defaults to true for final replies and false for interim updates.` },
     },
     ["text"],
     EAGER_META,
