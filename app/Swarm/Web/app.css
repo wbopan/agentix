@@ -3897,12 +3897,13 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
   user-select: text;
   -webkit-user-select: text;
 }
-/* Keep the two-row preview during Undo and in receipts. */
+/* Keep the editor's size while a request disables it. Only the two-row
+   Undo and receipt previews should fold. */
 @supports (field-sizing: content) {
-  .widget-draft textarea:enabled {
+  .widget-draft textarea[rows="5"] {
     field-sizing: content;
     width: 100%;
-    min-height: 3lh;
+    min-height: calc(5lh + 20px + 2 * var(--hairline));
     resize: none;
     overflow: hidden;
   }
