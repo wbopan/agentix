@@ -3,7 +3,7 @@
 import { installFileDropForwarder } from "./drop";
 import { createComposerState } from "./composer-state";
 import { L as LBase } from "./format";
-import { captureAnchor, cardFold, motionMs, pinMovement, readerFoldAnchor, type FoldAnchor, type PinState } from "./motion";
+import { captureAnchors, cardFold, motionMs, pinMovement, readerFoldAnchor, type FoldAnchor, type PinState } from "./motion";
 import { createWheelTracker } from "./wheel";
 import type { AppState, DockState, ProgressRow } from "./types";
 
@@ -237,7 +237,7 @@ export function createScrollController(deps: ScrollDeps) {
     if (anchors.length) {
       const readingFold = !stickToBottom && folds.size > 0;
       if (readingFold) anchors[0] = destination ?? readerFoldAnchor(anchors, folds);
-      pin = { anchors: anchors.map((el) => captureAnchor(el, stickToBottom)), y: window.scrollY, readingFold };
+      pin = { anchors: captureAnchors(anchors, stickToBottom, getSafeTop), y: window.scrollY, readingFold };
     }
   }
 

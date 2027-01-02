@@ -106,4 +106,70 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       });
     }
   }
+
+  for (const desktop of [false, true]) {
+    test(`resize at the top edge and inside a tall widget on ${desktop ? "desktop" : "mobile"} @gate`, async ({ browser, baseURL }) => {
+      const viewport = desktop ? { width: 1120, height: 820 } : { width: 390, height: 700 };
+      const page = await webkitPage(browser, { viewport, hasTouch: !desktop });
+      await page.goto(`${baseURL}/index.html?demo=none&platform=${desktop ? "mac" : "ios"}`);
+      await sendDock(page, { height: 100 });
+      await page.evaluate(() => {
+        const widget = (ord: number) => ({
+          id: "w" + ord, ord, kind: "tool", tool: { name: "user_message", status: "done", msg: {
+            ids: ["msg_" + ord], head_id: "msg_" + ord, bubbles: ["Chart"], last_message: true,
+            widget: { type: "visualize", widget_code: `<div style="height:90px"></div>
+              <script>addEventListener("message", e => {
+                if (typeof e.data === "number") document.querySelector("div").style.height = e.data + "px";
+              })</script>` },
+          } },
+        });
+        const items = Array.from({ length: 70 }, (_, ord) => ord === 30 || ord === 31 ? widget(ord)
+          : { id: "m" + ord, ord, kind: "user", text: "Message " + ord });
+        window.SwarmChat.receive({ type: "setSession", sessionId: "edge", state: "idle", items });
+      });
+      const frames = page.locator(".widget-vis-frame");
+      const block = page.locator('[data-block-id="w31:widget"]');
+      const row = page.locator('[data-block-id="m32"]');
+      await expect(frames).toHaveCount(2);
+      await expect(frames.last()).toHaveCSS("height", "94px");
+      await page.waitForTimeout(950);
+      const place = async (edge: "top" | "bottom", y: number) => {
+        const position = () => block.evaluate((el, edge) => el.getBoundingClientRect()[edge], edge);
+        await page.mouse.wheel(0, Math.round(await position()) - y);
+        await expect.poll(async () => Math.abs(await position() - y)).toBeLessThan(1);
+        await page.waitForTimeout(350);
+      };
+      const resize = async (height: number, both = false) => {
+        await frames.evaluateAll((els, { height, both }) => {
+          for (const frame of both ? els : els.slice(-1)) frame.contentWindow!.postMessage(height, "*");
+        }, { height, both });
+        await expect(frames.last()).toHaveCSS("height", (height + 4) + "px");
+        if (both) await expect(frames.first()).toHaveCSS("height", (height + 4) + "px");
+        await page.waitForTimeout(500);
+      };
+      for (const tail of [1, 8]) {
+        await place("bottom", tail);
+        const samples = await row.evaluateHandle(el => {
+          const positions = [el.getBoundingClientRect().top];
+          const observer = new ResizeObserver(() => positions.push(el.getBoundingClientRect().top));
+          observer.observe(document.getElementById("root")!);
+          return { positions, observer };
+        });
+        for (const height of [460, 90]) {
+          await resize(height, tail === 8);
+          const positions = await samples.evaluate(s => s.positions);
+          positions.push(await row.evaluate(el => el.getBoundingClientRect().top));
+          const drift = Math.max(...positions.map(y => Math.abs(y - positions[0])));
+          expect(drift, `tail ${tail}px: row positions ${positions}`).toBeLessThanOrEqual(2);
+        }
+        await samples.evaluate(s => s.observer.disconnect());
+        await samples.dispose();
+      }
+      await resize(900);
+      await place("top", -200);
+      await resize(1150);
+      expect(Math.abs(await block.evaluate(el => el.getBoundingClientRect().top) + 200)).toBeLessThanOrEqual(2);
+      await page.close();
+    });
+  }
 });

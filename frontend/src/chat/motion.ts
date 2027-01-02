@@ -95,12 +95,28 @@ export function layoutDocTop(el: HTMLElement): number {
   return el.getBoundingClientRect().top + window.scrollY;
 }
 
-// A tail card can grow without moving its top. Track its lower edge so
-// hydration stays in view, while new messages and dock changes keep their glide.
-export function captureAnchor(el: HTMLElement, bottom: boolean): PinAnchor {
+function isCardBlock(el: HTMLElement): boolean {
   const type = el.dataset.blockType;
-  const trackHeight = bottom && (type === "widget" || type === "card" || type === "outputs");
-  return { el, top: layoutDocTop(el), height: trackHeight ? el.offsetHeight : undefined };
+  return type === "widget" || type === "card" || type === "outputs";
+}
+
+export function captureAnchors(blocks: HTMLElement[], bottom: boolean, getSafeTop: () => number): PinAnchor[] {
+  const first = blocks[0];
+  if (!bottom && blocks.length > 1 && isCardBlock(first)) {
+    // A clipped tail shorter than one line cannot hold the reader's place.
+    // Prefer the following message, but keep the top of a tall card stable
+    // when the reader is partway through it.
+    const rect = first.getBoundingClientRect();
+    const top = getSafeTop();
+    if (rect.top < top && rect.bottom < top + parseFloat(getComputedStyle(first).lineHeight)) {
+      blocks = blocks.slice(1);
+    }
+  }
+  // A tail card can grow without moving its top. Track its lower edge so
+  // hydration stays in view, while new messages and dock changes keep their glide.
+  return blocks.map(el => ({
+    el, top: layoutDocTop(el), height: bottom && isCardBlock(el) ? el.offsetHeight : undefined,
+  }));
 }
 
 export function pinMovement(pin: PinState, bottom: boolean, fold: FoldAnchor | null): number | undefined {
