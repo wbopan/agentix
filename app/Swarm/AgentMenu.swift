@@ -144,7 +144,7 @@ struct AgentMenu: View {
                     out.reorder = Action(title: "Reorder", icon: "arrow.up.arrow.down") {
                         nav.keys.reorderingSidebar = true
                         if !nav.split, nav.drawer != .threads {
-                            withAnimation(Nav.slide) { nav.drawer = .threads }
+                            nav.setDrawer(.threads, animated: true)
                         } else if nav.split, nav.keys.columns == .detailOnly {
                             nav.keys.columns = .all
                         }
