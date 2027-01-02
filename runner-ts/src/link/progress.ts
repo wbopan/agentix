@@ -26,13 +26,9 @@ function readPreset(root: string): Preset {
 const MIN_TOOLS = 3;
 type Event = Extract<HubMessage, { type: "progress" }>["event"];
 
-function prompt(stage: number, minutes: number): string {
-  const request = stage === 0
-    ? "Tell the user what you have checked or found so far and what you are doing next."
-    : "Report your concrete progress, findings or blockers so far. Use notify=true only for a decision the user needs to make.";
-  return `[agentix] <agentix-nudge>The user has not heard from you for at least ${minutes} minutes. `
-    + "Call send_message(last_message=false, notify=false) now with one or two brief factual sentences. "
-    + request + " Keep working afterward. Do not rush to finish or end the turn early.</agentix-nudge>";
+function prompt(minutes: number): string {
+  return `[agentix] <agentix-nudge>The user hasn't heard from you in ${minutes} minutes. `
+    + "Send a quick note via send_message(last_message=false, notify=false) with whatever is most helpful to know right now, then keep working.</agentix-nudge>";
 }
 
 function remove(path: string): void {
@@ -169,7 +165,7 @@ export class Progress {
     const minutes = MINUTES[this.preset][this.stage];
     if (!minutes || this.token || now - this.since < minutes * 60_000 ||
         (this.stage && toolsSince(s, this.since) < MIN_TOOLS)) return;
-    const text = prompt(this.stage, minutes);
+    const text = prompt(minutes);
     if (s.source === "codex") {
       void this.steer(text);
     } else if ((s.source === "cli" || s.source === "claude") && /^[\w-]+$/.test(s.id)) {
