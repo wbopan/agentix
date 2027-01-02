@@ -308,7 +308,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Each authenticated stream advertises its APNs topic. Unknown hubs never trigger a prompt.
-    func consumeFeedEvent(_ event: ServerEvent, model: AppModel) -> Bool {
+    func consumeFeedEvent(_ event: ServerEvent, model: AppModel) {
         switch event.type {
         case "notification_mode":
             self.model = model
@@ -319,7 +319,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 #endif
             remoteGeneration = nil
             localGeneration = nil
-            guard !Telemetry.isBeta, let topic = event.id else { return true }
+            guard !Telemetry.isBeta, let topic = event.id else { return }
             if topic == Bundle.main.bundleIdentifier {
                 remoteGeneration = model.serverGeneration
                 syncPushRegistrationIfNeeded()
@@ -328,15 +328,15 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 #if os(macOS)
             if topic == "off" { localGeneration = model.serverGeneration }
 #endif
-            return true
+            return
         case "local_notification":
 #if os(macOS)
             if let json = event.notification, localGeneration == model.serverGeneration {
                 enqueueLocal(json, generation: model.serverGeneration)
             }
 #endif
-            return true
-        default: return false
+            return
+        default: return
         }
     }
 
@@ -561,14 +561,24 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         let targets = expandedClearTargets(for: sessionIDs)
 #if os(macOS)
         localAlerts.clear(targets)
+        let previous = localDelivery
+        let scope = API.serverScope
+        localDelivery = Task {
+            await previous?.value
+            guard scope == API.serverScope else { return }
+            await removeDelivered(targets)
+        }
+#else
+        Task { await removeDelivered(targets) }
 #endif
-        Task {
-            let center = UNUserNotificationCenter.current()
-            let delivered = await center.deliveredNotifications()
-            let matching = matchingDeliveredIdentifiers(in: delivered, targets: targets)
-            if !matching.isEmpty {
-                center.removeDeliveredNotifications(withIdentifiers: matching)
-            }
+    }
+
+    private func removeDelivered(_ targets: Set<String>) async {
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+        let matching = matchingDeliveredIdentifiers(in: delivered, targets: targets)
+        if !matching.isEmpty {
+            center.removeDeliveredNotifications(withIdentifiers: matching)
         }
     }
 
