@@ -83,6 +83,8 @@ struct VoiceInputPane: View {
     let data: SettingsData
     private var voiceInputs: VoiceInputDeviceManager { VoiceInputDeviceManager.shared }
 
+    @AppStorage(VoiceProvider.cloudKey) private var cloud = false
+    @AppStorage(VoiceProvider.contextKey) private var context = false
     @AppStorage(Prefs.sendAudioAttachment) private var sendAudioAttachment = SettingsDefaults.sendAudioAttachment
     @AppStorage(Prefs.voiceSpeechGain) private var voiceSpeechGain = SettingsDefaults.voiceSpeechGain
     @AppStorage(Prefs.holdSpaceToDictate) private var holdSpaceToDictate = SettingsDefaults.holdSpaceToDictate
@@ -92,6 +94,7 @@ struct VoiceInputPane: View {
     @AppStorage(Prefs.hapticsEnabled) private var hapticsEnabled = SettingsDefaults.hapticsEnabled
 
     var body: some View {
+        VoiceProviderSection()
         Section {
             Picker("Microphone", selection: Binding(
                 get: { voiceInputs.effectiveSelectedUID },
@@ -113,7 +116,7 @@ struct VoiceInputPane: View {
         }
 
         dictationSection
-        vocabularySection
+        if cloud && context { vocabularySection }
 
 #if os(iOS)
         Section {
@@ -251,8 +254,9 @@ struct NotificationsPane: View {
         Section {
             LabeledContent("Notifications") {
                 HStack(spacing: 10) {
-                    Text(notifications.isAuthorizedForDisplay ? "On" : "Off")
+                    Text(notifications.deliveryAvailable ? (notifications.isAuthorizedForDisplay ? "On" : "Off") : "Unavailable")
                     Button(isMac ? "Open System Settings…" : "Open Settings…") { notifications.handleSettingsAction() }
+                        .disabled(!notifications.deliveryAvailable)
                 }
             }
         }

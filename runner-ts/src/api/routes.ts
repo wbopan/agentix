@@ -460,7 +460,8 @@ export function buildRouter(deps: RouteDeps): Router {
   });
 
   router.get("/v1/asr/direct", ({ query }) => {
-    const cfg = asrDirectConfig((query.get("session_id") || "").trim() || null, asrView);
+    const cfg = asrDirectConfig((query.get("session_id") || "").trim() || null, asrView,
+      query.get("device") === "1", query.get("context") === "1");
     if (!cfg) return json(503, { error: "Volcengine ASR is not configured (missing volcengine.json api_key)" });
     return json(200, cfg);
   });

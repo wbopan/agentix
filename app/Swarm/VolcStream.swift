@@ -1,51 +1,42 @@
 import AgentixCore
 import Foundation
 
-/// Where and how the device streams voice to Volcengine itself (Seed ASR 2.0), with no runner in between.
-/// The runner hands it over at GET /v1/asr/direct: the endpoint, the key, the first request (this
-/// conversation's hotwords and dialog context) and where it keeps recordings. The last answer is kept, so a
-/// recording starts on the key at once and works while the runner is unreachable. This is the only way voice
-/// is transcribed: without a key there is no voice input.
+/// A single cloud recording. Never persist the credential or reuse another chat's context.
 struct DirectASRConfig: Sendable {
-    var url: URL
-    var resourceId: String
-    var apiKey: String
-    /// The first request, as JSON.
-    var start: Data
-    var recordingDir: String?
+    let url: URL
+    let resourceId: String
+    let apiKey: String
+    let start: Data
+    let recordingDir: String?
 
-    private static let cacheKey = "voiceDirectConfig"
-
-    init?(json: Data) {
-        guard let obj = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+    @MainActor
+    static func fetch(api: API?, sessionId: String?, allowContext: Bool) async throws -> Self {
+        let runner = UserDefaults.standard.bool(forKey: VoiceProvider.runnerKey)
+        let key = runner ? nil : VoiceProvider.key()
+        guard runner || key != nil else { throw VolcStream.Failure("Save a Volcengine API key in Voice & Input.") }
+        guard let api, VoiceProvider.cloud else { throw VolcStream.Failure("Cloud dictation is unavailable.") }
+        let context = allowContext && VoiceProvider.context
+        let data = try await api.asrDirect(sessionId: sessionId, device: !runner, context: context)
+        guard VoiceProvider.cloud,
+              let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let url = (obj["url"] as? String).flatMap(URL.init(string:)),
-              let key = obj["api_key"] as? String, !key.isEmpty,
-              let start = obj["start"], JSONSerialization.isValidJSONObject(start),
-              let startData = try? JSONSerialization.data(withJSONObject: start) else { return nil }
-        self.url = url
-        self.resourceId = obj["resource_id"] as? String ?? "volc.seedasr.sauc.duration"
-        self.apiKey = key
-        self.start = startData
-        self.recordingDir = obj["recording_dir"] as? String
-    }
-
-    static var cached: DirectASRConfig? {
-        UserDefaults.standard.data(forKey: cacheKey).flatMap(DirectASRConfig.init(json:))
-    }
-
-    /// This conversation's config from the runner; kept for the next recording. Throws the runner's error
-    /// (503 when it has no Volcengine key) or the network's.
-    static func fetch(api: API, sessionId: String?) async throws -> DirectASRConfig {
-        let data = try await api.asrDirect(sessionId: sessionId)
-        guard let config = DirectASRConfig(json: data) else { throw VolcStream.Failure("the runner's voice config is not valid") }
-        UserDefaults.standard.set(data, forKey: cacheKey)
-        return config
-    }
-
-    /// The runner's config for this conversation, else the last one kept.
-    static func current(api: API?, sessionId: String?) async -> DirectASRConfig? {
-        if let api, let fresh = try? await fetch(api: api, sessionId: sessionId) { return fresh }
-        return cached
+              let credential = key ?? (obj["api_key"] as? String), !credential.isEmpty,
+              var start = obj["start"] as? [String: Any],
+              var request = start["request"] as? [String: Any] else {
+            throw VolcStream.Failure("Invalid cloud dictation configuration.")
+        }
+        // A device credential must never be sent to a server-selected destination.
+        guard runner || url.absoluteString == "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async" else {
+            throw VolcStream.Failure("Unexpected Volcengine address.")
+        }
+        // Older runners include a corpus unconditionally.
+        if !context || !VoiceProvider.context {
+            request.removeValue(forKey: "corpus")
+            start["request"] = request
+        }
+        return Self(url: url, resourceId: obj["resource_id"] as? String ?? "volc.seedasr.sauc.duration",
+                    apiKey: credential, start: try JSONSerialization.data(withJSONObject: start),
+                    recordingDir: obj["recording_dir"] as? String)
     }
 }
 

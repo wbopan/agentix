@@ -1176,7 +1176,7 @@ struct BugReportSheet: View {
 
     private func handleVoice(_ msg: [String: Any]) {
         switch msg["kind"] as? String {
-        case "partial":
+        case "preparing", "ready", "partial":
             heard = msg["text"] as? String ?? heard
         case "final":
             let text = (msg["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

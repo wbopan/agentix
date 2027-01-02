@@ -14,6 +14,7 @@ struct SwarmApp: App {
     @State private var wentToBackground = false
 
     init() {
+        UserDefaults.standard.removeObject(forKey: "voiceDirectConfig")
         CrashReport.start()
         Trace.start()
         Perf.start()
@@ -31,10 +32,6 @@ struct SwarmApp: App {
             }
             .onAppear {
                 NotificationManager.shared.attach(model: model)
-                // Screenshots and recordings (-open, -cycle): no permission alert over the app.
-                if ["cycle", "open", "palette", "bugReport"].allSatisfy({ UserDefaults.standard.string(forKey: $0) == nil }) {
-                    NotificationManager.shared.requestAuthorizationAndRegister()
-                }
                 model.consumePendingNotificationDrafts()
                 model.start()
                 model.presentOnboardingIfNeededOnLaunch()

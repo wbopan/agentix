@@ -2,6 +2,7 @@ import type { WebSocket } from "ws";
 import type { Hub } from "./hub";
 
 export interface EventFeed {
+  localNotifications?: boolean;
   send(text: string): void;
   close(code: number, reason: string): void;
 }
@@ -49,6 +50,7 @@ export function feedResponse(hub: Hub, url: URL, keepaliveMs = 15_000): Response
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       feed = {
+        localNotifications: url.searchParams.get("notifications") === "mac",
         send: text => controller.enqueue(encoder.encode(text)),
         close() { finish(); controller.close(); },
       };
@@ -64,5 +66,6 @@ export function feedResponse(hub: Hub, url: URL, keepaliveMs = 15_000): Response
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache, no-transform",
     "X-Accel-Buffering": "no",
+    "X-Agentix-APNs": hub.apnsTopic || "off",
   } });
 }

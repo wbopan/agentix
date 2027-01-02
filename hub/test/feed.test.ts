@@ -57,3 +57,32 @@ describe("feedResponse", () => {
     expect(hub.feeds.size).toBe(0);
   });
 });
+
+it("only sends local notifications live to opted-in Mac feeds without APNs", async () => {
+  const { push } = await import("../src/hub/routes");
+  for (const configured of [false, true]) {
+    const hub = memoryHub(configured ? { APNS: "test", APNS_TOPIC: "com.example.app" } : {});
+    const url = new URL("https://hub.test/v1/events?since=" + hub.events.head() + "&boot=" + hub.events.boot());
+    const plain = feedResponse(hub, url).body!.getReader();
+    url.searchParams.set("notifications", "mac");
+    const response = feedResponse(hub, url);
+    const mac = response.body!.getReader();
+    try {
+      expect(response.headers.get("X-Agentix-APNs")).toBe(configured ? "com.example.app" : "off");
+      const payload = { aps: { alert: { title: "Hello", body: "Ready" } } };
+      await push(hub, "m", { push_type: "alert", payload });
+      hub.broadcastEvent({ type: "state" });
+      const state = { type: "state", seq: 1e12 };
+      expect(await readEvents(plain, 1)).toEqual([state]);
+      expect(await readEvents(mac, configured ? 1 : 2)).toEqual(configured ? [state] : [
+        { type: "local_notification", notification: JSON.stringify(payload) }, state,
+      ]);
+      const replay = feedResponse(hub, url).body!.getReader();
+      expect(await readEvents(replay, 1)).toEqual([state]);
+      await replay.cancel();
+    } finally {
+      await plain.cancel();
+      await mac.cancel();
+    }
+  }
+});

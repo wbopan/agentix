@@ -168,8 +168,8 @@ extension AppModel {
                 let requestedSince = seq
                 for try await batch in api.events(since: requestedSince, boot: boot, resume: fast) {
                     if Task.isCancelled { return }
-                    if awaitingReplay && batch.contains(where: { $0.type != "caught_up" }) { replayChanged = true }
-                    applyBatch(batch, replaying: awaitingReplay, requestedSince: requestedSince)
+                    let changed = applyBatch(batch, replaying: awaitingReplay, requestedSince: requestedSince)
+                    if awaitingReplay && changed { replayChanged = true }
                     if awaitingReplay && batch.contains(where: { $0.type == "reset" }) {
                         // A reset invalidates even a completed fallback. Start a new
                         // snapshot before yielding, without depending on the marker.
