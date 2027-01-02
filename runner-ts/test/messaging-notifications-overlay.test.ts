@@ -205,7 +205,7 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
   });
 
   it.each(["request_decision", "post_widget"])("routes %s through input alerts without overriding silence or presence", name => {
-    for (const mode of ["normal", "quiet", "visible", "standard"]) {
+    for (const mode of ["normal", "quiet", "visible", "standard", "interim", "final"]) {
       const dir = makeTemp();
       const store = new Store({ stateDir: join(dir, "state"), agyDir: join(dir, "agy"), readOnly: true });
       const sid = "00000000-0000-4000-8000-000000000447";
@@ -216,7 +216,9 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
       const decision = name === "request_decision";
       const args = decision ? { question: "Which?", options: [{ label: "X" }, { label: "Y" }] }
         : { text: "Review", widget: { type: "draft", channel: "Email", recipient: "Team", body: "Private message" } };
-      const tool = claudeTool("mcp__agentix__" + name, { ...args, last_message: true, notify: mode !== "quiet" }, 3, "Sent msg_1.");
+      const flags = mode === "interim" ? {} : mode === "final" ? { last_message: true }
+        : { last_message: true, notify: mode !== "quiet" };
+      const tool = claudeTool("mcp__agentix__" + name, { ...args, ...flags }, 3, "Sent msg_1.");
       s.steps.set(1, { kind: 14, status: 3, size: 1, items: [{ id: "u", kind: "user", text: "hi", step: 1, ts: ts - 2 }] });
       s.steps.set(2, { kind: 132, status: 3, size: 1, items: [{ id: "r", kind: "tool", tool, step: 2, ts }] });
       s.stepsVer++;
@@ -225,7 +227,9 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
         applyPolicies({ timeSensitiveQuestions: mode !== "standard" });
         store.notifications.process(false, 100);
         const alerts = store.notifications.process(false, 110)[0].filter(j => j.kind === "alert");
-        if (mode === "quiet" || mode === "visible") expect(alerts).toEqual([]);
+        const silent = mode === "quiet" || mode === "visible" || (mode === "interim" && !decision);
+        expect(store.notifications.unreadCount()).toBe(silent ? 0 : 1);
+        if (silent) expect(alerts).toEqual([]);
         else expect(alerts).toMatchObject([{
           category: "SWARM_QUESTION", message_id: "msg_1", interruption_level: mode === "standard" ? "active" : "time-sensitive",
           subtitle: decision ? "Needs your decision" : "Draft ready", body: decision ? "Which?" : "Team: Review",
@@ -234,7 +238,8 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
     }
   });
 
-  it("never dispatches an alert for a silent progress update when work stops", () => {
+  const interim = [{}, { last_message: false }, { notify: false, last_message: false }];
+  it.each(interim)("keeps interim progress silent and read when work stops (%j)", flags => {
     const dir = makeTemp();
     const store = new Store({ stateDir: join(dir, "state"), agyDir: join(dir, "agy"), readOnly: true });
     const sid = "00000000-0000-4000-8000-000000000446";
@@ -242,14 +247,15 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
     store.boardNotify.set(sid, true);
     const s = store.get(sid);
     const ts = Date.now() / 1000;
-    const msg = buildUserMessagePayload({ text: "progress", notify: false, last_message: false }, "Sent interim msg_2");
+    const tool = claudeTool("mcp__agentix__send_message", { text: "progress", ...flags }, 3, "Sent interim msg_2");
     s.inflight = 1;
     s.steps.set(1, { kind: 14, status: 3, size: 1, items: [{ id: "u", kind: "user", text: "check", step: 1, ts: ts - 10 }] });
-    s.steps.set(2, { kind: 132, status: 3, size: 1, items: [{ id: "m", kind: "tool", tool: { name: "user_message", status: "done", msg }, step: 2, ts }] });
+    s.steps.set(2, { kind: 132, status: 3, size: 1, items: [{ id: "m", kind: "tool", tool, step: 2, ts }] });
     s.stepsVer++;
     expect(store.notifications.process(false, 100)[0].filter(j => j.kind === "alert")).toEqual([]);
     s.inflight = 0;
     for (const t of [110, 130]) expect(store.notifications.process(false, t)[0].filter(j => j.kind === "alert")).toEqual([]);
+    expect(store.notifications.unreadCount()).toBe(0);
     store.telemetry.close();
   });
 

@@ -4,6 +4,7 @@ import type { AppState, ChatBlock } from "./types";
 import { t } from "../shared/i18n";
 
 function reply(b: ChatBlock) {
+  if (b.explicit && b.item?.tool?.msg?.notify === false) return false;
   return b.type === "board" || (["agent", "card", "widget", "outputs"].includes(b.type) && (!b.item?.live || b.explicit));
 }
 

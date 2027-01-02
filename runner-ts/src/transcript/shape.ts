@@ -553,7 +553,7 @@ export function silentTurnSteps(steps: Steps): Set<number> {
     if (!turn.length) return;
     const all = () => turn.forEach(([idx]) => silent.add(idx));
     if (isCompactTurn(turn)) { all(); turn = []; return; }
-    // A quiet send is still visible. Its notify flag controls only the alert.
+    // Quiet sends still update the preview and sort order.
     let visible = false;
     let silentExplicit = false;
     for (const [, kind, status, items] of turn) {

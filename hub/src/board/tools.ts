@@ -200,7 +200,7 @@ export function createTools(b: Board) {
     const attached = parseOr(AttachedOutputsInput, args.attached_outputs, refuse);
     const suggested = normalizeSuggestedReplies(args.suggested_replies);
     const lastMessage = args.last_message === true;
-    const notify = args.notify === false ? 0 : 1;
+    const notify = Number(typeof args.notify === "boolean" ? args.notify : lastMessage);
 
     const rawRefs = list(args.referenced_agent_ids);
     const refIds: string[] = [];

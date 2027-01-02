@@ -400,7 +400,7 @@ it("keeps the original notification age after a delay change and state reload", 
   expect(flush(281)).toMatchObject([{ body: "Reply 2" }]);
 });
 
-it("marks a quiet message unread without alerting or replacing a pending alert", () => {
+it("preserves the unread timestamp and pending alert across a quiet message", () => {
   const { n, session, at, send, flush } = notificationTurn();
   at(1);
   n.updatePresence("phone", "other", true);
@@ -412,7 +412,9 @@ it("marks a quiet message unread without alerting or replacing a pending alert",
   at(10);
   send(2, false);
   expect(flush(10)).toEqual([]);
-  expect(st.unread_at).toBeGreaterThan(first);
+  expect(st.sort_at).toBeGreaterThan(first);
+  expect(st.unread_at).toBe(first);
+  expect(n.unreadCount()).toBe(1);
   at(95);
   expect(flush(95)).toMatchObject([{ body: "Reply 1" }]);
 });
@@ -423,7 +425,8 @@ it.each([false, true])("tracks quiet-only replies with viewer=%s", viewer => {
   at(1);
   send(1, false);
   expect(flush(1)).toEqual([]);
-  expect(n.unreadCount()).toBe(viewer ? 0 : 1);
+  expect(n.unreadCount()).toBe(0);
+  expect(n.sessionState(session.id).unread_at).toBe(0);
   expect(n.sessionState(session.id).deferred_until).toBeFalsy();
   expect(flush(100)).toEqual([]);
 });

@@ -58,6 +58,16 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await expect(body.locator("a time, code time, i")).toHaveCount(0);
     await expect(body).toContainText("<i>09:30 EDT</i>");
   });
+  test("quiet updates stay visible outside the New divider and read receipt", async ({ page }) => {
+    const reply = (ts: number, notify: boolean) => ({
+      id: "reply" + ts, ord: ts, ts, kind: "tool", tool: { name: "user_message", status: "done",
+        msg: { ids: ["msg_" + ts], bubbles: ["Update " + ts], notify } },
+    });
+    await open(page, { unreadBoundary: 99, items: [reply(100, false), reply(101, true), reply(102, false)] });
+    await expect(page.locator(".agent-body")).toHaveText(["Update 100", "Update 101", "Update 102"]);
+    await expect(page.locator(".unread-sep + *")).toContainText("Update 101");
+    await expect.poll(() => reads(page)).toEqual([{ action: "markReadReached", sessionId: "chat", ts: 101 }]);
+  });
   test("a long unread visit starts at New, holds until the tail and retains its marker", async ({ page }) => {
     await open(page, { unreadBoundary: 109 });
     const mark = page.locator(".unread-sep");
