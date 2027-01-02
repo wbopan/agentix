@@ -2,7 +2,7 @@
 // and the posts it is woken with are drawn the way the app draws a swarm: a board card, a spawn card, messages from
 // members. Also: who wrote a prompt the runner delivered (the authored ledger), and @id links.
 
-import { PostWidget, RequestDecision } from "@agentix/protocol";
+import { PostWidget, RecordedRequestDecision } from "@agentix/protocol";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { readObject, writeJsonAtomic } from "../env/fsx";
@@ -214,13 +214,15 @@ export const BOARD_POST_MAX = 1200;
  * of a post or of a spawned agent's brief. */
 export function boardResult(tool: string, shown: Record<string, unknown>, args: Record<string, unknown>, output: string, limit = BOARD_POST_MAX): void {
   if (tool === "request_decision" || tool === "post_widget") {
-    const parsed = (tool === "request_decision" ? RequestDecision : PostWidget).safeParse(args);
-    const ids = messaging.parseSendMessageIds(output);
+    const parsed = (tool === "request_decision" ? RecordedRequestDecision : PostWidget).safeParse(args);
+    // A rejected revision can mention the old message ID without sending a card.
+    const receipt = tool === "request_decision" ? /\bSent (?:interim )?msg_[1-9]\d*\b/.exec(output)?.[0] : output;
+    const ids = messaging.parseSendMessageIds(receipt);
     if (!parsed.success || !ids.length || shown.status !== "done") {
       if (shown.status === "done") shown.status = "failed";
       return;
     }
-    const msg = messaging.buildUserMessagePayload(parsed.data, output);
+    const msg = messaging.buildUserMessagePayload(parsed.data, receipt);
     if (tool === "request_decision") msg.decision_ids = ids;
     if ("widget" in parsed.data) {
       msg.widget = parsed.data.widget;

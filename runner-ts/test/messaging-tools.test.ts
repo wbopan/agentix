@@ -333,6 +333,14 @@ it("accepts real receipts only and normalizes wrapper calls", () => {
   expect(claudeTool("mcp__agentix__request_decision", {}, 3, "msg_1").msg).toBeUndefined();
 });
 
+it("requires a completed send receipt to replay historical decisions", () => {
+  const card = { question: "Choose", options: [{ label: "A", pro: "Fast" }, { label: "B" }] };
+  const replay = (status: number, output: string) => claudeTool("mcp__agentix__request_decision", card, status, output);
+  expect(replay(3, "Sent msg_2.")).toMatchObject({ status: "done", msg: { decision_ids: ["msg_2"] } });
+  expect(replay(7, "Sent msg_2.").msg).toBeUndefined();
+  expect(replay(3, "Cannot revise msg_1.").msg).toBeUndefined();
+});
+
 it("matches hub newline normalization for widget previews and shows questions in summaries", () => {
   const widget = { type: "ui-card", widget_code: "<ui-card>Data</ui-card>" };
   const tool = claudeTool("mcp__agentix__post_widget", { text: "A\r\n\r\nB\rC", widget }, 3, "Sent interim msg_2.");
