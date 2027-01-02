@@ -1,8 +1,28 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { dist, node, setup } from "./cli-fixture";
+
+it("discovers Codex in version manager shims before installing ACP but excludes Agentix guards", () => {
+  const { home, state } = setup();
+  const bin = join(home, "bin");
+  const asdf = join(home, ".asdf/shims");
+  const guards = join(state, "shims");
+  const links = join(home, "links");
+  for (const dir of [bin, asdf, guards, links]) mkdirSync(dir, { recursive: true });
+  for (const dir of [bin, asdf, guards]) writeFileSync(join(dir, "codex"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  symlinkSync(join(guards, "codex"), join(links, "codex"));
+  const find = (path: string) => JSON.parse(execFileSync(node, [join(dist, "runner.mjs"), "engines"], {
+    env: { HOME: home, PATH: path }, encoding: "utf8", timeout: 10000,
+  }));
+  const detected = [{ command: "codex", slot: "codex", adapter: false, ready: false }];
+  expect(find(bin)).toEqual(detected);
+  expect(find(guards)).toEqual([]);
+  expect(find(links)).toEqual([]);
+  expect(find(asdf)).toEqual(detected);
+  expect(find([guards, asdf].join(":"))).toEqual(detected);
+});
 
 it("checks all three PATH logins without a model cache or an auth.json heuristic", () => {
   const { home, state } = setup();
