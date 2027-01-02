@@ -136,6 +136,7 @@ enum SettingsFormat {
 }
 
 /// A value to read, with an optional second line that identifies the item (an email, an error).
+/// Rows also show names the person chose, so the caller localizes.
 struct SettingsValueRow: View {
     let title: String
     var detail: String? = nil
@@ -149,9 +150,9 @@ struct SettingsValueRow: View {
 
     var body: some View {
         LabeledContent {
-            Text(value.localized)
+            Text(value)
         } label: {
-            Text(title.localized)
+            Text(title)
             if let detail, !detail.isEmpty { Text(detail) }
         }
     }
@@ -191,7 +192,7 @@ struct SettingsPolicyToggleRow: View {
                 .disabled(disabled)
                 .settingsReset(isModified, onReset)
         } else {
-            SettingsValueRow(title, value: value ? "On" : "Off")
+            SettingsValueRow(title.localized, value: value ? "On".localized : "Off".localized)
         }
     }
 }
@@ -218,7 +219,7 @@ struct SettingsPolicyChoiceRow<Value: Hashable>: View {
             .disabled(disabled)
             .settingsReset(isModified, onReset)
         } else {
-            SettingsValueRow(title, value: displayValue)
+            SettingsValueRow(title.localized, value: displayValue.localized)
         }
     }
 }
@@ -513,7 +514,7 @@ struct SettingsCustomWordsRow: View {
                 SettingsCustomWordsSheet(words: words, toast: toast, onAdd: onAdd, onRemove: onRemove)
             }
         } else {
-            SettingsValueRow("Custom words", value: words.isEmpty ? "None" : "\(words.count)")
+            SettingsValueRow("Custom words".localized, value: words.isEmpty ? "None".localized : "\(words.count)")
         }
     }
 }

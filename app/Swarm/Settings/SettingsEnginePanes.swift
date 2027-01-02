@@ -243,7 +243,7 @@ struct ClaudeCodeEnginePane: View {
 
         EngineAccountsSection(
             accounts: claudeAccounts,
-            kind: { $0.isGateway ? "Gateway" : "Official" },
+            kind: { $0.isGateway ? "Gateway".localized : "Official".localized },
             detail: { gatewayDetail[$0.id] },
             unlisted: gateways.filter { !accountIDs.contains($0.slot) }.map { ($0.slot, gatewayDetail[$0.slot] ?? "") }
         )
@@ -511,7 +511,7 @@ private struct EngineAccountsSection: View {
                     SettingsValueRow(account.name, detail: detail(account) ?? account.email, value: kind(account))
                 }
                 ForEach(unlisted, id: \.0) { name, model in
-                    SettingsValueRow(name, detail: model, value: "Gateway")
+                    SettingsValueRow(name, detail: model, value: "Gateway".localized)
                 }
             }
         }
@@ -540,7 +540,7 @@ struct InstructionsSection: View {
                 if let footnote { SettingsFootnote(footnote) }
             }
         } else if let error = data.instructionsError {
-            Section(title) { SettingsValueRow("Unavailable", detail: error, value: "") }
+            Section(title) { SettingsValueRow("Unavailable".localized, detail: error, value: "") }
         }
     }
 }

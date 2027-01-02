@@ -52,7 +52,7 @@ const hub = check("hub/src/locales", "say", files("hub/src", /\.ts$/), ["web/log
 function checkApp() {
   const text = files("app/Swarm", /\.swift$/).concat(files("app/Packages/AgentixCore/Sources", /\.swift$/)).map(read).join("\n").replace(/^\s*\/\/.*$/gm, "");
   const literal = String.raw`"((?:[^"\\\n]|\\.)*)"`;
-  const views = "Button|Text|Label|Picker|Section|Toggle|Menu|CommandMenu|LabeledContent|ContentUnavailableView|TextField|SecureField|accessibilityLabel|accessibilityHint|help|navigationTitle|alert|confirmationDialog|SettingsToggleRow|SettingsFootnote|SettingsValueRow|sectionHeader|ModalGlass\\w+|RuntimeEmptyState|RuntimeGroupCard|quickAction|Action|ActionError|reportActionError|show|offerUndo";
+  const views = "Button|Text|Label|Picker|Section|Toggle|Menu|CommandMenu|LabeledContent|ContentUnavailableView|TextField|SecureField|accessibilityLabel|accessibilityHint|help|navigationTitle|alert|confirmationDialog|SettingsToggleRow|SettingsFootnote|sectionHeader|ModalGlass\\w+|RuntimeEmptyState|RuntimeGroupCard|quickAction|Action|ActionError|reportActionError|show|offerUndo";
   const call = new RegExp(String.raw`(?<!\w)(?:${views})\(\s*(?:title: )?(?:${literal}|[^"()\n]{1,70}\? ${literal} : ${literal})`, "g");
   // Literals with `.localized`, the command table, and the second string of an error or an undo.
   const marked = new RegExp(String.raw`${literal}\.localized|make\("\w+", ${literal}|name: \{[^}\n]*\? ${literal} : ${literal}|(?:name|message): ${literal}`, "g");
@@ -62,7 +62,7 @@ function checkApp() {
   const tags = OTHERS.map((lang) => (lang === "zh" ? "zh-Hans" : lang));
   const count = (s) => (s.match(/%@/g) ?? []).length;
   // AppKit and UIKit take a String and never look it up.
-  const plain = new RegExp(String.raw`(?:MenuAction\.item\(|(?:NSMenuItem|UIAction|UIMenu|UIAlertAction|UIAlertController)\(title: |\.textPrompt\(|setAccessibilityLabel\(|(?:accessibilityLabel|placeholder|toolTip) = )${literal}(?!\.localized)`, "g");
+  const plain = new RegExp(String.raw`(?:SettingsValueRow\(|MenuAction\.item\(|(?:NSMenuItem|UIAction|UIMenu|UIAlertAction|UIAlertController)\(title: |\.textPrompt\(|setAccessibilityLabel\(|(?:accessibilityLabel|placeholder|toolTip) = )${literal}(?!\.localized)`, "g");
   for (const [, key] of text.matchAll(plain)) if (/[A-Za-z]{2}/.test(key.replace(/\\\([^()]*\)/g, ""))) problems.push(`app/Swarm: ${JSON.stringify(key)} needs .localized`);
   for (const key of shown) if (!strings[key]) problems.push(`app/Swarm/Localizable.xcstrings: missing ${JSON.stringify(key)}`);
   for (const [key, entry] of Object.entries(strings)) {

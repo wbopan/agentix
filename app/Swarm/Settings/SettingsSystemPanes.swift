@@ -26,7 +26,7 @@ struct EnvironmentSandboxPane: View {
             secretsSection(env)
             toolsSection(env)
         } else if let error = store.envError {
-            Section { SettingsValueRow("Environment", detail: error, value: "Unavailable") }
+            Section { SettingsValueRow("Environment".localized, detail: error, value: "Unavailable".localized) }
         } else {
             Section { SettingsLoadingRow() }
         }
@@ -275,7 +275,7 @@ struct EnvironmentAdvanced: View {
                     }
                     .settingsReset(sandbox.configured != "auto") { data.saveSandbox(model, choice: "auto") }
                 } else {
-                    SettingsValueRow("Sandbox", value: "Automatic")
+                    SettingsValueRow("Sandbox".localized, value: "Automatic".localized)
                 }
             } footer: {
                 if let sandbox = data.config.value?.runtime?.sandbox {
@@ -487,19 +487,19 @@ struct NetworkServicesPane: View {
 
         return Section("Services") {
             if let drive = store.envConfig?.driveInfo {
-                SettingsValueRow("Cloud drive", value: mounted.map { $0 ? "Mounted" : "Not mounted" } ?? (drive.enabled ? "On" : "Off"))
+                SettingsValueRow("Cloud drive".localized, value: mounted.map { $0 ? "Mounted".localized : "Not mounted".localized } ?? (drive.enabled ? "On".localized : "Off".localized))
             } else if let mounted {
-                SettingsValueRow("Cloud drive", value: mounted ? "Mounted" : "Not mounted")
+                SettingsValueRow("Cloud drive".localized, value: mounted ? "Mounted".localized : "Not mounted".localized)
             }
             ForEach(configured) { service in
                 SettingsValueRow(
                     service.name,
-                    value: running[service.name].map { $0 ? "Running" : "Stopped" } ?? (service.enabled ? "On" : "Off")
+                    value: running[service.name].map { $0 ? "Running".localized : "Stopped".localized } ?? (service.enabled ? "On".localized : "Off".localized)
                 )
             }
             if configured.isEmpty {
                 ForEach(reported) { service in
-                    SettingsValueRow(service.name, value: service.running ? "Running" : "Stopped")
+                    SettingsValueRow(service.name, value: service.running ? "Running".localized : "Stopped".localized)
                 }
             }
             SettingsPolicyIntRow(

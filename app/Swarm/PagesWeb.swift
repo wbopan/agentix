@@ -454,7 +454,7 @@ struct PageChrome: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .navigationTitle(title.localized)
+            .navigationTitle(title)
             .inlineNavigationTitle()
             .navigationBarBackButtonHidden(back != nil)
             .toolbar {
@@ -500,7 +500,7 @@ struct MemoryView: View {
             }
         }
             .background(compact ? Color.pageGroup : Color.pageList)
-            .modifier(PageChrome(title: host?.detailTitle ?? "Wiki", back: pushed ? { host?.command("back") } : nil))
+            .modifier(PageChrome(title: host?.detailTitle ?? "Wiki".localized, back: pushed ? { host?.command("back") } : nil))
             .toolbar {
                 if !pushed {
                     ToolbarItemGroup(placement: .primaryAction) {
@@ -659,7 +659,7 @@ struct ChannelsView: View {
             .onChange(of: wide) { _, w in host?.setTop(w ? geo.safeAreaInsets.top : 0) }
         }
         .background(Color.paper)
-        .modifier(PageChrome(title: "Channels"))
+        .modifier(PageChrome(title: "Channels".localized))
         .navigationBarBackgroundHidden()
         .toolbar {
             // Wide windows pick the channel from the page's own list (top left); the iPhone has no

@@ -109,7 +109,7 @@ struct CoordinationPane: View {
                 }
                 .settingsReset(setting.choice != "send-immediately") { data.save(model, setting.key, "send-immediately") }
             } else {
-                SettingsValueRow("Messages while working", value: (model.meta?.steering ?? true) ? "Steer" : "Queue")
+                SettingsValueRow("Messages while working".localized, value: (model.meta?.steering ?? true) ? "Steer".localized : "Queue".localized)
             }
             SettingsPolicyIntRow(
                 title: "Split long replies",

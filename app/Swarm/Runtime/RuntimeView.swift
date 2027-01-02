@@ -98,7 +98,7 @@ struct EnvironmentView: View {
         }
         .animation(reduceMotion ? nil : Motion.toast, value: store.toastMessage)
         .background(Color.toolsCanvas)
-        .modifier(PageChrome(title: pushedTitle ?? "Runtime", back: pushed ? { store.selectedPlugin = nil } : nil))
+        .modifier(PageChrome(title: pushedTitle ?? "Runtime".localized, back: pushed ? { store.selectedPlugin = nil } : nil))
 #if os(macOS)
         .toolbar(removing: (!compact && !pushed) ? .title : nil)
 #endif
