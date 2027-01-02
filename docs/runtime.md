@@ -44,6 +44,8 @@ If you previously enabled one, run `systemctl --user disable --now agentix-watch
 Move the unloaded plist out of LaunchAgents. Stop any foreground `runtime/keep.sh watch` supervisor too.
 Keep `~/.local/state/memory-maintainer/` intact. While another watcher holds `watch.lock`, the Hub
 skips its scan and retries the lock a minute later, resuming from the same pending batch.
+If the old service exits after posting to the upgraded Hub, the Hub checks the saved batch
+against its delivery receipt before adding newer messages.
 
 ## Run the single-process Hub in the foreground
 

@@ -532,6 +532,8 @@ class RuntimeTest(unittest.TestCase):
                     (name,token,channel,machine,cwd,engine,model,session_id,delivered,created)
                     VALUES (?,?,?,?,'~/workspace','test','test',?,0,?)""",
                            (name, name, name, machine, session, int(time.time() * 1000)))
+            db.execute("""INSERT INTO posts (channel,n,sender,text,ts)
+                VALUES ('memory-maintainer',1,'memory-maintainer','Ready',?)""", (int(time.time() * 1000),))
         self.cli("./agentix", "up", "--port", self.port)
         deadline = time.monotonic() + 10
         while status() == "starting" and time.monotonic() < deadline:
@@ -541,6 +543,30 @@ class RuntimeTest(unittest.TestCase):
         log = (self.home / ".agentix/logs/hub.log").read_text()
         self.assertNotIn("maintainer is not on this runner", log)
         self.assertNotIn("Memory scan failed", log)
+
+        # A legacy watcher has no batch ID. Stop before it can clear the seven
+        # messages, then append a new one that must survive the handover.
+        def post(session, **args):
+            return self.cli("python3", "runtime/board.py", "--session", session, "post", "--json",
+                            json.dumps({"channel": "memory-maintainer", "to": ["memory-maintainer"], **args}))
+
+        post("maintainer-session", at="2099-01-01T00:00:00Z", title="Dream", text="Dream")
+        batch = {"title": "Memory catch-up for 7 messages in 1 threads", "text": "Catch up"}
+        receipt = post("watch-memory", **batch)
+        self.assertIn("Posted memory-maintainer#", receipt)
+        self.assertEqual(post("watch-memory", **batch), receipt)
+        self.cli("./agentix", "down")
+        with (project / "chat.jsonl").open("a") as transcript:
+            transcript.write(json.dumps({"type": "user", "uuid": "7", "timestamp": stamp,
+                                         "message": {"content": "new question"}}) + "\n")
+        self.cli("./agentix", "up", "--port", self.port)
+        deadline = time.monotonic() + 10
+        while status() == "starting" and time.monotonic() < deadline:
+            time.sleep(.1)
+        self.assertEqual(status(), "active")
+        self.assertEqual(json.loads(state.read_text())["pending"]["sample"]["count"], 1)
+        with closing(sqlite3.connect(self.home / ".agentix/hub/hub.db")) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM posts WHERE title=?", (batch["title"],)).fetchone()[0], 1)
 
     def test_service(self):
         try:

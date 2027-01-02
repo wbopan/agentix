@@ -1,9 +1,25 @@
 import { execFile, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import type { Hub } from "./hub";
 import type { Row, ToolResult } from "./board/base";
 
 const target = "memory-maintainer";
+
+// Old daemons checkpoint before posting and hold watch.lock until they exit.
+// Bind the receipt to those exact bytes, even when the reply never gets saved.
+function legacyBatch() {
+  try {
+    const raw = readFileSync(path.join(homedir(), ".local/state", target, "watch.json"));
+    const state = JSON.parse(raw.toString());
+    if (state.sending || !Object.keys(state.pending).length) return;
+    return "legacy:" + createHash("sha256").update(raw).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
 
 /** The local Hub schedules one bounded scan at a time. Python owns the cursor and
  * the cross-version lock, including during migration from a standalone service. */
@@ -37,24 +53,29 @@ export class MemoryWatcher {
     return !!this.maintainer() && this.hub.board.policies.memoryWatcherEnabled;
   }
 
+  legacyDelivered(checkpoint: unknown) {
+    return typeof checkpoint === "string" && /^[0-9a-f]{64}$/.test(checkpoint) &&
+      !!this.hub.board.one("SELECT 1 FROM memory_receipts WHERE id=?", "legacy:" + checkpoint);
+  }
+
   // No await between eligibility and the write. A scan may have started before
   // a policy change, archive or kill. A lost reply must not cause another wake.
   post(me: Row, args: Row, status?: string): ToolResult {
     const board = this.hub.board;
-    const id = args.memory_batch_id;
+    const batch = args.memory_batch_id;
     const deferred = { text: "Memory batch deferred.", isError: false };
-    if (id !== undefined && (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id))) return deferred;
+    if (batch !== undefined && (typeof batch !== "string" || !/^[0-9a-f]{32}$/.test(batch))) return deferred;
     if (args.channel !== target || !Array.isArray(args.to) || args.to.length !== 1 ||
         args.to[0] !== target || args.at) return deferred;
+    const id = batch ?? legacyBatch();
+    if (!id) return deferred;
     return board.atomic(() => {
-      if (id) {
-        const saved = board.one("SELECT receipt FROM memory_receipts WHERE id=?", id);
-        if (saved) return { text: String(saved.receipt), isError: false };
-      }
+      const saved = board.one("SELECT receipt FROM memory_receipts WHERE id=?", id);
+      if (saved) return { text: String(saved.receipt), isError: false };
       if (!this.available || !this.armed() || board.agent(target)?.working ||
           (status !== "idle" && status !== "ready")) return deferred;
       const result = board.call(me, "post", args);
-      if (id && !result.isError) board.sql.exec("INSERT INTO memory_receipts(id, receipt) VALUES (?, ?)", id, result.text);
+      if (!result.isError) board.sql.exec("INSERT INTO memory_receipts(id, receipt) VALUES (?, ?)", id, result.text);
       return result;
     });
   }
@@ -75,6 +96,7 @@ export class MemoryWatcher {
     this.generation++;
     this.result = "starting";
     clearTimeout(this.timer);
+    this.child?.kill();
     if (session && !this.child) this.schedule(0);
   }
 

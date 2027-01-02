@@ -73,9 +73,17 @@ def scan(state, now, quiet=QUIET, preview=False):
     # The directory also retains archived sessions. A legacy service uses
     # the same Hub eligibility check as a managed scan before writing state.
     if not preview:
-        listing = board("agents")
-        if listing.get("_meta", {}).get("agentix/memory", {}).get("available") is not True:
+        probe = {}
+        if state.get("pending") and "sending" not in state:
+            probe["memory_checkpoint"] = hashlib.sha256((STATE / "watch.json").read_bytes()).hexdigest()
+        listing = board("agents", **probe)
+        memory = listing.get("_meta", {}).get("agentix/memory", {})
+        if memory.get("available") is not True:
             return False
+        # A stopped standalone daemon may have posted this exact checkpoint.
+        # Keep its seen IDs so only messages arriving since then enter the next batch.
+        if memory.get("legacy_delivered") is True:
+            state.update(pending={}, posted=now)
     # Resolve a lost receipt before merging newer messages into this batch.
     # The Hub returns the original receipt when the post already committed.
     if not preview and "sending" in state:
