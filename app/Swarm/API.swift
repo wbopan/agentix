@@ -896,7 +896,7 @@ struct API {
                     throw APIError.status(http.statusCode, "")
                 }
                 let topic = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Agentix-APNs")
-                queue.push(ServerEvent(type: "notification_mode", id: topic))
+                queue?.push(ServerEvent(type: "notification_mode", id: topic))
                 connected = true
                 var connection = NetworkTiming.headers(response)
                 connection["route"] = route.rawValue
