@@ -1159,7 +1159,7 @@ struct SidebarRow<Items: View>: View {
                 rowLabel
             } else {
                 Button(action: open) { rowLabel }
-                    .accessibilityValue(model.agentState(session.id) == .asking ? "Waiting on you" : unread ? "Unread" : "")
+                    .accessibilityValue(model.agentState(session.id) == .asking ? "Waiting on you".localized : unread ? "Unread".localized : "")
 #if os(macOS)
                     .buttonStyle(.plain)
 #else

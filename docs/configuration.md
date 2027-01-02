@@ -28,8 +28,8 @@ back to English:
 | Web client | The browser's language. |
 | Native app | The system's language, or the one set for Agentix in the system's settings. |
 
-`--lang <code>`, or the language picked during first-run setup, replaces the detected one for replies, notices and
-the web client, and is remembered. `--lang auto` goes back to detection. Installs from before detection keep the
+`--lang <code>`, or a language picked during first-run setup, replaces the detected one for replies, notices and the
+web client, and is remembered. Setup starts on Automatic, which keeps detection on. `--lang auto` goes back to it. Installs from before detection keep the
 language they saved until you pass `--lang`.
 
 Instructions that agents read stay in English and name the language to reply in. Tool steps reported by an engine

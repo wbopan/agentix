@@ -40,7 +40,8 @@ struct OnboardingView: View {
     @State private var verifiedStatus: OnboardingStatusResponse?
 
     @State private var displayName = ""
-    @State private var replyLang = AppLanguage.current
+    /// Nil leaves the Hub following its system.
+    @State private var replyLang: String?
     @State private var selectedGoals: Set<OnboardingGoal> = Set(OnboardingGoal.defaultSelection)
     @State private var launching = false
     @State private var launchError: String?
@@ -383,7 +384,11 @@ struct OnboardingView: View {
                                 .font(.ui(size: 13.5))
                             Spacer()
                             Picker("Reply Language", selection: $replyLang) {
-                                ForEach(AppLanguage.all, id: \.self) { Text(verbatim: AppLanguage.name($0)).tag($0) }
+                                if let person = verifiedStatus?.person, person.langAuto == true {
+                                    let detected = AppLanguage.name(person.lang)
+                                    Text("Automatic (\(detected))").tag(String?.none)
+                                }
+                                ForEach(AppLanguage.all, id: \.self) { Text(verbatim: AppLanguage.name($0)).tag(String?.some($0)) }
                             }
                             .pickerStyle(.menu)
                             .labelsHidden()
@@ -663,7 +668,7 @@ struct OnboardingView: View {
         if displayName.isEmpty, person.name.lowercased() != "the user" {
             displayName = person.name
         }
-        replyLang = person.langAuto == true ? AppLanguage.current : person.lang
+        replyLang = person.langAuto == true ? nil : person.lang
     }
 
     private func acceptVerifiedHub(
@@ -839,7 +844,7 @@ struct OnboardingView: View {
                     completed: true,
                     needsOnboarding: false,
                     setupStatus: "ready",
-                    person: OnboardingPerson(id: current.person.id, name: displayName.isEmpty ? current.person.name : displayName, lang: replyLang),
+                    person: OnboardingPerson(id: current.person.id, name: displayName.isEmpty ? current.person.name : displayName, lang: replyLang ?? current.person.lang, langAuto: replyLang == nil ? current.person.langAuto : false),
                     machine: current.machine,
                     engines: current.engines,
                     repos: current.repos,
@@ -878,7 +883,7 @@ struct OnboardingView: View {
                     completed: true,
                     needsOnboarding: false,
                     setupStatus: "none",
-                    person: OnboardingPerson(id: current.person.id, name: displayName.isEmpty ? current.person.name : displayName, lang: replyLang),
+                    person: OnboardingPerson(id: current.person.id, name: displayName.isEmpty ? current.person.name : displayName, lang: replyLang ?? current.person.lang, langAuto: replyLang == nil ? current.person.langAuto : false),
                     machine: current.machine,
                     engines: current.engines,
                     repos: current.repos,

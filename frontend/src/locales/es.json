@@ -35,6 +35,7 @@
   "Auto": "Automático",
   "Auto compact": "Compactación automática",
   "Auto recycle": "Reciclaje automático",
+  "Automatic ({language})": "Automático ({language})",
   "Back": "Atrás",
   "Background task": "Tarea en segundo plano",
   "Background task \"{name}\" finished": "La tarea en segundo plano «{name}» ha terminado",

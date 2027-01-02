@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { loadList } from "./data";
-import { LANGS, LANGUAGES } from "@agentix/protocol/lang";
+import { LANGS, LANGUAGES, type Lang } from "@agentix/protocol/lang";
 import { applyLanguage } from "./host";
 import { api } from "./hub";
-import { lang, t } from "../shared/i18n";
+import { t } from "../shared/i18n";
 
 interface Setup {
   needs_onboarding: boolean;
@@ -11,7 +11,7 @@ interface Setup {
   setup_session?: string;
   setup_error?: string;
   engines: { id: string; label: string }[];
-  person: { name: string; lang: string };
+  person: { name: string; lang: Lang; lang_auto: boolean };
 }
 
 export function Onboarding() {
@@ -50,13 +50,14 @@ export function Onboarding() {
 
   async function submit(form: HTMLFormElement, skip: boolean) {
     const data = new FormData(form);
+    const chosen = data.get("lang") || undefined; // Empty for Automatic, which leaves detection on.
     setBusy(true);
     setError("");
     try {
       await api("POST", "/v1/onboarding/start", {
-        name: data.get("name"), lang: data.get("lang"), engine: skip ? undefined : data.get("engine"), skip,
+        name: data.get("name"), lang: chosen, engine: skip ? undefined : data.get("engine"), skip,
       });
-      applyLanguage(data.get("lang"));
+      if (chosen) applyLanguage(chosen);
       if (skip) setDismissed(true);
       else setAttempt(n => n + 1);
     } catch (e) {
@@ -74,7 +75,8 @@ export function Onboarding() {
     <form onSubmit={event => { event.preventDefault(); void submit(event.currentTarget, false); }}>
       <label>{t("Name")}<input name="name" maxLength={80} placeholder={t("Optional")}
         defaultValue={setup.person.name === "the user" ? "" : setup.person.name} /></label>
-      <label>{t("Language")}<select name="lang" defaultValue={lang()}>
+      <label>{t("Language")}<select name="lang" defaultValue={setup.person.lang_auto ? "" : setup.person.lang}>
+        {setup.person.lang_auto && <option value="">{t("Automatic ({language})", { language: LANGUAGES[setup.person.lang].label })}</option>}
         {LANGS.map(code => <option key={code} value={code}>{LANGUAGES[code].label}</option>)}
       </select></label>
       {!!setup.engines.length && <label>{t("Engine")}<select name="engine" required>

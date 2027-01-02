@@ -1604,6 +1604,23 @@ test("the client follows the browser's language unless the person chose one", as
   expect(await open("ja", false)).toEqual({ signInButton: "サインイン", lang: "ja", placeholder: "何でも聞いてください" });
 });
 
+test("setup leaves language detection on until the person picks a language", async ({ page }) => {
+  for (const pick of [undefined, "ja"]) {
+    const board = await startHub({ id: "user", name: "the user", lang: "ja", langAuto: true });
+    try {
+      await page.goto(board.url + "/?token=" + encodeURIComponent(board.token));
+      const setup = page.getByRole("region", { name: "First run" });
+      const language = setup.getByLabel("Language");
+      await expect(language.locator("option:checked")).toHaveText("Automatic (日本語)");
+      if (pick) await language.selectOption(pick);
+      await setup.getByRole("button", { name: "Skip" }).click();
+      await expect(setup).toHaveCount(0);
+      await expect(page.locator("html")).toHaveAttribute("lang", pick ?? "en");
+      expect(await (await page.request.get(board.url + "/person.json")).json()).toMatchObject({ lang: "ja", lang_auto: !pick });
+    } finally { await board.close(); }
+  }
+});
+
 test("a language chosen during setup reaches the pages already open and keeps what they show", async ({ browser }) => {
   const board = await startHub({ id: "user", name: "the user", lang: "zh-Hant", langAuto: true });
   const context = await browser.newContext({ locale: "fr-FR" });

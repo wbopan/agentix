@@ -14,7 +14,7 @@ enum APIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .status(let code, let text): text.isEmpty ? "HTTP \(code)" : "HTTP \(code): \(text)"
-        case .badURL: "Bad server address"
+        case .badURL: "Bad server address".localized
         }
     }
 }

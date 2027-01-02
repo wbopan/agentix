@@ -35,6 +35,7 @@
   "Auto": "자동",
   "Auto compact": "자동 압축",
   "Auto recycle": "자동 재활용",
+  "Automatic ({language})": "자동({language})",
   "Back": "뒤로",
   "Background task": "백그라운드 작업",
   "Background task \"{name}\" finished": "백그라운드 작업 \"{name}\" 완료",

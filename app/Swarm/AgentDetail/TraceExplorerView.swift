@@ -626,10 +626,10 @@ struct TraceExplorerView: View {
 
     private func eventDivider(_ item: Item) -> some View {
         let label: String = switch item.event {
-        case "compacted": "Context compacted"
-        case "recycled": "Context recycled"
-        case "moved": item.body.isEmpty ? "Session moved" : item.body
-        default: item.body.isEmpty ? "Event" : item.body
+        case "compacted": "Context compacted".localized
+        case "recycled": "Context recycled".localized
+        case "moved": item.body.isEmpty ? "Session moved".localized : item.body
+        default: item.body.isEmpty ? "Event".localized : item.body
         }
         return HStack(spacing: 8) {
             Rectangle().fill(Color.cardHairline).frame(height: 0.5)
@@ -697,14 +697,14 @@ struct TraceExplorerView: View {
 
     private func pendingRow(_ item: Item, isSelected: Bool) -> some View {
         let failed = item.local == "failed"
-        let badge = failed ? "Not sent" : "Queued"
+        let badge = failed ? "Not sent".localized : "Queued".localized
         let isUserLike = item.kind == "user" || !(item.cite?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let preview: String = {
             if isUserLike {
                 let raw = (item.cite?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? item.body
                 return plainPreview(raw)
             }
-            let who = literalPreview(item.sender.map { "@\($0)" } ?? (item.source == "timer" ? "Scheduled" : "Wake"), maxChars: 48)
+            let who = literalPreview(item.sender.map { "@\($0)" } ?? (item.source == "timer" ? "Scheduled".localized : "Wake".localized), maxChars: 48)
             let body = boundedInboxPreview(item.body)
             return [who, body].filter { !$0.isEmpty }.joined(separator: " ")
         }()
@@ -846,7 +846,7 @@ struct TraceExplorerView: View {
         if role == .live {
             TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
                 let sec = item.ts.map { max(0.1, ctx.date.timeIntervalSince1970 - $0) }
-                Text(sec.map(StepText.duration) ?? "Live")
+                Text(sec.map(StepText.duration) ?? "Live".localized)
                     .font(.ui(size: 11, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(Color.primary)
@@ -898,7 +898,7 @@ struct TraceExplorerView: View {
             let raw = (item.cite?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? item.body
             return ("", plainPreview(raw), false)
         case .peer:
-            let who = literalPreview(item.sender.map { "@\($0)" } ?? (item.source == "timer" ? "Scheduled" : "Wake"), maxChars: 48)
+            let who = literalPreview(item.sender.map { "@\($0)" } ?? (item.source == "timer" ? "Scheduled".localized : "Wake".localized), maxChars: 48)
             return (who, boundedInboxPreview(item.body), false)
         case .reply:
             let txt = item.userMessageText ?? item.body
@@ -941,7 +941,7 @@ struct TraceExplorerView: View {
     private func turnOriginLabel(_ turn: TraceTurn) -> String {
         if turn.isUserTriggered { return "You" }
         if let sender = turn.opener?.sender, !sender.isEmpty { return "@\(sender)" }
-        if turn.opener?.source == "timer" { return "Timer" }
+        if turn.opener?.source == "timer" { return "Timer".localized }
         return ""
     }
 

@@ -200,7 +200,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         // Keep native scrolling and caret reveal enabled even before overflow:
         // a disabled UITextView can report only its bounds as its content size.
         textView.alwaysBounceVertical = false
-        textView.accessibilityLabel = "Message"
+        textView.accessibilityLabel = "Message".localized
         textView.accessibilityIdentifier = "composer-input"
         applyTextStyle()
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: nil)
@@ -1175,7 +1175,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private func inspectAnnotation(id: String) {
         guard let ann = annotations.first(where: { $0.id == id }) else { return }
         guard let presenter = nearestViewController() else { return }
-        let title = ann.source.label.isEmpty ? "Annotation" : ann.source.label
+        let title = ann.source.label.isEmpty ? "Annotation".localized : ann.source.label
         var messageParts: [String] = []
         if !ann.excerpt.isEmpty {
             messageParts.append(String(ann.excerpt.prefix(240)))
@@ -1194,7 +1194,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             field.clearButtonMode = .whileEditing
         }
         if let attID = ann.attachmentID {
-            alert.addAction(UIAlertAction(title: "View Crop", style: .default) { [weak self] _ in
+            alert.addAction(UIAlertAction(title: "View Crop".localized, style: .default) { [weak self] _ in
                 self?.onEvent?(.previewImages(urls: ["swarm://draft/\(attID)"], index: 0))
             })
         }
@@ -1379,7 +1379,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         switch kind {
         case .send: actionButton.show(.send, label: "Send", animated: canAnimate)
         case .stop: actionButton.show(.stop, label: "Stop", animated: canAnimate)
-        case .stopping: actionButton.show(.spinner(onAccent: false), label: "Stopping", animated: canAnimate)
+        case .stopping: actionButton.show(.spinner(onAccent: false), label: "Stopping".localized, animated: canAnimate)
         case .voice: actionButton.show(.voice, label: "Voice input", animated: canAnimate)
         case .continueTurn: break
         }
@@ -2107,7 +2107,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         voice.preDraft = draft
         voice.preBefore = ns.substring(to: start)
         voice.preAfter = ns.substring(from: end)
-        voice.text = "Preparing microphone…"
+        voice.text = "Preparing microphone…".localized
         voice.utterances = []
         voice.hold = hold
         voice.phase = .recording
@@ -2401,7 +2401,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             exitVoice(restore: true)
         case "error":
             if voice.phase != .idle { exitVoice(restore: true) }
-            showError((msg["message"] as? String) ?? "Voice input failed", clearAfter: 4)
+            showError((msg["message"] as? String) ?? "Voice input failed".localized, clearAfter: 4)
         default:
             break
         }
@@ -3208,7 +3208,7 @@ extension ComposerView: UIContextMenuInteractionDelegate, UIDragInteractionDeleg
         ) { [weak self, weak sourceView = interaction.view] _ in
             var actions: [UIMenuElement] = [
                 UIAction(
-                    title: isImage ? "Preview" : "Quick Look",
+                    title: isImage ? "Preview".localized : "Quick Look".localized,
                     image: UIImage(systemName: "eye")
                 ) { _ in
                     guard let self else { return }

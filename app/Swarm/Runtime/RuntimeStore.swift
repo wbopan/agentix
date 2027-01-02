@@ -115,7 +115,7 @@ final class RuntimeStore {
             usageError = nil
         } catch {
             guard !Self.isCancellation(error) else { return }
-            usageError = "Couldn’t refresh accounts"
+            usageError = "Couldn’t refresh accounts".localized
         }
     }
 
@@ -127,7 +127,7 @@ final class RuntimeStore {
             agentUsageErrors[days] = nil
         } catch {
             guard !Self.isCancellation(error) else { return }
-            agentUsageErrors[days] = "Couldn’t refresh agent usage"
+            agentUsageErrors[days] = "Couldn’t refresh agent usage".localized
         }
     }
 
@@ -187,7 +187,7 @@ final class RuntimeStore {
             applyEnvPluginStates()
         } catch {
             guard !Self.isCancellation(error) else { return }
-            pluginsError = "Couldn’t refresh plugins"
+            pluginsError = "Couldn’t refresh plugins".localized
         }
         if let selected = selectedPlugin, !Task.isCancelled {
             await loadPluginDetail(selected, api: api)
@@ -219,7 +219,7 @@ final class RuntimeStore {
             pluginDetailErrors[name] = nil
         } catch {
             guard !Self.isCancellation(error) else { return }
-            pluginDetailErrors[name] = "Couldn’t refresh plugin details"
+            pluginDetailErrors[name] = "Couldn’t refresh plugin details".localized
         }
     }
 
@@ -247,14 +247,14 @@ final class RuntimeStore {
         } catch {
             guard !Self.isCancellation(error) else { return nil }
         }
-        if checksTotal == 0 { showToast("Couldn’t get a check result") }
+        if checksTotal == 0 { showToast("Couldn’t get a check result".localized) }
         return nil
     }
 
     func runAllChecks(api: API) async {
         guard checksTotal == 0, checkingPlugins.isEmpty else { return }
         let targets = (plugins ?? []).filter { $0.enabled && $0.isServer && $0.isCheckable }.map(\.name)
-        guard !targets.isEmpty else { showToast("No servers to check"); return }
+        guard !targets.isEmpty else { showToast("No servers to check".localized); return }
         checksTotal = targets.count
         checksDone = 0
         defer { checksTotal = 0; checksDone = 0 }
@@ -360,7 +360,7 @@ final class RuntimeStore {
             }
         } catch {
             guard !Self.isCancellation(error) else { return }
-            processesError = "Couldn’t refresh processes"
+            processesError = "Couldn’t refresh processes".localized
         }
     }
 

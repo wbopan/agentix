@@ -574,6 +574,7 @@ final class AppModel {
     private(set) var connectionTrouble = false
     private(set) var connectionStalled = false
     var connectionFailure: ConnectionFailure?
+    /// English: the chat page's host compares it. Localize where it is drawn.
     var connectionNotice: String {
         guard connectionTrouble && loadedOnce else { return "" }
         switch connectionFailure {

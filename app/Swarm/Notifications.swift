@@ -258,7 +258,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             title: "Reply",
             options: [],
             textInputButtonTitle: "Send",
-            textInputPlaceholder: "Answer"
+            textInputPlaceholder: "Answer".localized
         )
         let markReadAction = UNNotificationAction(
             identifier: NotificationConstants.markReadAction,
@@ -870,8 +870,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             } else {
                 await postLocalReplyFailure(
                     title: payload.title ?? "Agentix",
-                    subtitle: "Question expired",
-                    body: "Your answer was saved as a draft.",
+                    subtitle: "Question expired".localized,
+                    body: "Your answer was saved as a draft.".localized,
                     sessionID: sessionID
                 )
             }
@@ -882,7 +882,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             await postLocalReplyFailure(
                 title: payload.title ?? "Agentix",
                 subtitle: "Delivery unconfirmed",
-                body: "Your reply was saved as a draft. Check the chat before resending.",
+                body: "Your reply was saved as a draft. Check the chat before resending.".localized,
                 sessionID: sessionID
             )
         }

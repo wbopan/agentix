@@ -485,17 +485,17 @@ struct PaneOverviewView: View {
         switch bucket {
         case .needsAttention:
             if track.status == .failed {
-                TrackSubtitle(badgeLabel: "Failed", badgeTint: .red, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
+                TrackSubtitle(badgeLabel: "Failed".localized, badgeTint: .red, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
             } else if track.status == .needsInput {
-                TrackSubtitle(badgeLabel: track.inputLabel, badgeTint: Color.orange, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
+                TrackSubtitle(badgeLabel: track.inputLabel.localized, badgeTint: Color.orange, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
             } else {
-                TrackSubtitle(badgeLabel: "Unread", badgeTint: Color.accentColor, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
+                TrackSubtitle(badgeLabel: "Unread".localized, badgeTint: Color.accentColor, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
             }
         case .working:
             if isLiveWorking {
                 TrackSubtitle(badgeLabel: "Working", badgeTint: Color.primary, badgeWeight: .medium, text: plain(track.workingSubtitle))
             } else if isWaitOnly {
-                TrackSubtitle(badgeLabel: "Waiting", badgeTint: Color.ink2, badgeWeight: .medium, text: plain(track.waitingSubtitle))
+                TrackSubtitle(badgeLabel: "Waiting".localized, badgeTint: Color.ink2, badgeWeight: .medium, text: plain(track.waitingSubtitle))
             } else {
                 TrackSubtitle(badgeLabel: nil, badgeTint: Color.ink2, badgeWeight: .regular, text: plain(track.missionText))
             }
@@ -629,8 +629,8 @@ struct PaneOverviewView: View {
                 .hitArea(.circle)
         }
         .buttonStyle(.plain)
-        .help(title)
-        .accessibilityLabel(title)
+        .help(title.localized)
+        .accessibilityLabel(title.localized)
     }
 #endif
 
@@ -1274,7 +1274,7 @@ private struct OverviewWebpageRow: View {
                                 .lineLimit(1)
                             if isLoading { NativeSpinner(size: 12) }
                         }
-                        Text(tab.address.isEmpty ? "New Page" : tab.address)
+                        Text(tab.address.isEmpty ? "New Page".localized : tab.address)
                             .font(.ui(size: 12.5))
                             .foregroundStyle(Color.ink2)
                             .lineLimit(1)

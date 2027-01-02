@@ -302,7 +302,7 @@ final class ComposerDownButton: UIControl {
         default:
             statusDot.isHidden = true
         }
-        accessibilityValue = ["unread": "Unread messages", "waiting": "Waiting for reply"][badge] ?? ""
+        accessibilityValue = ["unread": "Unread messages".localized, "waiting": "Waiting for reply".localized][badge] ?? ""
     }
 
     override var isHighlighted: Bool {

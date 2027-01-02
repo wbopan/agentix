@@ -52,9 +52,11 @@ const hub = check("hub/src/locales", "say", files("hub/src", /\.ts$/), ["web/log
 function checkApp() {
   const text = files("app/Swarm", /\.swift$/).concat(files("app/Packages/AgentixCore/Sources", /\.swift$/)).map(read).join("\n").replace(/^\s*\/\/.*$/gm, "");
   const literal = String.raw`"((?:[^"\\\n]|\\.)*)"`;
-  const views = "Button|Text|Label|Picker|Section|Toggle|Menu|CommandMenu|LabeledContent|ContentUnavailableView|TextField|SecureField|accessibilityLabel|accessibilityHint|help|navigationTitle|alert|confirmationDialog|SettingsToggleRow|SettingsFootnote|SettingsValueRow|sectionHeader|ModalGlass\\w+|RuntimeEmptyState|RuntimeGroupCard";
+  const views = "Button|Text|Label|Picker|Section|Toggle|Menu|CommandMenu|LabeledContent|ContentUnavailableView|TextField|SecureField|accessibilityLabel|accessibilityHint|help|navigationTitle|alert|confirmationDialog|SettingsToggleRow|SettingsFootnote|SettingsValueRow|sectionHeader|ModalGlass\\w+|RuntimeEmptyState|RuntimeGroupCard|quickAction|Action|ActionError|reportActionError|show|offerUndo";
   const call = new RegExp(String.raw`(?<!\w)(?:${views})\(\s*(?:title: )?(?:${literal}|[^"()\n]{1,70}\? ${literal} : ${literal})`, "g");
-  const shown = new Set([...text.matchAll(call)].flatMap((m) => m.slice(1)).filter((key) => key && !key.includes("\\(") && /^[A-Z0-9].*[a-z]{2}/.test(key)));
+  // Literals with `.localized`, the command table, and the second string of an error or an undo.
+  const marked = new RegExp(String.raw`${literal}\.localized|make\("\w+", ${literal}|name: \{[^}\n]*\? ${literal} : ${literal}|(?:name|message): ${literal}`, "g");
+  const shown = new Set([...text.matchAll(call), ...text.matchAll(marked)].flatMap((m) => m.slice(1)).filter((key) => key && !key.includes("\\(") && /^[A-Z0-9].*[a-z]{2}/.test(key)));
   const literals = new Set([...text.matchAll(new RegExp(literal, "g"))].map((m) => m[1].replace(/\\\([^()]*\)/g, "%@")));
   const strings = JSON.parse(read("app/Swarm/Localizable.xcstrings")).strings;
   const tags = OTHERS.map((lang) => (lang === "zh" ? "zh-Hans" : lang));

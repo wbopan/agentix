@@ -454,7 +454,7 @@ struct PageChrome: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .navigationTitle(title)
+            .navigationTitle(title.localized)
             .inlineNavigationTitle()
             .navigationBarBackButtonHidden(back != nil)
             .toolbar {

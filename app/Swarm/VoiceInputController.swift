@@ -116,7 +116,7 @@ final class VoiceInputController {
                 if !cloud {
                     let stream = try await AppleDictation.prepare(language: language) { [weak self] in
                         guard let self, runToken == token else { return }
-                        deliver(["type": "voice", "kind": "preparing", "text": "Downloading dictation files…"])
+                        deliver(["type": "voice", "kind": "preparing", "text": "Downloading dictation files…".localized])
                     } partial: { [weak self] text in
                         guard let self, runToken == token, !streamBroken else { return }
                         if firstPartialAt == nil { firstPartialAt = Date() }
@@ -131,11 +131,11 @@ final class VoiceInputController {
                 let granted = await Self.requestMicrophonePermission()
                 guard runToken == token, case .recording = phase else { return }
                 guard granted else {
-                    fail(token: token, message: "Microphone access denied")
+                    fail(token: token, message: "Microphone access denied".localized)
                     return
                 }
                 guard cloud == VoiceProvider.cloud, !cloud || context == VoiceProvider.context else {
-                    fail(token: token, message: "Voice settings changed. Please start again.")
+                    fail(token: token, message: "Voice settings changed. Please start again.".localized)
                     return
                 }
                 draftID = drafts.begin(chat: ephemeral ? "__inline-ephemeral__" : (sessionId ?? ""),
@@ -155,7 +155,7 @@ final class VoiceInputController {
                     directoryTask = Task { try? await api?.voiceRecordingDirectory() }
                 }
             } catch {
-                fail(token: token, message: "Voice input unavailable: " + error.localizedDescription)
+                fail(token: token, message: String(localized: "Voice input unavailable: \(error.localizedDescription)"))
             }
         }
     }
@@ -163,7 +163,7 @@ final class VoiceInputController {
     func finish(mode: FinishMode) {
         guard case .recording = phase else { return }
         guard startup.microphoneReady else {
-            fail(token: runToken, message: "The microphone wasn’t ready. Wait for Listening before speaking.")
+            fail(token: runToken, message: "The microphone wasn’t ready. Wait for Listening before speaking.".localized)
             return
         }
         let token = runToken
@@ -342,7 +342,7 @@ final class VoiceInputController {
                 // Nothing was said (the draft is gone): same as an empty live final.
                 self.deliverFinal(token: token, text: "", mode: mode)
             } else {
-                self.fail(token: token, message: "Transcription failed. The recording is kept.")
+                self.fail(token: token, message: "Transcription failed. The recording is kept.".localized)
             }
         }
     }
@@ -383,7 +383,7 @@ final class VoiceInputController {
             event["audioPath"] = audioPath
         } else if !ephemeral, !text.isEmpty, UserDefaults.standard.bool(forKey: Prefs.sendAudioAttachment) {
             event["mode"] = "stop"
-            event["attachmentError"] = "Recording unavailable. Review the transcript before sending."
+            event["attachmentError"] = "Recording unavailable. Review the transcript before sending.".localized
         }
         if let id {
             if ephemeral || text.isEmpty {

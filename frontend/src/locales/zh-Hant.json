@@ -35,6 +35,7 @@
   "Auto": "自動",
   "Auto compact": "自動壓縮",
   "Auto recycle": "自動回收",
+  "Automatic ({language})": "自動（{language}）",
   "Back": "返回",
   "Background task": "背景任務",
   "Background task \"{name}\" finished": "背景任務「{name}」已完成",

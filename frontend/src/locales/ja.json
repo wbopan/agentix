@@ -35,6 +35,7 @@
   "Auto": "自動",
   "Auto compact": "自動で圧縮",
   "Auto recycle": "自動でリサイクル",
+  "Automatic ({language})": "自動（{language}）",
   "Back": "戻る",
   "Background task": "バックグラウンドタスク",
   "Background task \"{name}\" finished": "バックグラウンドタスク「{name}」が完了しました",
