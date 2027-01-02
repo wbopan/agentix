@@ -4,6 +4,7 @@ import type { AppState } from "./types";
 export interface PinAnchor {
   el: HTMLElement;
   top: number;
+  height?: number;
 }
 
 export interface PinState {
@@ -75,12 +76,12 @@ export function cardFold(el: HTMLElement, animation: Animation, duration: number
 
 // One projection block can span several viewports. Track the first visible card
 // inside it, or the following content when the reader sees only a folding tail.
-export function readerFoldAnchor(blocks: HTMLElement[], folds: ReadonlyMap<HTMLElement, unknown>): HTMLElement {
+export function readerFoldAnchor(blocks: HTMLElement[], folds: ReadonlyMap<HTMLElement, unknown>, top: number): HTMLElement {
   const block = blocks[0];
   const cards = Array.from(block.querySelectorAll<HTMLElement>(".live-decision, .widget-draft"));
   for (const card of cards) {
     const rect = card.getBoundingClientRect();
-    if (rect.bottom > 0 && (rect.top >= 0 || !folds.has(card))) return card;
+    if (rect.bottom > top && (rect.top >= top || !folds.has(card))) return card;
   }
   return cards.length && blocks[1] ? blocks[1] : block;
 }
@@ -92,6 +93,38 @@ export function layoutDocTop(el: HTMLElement): number {
     return parent.getBoundingClientRect().top + window.scrollY + el.offsetTop;
   }
   return el.getBoundingClientRect().top + window.scrollY;
+}
+
+function isCardBlock(el: HTMLElement): boolean {
+  const type = el.dataset.blockType;
+  return type === "widget" || type === "card" || type === "outputs";
+}
+
+export function captureAnchors(blocks: HTMLElement[], bottom: boolean, top: number): PinAnchor[] {
+  const first = blocks[0];
+  if (!bottom && blocks.length > 1 && isCardBlock(first)) {
+    // A clipped tail shorter than one line cannot hold the reader's place.
+    // Prefer the following message, but keep the top of a tall card stable
+    // when the reader is partway through it.
+    const rect = first.getBoundingClientRect();
+    if (rect.top < top && rect.bottom < top + parseFloat(getComputedStyle(first).lineHeight)) {
+      blocks = blocks.slice(1);
+    }
+  }
+  // A tail card can grow without moving its top. Track its lower edge so
+  // hydration stays in view, while new messages and dock changes keep their glide.
+  return blocks.map(el => ({
+    el, top: layoutDocTop(el), height: bottom && isCardBlock(el) ? el.offsetHeight : undefined,
+  }));
+}
+
+export function pinMovement(pin: PinState, bottom: boolean, fold: FoldAnchor | null): number | undefined {
+  const anchor = pin.anchors.find(({ el }) => el.isConnected && !el.classList.contains("leaving") && !el.classList.contains("kept"));
+  if (!anchor) return;
+  const top = layoutDocTop(anchor.el);
+  if (bottom && fold?.el === anchor.el) return top - fold.top - pin.y;
+  const growth = bottom && anchor.height !== undefined ? anchor.el.offsetHeight - anchor.height : 0;
+  return top - anchor.top + growth;
 }
 
 export function anchorAbove(el: HTMLElement, anchor: HTMLElement | null): boolean {
@@ -134,7 +167,7 @@ export interface MotionDeps {
 export function createMotionController(deps: MotionDeps) {
   let activeHeightAnims = 0;
 
-  function visiblePinAnchors(fromBottom: boolean): HTMLElement[] {
+  function visiblePinAnchors(fromBottom: boolean, top = 0): HTMLElement[] {
     const transcriptEl = deps.getTranscriptEl();
     if (!transcriptEl) return [];
     const slot = transcriptEl.querySelector<HTMLElement>("[data-slot='blocks']");
@@ -151,7 +184,7 @@ export function createMotionController(deps: MotionDeps) {
         const el = child as HTMLElement;
         if (out.length >= 6) break;
         if (el.classList.contains("leaving") || el.classList.contains("kept") || el.classList.contains("meta-host")) continue;
-        if (el.getBoundingClientRect().bottom > 0) out.push(el);
+        if (el.getBoundingClientRect().bottom > top) out.push(el);
       }
     }
     return out;

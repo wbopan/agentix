@@ -188,6 +188,9 @@ typing inside the card queues a direct user message for the original author. The
 choice applies across all conversations. The newest card loads immediately. Older cards load as you scroll to them.
 If a card is unavailable, select Retry to check again without leaving the conversation.
 
+As cards and widgets load, the chat keeps the latest message in view at the bottom.
+If you scroll up, changes above the viewport keep the message you are reading in place.
+
 When a decision closes or you submit or cancel a draft, the card folds into its receipt.
 The chat follows the shrinking card if you are at the bottom and holds your place if you
 have scrolled up. If a wheel gesture finishes late, the chat keeps your final scroll position.
