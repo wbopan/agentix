@@ -658,15 +658,26 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     const bubble = document.querySelector('[data-block-id="dh-a1"] .agent-bubble')!;
     const li = bubble.querySelectorAll("li")[0];
     const bar = bubble.querySelector<HTMLElement>(".msg-hover-bar")!;
+    const pill = bar.querySelector<HTMLElement>(":scope > .msg-hover-pill")!;
+    const userBar = document.querySelector<HTMLElement>('[data-block-id="dh-u1"] .msg-hover-bar')!;
+    const userPill = userBar.querySelector<HTMLElement>(":scope > .msg-hover-pill")!;
     const ts = bubble.querySelector<HTMLElement>(".msg-hover-ts")!;
     const br = bubble.getBoundingClientRect();
     const lr = li.getBoundingClientRect();
     const barR = bar.getBoundingClientRect();
+    const pillR = pill.getBoundingClientRect();
     return {
       liActive: li.classList.contains("hover-unit-active"),
       barLeftDiff: Math.round(barR.left - (br.right + 10)),
       barCenterDiff: Math.round(Math.abs((barR.top + barR.bottom) / 2 - (lr.top + lr.bottom) / 2)),
       tucked: bar.classList.contains("is-tucked"),
+      barHasGlass: bar.classList.contains("glass") || userBar.classList.contains("glass"),
+      pillHasGlass: pill.classList.contains("glass") && userPill.classList.contains("glass"),
+      pillBeforeContent: getComputedStyle(pill, "::before").content,
+      pillAfterContent: getComputedStyle(pill, "::after").content,
+      pillW: Math.round(pillR.width),
+      pillH: Math.round(pillR.height),
+      pillMatchesBar: Math.abs(pillR.width - barR.width) <= 1 && Math.abs(pillR.height - barR.height) <= 1,
       tsText: ts.dataset.tsLabel || "",
       tsDomText: ts.textContent || "",
       tsOutside: ts.dataset.tsOutside || "",
@@ -675,8 +686,11 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   assert(
     hoverLi1.liActive && !hoverLi1.tucked && Math.abs(hoverLi1.barLeftDiff) <= 2 &&
     hoverLi1.barCenterDiff <= 6 && /^Today \d{2}:\d{2}$/.test(hoverLi1.tsText) &&
-    hoverLi1.tsDomText === "" && hoverLi1.tsOutside === "",
-    `Duet hover li#1 geometry/timestamp mismatch: ${JSON.stringify(hoverLi1)}`,
+    hoverLi1.tsDomText === "" && hoverLi1.tsOutside === "" &&
+    !hoverLi1.barHasGlass && hoverLi1.pillHasGlass &&
+    hoverLi1.pillBeforeContent === "none" && hoverLi1.pillAfterContent === "none" &&
+    hoverLi1.pillMatchesBar && hoverLi1.pillH >= 32 && hoverLi1.pillH <= 36 && hoverLi1.pillW <= 100,
+    `Duet hover li#1 geometry/glass/timestamp mismatch: ${JSON.stringify(hoverLi1)}`,
   );
   await page.evaluate(() => { window.__posted = []; });
   await page.locator('[data-block-id="dh-a1"] .msg-hover-btn[data-hover-action="reply"]').click();

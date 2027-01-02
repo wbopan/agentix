@@ -228,11 +228,12 @@ async function runInteractionTests(browser, baseUrl) {
     const pill = document.getElementById("selection-reply");
     const input = pill?.querySelector(".sel-reply-input");
     const hoverBar = document.querySelector('.transcript-blocks [data-block-type="agent"] .msg-hover-bar');
+    const hoverPill = hoverBar?.querySelector('.msg-hover-pill');
     const hbStyle = hoverBar ? getComputedStyle(hoverBar) : null;
     return {
       hasSelClass: document.documentElement.classList.contains("has-selection"),
       pillGlass: Boolean(pill?.classList.contains("glass")),
-      hoverGlass: Boolean(hoverBar?.classList.contains("glass")),
+      hoverGlass: Boolean(hoverPill?.classList.contains("glass")) && !hoverBar?.classList.contains("glass"),
       inputFocused: Boolean(input && document.activeElement === input),
       hoverVisibility: hbStyle?.visibility,
       hoverOpacity: hbStyle?.opacity,

@@ -1503,10 +1503,6 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     left: calc(100% + 10px);
     z-index: 4;
     display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    padding: 3px;
-    border-radius: var(--r-capsule);
     -webkit-user-select: none;
     user-select: none;
     visibility: hidden;
@@ -1514,6 +1510,16 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     transform: translateX(-3px) scale(.96);
     pointer-events: none;
     transition: opacity var(--t-quick) ease, transform var(--t-quick) var(--ease-out-soft), visibility 0s linear var(--t-quick);
+  }
+  /* Keep Liquid Glass on an inner pill with zero overflowing pseudo-elements: macOS WebKit
+     sizes `-apple-system-glass-material` to the element's visual overflow bounds, so placing
+     `.glass` on `.msg-hover-bar` inflates the glass over its `::before` hover bridge. */
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: var(--r-capsule);
   }
   /* Invisible horizontal hover bridge across the 10 px gap so moving from a hovered paragraph
      (including top/bottom lines of a multi-line block) onto the right-side action pill never drops `:hover`. */
@@ -1528,11 +1534,13 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
   /* Compact vertical right-gutter rail when narrow Mac panes lack horizontal pill room
      (keeps every button completely outside `.agent-body` so links and selection are never blocked). */
   html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar.is-rail {
-    flex-direction: column;
     left: calc(100% + 4px);
+    transform: translateX(-2px) scale(.96);
+  }
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar.is-rail .msg-hover-pill {
+    flex-direction: column;
     gap: 1px;
     padding: 2px;
-    transform: translateX(-2px) scale(.96);
   }
   html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar.is-rail::before {
     top: -4px;
