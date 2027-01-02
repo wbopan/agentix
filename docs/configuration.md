@@ -147,6 +147,11 @@ also serves the maintenance scripts. Existing deadlines and active turns keep th
   affects new replies while another conversation is open. Child notification eligibility
   also controls badge counts.
 - **Maintenance.** The memory watcher reads its batch and quiet thresholds on each scan.
+  `memoryWatcherEnabled` is the saved preference (default on). GET and PUT on `/v1/configs/policies`
+  return a separate read-only `memoryWatcherState` outside `body`. It is `unavailable` without a local
+  memory maintainer, `disabled` when switched off, `starting` until the first scan, `waiting` when
+  scanning without a scheduled self-wake, or `active` when ready to deliver. `legacy` indicates another
+  scanner held the lock and `error` a failed scan. Both retry on the next tick.
   An explicit `worktreeDays` applies to both cleanup jobs. Omitting it preserves the
   original 7-day standalone and 14-day sandbox defaults. Explicit CLI arguments take
   precedence. Disk pressure can reclaim clean pushed trees sooner. Dirty and unpushed

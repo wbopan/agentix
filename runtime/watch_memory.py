@@ -60,9 +60,15 @@ def messages(sid, since):
 
 
 def scan(state, now, quiet=QUIET):
-    names = json.loads(BOARD.read_text())["agents"]
-    if TARGET not in names.values():
-        raise RuntimeError("maintainer is not on this runner")
+    try:
+        directory = json.loads(BOARD.read_text())
+    except FileNotFoundError:
+        return False
+    # "agents" retains transcript bindings across recycle. The current directory
+    # can already contain the maintainer before its first transcript is saved.
+    names = directory["agents"]
+    if TARGET not in directory.get("names", names.values()):
+        return False
     # Overlap scans for late transcript writes and multiple messages in one second.
     since = state.get("through", now - quiet) - 2 * INTERVAL
     seen = {k: t for k, t in state.get("seen", {}).items() if t >= since}
@@ -80,6 +86,7 @@ def scan(state, now, quiet=QUIET):
                 batch["count"] += 1
                 batch["last"] = max(batch["last"], ts)
     state.update(through=now, seen=seen)
+    return True
 
 
 def _is_md_path(path: str) -> bool:
@@ -312,6 +319,9 @@ def deliver(data):
     # "ready" is an unread reply. Kill clears the Dream timer, so require a self-wake.
     if record.get("status") not in ("idle", "ready") or record.get("self_wake") is not True:
         return False
+    # The user can turn updates off while a scan or status lookup is in flight.
+    if not watcher_policy()[0]:
+        return False
     receipt = board("post", **data)["text"]
     if not receipt.startswith(f"Posted {TARGET}#") or not any(
             f"@{TARGET} {status}" in receipt for status in ("was idle", "is working", "is offline")):
@@ -353,11 +363,14 @@ def tick(preview=False):
     if not enabled:
         if preview:
             print(json.dumps({"due": False, "disabled": True}))
-        return
+        return False
     path = STATE / "watch.json"
     state = json.loads(path.read_text()) if path.exists() else {}
     now = int(time.time())
-    scan(state, now, quiet)
+    if not scan(state, now, quiet):
+        if preview:
+            print(json.dumps({"due": False, "unavailable": True}))
+        return False
     pending = state["pending"]
     if "wiki" not in state:
         head = wiki_head()
@@ -380,6 +393,7 @@ def tick(preview=False):
             else:
                 state.pop("wiki_head", None)
             save_json_atomic(path, state)
+    return True
 
 
 def main():
@@ -391,10 +405,16 @@ def main():
         return tick(True)
     STATE.mkdir(parents=True, exist_ok=True)
     with (STATE / "watch.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if args.once else 0))
+        except BlockingIOError:
+            # A previous installation may still run the standalone daemon.
+            raise SystemExit(75)
         while True:
-            tick()
+            scanned = tick()
             if args.once:
+                if not scanned:
+                    print("skipped")
                 return
             time.sleep(INTERVAL)
 

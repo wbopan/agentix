@@ -67,7 +67,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--manager", choices=["launchd", "systemd", "none"],
                    default="launchd" if sys.platform == "darwin" else "systemd")
-    p.add_argument("--watch-memory", action="store_true", help="also prepare the optional memory watcher")
+    p.add_argument("--watch-memory", action="store_true", help="deprecated: the Hub now runs memory scans")
     p.add_argument("--commands-only", action="store_true", help="install CLI wrappers only")
     args = p.parse_args()
     if os.getenv("AGENTIX_SANDBOX_RUN"):
@@ -83,8 +83,11 @@ def main():
         old = directory / ("org.agentix.runner.plist" if args.manager == "launchd" else "agentix-runner.service")
         if old.exists() or old.is_symlink():
             p.error(f"disable the old services and move {old} aside before installing a single Hub")
-    if args.watch_memory and components:
-        components.append("watch")
+        watch = directory / ("org.agentix.watch.plist" if args.manager == "launchd" else "agentix-watch.service")
+        if watch.exists() or watch.is_symlink():
+            print(f"Disable the legacy watcher {watch} to let the Hub take over (see docs/runtime.md).")
+    if args.watch_memory:
+        print("--watch-memory is no longer needed. The local Hub schedules memory scans.")
     units = {} if args.manager == "none" else dict(service(c, args.manager) for c in components)
     for target in [*commands, *units]:
         if target.is_symlink() or (target.exists() and MARK not in target.read_text()):

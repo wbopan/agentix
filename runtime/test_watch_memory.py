@@ -412,6 +412,7 @@ class WikiSelfFilterTest(unittest.TestCase):
                 if not state.get("pending"):
                     state["pending"] = {"alpha": {"count": SIZE, "last": now}}
                 state["through"] = now
+                return True
 
             with mock.patch.object(watch_memory, "WIKI", wiki), \
                  mock.patch.object(watch_memory, "STATE", state_dir), \

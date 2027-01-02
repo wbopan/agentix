@@ -104,7 +104,7 @@ struct OnboardingView: View {
                         symbol: "book.closed",
                         tint: Color.engineCodex,
                         title: "Shared Git Memory",
-                        detail: "What you tell one agent stays in a local Markdown wiki that every new session reads."
+                        detail: "Agents share a local Markdown wiki. Optional automatic updates use your coding engine’s quota."
                     )
                     featureRow(
                         symbol: "sparkles",

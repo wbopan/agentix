@@ -111,6 +111,22 @@ final class SettingsData {
     var instructionsError: String?
     var policies: SettingsPolicies = .empty
     var policiesDefaults: SettingsPolicies?
+    var memoryWatcherState: String?
+    var memoryWatcherAvailable: Bool {
+        policiesBackendAvailable && memoryWatcherState != nil && memoryWatcherState != "unavailable"
+    }
+    var memoryWatcherStatus: String {
+        switch memoryWatcherState {
+        case "unavailable": return "Start @memory-maintainer to enable automatic updates."
+        case "disabled": return "Conversation scans are off."
+        case "starting": return "Starting conversation scans."
+        case "waiting": return "Scanning. Delivery waits for the maintainer to schedule its next Dream."
+        case "legacy": return "Another watcher holds the lock. The Hub is on standby."
+        case "error": return "The last scan failed. The Hub will retry."
+        case "active": return "The Hub scans for new messages every minute."
+        default: return "Watcher status is unavailable."
+        }
+    }
     var policiesVersion: Int = 0
     var policiesBackendAvailable = false
     var resettingEgressGuard = false
@@ -209,6 +225,22 @@ final class SettingsData {
         }
     }
 
+    // A PUT can return before the first scan finishes. Refresh only the status
+    // for the same server and revision, leaving optimistic edits alone.
+    func refreshWatcherStatus(_ api: API) async {
+        guard memoryWatcherState == "starting" else { return }
+        for delay in [1, 3, 10, 60] {
+            do {
+                try await Task.sleep(for: .seconds(delay))
+                let snapshot = try await api.policies()
+                guard !Task.isCancelled, api.scope == scope, api.scope == API.serverScope,
+                      snapshot.version == policiesVersion, !isFlushingPolicies else { return }
+                memoryWatcherState = snapshot.memoryWatcherState
+                if memoryWatcherState != "starting" { return }
+            } catch { return }
+        }
+    }
+
     private func loadPolicies(_ model: AppModel, api: API, refresh: Bool) async {
         guard api.scope == API.serverScope else { return }
         // Avoid racing a passive/pull-to-refresh load against an in-flight PUT flush.
@@ -225,6 +257,7 @@ final class SettingsData {
             policiesVersion = env.version
             confirmedPolicies = env.body
             policiesDefaults = env.defaults
+            memoryWatcherState = env.memoryWatcherState
             policiesBackendAvailable = true
             if pendingPolicyMutations.isEmpty {
                 policies = env.body
@@ -272,6 +305,7 @@ final class SettingsData {
         confirmedPolicies = .empty
         pendingPolicyMutations.removeAll()
         policiesDefaults = nil
+        memoryWatcherState = nil
         policiesVersion = 0
         policiesBackendAvailable = false
     }
@@ -306,6 +340,7 @@ final class SettingsData {
                 guard scope == API.serverScope else { return }
                 confirmedPolicies = saved.body
                 policiesVersion = saved.version
+                memoryWatcherState = saved.memoryWatcherState
                 if let d = saved.defaults { policiesDefaults = d }
                 if pendingPolicyMutations.isEmpty {
                     policies = saved.body
@@ -578,6 +613,10 @@ final class SettingsData {
                 || model.meta?.steering == false
             return queue ? "Queue" : "Steer"
         case "memory-watcher":
+            guard memoryWatcherAvailable else { return "Unavailable" }
+            if memoryWatcherState == "error" { return "Retrying" }
+            if memoryWatcherState == "legacy" { return "Standby" }
+            if memoryWatcherState == "waiting" { return "Waiting for Dream" }
             return p.effectiveMemoryWatcherEnabled(defaults: d)
                 ? "\(p.effectiveMemoryWatcherMessages(defaults: d)) msgs / \(p.effectiveMemoryWatcherQuietMinutes(defaults: d))m"
                 : "Off"

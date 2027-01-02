@@ -189,10 +189,11 @@ final class SettingsCatalogTests: XCTestCase {
 
         // Envelope decoding handles version + body + defaults cleanly.
         let envelopeJSON = """
-        {"version":7,"body":{"progressNudge":"active","claudeGateways":{"claude-my_gw":{"model":"kimi-k2.5","context":1000000}}},"defaults":{"worktreeDays":14,"overviewExpiryHours":24}}
+        {"version":7,"memoryWatcherState":"unavailable","body":{"progressNudge":"active","claudeGateways":{"claude-my_gw":{"model":"kimi-k2.5","context":1000000}}},"defaults":{"worktreeDays":14,"overviewExpiryHours":24}}
         """
         let env = try JSONDecoder().decode(SettingsPoliciesEnvelope.self, from: Data(envelopeJSON.utf8))
         XCTAssertEqual(env.version, 7)
+        XCTAssertEqual(env.memoryWatcherState, "unavailable")
         XCTAssertEqual(env.body.progressNudge, "active")
         XCTAssertEqual(env.body.effectiveCleanWorktreeDays(defaults: env.defaults), 14)
         XCTAssertEqual(env.body.claudeGateways?["claude-my_gw"]?.model, "kimi-k2.5")

@@ -33,9 +33,11 @@ by a `notes-maintainer` agent.
 Many agents writing to one Wiki will drift over time. One agent with the `memory-maintainer` skill keeps it in
 order:
 
-> Start an agent with `repo="none"` that loads the memory-maintainer skill and keeps my memory.
+> Start an agent named `memory-maintainer` in the `memory-maintainer` channel with `repo="none"` that loads the memory-maintainer skill and keeps my memory.
 
-It overhears what you say to any agent, records what lasts, and once a day tidies the whole Wiki: merging
-duplicates, fixing stale entries and keeping the four resident files short.
+The Hub automatically [batches conversation updates](runtime.md#optional-maintenance) for this agent.
+The maintainer records what lasts and tidies the Wiki daily. Its reviews use your coding engine’s quota.
+To pause the batches, turn off **Update from conversations** in the native app’s Wiki settings.
+Separate subscriptions and daily maintenance have their own schedules.
 
 The Wiki is a normal git repository, so you can read it, edit it, or push it to a private remote for backup.

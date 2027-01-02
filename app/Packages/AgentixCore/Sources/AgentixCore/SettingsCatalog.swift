@@ -690,6 +690,7 @@ public struct SettingsPoliciesEnvelope: Codable, Equatable, Sendable {
     public var version: Int
     public var body: SettingsPolicies
     public var defaults: SettingsPolicies?
+    public var memoryWatcherState: String?
 
     public init(version: Int = 0, body: SettingsPolicies = .empty, defaults: SettingsPolicies? = nil) {
         self.version = version
@@ -697,13 +698,14 @@ public struct SettingsPoliciesEnvelope: Codable, Equatable, Sendable {
         self.defaults = defaults
     }
 
-    private enum CodingKeys: String, CodingKey { case version, body, defaults }
+    private enum CodingKeys: String, CodingKey { case version, body, defaults, memoryWatcherState }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decode(Int.self, forKey: .version)
         body = try c.decode(SettingsPolicies.self, forKey: .body)
         defaults = try? c.decodeIfPresent(SettingsPolicies.self, forKey: .defaults)
+        memoryWatcherState = try? c.decodeIfPresent(String.self, forKey: .memoryWatcherState)
     }
 }
 
@@ -1020,7 +1022,7 @@ public enum SettingsCatalog {
         ),
         SettingsMechanism(
             number: 19, id: "memory-watcher", title: "Wiki Incremental Memory Watcher",
-            summary: "Scans every 60s and wakes memory maintenance after 10 messages or 12 minutes quiet, plus 04:00 Dream.",
+            summary: "The Hub batches messages for the memory maintainer. Reviews use your coding engine’s quota.",
             domain: .memoryMaintenance, pane: .memory, kind: .configurable, scope: .runnerHost,
             defaultSummary: "10 msgs / 12m",
             keywords: ["watcher", "memory", "dream", "batch", "wiki", "记忆", "观察器"]

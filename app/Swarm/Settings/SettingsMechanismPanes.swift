@@ -268,7 +268,8 @@ struct MemoryRulesPane: View {
     var body: some View {
         let p = data.policies
         let d = data.policiesDefaults
-        let watcherOn = p.effectiveMemoryWatcherEnabled(defaults: d)
+        let enabled = p.effectiveMemoryWatcherEnabled(defaults: d)
+        let watcherOn = data.memoryWatcherAvailable && enabled
         let msgs = p.effectiveMemoryWatcherMessages(defaults: d)
         let quiet = p.effectiveMemoryWatcherQuietMinutes(defaults: d)
 
@@ -285,8 +286,9 @@ struct MemoryRulesPane: View {
                 title: "Update from conversations",
                 value: watcherOn,
                 isModified: p.memoryWatcherEnabled != nil
-                    && watcherOn != (d?.memoryWatcherEnabled ?? SettingsDefaults.memoryWatcherEnabled),
+                    && enabled != (d?.memoryWatcherEnabled ?? SettingsDefaults.memoryWatcherEnabled),
                 editable: data.policiesBackendAvailable,
+                disabled: !data.memoryWatcherAvailable,
                 onChange: { val in data.savePolicy(model) { $0.memoryWatcherEnabled = val } },
                 onReset: { data.savePolicy(model) { $0.memoryWatcherEnabled = nil } }
             )
@@ -317,7 +319,10 @@ struct MemoryRulesPane: View {
         } header: {
             Text("Wiki")
         } footer: {
-            SettingsFootnote("The memory maintainer reviews new conversations and updates the Wiki.")
+            SettingsFootnote("\(data.memoryWatcherStatus) Automatic reviews use your coding engine’s quota.")
+        }
+        .task(id: data.memoryWatcherState) {
+            await data.refreshWatcherStatus(model.api)
         }
     }
 }

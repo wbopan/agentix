@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shlex
 import shutil
 import signal
@@ -501,6 +502,46 @@ class RuntimeTest(unittest.TestCase):
             self.cli("runtime/install.sh", "--manager", manager, ok=False)
             self.assertEqual({p.name: p.read_bytes() for p in units.iterdir()}, before)
 
+    def test_launcher_memory(self):
+        self.addCleanup(self.cli, "./agentix", "down")
+        self.cli("./agentix", "up", "--port", self.port)
+        state = self.home / ".local/state/memory-maintainer/watch.json"
+        token = (self.home / ".agentix/hub/token").read_text().strip()
+
+        def status():
+            req = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/configs/policies",
+                                         headers={"Authorization": "Bearer " + token})
+            with urllib.request.urlopen(req, timeout=3) as response:
+                return json.load(response)["memoryWatcherState"]
+
+        self.assertEqual(status(), "unavailable")
+        self.assertFalse(state.exists())
+        self.cli("./agentix", "down")
+        machine = (self.home / ".config/agentix/machine").read_text().strip()
+        # A saved conversation on disk exercises real runner pagination without a paid engine.
+        project = self.home / ".claude/projects" / re.sub("[^A-Za-z0-9]", "-", str(self.home))
+        project.mkdir(parents=True)
+        (self.home / ".local/share/agentix/claude.json").write_text(json.dumps({"chat": {"cwd": str(self.home)}}))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        (project / "chat.jsonl").write_text("".join(json.dumps({
+            "type": "user", "uuid": str(i), "timestamp": stamp, "message": {"content": f"question {i}"}
+        }) + "\n" for i in range(7)))
+        with closing(sqlite3.connect(self.home / ".agentix/hub/hub.db")) as db, db:
+            for name, session in [("memory-maintainer", "maintainer-session"), ("sample", "chat")]:
+                db.execute("""INSERT INTO agents
+                    (name,token,channel,machine,cwd,engine,model,session_id,delivered,created)
+                    VALUES (?,?,?,?,'~/workspace','test','test',?,0,?)""",
+                           (name, name, name, machine, session, int(time.time() * 1000)))
+        self.cli("./agentix", "up", "--port", self.port)
+        deadline = time.monotonic() + 10
+        while status() == "starting" and time.monotonic() < deadline:
+            time.sleep(.1)
+        self.assertEqual(status(), "waiting")
+        self.assertEqual(json.loads(state.read_text())["pending"]["sample"]["count"], 7)
+        log = (self.home / ".agentix/logs/hub.log").read_text()
+        self.assertNotIn("maintainer is not on this runner", log)
+        self.assertNotIn("Memory scan failed", log)
+
     def test_service(self):
         try:
             self.cli("./agentix", "up", "--port", self.port)
@@ -524,7 +565,8 @@ class RuntimeTest(unittest.TestCase):
         if shutil.which("systemd-analyze"):
             subprocess.run(["systemd-analyze", "verify", *units.glob("*.service")], check=True, timeout=15,
                            env={**os.environ, "SYSTEMD_UNIT_PATH": f"{units}:/usr/lib/systemd/system"})
-        self.assertIn("Restart=always", (units / "agentix-watch.service").read_text())
+        self.assertFalse((units / "agentix-watch.service").exists())
+        self.assertIn("Restart=always", (units / "agentix-hub.service").read_text())
         line = next(s for s in (units / "agentix-hub.service").read_text().splitlines() if s.startswith("ExecStart="))
         hub = self.start(*shlex.split(line.split("=", 1)[1]))
         self.wait(hub, lambda: api("/api/machines") is not None)
@@ -552,7 +594,11 @@ class RuntimeTest(unittest.TestCase):
         self.wait(hub, online)
         self.cli("python3", "runtime/bootstrap.py", "local", ok=False)
         self.assertIn("sessions", api("/v1/sessions"))
-        self.cli("python3", "runtime/watch_memory.py", "--preview", ok=False)
+        self.assertFalse((plist.parent / "org.agentix.watch.plist").exists())
+        policies = "/v1/configs/policies"
+        self.assertEqual(api(policies)["memoryWatcherState"], "unavailable")
+        self.assertEqual(json.loads(self.cli("python3", "runtime/watch_memory.py", "--preview")),
+                         {"due": False, "unavailable": True})
         self.assertFalse((self.home / ".local/state/memory-maintainer/watch.json").exists())
         repo = self.home / "projects" / "node"
         origin = self.home / "node.git"
@@ -585,6 +631,7 @@ class RuntimeTest(unittest.TestCase):
                        (machine, json.dumps({"unread_at": time.time()})))
         keep = self.start("runtime/keep.sh", "local")
         self.wait(keep, online)
+        self.wait(keep, lambda: api(policies)["memoryWatcherState"] == "waiting")
         state = self.home / ".local/state/memory-maintainer/watch.json"
         state.parent.mkdir(parents=True, exist_ok=True)
         state.write_text(json.dumps({"pending": {"sample": {"count": 10, "last": int(time.time())}}}))
@@ -596,12 +643,14 @@ class RuntimeTest(unittest.TestCase):
                      json.dumps({"agent": "memory-maintainer", **changes}))
 
         update_maintainer(name="Wiki (daily): ready, wakes itself at 2099-01-01 08:00", archived=True)
+        self.assertEqual(api(policies)["memoryWatcherState"], "unavailable")
         self.assertEqual(self.cli("python3", "runtime/watch_memory.py", "--once"), "")
         self.assertEqual(json.loads(state.read_text())["pending"]["sample"]["count"], 10)
         with closing(sqlite3.connect(self.home / ".agentix/hub/hub.db")) as db:
             self.assertTrue(db.execute("SELECT archived_at FROM agents WHERE name='memory-maintainer'").fetchone()[0])
         update_maintainer(name="Wiki (daily): Review", archived=False,
                           brief_title="Report (daily): ready, wakes itself at 2099-01-01 08:00")
+        self.wait(keep, lambda: api(policies)["memoryWatcherState"] == "waiting")
         self.cli("agentix-board", "--session", "maintainer-session", "post", "--json",
                  json.dumps({"channel": "memory-maintainer", "to": ["memory-maintainer"],
                              "title": "Dream", "text": "Dream", "at": "2099-01-01T00:00:00Z"}))
@@ -609,10 +658,21 @@ class RuntimeTest(unittest.TestCase):
         listing = self.cli("agentix-board", "--session", "watch-memory", "agents", "--json",
                            '{"channel":"memory-maintainer"}')
         self.assertIn("- @memory-maintainer (Wiki (daily): Review): ready, wakes itself at ", listing)
-        self.assertIn("Posted memory-maintainer#", self.cli("python3", "runtime/watch_memory.py", "--once"))
+        self.assertEqual(api(policies)["memoryWatcherState"], "active")
+        self.assertEqual(api(policies, {"body": {"memoryWatcherEnabled": False}})["memoryWatcherState"], "disabled")
+        self.cli("python3", "runtime/watch_memory.py", "--once")
+        self.assertEqual(json.loads(state.read_text())["pending"]["sample"]["count"], 10)
+        with (state.parent / "watch.lock").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            api(policies, {"body": {}})
+            self.wait(keep, lambda: api(policies)["memoryWatcherState"] == "legacy")
+            self.assertEqual(json.loads(state.read_text())["pending"]["sample"]["count"], 10)
+        api(policies, {"body": {"memoryWatcherEnabled": False}})
+        api(policies, {"body": {"memoryWatcherEnabled": True}})
+        self.wait(keep, lambda: not json.loads(state.read_text())["pending"])
         self.assertEqual(json.loads(state.read_text())["pending"], {})
         history = self.cli("agentix-board", "--session", "test", "read", "--json", '{"channel":"memory-maintainer"}')
-        self.assertIn("Memory catch-up for 10 messages", history)
+        self.assertEqual(history.count("Memory catch-up for 10 messages"), 1)
 
         # Verify the sender stored by the Hub, since a successful post alone can hide a shared identity.
         for thread in ("thread-a", "thread-b"):
