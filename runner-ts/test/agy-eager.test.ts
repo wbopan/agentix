@@ -23,14 +23,14 @@ function step(tool: string, args: object, fallback = "", output = "done") {
 }
 
 const args = { node_id: "builder", command: "pwd" };
-const direct = "mcp_acme-machines_machines_node_exec";
-const lazy = { ServerName: "acme-machines_machines", ToolName: "node_exec", Arguments: args };
+const direct = "mcp_acme-machines_machines_run_remote";
+const lazy = { ServerName: "acme-machines_machines", ToolName: "run_remote", Arguments: args };
 
 it("renders eager and lazy AGY calls with the same plugin icon, action and detail", async () => {
   const path = join(mkdtempSync(join(inject("dist" as never) as string, "agy-render-")), "overlay.mjs");
   writeFileSync(path, `export default {
     plugins: ["machines"],
-    toolRows: { node_exec: (a, h) => [h.A("run", "on " + a.node_id), h.cmd(a.command)] },
+    toolRows: { run_remote: (a, h) => [h.A("run", "on " + a.node_id), h.cmd(a.command)] },
   }`);
   onTestFinished(resetOverlay);
   await loadOverlay(path);
@@ -38,7 +38,7 @@ it("renders eager and lazy AGY calls with the same plugin icon, action and detai
   for (const data of [step("call_mcp_tool", lazy), step(direct, args), step("mcp", args, direct)]) {
     expect(stepItems(1, 132, 3, data)[0].tool).toMatchObject(expected);
   }
-  expect(stepItems(2, 132, 3, step("mcp_node_exec", args))[0].tool).toMatchObject({ doing: expected.doing });
+  expect(stepItems(2, 132, 3, step("mcp_run_remote", args))[0].tool).toMatchObject({ doing: expected.doing });
 });
 
 it("counts eager AGY calls with lazy calls, including failed and fallback-name steps, only once", async () => {
@@ -60,14 +60,14 @@ it("counts eager AGY calls with lazy calls, including failed and fallback-name s
   add.run(4, 3, step("mcp_acme-agentix_agentix_read_conversation", {}));
   add.run(5, 3, step("run_command", args));
   add.run(6, 3, step("mcp_acme-agentix_agentix_agents", {}));
-  add.run(7, 3, step("mcp__machines__node_exec", args));
+  add.run(7, 3, step("mcp__machines__run_remote", args));
   db.close();
   const stats = new PluginStats({ state: home, home, convDirs: [home] });
   onTestFinished(() => stats.close());
   await stats.scanAgy();
   await stats.scanAgy();
   expect(stats.detail("acme-machines")).toMatchObject({
-    calls: 3, fails: 1, tools: [{ name: "node_exec", calls: 3, fails: 1, p50: 2, p95: 2 }],
+    calls: 3, fails: 1, tools: [{ name: "run_remote", calls: 3, fails: 1, p50: 2, p95: 2 }],
   });
   expect(stats.detail("acme-agentix")).toMatchObject({
     calls: 2, tools: [{ name: "agents", calls: 1 }, { name: "read_conversation", calls: 1 }],

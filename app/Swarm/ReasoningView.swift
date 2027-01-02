@@ -10,7 +10,7 @@ import UIKit
 /// A turn opened from its live area or its time and steps button.
 struct ReasoningTurn: Identifiable, Hashable { let id: String }
 
-/// A step's icon: an MCP plugin's own app icon ("plugin:wechat", bundled in Web/plugins) or a
+/// A step's icon: an MCP plugin's own app icon ("plugin:calendar", bundled in Web/plugins) or a
 /// Material Symbol.
 struct ToolIcon: View {
     let name: String

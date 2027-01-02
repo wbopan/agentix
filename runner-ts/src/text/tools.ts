@@ -99,7 +99,7 @@ export function pluginOf(server: unknown): string {
   return (overlay.plugins ?? []).includes(key) ? key : "";
 }
 
-/** A tool not in any table: the verb in its name first ("things_find_tasks" -> "Find tasks"). */
+/** A tool not in any table: the verb in its name first ("tasks_find_items" -> "Find items"). */
 export function guess(tool: unknown, server: unknown = ""): Act {
   let words = pyStr(tool).toLowerCase().split("_").filter(Boolean);
   const prefix = str0(server).toLowerCase().split("_").at(-1)!.split("-").at(-1)!;

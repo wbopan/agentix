@@ -88,11 +88,11 @@ struct TraceWirePropertiesTests {
                 name: "call_mcp_tool",
                 status: "done",
                 output: #"{"exit_code":0,"stdout":"{\"ok\":true}"}"#,
-                args: #"{"ServerName":"demo_nodehub","ToolName":"node_exec","Arguments":{"node_id":"node-1","command":"echo hi"}}"#
+                args: #"{"ServerName":"demo_remote","ToolName":"run_remote","Arguments":{"node_id":"node-1","command":"echo hi"}}"#
             )
         )
 
-        #expect(TraceWireProperties.displayName(for: item) == "node_exec")
+        #expect(TraceWireProperties.displayName(for: item) == "run_remote")
         let partitioned = TraceWireProperties.partition(item: item)
         let primaryPaths = partitioned.primary.map(\.pathComponents)
 
