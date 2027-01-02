@@ -20,20 +20,13 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${PORT}`,
     trace: "retain-on-failure",
   },
-  // Playwright starts servers in order. Queue before checking the port, so a
-  // waiting worktree cannot reuse another checkout's server by mistake.
-  webServer: [
-    ...(process.env.CI ? [] : [{
-      command: "perl scripts/browser-lock.pl",
-      wait: { stdout: /lock acquired/ },
-      timeout: 30 * 60_000,
-    }]),
-    {
-      // WEB_ROOT serves another copy of the pages (a build under test elsewhere).
-      command: `node tests/serve.mjs ${PORT} ${process.env.WEB_ROOT || ""}`,
-      url: `http://127.0.0.1:${PORT}/index.html`,
-      reuseExistingServer: !process.env.CI,
-      stdout: "ignore",
-    },
-  ],
+  webServer: process.env.CI ? {
+    command: `node tests/serve.mjs ${PORT}`,
+    url: `http://127.0.0.1:${PORT}/index.html`,
+  } : {
+    // Only accept readiness from our own server, never another checkout on this port.
+    command: `perl scripts/browser-lock.pl ${PORT}`,
+    wait: { stdout: /^serving /m },
+    timeout: 30 * 60_000,
+  },
 });
