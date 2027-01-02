@@ -1,4 +1,4 @@
-import AgentixCore
+@testable import AgentixCore
 import Foundation
 import Testing
 
@@ -192,6 +192,62 @@ struct RemoteMediaCacheTests {
         #expect(!FileManager.default.fileExists(atPath: saved2.fileURL.path))
     }
 
+    @MainActor
+    private final class CancellableGate {
+        private var released = false
+        private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+
+        func release() {
+            guard !released else { return }
+            released = true
+            let pending = waiters
+            waiters.removeAll()
+            for (_, waiter) in pending {
+                waiter.resume()
+            }
+        }
+
+        func wait() async throws {
+            try Task.checkCancellation()
+            if released { return }
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    if released {
+                        continuation.resume()
+                        return
+                    }
+                    waiters[id] = continuation
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let waiter = self.waiters.removeValue(forKey: id) {
+                        waiter.resume(throwing: CancellationError())
+                    }
+                }
+            }
+            try Task.checkCancellation()
+        }
+    }
+
+    @MainActor
+    private func waitUntil(_ description: String, _ condition: @MainActor () -> Bool) async {
+        for _ in 0..<64 {
+            if condition() { return }
+            await Task.yield()
+        }
+        for _ in 0..<600 {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("Timed out waiting for \(description)")
+    }
+
     @Test @MainActor func cancellableInFlightMapCancelsUnderlyingTaskOnlyWhenLastWaiterCancels() async throws {
         @MainActor final class Probe {
             var starts = 0
@@ -200,13 +256,14 @@ struct RemoteMediaCacheTests {
 
         let map = CancellableInFlightMap<String, String>()
         let singleProbe = Probe()
+        let singleHold = CancellableGate()
 
         // Case 1: single waiter cancels -> underlying operation is cancelled immediately.
         let singleTask = Task { @MainActor in
             try await map.run(for: "single") {
                 singleProbe.starts += 1
                 do {
-                    try await Task.sleep(for: .seconds(5))
+                    try await singleHold.wait()
                     return "late"
                 } catch {
                     singleProbe.cancelled += 1
@@ -214,7 +271,9 @@ struct RemoteMediaCacheTests {
                 }
             }
         }
-        try await Task.sleep(for: .milliseconds(30))
+        await waitUntil("single waiter and operation to start") {
+            singleProbe.starts == 1 && map.waiterCount(for: "single") == 1
+        }
         singleTask.cancel()
         let singleOutcome = await singleTask.result
         if case .failure(let err) = singleOutcome {
@@ -222,27 +281,30 @@ struct RemoteMediaCacheTests {
         } else {
             Issue.record("Expected single waiter cancellation to throw CancellationError")
         }
-        try await Task.sleep(for: .milliseconds(30))
+        await waitUntil("single operation cancellation") { singleProbe.cancelled == 1 }
         #expect(singleProbe.starts == 1)
         #expect(singleProbe.cancelled == 1)
 
         // Case 2: two waiters share one request -> cancelling waiter A rejects A without cancelling B.
         let sharedProbe = Probe()
+        let sharedRelease = CancellableGate()
         let waiterA = Task { @MainActor in
             try await map.run(for: "shared") {
                 sharedProbe.starts += 1
-                try await Task.sleep(for: .milliseconds(120))
+                try await sharedRelease.wait()
                 return "ok"
             }
         }
         let waiterB = Task { @MainActor in
             try await map.run(for: "shared") {
                 sharedProbe.starts += 1
-                try await Task.sleep(for: .milliseconds(120))
+                try await sharedRelease.wait()
                 return "ok"
             }
         }
-        try await Task.sleep(for: .milliseconds(25))
+        await waitUntil("both shared waiters and operation to attach") {
+            sharedProbe.starts == 1 && map.waiterCount(for: "shared") == 2
+        }
         waiterA.cancel()
 
         let resA = await waiterA.result
@@ -251,18 +313,21 @@ struct RemoteMediaCacheTests {
         } else {
             Issue.record("Expected waiterA to fail with CancellationError")
         }
+        #expect(map.waiterCount(for: "shared") == 1)
 
+        sharedRelease.release()
         let valB = try await waiterB.value
         #expect(valB == "ok")
         #expect(sharedProbe.starts == 1)
 
         // Case 3: when ALL concurrent waiters cancel, the underlying operation is cancelled.
         let bothProbe = Probe()
+        let bothHold = CancellableGate()
         let bothA = Task { @MainActor in
             try await map.run(for: "both") {
                 bothProbe.starts += 1
                 do {
-                    try await Task.sleep(for: .seconds(5))
+                    try await bothHold.wait()
                     return "late"
                 } catch {
                     bothProbe.cancelled += 1
@@ -274,7 +339,7 @@ struct RemoteMediaCacheTests {
             try await map.run(for: "both") {
                 bothProbe.starts += 1
                 do {
-                    try await Task.sleep(for: .seconds(5))
+                    try await bothHold.wait()
                     return "late"
                 } catch {
                     bothProbe.cancelled += 1
@@ -282,15 +347,109 @@ struct RemoteMediaCacheTests {
                 }
             }
         }
-        try await Task.sleep(for: .milliseconds(25))
+        await waitUntil("both waiters and operation to attach") {
+            bothProbe.starts == 1 && map.waiterCount(for: "both") == 2
+        }
         bothA.cancel()
-        try await Task.sleep(for: .milliseconds(25))
+        let resBothA = await bothA.result
+        if case .failure(let err) = resBothA {
+            #expect(err is CancellationError)
+        } else {
+            Issue.record("Expected bothA to fail with CancellationError")
+        }
+        await Task.yield()
+        #expect(map.waiterCount(for: "both") == 1)
         #expect(bothProbe.cancelled == 0)
+
         bothB.cancel()
-        _ = await bothA.result
-        _ = await bothB.result
-        try await Task.sleep(for: .milliseconds(30))
+        let resBothB = await bothB.result
+        if case .failure(let err) = resBothB {
+            #expect(err is CancellationError)
+        } else {
+            Issue.record("Expected bothB to fail with CancellationError")
+        }
+        await waitUntil("both operation cancellation") { bothProbe.cancelled == 1 }
         #expect(bothProbe.starts == 1)
         #expect(bothProbe.cancelled == 1)
+    }
+
+    @Test @MainActor func cancellableInFlightMapHonorsCancellationRacingWithCompletion() async throws {
+        @MainActor final class RaceState {
+            var started = false
+            var target: Task<String, Error>?
+        }
+
+        let map = CancellableInFlightMap<String, String>()
+
+        // Success handoff: cancel waiterA synchronously inside the shared operation on @MainActor
+        // immediately before returning (with no suspension point before `complete(...)`), so
+        // `complete` is guaranteed to resume continuations before `onCancel`'s queued MainActor task runs.
+        let okState = RaceState()
+        let okRelease = CancellableGate()
+        let okOperation: @Sendable @MainActor () async throws -> String = {
+            okState.started = true
+            try await okRelease.wait()
+            okState.target?.cancel()
+            return "ok"
+        }
+        let waiterA = Task { @MainActor in
+            try await map.run(for: "race-ok", operation: okOperation)
+        }
+        okState.target = waiterA
+        let waiterB = Task { @MainActor in
+            try await map.run(for: "race-ok", operation: okOperation)
+        }
+        await waitUntil("both race-ok waiters and operation to attach") {
+            okState.started && map.waiterCount(for: "race-ok") == 2
+        }
+        okRelease.release()
+
+        let resA = await waiterA.result
+        if case .failure(let err) = resA {
+            #expect(err is CancellationError)
+        } else {
+            Issue.record("Expected waiterA cancelled during completion handoff to fail with CancellationError")
+        }
+
+        let valB = try await waiterB.value
+        #expect(valB == "ok")
+
+        // Failure handoff: same deterministic race when the shared operation throws a non-cancellation
+        // error; the cancelled waiter must still observe CancellationError while the active sibling
+        // receives the original operation error.
+        struct SampleError: Error, Equatable {}
+        let failState = RaceState()
+        let failRelease = CancellableGate()
+        let failOperation: @Sendable @MainActor () async throws -> String = {
+            failState.started = true
+            try await failRelease.wait()
+            failState.target?.cancel()
+            throw SampleError()
+        }
+        let failA = Task { @MainActor in
+            try await map.run(for: "race-fail", operation: failOperation)
+        }
+        failState.target = failA
+        let failB = Task { @MainActor in
+            try await map.run(for: "race-fail", operation: failOperation)
+        }
+        await waitUntil("both race-fail waiters and operation to attach") {
+            failState.started && map.waiterCount(for: "race-fail") == 2
+        }
+        failRelease.release()
+
+        let failResA = await failA.result
+        if case .failure(let err) = failResA {
+            #expect(err is CancellationError)
+        } else {
+            Issue.record("Expected failA cancelled during failure handoff to fail with CancellationError")
+        }
+
+        let failResB = await failB.result
+        if case .failure(let err) = failResB {
+            #expect(err as? SampleError == SampleError())
+        } else {
+            Issue.record("Expected failB to receive SampleError")
+        }
     }
 }

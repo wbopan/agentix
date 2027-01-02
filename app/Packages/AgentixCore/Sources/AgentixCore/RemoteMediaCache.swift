@@ -179,6 +179,7 @@ public final class CancellableInFlightMap<Key: Hashable & Sendable, Value: Senda
             entries[key] = created
             created.task = Task { @MainActor [weak self, weak created] in
                 do {
+                    try Task.checkCancellation()
                     let value = try await operation()
                     guard let created else { return }
                     self?.complete(key: key, entry: created, result: .success(value))
@@ -191,25 +192,38 @@ public final class CancellableInFlightMap<Key: Hashable & Sendable, Value: Senda
         }
 
         let waiterID = UUID()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                if let finished = entry.result {
-                    continuation.resume(with: finished)
-                    return
+        do {
+            let value = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, Error>) in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        self.pruneIfEmpty(key: key, entry: entry)
+                        return
+                    }
+                    if let finished = entry.result {
+                        continuation.resume(with: finished)
+                        return
+                    }
+                    entry.waiters[waiterID] = continuation
                 }
-                if Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
-                    self.pruneIfEmpty(key: key, entry: entry)
-                    return
+            } onCancel: {
+                Task { @MainActor [weak self, weak entry] in
+                    guard let self, let entry else { return }
+                    self.cancelWaiter(waiterID, key: key, entry: entry)
                 }
-                entry.waiters[waiterID] = continuation
             }
-        } onCancel: {
-            Task { @MainActor [weak self, weak entry] in
-                guard let self, let entry else { return }
-                self.cancelWaiter(waiterID, key: key, entry: entry)
+            try Task.checkCancellation()
+            return value
+        } catch {
+            if Task.isCancelled {
+                throw CancellationError()
             }
+            throw error
         }
+    }
+
+    func waiterCount(for key: Key) -> Int {
+        entries[key]?.waiters.count ?? 0
     }
 
     private func complete(key: Key, entry: Entry, result: Result<Value, Error>) {
