@@ -45,6 +45,10 @@ struct NavigationCheck {
         model.observeManualUnread("first", true, seq: 1)
         let pending = UUID()
         initial.keys.pendingLink = pending
+        let blank = WindowLaunch()
+        blank.apply(to: initial, model: model)
+        precondition(initial.current == nil && initial.keys.pendingLink == pending,
+                     "A blank window cancelled the pending link")
         initial.restoreDefaultHome(model)
         precondition(initial.current == nil && initial.keys.pendingLink == pending && !initial.needsDefaultHome,
                      "The first list overrode a pending link")
@@ -53,6 +57,11 @@ struct NavigationCheck {
         initial.restoreDefaultHome(model)
         precondition(initial.current == "first" && model.hasUnread("first"), "Home consumed its manual mark")
         initial.open("second")
+        let destination = MessageTarget(session: "second", item: "reply-1")
+        initial.keys.messageTarget = destination
+        blank.apply(to: initial, model: model)
+        precondition(initial.current == "second" && initial.keys.messageTarget == destination,
+                     "A late window launch replaced the selected message")
         initial.restoreDefaultHome(model)
         precondition(initial.current == "second" && model.hasUnread("first"))
         initial.home()

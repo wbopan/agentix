@@ -194,15 +194,25 @@ struct WindowRoutes: ViewModifier {
         }
         guard model.loadedOnce, !launched, let launch, launch.scope == API.serverScope else { return }
         launched = true
-        if let page = launch.page.flatMap(Page.init(rawValue:)) {
+        launch.apply(to: nav, model: model)
+    }
+}
+
+extension WindowLaunch {
+    @MainActor
+    func apply(to nav: Nav, model: AppModel) {
+        // A blank window has no explicit destination. Detail already restores
+        // Home when idle. A second selection here can cancel a link that is
+        // still resolving a retired session as the first list arrives.
+        if let page = page.flatMap(Page.init(rawValue:)) {
             nav.openPage(page)
-        } else if let session = launch.session {
-            nav.prepareDestination(session) { [model] nav in
+        } else if let session {
+            nav.prepareDestination(session) { nav in
                 let target = nav.resolvedSessionID(session)
                 if model.manualUnread.peek(target) == true { model.markRead(target, force: true) }
                 nav.openInMain(target)
-                nav.keys.messageTarget = nav.target(from: session, message: launch.message, query: launch.searchQuery)
-                if let pane = launch.pane {
+                nav.keys.messageTarget = nav.target(from: session, message: message, query: searchQuery)
+                if let pane {
                     switch pane {
                     case .file(let ref): nav.openFile(ref, in: target)
                     case .artifact(let path, let owner): nav.openArtifact(path, in: owner ?? target)
@@ -210,8 +220,6 @@ struct WindowRoutes: ViewModifier {
                     }
                 }
             }
-        } else {
-            nav.openEverything(model)
         }
     }
 }
