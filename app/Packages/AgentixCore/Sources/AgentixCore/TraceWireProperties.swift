@@ -136,8 +136,12 @@ public enum TraceWireProperties {
         return raw
     }
 
-    /// Only the remote execution tool defines this response envelope. A local command
-    /// printing JSON with the same keys is literal combined output.
+    /// Slim previews have a tool name but may not have arguments yet.
+    static func isRemoteExecution(_ key: String) -> Bool {
+        key == "run_remote" || (key.hasSuffix("_exec") && key != "container_exec")
+    }
+
+    /// A local command printing JSON with these keys is literal combined output.
     struct RemoteOutput: Decodable {
         let stdout: String?
         let stderr: String?
@@ -146,13 +150,14 @@ public enum TraceWireProperties {
     }
 
     static func remoteOutput(for item: Item) -> RemoteOutput? {
-        guard let tool = item.tool, let output = tool.output, !output.isEmpty else { return nil }
-        switch tool.name {
-        case "node_exec", "mcp__nodehub__node_exec": break
-        case "call_mcp_tool":
-            guard let args = decodeJSONObject(tool.args),
-                  args["ToolName"] == .string("node_exec"), args["ServerName"] == .string("nodehub") else { return nil }
-        default: return nil
+        guard let tool = item.tool, let name = tool.name, let output = tool.output, !output.isEmpty,
+              isRemoteExecution(displayName(for: item).lowercased()) else { return nil }
+        // MCP servers can reuse the same tool name for unrelated operations. Require
+        // the command request as well. Older direct results can omit the input.
+        let args = unwrappedArguments(decodeJSONObject(tool.args) ?? [:], for: tool)
+        let directResult = !name.hasPrefix("mcp_") && name != "call_mcp_tool" && args.isEmpty
+        if !directResult && tool.command?.isEmpty != false {
+            guard case .string(let command)? = args["command"], !command.isEmpty else { return nil }
         }
         guard let result = try? JSONDecoder().decode(RemoteOutput.self, from: Data(output.utf8)),
               result.stdout != nil || result.stderr != nil else { return nil }
@@ -225,6 +230,11 @@ public enum TraceWireProperties {
             if let rawArgs = t.args, !rawArgs.isEmpty { fallbackArgs["raw"] = .string(rawArgs) }
             return fallbackArgs
         }
+    }
+
+    static func unwrappedArguments(_ args: [String: JSONValue], for tool: ToolInfo) -> [String: JSONValue] {
+        if tool.name == "call_mcp_tool", case .object(let nested)? = args["Arguments"] { return nested }
+        return args
     }
 
     private static func toolWireObject(for item: Item) -> [String: JSONValue] {
@@ -516,14 +526,6 @@ public enum TraceWireProperties {
                 return [
                     ["arguments", "channel"], ["arguments", "seqs"],
                     ["arguments", "since"], ["response", "result"],
-                ]
-            case "node_exec":
-                return [
-                    ["arguments", "Arguments", "node_id"], ["arguments", "Arguments", "command"],
-                    ["arguments", "node_id"], ["arguments", "command"],
-                    ["response", "result", "exit_code"], ["response", "result", "stdout"],
-                    ["response", "result", "stderr"], ["response", "result", "log"],
-                    ["response", "result"], ["response", "error"],
                 ]
             case "spawn", "swarm":
                 return [

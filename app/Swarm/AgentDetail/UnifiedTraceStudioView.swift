@@ -117,7 +117,9 @@ struct UnifiedTraceStudioView: View {
     private func studioHeader(errors: Int) -> some View {
         let agent = facts
         let canEdit = !agent.isSubagent
-        let modelLabel = formattedModelName(info: info, fallback: model.summary(id)?.model)
+        let address = agent.boardID(model).map { "@" + $0 }
+        let modelLabel = TraceContentPresentation.firstNonblank(info?.modelName, info?.model, model.summary(id)?.model)
+            .map(TraceContentPresentation.modelTitle)
         let signals = self.signals
         let count = signals.badgeCount
 
@@ -143,14 +145,21 @@ struct UnifiedTraceStudioView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!canEdit)
-                    let subtitle = [agent.boardID(model).map { "@"+$0 }, modelLabel, state.traceLabel]
-                        .compactMap { $0 }.joined(separator: "   ")
-                    Text(subtitle)
-                        .font(.ui(size: 11.5))
-                        .foregroundStyle(Color.ink2)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(subtitle)
+                    let subtitle = [address, modelLabel, state.traceLabel].compactMap { $0 }.joined(separator: "  ")
+                    HStack(spacing: wide ? 9 : 4) {
+                        if let address { Text(verbatim: address).truncationMode(.middle) }
+                        if let modelLabel {
+                            Text(verbatim: wide ? modelLabel : ComposerTextHelpers.shortModelTitle(modelLabel))
+                        }
+                        Text(state.traceLabel).layoutPriority(1)
+                    }
+                    .font(.ui(size: wide ? 11.5 : 11))
+                    .foregroundStyle(Color.ink2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(subtitle)
+                    .help(subtitle)
                 }
             }
         } trailing: {
@@ -167,6 +176,7 @@ struct UnifiedTraceStudioView: View {
                             Text("\(errors)").foregroundStyle(Color.red).monospacedDigit()
                         }
                         .font(.ui(size: 12, weight: .medium))
+                        .foregroundStyle(Color.primary)
                         .padding(.horizontal, wide ? 10 : 7)
                         .frame(height: ModalMetrics.buttonSize)
                         .glassControl(.capsule, tint: filter == .errors ? Color.red.opacity(0.16) : nil)
@@ -180,39 +190,35 @@ struct UnifiedTraceStudioView: View {
                 ContextRingButton(info: info, infoLoadFailed: infoLoadFailed) {
                     showContextPopover = true
                 }
-                .popover(isPresented: $showContextPopover, arrowEdge: .top) {
+                .inspectorPanel(isPresented: $showContextPopover, wide: wide, width: 490, height: 520) {
                     contextPanel
-                        .frame(width: wide ? 490 : nil, height: wide ? 520 : nil)
-                        .presentationCompactAdaptation(.sheet)
                 }
 
+                // Keep both hit targets in place while counts arrive independently.
                 ModalGlassCluster {
-                    if wide || count > 0 {
-                        Button { showTriggersPopover = true } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "bell")
-                                    .foregroundStyle(signals.hasPausedFailures ? Color.orange : Color.primary)
-                                    .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
-                                if wide && count > 0 {
-                                    Text("\(count)").font(.ui(size: 12, weight: .medium)).monospacedDigit()
-                                }
+                    Button { showTriggersPopover = true } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bell")
+                                .foregroundStyle(signals.hasPausedFailures ? Color.orange : Color.primary)
+                                .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
+                            if wide && count > 0 {
+                                Text("\(count)").font(.ui(size: 12, weight: .medium)).monospacedDigit()
                             }
-                            .padding(.horizontal, 9)
-                            .frame(height: ModalMetrics.buttonSize - 4)
-                            .hitArea(.capsule)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(count == 1 ? "1 trigger" : "\(count) triggers")
-                        ModalGlassClusterDivider()
+                        .foregroundStyle(Color.primary)
+                        .padding(.horizontal, 9)
+                        .frame(height: ModalMetrics.buttonSize - 4)
+                        .hitArea(.capsule)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(count == 0 ? "Triggers" : count == 1 ? "1 trigger" : "\(count) triggers")
+                    ModalGlassClusterDivider()
                     AgentDetailMoreMenu(
                         id: id, recycling: $recycling, showControls: $showControls,
-                        stop: stop, state: state, jump: $jump,
-                        showTriggersAction: !wide && count == 0 ? { showTriggersPopover = true } : nil,
-                        dismissAndRun: dismissAndRun
+                        stop: stop, state: state, jump: $jump, dismissAndRun: dismissAndRun
                     )
                 }
-                .popover(isPresented: $showTriggersPopover, arrowEdge: .top) {
+                .inspectorPanel(isPresented: $showTriggersPopover, wide: wide, width: 360, height: 360) {
                     TracePanel(title: "Triggers", compact: !wide, close: { showTriggersPopover = false }) {
                         if let next = signals.nextWake {
                             Label("Next wake \(Date(timeIntervalSince1970: next).formatted(date: .abbreviated, time: .shortened))",
@@ -226,8 +232,6 @@ struct UnifiedTraceStudioView: View {
                             dismissAndRun(action)
                         }, automations: automations, infoLoadFailed: infoLoadFailed)
                     }
-                    .frame(width: wide ? 360 : nil, height: wide ? 360 : nil)
-                    .presentationCompactAdaptation(.sheet)
                 }
                 ModalGlassCloseButton { dismiss() }
             }
@@ -282,7 +286,6 @@ struct AgentDetailMoreMenu: View {
     let stop: TraceStop
     let state: AgentState
     @Binding var jump: TraceJump?
-    var showTriggersAction: (() -> Void)? = nil
     var dismissAndRun: ((@escaping @MainActor () -> Void) -> Void)? = nil
 
     private var agent: AgentFacts { AgentFacts(id: id, model: model) }
@@ -311,14 +314,6 @@ struct AgentDetailMoreMenu: View {
                 .disabled(stop.stopping)
             }
             Divider()
-            if let showTriggersAction {
-                Button {
-                    showTriggersAction()
-                } label: {
-                    Label("Triggers", systemImage: "bell")
-                }
-                Divider()
-            }
 
             if agent.isSubagent {
                 if let parent = agent.parentConversation {
@@ -401,6 +396,22 @@ struct AgentDetailMoreMenu: View {
 }
 
 extension View {
+    /// On a phone these panels have no anchor. Present a sheet directly so a late
+    /// percentage can resize the header without retaining old popover bounds.
+    @ViewBuilder
+    fileprivate func inspectorPanel<Panel: View>(
+        isPresented: Binding<Bool>, wide: Bool, width: CGFloat, height: CGFloat,
+        @ViewBuilder panel: @escaping () -> Panel
+    ) -> some View {
+        if wide {
+            fixedSize().popover(isPresented: isPresented, arrowEdge: .top) {
+                panel().frame(width: width, height: height)
+            }
+        } else {
+            fixedSize().sheet(isPresented: isPresented, content: panel)
+        }
+    }
+
     @ViewBuilder
     func agentDetailQuietMenu() -> some View {
 #if os(macOS)

@@ -313,11 +313,23 @@ struct TrajectoryTimelineView: View {
                                     pxPerSec: pxPerSec,
                                     selectedIdx: selectedSlotIdx,
                                     nearLimit: nearLimit,
-                                    compact: compactMode,
                                     dark: dark
                                 )
                             }
                             .frame(width: contentW, height: canvasHeight)
+                            .background {
+                                // Keep scroll position changes local to the grid and labels.
+                                GeometryReader { plot in
+                                    let left = -plot.frame(in: .scrollView(axis: .horizontal)).minX
+                                    Canvas { g, size in
+                                        drawBackdropAndTicks(
+                                            &g, size: size, snap: snap, metrics: metrics,
+                                            viewport: left...(left + plotViewportW), pxPerSec: pxPerSec,
+                                            selectedIdx: selectedSlotIdx, nearLimit: nearLimit, dark: dark
+                                        )
+                                    }
+                                }
+                            }
                             .contentShape(.rect)
                             .onTapGesture { loc in
                                 let ts = snap.start + Double(loc.x) / max(0.0001, pxPerSec)
@@ -445,7 +457,6 @@ struct TrajectoryTimelineView: View {
         pxPerSec: CGFloat,
         selectedIdx: Int?,
         nearLimit: Bool,
-        compact: Bool,
         dark: Bool
     ) {
         let w = size.width
@@ -455,19 +466,6 @@ struct TrajectoryTimelineView: View {
             CGFloat(ts - snap.start) * pxPerSec
         }
         let slotW = CGFloat(snap.bucketSeconds) * pxPerSec
-
-        drawBackdropAndTicks(
-            &g,
-            size: size,
-            snap: snap,
-            metrics: metrics,
-            xOfTs: xOfTs,
-            slotW: slotW,
-            selectedIdx: selectedIdx,
-            nearLimit: nearLimit,
-            compact: compact,
-            dark: dark
-        )
 
         let visibleRecycles = snap.recycles.filter { $0 >= snap.start && $0 <= snap.end }
         let visibleCompactions = snap.compactions.filter { $0 >= snap.start && $0 <= snap.end }
@@ -509,11 +507,10 @@ struct TrajectoryTimelineView: View {
         size: CGSize,
         snap: TrajectorySnapshot,
         metrics: TimelineTrackGeometry,
-        xOfTs: (Double) -> CGFloat,
-        slotW: CGFloat,
+        viewport: ClosedRange<CGFloat>,
+        pxPerSec: CGFloat,
         selectedIdx: Int?,
         nearLimit: Bool,
-        compact: Bool,
         dark: Bool
     ) {
         let w = size.width
@@ -533,7 +530,7 @@ struct TrajectoryTimelineView: View {
         g.fill(Path(corridor), with: .color(corridorFill))
 
         let tickStepSec: Double = {
-            if compact {
+            if compactMode {
                 switch window {
                 case .h1: return 1800
                 case .h6: return 2 * 3600
@@ -560,7 +557,7 @@ struct TrajectoryTimelineView: View {
         var tickItems: [(ts: Double, tx: CGFloat, resolved: GraphicsContext.ResolvedText, width: CGFloat)] = []
         var tickTs = firstTick
         while tickTs < snap.end {
-            let tx = xOfTs(tickTs)
+            let tx = CGFloat(tickTs - snap.start) * pxPerSec
             if tx >= 0 && tx <= w {
                 let lbl = Text(tickLabel(tickTs))
                     .font(.system(size: 9).monospacedDigit())
@@ -571,10 +568,11 @@ struct TrajectoryTimelineView: View {
             }
             tickTs += tickStepSec
         }
-        let visibleLabels = TimelineTickLayout.visibleLabelIndices(
+        let visibleLabels = TimelineTickLayout.visibleTimeLabels(
             candidates: tickItems.map { TimelineTickCandidate(ts: $0.ts, x: Double($0.tx), labelWidth: Double($0.width)) },
             canvasWidth: Double(w),
-            nowLabelWidth: Double(nowWidth)
+            nowLabelWidth: Double(nowWidth),
+            viewport: Double(viewport.lowerBound)...Double(viewport.upperBound)
         )
         for (idx, tick) in tickItems.enumerated() {
             if tick.tx > 2 && tick.tx < w - 6 {
@@ -583,11 +581,13 @@ struct TrajectoryTimelineView: View {
                 vline.addLine(to: CGPoint(x: tick.tx, y: spBot))
                 g.stroke(vline, with: .color(subtleGrid), lineWidth: 0.65)
             }
-            if visibleLabels.contains(idx) {
+            if visibleLabels.ticks.contains(idx) {
                 g.draw(tick.resolved, at: CGPoint(x: tick.tx, y: tickY), anchor: .center)
             }
         }
-        g.draw(resolvedNow, at: CGPoint(x: w - 2, y: tickY), anchor: .trailing)
+        if visibleLabels.now {
+            g.draw(resolvedNow, at: CGPoint(x: w - 2, y: tickY), anchor: .trailing)
+        }
 
         // Explicit max ceiling line, 0K floor line, and spend baseline.
         var ceilingPath = Path()
@@ -606,6 +606,7 @@ struct TrajectoryTimelineView: View {
         g.stroke(spendBase, with: .color(gridColor), lineWidth: 0.7)
 
         if let sel = selectedIdx, sel >= 0, sel < snap.activity.slotCount {
+            let slotW = CGFloat(snap.bucketSeconds) * pxPerSec
             let sx = CGFloat(sel) * slotW
             let wash = CGRect(x: sx, y: ctxTop, width: max(4, slotW), height: spBot - ctxTop)
             g.fill(Path(roundedRect: wash, cornerRadius: 3), with: .color(Color.accentColor.opacity(dark ? 0.14 : 0.08)))

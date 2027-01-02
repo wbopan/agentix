@@ -293,6 +293,7 @@ struct PaneOverviewView: View {
         .pickerStyle(.tabs)
 #else
         .pickerStyle(.segmented)
+        .gesture(OverviewFilterFocus(nav: nav))
 #endif
         .labelsHidden()
         .id(filterSyncNonce)
@@ -1197,6 +1198,46 @@ struct PaneOverviewView: View {
             .padding(.leading, 34)
     }
 }
+
+#if os(iOS)
+/// In split view, resigning the chat during the picker's value change can restore the
+/// previous segment. Release it on touch-down and leave selection entirely to UIKit.
+private struct OverviewFilterFocus: UIGestureRecognizerRepresentable {
+    let nav: Nav
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
+        let tap = UITapGestureRecognizer()
+        context.coordinator.nav = nav
+        tap.delegate = context.coordinator
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesEnded = false
+        return tap
+    }
+
+    func updateUIGestureRecognizer(_ tap: UITapGestureRecognizer, context: Context) {
+        context.coordinator.nav = nav
+    }
+
+    func handleUIGestureRecognizerAction(_ tap: UITapGestureRecognizer, context: Context) {}
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        weak var nav: Nav?
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if let nav, nav.split, !nav.isIgnoringDrawerTap, touch.view is UISegmentedControl,
+               nav.rootHost.webView.containsFirstResponder {
+                nav.rootHost.composer?.blur()
+                dismissKeyboard()
+            }
+            return false
+        }
+    }
+}
+#endif
 
 private struct OverviewWebpageRow: View {
     @Environment(Nav.self) private var nav

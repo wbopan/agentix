@@ -84,11 +84,13 @@ struct ContextRingButton: View {
                         .stroke(fillColor, style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .opacity(visualTrim > 0 ? 1 : 0)
+                        .animation(reduceMotion ? nil : Motion.quick, value: visualTrim)
                 }
                 .frame(width: ringSize, height: ringSize)
                 if let percent {
                     Text("\(percent)%")
                         .font(.ui(size: 12, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(Color.primary)
                 }
             }
             .padding(.horizontal, 9)
@@ -100,7 +102,6 @@ struct ContextRingButton: View {
         .padHoverHighlight()
         .accessibilityLabel(accessibilityText)
         .help(tooltipText)
-        .animation(reduceMotion ? nil : Motion.quick, value: visualTrim)
     }
 }
 
@@ -312,6 +313,15 @@ struct ContextUsagePanel: View {
                 }
             }
 
+            if let name = TraceContentPresentation.firstNonblank(info?.modelName, info?.model) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Model").foregroundStyle(Color.ink2)
+                    Text(verbatim: TraceContentPresentation.modelTitle(name))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.ui(size: 13))
+            }
             HStack {
                 Text("Cache hit")
                 Text(cacheHitPercent).fontWeight(.semibold)
@@ -675,15 +685,6 @@ func loadInfo(
         guard isBusy, !Task.isCancelled else { return }
         try? await Task.sleep(for: .seconds(30))
     }
-}
-
-func formattedModelName(info: SessionInfo?, fallback: String?) -> String? {
-    let raw = info?.modelName ?? info?.model ?? fallback
-    guard let raw, !raw.isEmpty else { return nil }
-    if let open = raw.firstIndex(of: "("), raw.count > 24 {
-        return raw[..<open].trimmingCharacters(in: .whitespaces)
-    }
-    return raw
 }
 
 func clockHM(_ ts: Double) -> String {

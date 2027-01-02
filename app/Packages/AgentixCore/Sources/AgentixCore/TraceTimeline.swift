@@ -377,14 +377,35 @@ public enum TraceFilter: String, CaseIterable, Sendable {
         let raw = TraceWireProperties.rawToolName(for: item)
         let key = TraceWireProperties.stripMcpPrefix(raw).lowercased()
         if key == "exec", tool.icon == "edit" { return .edits }
+        if TraceWireProperties.isRemoteExecution(key) { return .commands }
         switch key {
         case "edit", "edit_file", "multiedit", "apply_patch", "write", "write_file", "replace_file_content", "multi_replace_file_content": return .edits
-        case "run_command", "bash", "exec", "exec_command", "shell", "shell_command", "node_exec", "container_exec": return .commands
+        case "run_command", "bash", "exec", "exec_command", "shell", "shell_command", "container_exec": return .commands
         case "post", "post_message", "send_message", "user_message", "spawn", "swarm", "invoke_subagent",
              "read_board", "update_message", "subscribe", "no_reply_needed", "request_decision", "post_widget",
              "ask_question", "report_issue": return .board
         default: return raw.hasPrefix("mcp__agentix__") ? .board : nil
         }
+    }
+}
+
+public extension TimelineTickLayout {
+    /// A 24-hour window can show just the tail of a 72-hour canvas. Keep grid lines
+    /// at their timestamps, but only draw labels that fit in the scrolled window.
+    static func visibleTimeLabels(
+        candidates: [TimelineTickCandidate], canvasWidth: Double, nowLabelWidth: Double,
+        viewport: ClosedRange<Double>
+    ) -> (ticks: Set<Int>, now: Bool) {
+        let inset = 2.0
+        let end = canvasWidth - inset
+        let ticks = visibleLabelIndices(
+            candidates: candidates, canvasWidth: canvasWidth, nowLabelWidth: nowLabelWidth,
+            nowTrailingInset: inset, edgeInset: max(0, viewport.lowerBound) + inset
+        ).filter { index in
+            let tick = candidates[index]
+            return tick.x + tick.labelWidth / 2 <= viewport.upperBound - inset
+        }
+        return (ticks, viewport.contains(end - nowLabelWidth) && viewport.contains(end))
     }
 }
 

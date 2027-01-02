@@ -501,6 +501,31 @@ extension TraceContentPresentation {
         candidates.compactMap { $0 }.first { !$0.allSatisfy(\.isWhitespace) }
     }
 
+    /// Claude transcripts report a model ID even in the display name field.
+    /// Preserve custom names and dated or qualified IDs verbatim.
+    public static func modelTitle(_ raw: String) -> String {
+        guard let match = raw.wholeMatch(of: /claude-([a-z]+)-([0-9]{1,2})(?:-([0-9]{1,2}))?/) else {
+            return raw
+        }
+        let version = [match.2, match.3].compactMap { $0 }.joined(separator: ".")
+        return "Claude \(match.1.capitalized) \(version)"
+    }
+
+    /// A session's machine and path describe the runner, not a remote shell or container.
+    /// Keep that distinction even before the full command arrives.
+    public static func executionLocation(
+        for item: Item, command: Command?, sessionNode: String?, sessionDirectory: String?
+    ) -> (node: String?, directory: String?) {
+        let key = TraceWireProperties.displayName(for: item).lowercased()
+        // Without arguments a wrapped MCP call hasn't told us which tool ran yet.
+        let useSession = command?.node == nil && !TraceWireProperties.isRemoteExecution(key)
+            && key != "container_exec" && key != "call_mcp_tool"
+        return (
+            command?.node ?? (useSession ? sessionNode : nil),
+            firstNonblank(command?.directory, item.tool?.cwd, useSession ? sessionDirectory : nil)
+        )
+    }
+
     /// Mirror the visible row, including unescaped literals from the requested edit.
     /// Don't copy large results or file writes into the search index.
     static func activityText(for item: Item) -> String {
@@ -528,11 +553,48 @@ extension TraceContentPresentation {
         return fields.joined(separator: "\n")
     }
 
-    /// Responses for a previous session or a replaced item cannot decorate a new row.
+    public enum RecordState: Sendable {
+        case current, finishedSincePreview, mismatched
+    }
+
+    public static func recordState(for preview: Item, full: Item) -> RecordState {
+        guard preview.id == full.id, preview.ord == full.ord, preview.ts == full.ts,
+              preview.kind == full.kind, preview.tool?.name == full.tool?.name else { return .mismatched }
+        if preview.tool?.running == true, let tool = full.tool, tool.status != nil,
+           !tool.running, full.live != true {
+            return .finishedSincePreview
+        }
+        guard preview.tool?.status == full.tool?.status, (preview.live == true) == (full.live == true)
+        else { return .mismatched }
+        return .current
+    }
+
+    /// Only settled records can decorate the activity stream.
     public static func matchesPreview(_ preview: Item, full: Item) -> Bool {
-        preview.id == full.id && preview.ord == full.ord && preview.ts == full.ts &&
-        preview.kind == full.kind && preview.tool?.name == full.tool?.name &&
-        preview.tool?.status == full.tool?.status && full.live != true && preview.live != true
+        preview.live != true && recordState(for: preview, full: full) == .current
+    }
+
+    /// Formatted follows the live stream. Raw and copy always export the same complete
+    /// response, including an empty output, without mixing in abbreviated list fields.
+    public struct ReaderContent: Equatable, Sendable {
+        public let formatted: Item
+        public let record: Item?
+
+        public init(preview: Item, full: Item?) {
+            guard preview.local == nil, let full, recordState(for: preview, full: full) == .current else {
+                formatted = preview
+                record = preview.isStep && preview.local == nil ? nil : preview
+                return
+            }
+            record = full
+            if preview.live == true || preview.tool?.running == true {
+                var latest = preview
+                if latest.tool?.args == nil { latest.tool?.args = full.tool?.args }
+                formatted = latest
+            } else {
+                formatted = full
+            }
+        }
     }
 
     public enum Overview: Sendable {
@@ -553,8 +615,7 @@ extension TraceContentPresentation {
         }
         guard let tool = item.tool else { return nil }
         guard let category = TraceFilter.category(item) else { return nil }
-        var args = TraceWireProperties.toolArguments(for: item)
-        if tool.name == "call_mcp_tool", case .object(let nested)? = args["Arguments"] { args = nested }
+        let args = TraceWireProperties.unwrappedArguments(TraceWireProperties.toolArguments(for: item), for: tool)
         func string(_ keys: String...) -> String? {
             for key in keys {
                 if case .string(let value)? = args[key] { return value }

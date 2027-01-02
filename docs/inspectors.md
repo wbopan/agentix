@@ -8,8 +8,9 @@ agent's history and **Runtime** for the whole board.
 **Threads** separates requests for input, unread results and failures from ongoing work.
 Working threads appear newest first by creation time. A clock marks the next scheduled
 wake. For an unarchived thread, select its icon to inspect the agent or its title to
-open the conversation. On Mac, hover for quick actions. Idle and archived conversations
-remain available below the active groups.
+open the conversation. On iPad, tap the back button in the right pane to return to
+Overview. On Mac, hover for quick actions. Idle and archived conversations remain
+available below the active groups.
 
 **Files** marks deliverables awaiting review. **Scheduled** counts each visible wake,
 routine and webhook belonging to this conversation or its unarchived tracks once.
@@ -28,27 +29,29 @@ loaded steps directly. Search includes thoughts, edit previews and failure summa
 as they load. It doesn't fetch unopened results or older turns.
 During a run, **Jump to Live** returns to the latest activity
 and **Stop** asks for confirmation. The bell opens background tasks, check-ins,
-subscriptions and automations. On narrow screens without active triggers, choose
-**Triggers** from the menu.
+subscriptions and automations.
 
-Select the context ring to see token usage and activity. **R** marks recycling and
-**C** marks compaction. The lower bars show model calls or, when call counts are
-unavailable, only the steps in the loaded history. Red marks show errors. Select an
-interval and choose **View step** or **View error** to locate a step. Load earlier
-turns if the interval predates the visible history.
+Select the context ring to see the full model name, token usage and activity.
+**R** marks recycling and **C** marks compaction. The lower bars show model calls
+or, when call counts are unavailable, only the steps in the loaded history.
+Red marks show errors. Select an interval and choose **View step** or **View error**
+to locate a step. Load earlier turns if the interval predates the visible history.
 
 Select a step to open the inspector on the right or push a detail page on a phone.
 The sidebar button closes the inspector. **Formatted** shows the message, console,
 edit or structured fields. Select a file link to open its current source. A whole-file
 write shows the requested content when the previous version is unknown. The console
 labels stdout and stderr when the runner reports them separately. For combined output,
-it shows **Output** and the total byte count. Some commands
-report an exit code only in the full result. Opening one adds any failure to the error
-count and timeline for this inspection.
+it shows **Output** and the total byte count. Remote commands show only the node
+and directory reported by the step. Some commands report an exit code only in the
+full result. Opening one adds any failure to the error count and timeline for this
+inspection.
 
 **Raw** shows the full step loaded by the app, including timestamps, arguments and
 original output strings. The copy button copies the step as JSON in either view.
-Raw and copy stay disabled while the app loads a thought or tool result.
+For a running command, **Formatted** follows live activity while **Raw** and copy
+use the same full snapshot. Both actions stay disabled while a thought or tool result
+loads or while the activity stream and detail report different states.
 If the app cannot load the full step, choose **Retry**.
 
 ## Runtime

@@ -313,10 +313,12 @@ struct MembersView: View {
                             if isOverview { nav.close() } else { nav.phoneBack() }
                         } label: {
                             Image(systemName: "chevron.left")
+                                .accessibilityHidden(true)
                                 .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
                                 .foregroundStyle(.primary)
                                 .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
                                 .glassControl(.circle)
+                                .contentShape(.interaction, Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(isOverview ? "Back to Chat" : backLabel)

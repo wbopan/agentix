@@ -24,11 +24,12 @@ func boundedInboxPreview(_ body: String, maxChars: Int = 240) -> String {
 /// decoded and flattened to populate invisible fields or diffed on every resize.
 @MainActor
 private final class PreparedTraceItem {
-    let item: Item
-    init(_ item: Item) { self.item = item }
+    let content: TraceContentPresentation.ReaderContent
+    var item: Item { content.formatted }
+    init(_ content: TraceContentPresentation.ReaderContent) { self.content = content }
     lazy var overview = TraceContentPresentation.overview(for: item, stripInbox: StepText.inbox)
     lazy var fields = TraceWireProperties.partition(item: item, stripInbox: StepText.inbox)
-    lazy var raw = TraceWireProperties.itemJSON(for: item)
+    lazy var raw = content.record.map { TraceWireProperties.itemJSON(for: $0) }
 }
 
 extension StepText {
@@ -72,10 +73,6 @@ struct TraceItemReader: View {
         let ts: Double?
         let kind: String
         let tool: String?
-
-        func matches(_ step: Item) -> Bool {
-            id == step.id && ord == step.ord && ts == step.ts && kind == step.kind && tool == step.tool?.name
-        }
     }
 
     private struct Request: Equatable {
@@ -104,21 +101,18 @@ struct TraceItemReader: View {
         model.details[sessionID]?.items.last(where: { $0.id == item.id }) ?? item
     }
 
-    private var activeItem: Item {
-        let live = liveItem
-        guard let fullItem, fullItem.request == fetchKey else { return live }
-        let full = fullItem.value
-        // While live-streaming or running, prefer live status/output and only borrow richer args.
-        if live.live == true || live.tool?.running == true {
-            if var mergedTool = live.tool, mergedTool.args == nil, let fullArgs = full.tool?.args {
-                mergedTool.args = fullArgs
-                var merged = live
-                merged.tool = mergedTool
-                return merged
-            }
-            return live
-        }
-        return full
+    private var content: TraceContentPresentation.ReaderContent {
+        let loaded = fullItem.flatMap { $0.request == fetchKey ? $0.value : nil }
+        return .init(preview: liveItem, full: loaded)
+    }
+
+    private var activeItem: Item { content.formatted }
+    private var canShowRaw: Bool { content.record != nil }
+
+    private var preparedItem: PreparedTraceItem {
+        let current = content
+        if let cached, cached.content == current { return cached }
+        return PreparedTraceItem(current)
     }
 
     private var source: Source {
@@ -137,14 +131,8 @@ struct TraceItemReader: View {
                        savedPreview: saved ? live : nil)
     }
 
-    private var canShowRaw: Bool {
-        let step = liveItem
-        return step.local != nil || !step.isStep || fullItem?.request == fetchKey
-    }
-
-    private func workingDirectory(_ current: Item) -> String? {
-        TraceContentPresentation.firstNonblank(current.tool?.cwd, model.details[sessionID]?.state.cwd,
-                                               model.summary(sessionID)?.cwd)
+    private var sessionDirectory: String? {
+        TraceContentPresentation.firstNonblank(model.details[sessionID]?.state.cwd, model.summary(sessionID)?.cwd)
     }
 
     private var displayTitle: String { TraceWireProperties.displayName(for: activeItem) }
@@ -152,17 +140,20 @@ struct TraceItemReader: View {
     private var isError: Bool { TraceFilter.isError(activeItem) }
 
     var body: some View {
-        let current = activeItem
-        let prepared = cached.flatMap { $0.item == current ? $0 : nil } ?? PreparedTraceItem(current)
+        let prepared = preparedItem
+        let current = prepared.item
 
         VStack(spacing: 0) {
             if embedded {
                 desktopHeader(current: current)
-                Rectangle().fill(Color.cardHairline).frame(height: 0.5)
             } else {
-                phoneMetaSubbar(current: current)
-                Rectangle().fill(Color.cardHairline).frame(height: 0.5)
+                stepTitle(current)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Color.bubble.opacity(0.55))
             }
+            Rectangle().fill(Color.cardHairline).frame(height: 0.5)
 
             if incomplete {
                 HStack {
@@ -176,8 +167,8 @@ struct TraceItemReader: View {
             }
 
             ScrollView {
-                if mode == .raw && canShowRaw {
-                    Text(verbatim: prepared.raw)
+                if mode == .raw, let raw = prepared.raw {
+                    Text(verbatim: raw)
                         .font(.system(size: 11.7, design: .monospaced))
                         .foregroundStyle(Color.primary)
                         .textSelection(.enabled)
@@ -189,7 +180,7 @@ struct TraceItemReader: View {
                 } else if let presentation = prepared.overview {
                     TraceOverviewContent(
                         item: current, content: presentation, openFile: openFile,
-                        directory: workingDirectory(current)
+                        directory: TraceContentPresentation.firstNonblank(current.tool?.cwd, sessionDirectory)
                     )
                         .padding(.horizontal, embedded ? 18 : 16)
                         .padding(.vertical, 14)
@@ -264,13 +255,11 @@ struct TraceItemReader: View {
         .navigationTitle(embedded ? "" : displayTitle)
         .toolbar {
             if !embedded {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    modeToggle
-                    copyButton(current)
-                }
+                ToolbarItem(placement: .principal) { modeToggle }
+                ToolbarItem(placement: .primaryAction) { copyButton }
             }
         }
-        .onChange(of: current, initial: true) { _, _ in cached = prepared }
+        .onChange(of: prepared.content, initial: true) { _, _ in cached = prepared }
         .onChange(of: source) { _, _ in
             mode = .formatted
             incomplete = false
@@ -292,12 +281,23 @@ struct TraceItemReader: View {
             do {
                 let loaded = try await model.api.item(sessionID, step.id)
                 guard !Task.isCancelled, token == requestID, request == fetchKey else { return }
-                guard request.source.matches(loaded) else { throw CocoaError(.coderInvalidValue) }
-                if let preview = request.savedPreview, !TraceContentPresentation.matchesPreview(preview, full: loaded) {
+                switch TraceContentPresentation.recordState(for: step, full: loaded) {
+                case .current:
+                    fullItem = (request, loaded)
+                    traceIndex.record(loaded, for: step, session: sessionID, generation: request.source.generation)
+                case .finishedSincePreview:
+                    // The item request beat the live update. A refreshed status starts a
+                    // new request automatically. Never export against the old preview.
+                    if let pending = model.loading[sessionID] {
+                        await pending.value
+                    } else {
+                        await model.load(sessionID, force: true)
+                    }
+                    guard request == fetchKey else { return }
+                    throw CocoaError(.coderInvalidValue)
+                case .mismatched:
                     throw CocoaError(.coderInvalidValue)
                 }
-                fullItem = (request, loaded)
-                traceIndex.record(loaded, for: step, session: sessionID, generation: request.source.generation)
             } catch {
                 guard !Task.isCancelled, token == requestID, request == fetchKey else { return }
                 incomplete = !canShowRaw
@@ -310,11 +310,11 @@ struct TraceItemReader: View {
             HStack(spacing: 8) {
                 stepTitle(current)
                 Spacer(minLength: 4)
-                inspectorControls(current)
+                inspectorControls
             }
             VStack(alignment: .leading, spacing: 6) {
                 stepTitle(current)
-                inspectorControls(current)
+                inspectorControls
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -325,7 +325,11 @@ struct TraceItemReader: View {
 
     private func stepTitle(_ current: Item) -> some View {
         HStack(spacing: 7) {
-            if isLive { NativeSpinner(size: 11) }
+            if isLive {
+                NativeSpinner(size: 11)
+            } else if !embedded && current.tool != nil {
+                ToolIcon(name: StepText.icon(current), size: 16)
+            }
             Text(displayTitle)
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                 .foregroundStyle(Color.primary).lineLimit(1).truncationMode(.middle)
@@ -343,10 +347,10 @@ struct TraceItemReader: View {
         .monospacedDigit()
     }
 
-    private func inspectorControls(_ current: Item) -> some View {
+    private var inspectorControls: some View {
         HStack(spacing: 6) {
             modeToggle
-            copyButton(current)
+            copyButton
             if let close {
                 Button(action: close) {
                     Image(systemName: "sidebar.right")
@@ -370,8 +374,10 @@ struct TraceItemReader: View {
             if case .command(let command) = overview { return command }
             return nil
         }()
-        let directory = command?.directory ?? workingDirectory(current)
-        let node = command?.node ?? API.machine(of: sessionID)
+        let (node, directory) = TraceContentPresentation.executionLocation(
+            for: current, command: command, sessionNode: API.machine(of: sessionID),
+            sessionDirectory: sessionDirectory
+        )
         return VStack(alignment: .leading, spacing: 0) {
             if let directory { metadataRow("Working directory", directory) }
             if let node { metadataRow("Node", node) }
@@ -402,37 +408,6 @@ struct TraceItemReader: View {
         }
     }
 
-    private func phoneMetaSubbar(current: Item) -> some View {
-        let summary = StepText.inspectorLine(current, running: isLive)
-        return HStack(spacing: 8) {
-            if current.tool != nil {
-                ToolIcon(name: StepText.icon(current), size: 16)
-                    .foregroundStyle(Color.ink2)
-            }
-            Text(summary)
-                .font(.ui(size: 11.5, weight: .medium))
-                .foregroundStyle(Color.primary)
-                .lineLimit(1)
-            Spacer(minLength: 6)
-            if let secs = current.tool?.secs, secs >= 0 {
-                Text(StepText.duration(secs))
-                    .font(.ui(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.ink2)
-                    .fixedSize()
-            } else if let ts = current.ts, ts > 0 {
-                Text(clockHM(ts))
-                    .font(.ui(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.ink2)
-                    .fixedSize()
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(Color.bubble.opacity(0.55))
-    }
-
     private var modeToggle: some View {
         Picker("View", selection: $mode) {
             ForEach(ViewMode.allCases) { option in
@@ -445,11 +420,11 @@ struct TraceItemReader: View {
         .disabled(!canShowRaw)
     }
 
-    private func copyButton(_ current: Item) -> some View {
-        Button {
-            guard canShowRaw, current == activeItem else { return }
-            let prepared = cached.flatMap { $0.item == current ? $0 : nil } ?? PreparedTraceItem(current)
-            Pasteboard.string = prepared.raw
+    private var copyButton: some View {
+        let prepared = preparedItem
+        return Button {
+            guard prepared.content.record == content.record, let raw = prepared.raw else { return }
+            Pasteboard.string = raw
             Haptics.copied()
             withAnimation(reduceMotion ? nil : Motion.standard) { copied = true }
             Task {
@@ -465,7 +440,7 @@ struct TraceItemReader: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .disabled(!canShowRaw)
+        .disabled(prepared.content.record == nil)
         .accessibilityLabel("Copy step as JSON")
         .help("Copy step as JSON")
     }

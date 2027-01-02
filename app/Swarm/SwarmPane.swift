@@ -829,6 +829,11 @@ struct SwarmPane: View {
         return false
     }
 
+    private var isMemberChat: Bool {
+        if case .member = shown { return true }
+        return false
+    }
+
     private var effectiveBarHeight: CGFloat {
 #if os(macOS)
         // The toolbar already reserves this space above the content.
@@ -863,7 +868,13 @@ struct SwarmPane: View {
 #if os(iOS)
                 .splitCover(nav.pendingSplit)
                 .safeAreaBar(edge: .top, spacing: 0) {
-                    if !isDesktop {
+                    if isMemberChat {
+                        // The chat's web view extends under the bar. Keep its native scroll
+                        // edge here and place the controls above the web view to receive taps.
+                        Color.clear.frame(height: effectiveBarHeight)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    } else if !isDesktop {
                         paneBar
                     }
                 }
@@ -875,7 +886,7 @@ struct SwarmPane: View {
                     .ignoresSafeArea(.container, edges: .top)
             }
 #else
-            if isDesktop {
+            if isDesktop || isMemberChat {
                 paneBar
             }
 #endif
