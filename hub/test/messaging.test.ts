@@ -581,8 +581,8 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(t.board.agent("worker")!.turn_source).toBe("person");
     const wake = t.sent.filter((m) => m.type === "send" && m.agent === "worker").pop();
     expect(wake.person_turn).toBe(true);
-    expect(wake.text).toContain("[Message from Ada]");
-    expect(wake.text).toContain("reply to Ada here via send_message(last_message=true)");
+    expect(wake.text).toContain("[Message from the user]");
+    expect(wake.text).toContain("reply to the user here via send_message(last_message=true)");
     expect(wake.text).toContain("interim send_message");
 
     // 2. Reply Gate gives cited user-message turns 2 bounces (identical to direct user messages).
@@ -769,7 +769,7 @@ it("publishes neutral cards with supporting files and all reply gate exits", () 
   expect(message.card_design).not.toHaveProperty("pick_button_id");
   expect(message.notify).toBe(false);
   for (const kind of ["silent_turn", "interim_sent", "reply_errored"] as const) {
-    const bounce = buildReplyGateBounce(kind, "User", "Invalid action");
+    const bounce = buildReplyGateBounce(kind, "Invalid action");
     for (const name of ["send_message", "request_decision", "post_widget"]) expect(bounce).toContain(name + "(last_message=true)");
     if (kind === "reply_errored") expect(bounce).toContain("Invalid action");
   }

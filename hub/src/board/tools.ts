@@ -75,7 +75,7 @@ export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defau
       const row = b.one("SELECT id, agent, text FROM user_messages WHERE id = ?", canonical)
         ?? refuse(`message "${token}" not found`);
       if (String(row.agent) !== String(me.name)) {
-        return refuse(`context_message_ids can only cite ${person.name}'s messages or your own messages ("${canonical}" belongs to @${row.agent})`);
+        return refuse(`context_message_ids can only cite the user's messages or your own messages ("${canonical}" belongs to @${row.agent})`);
       }
       const rawText = String(row.text ?? "").replace(/\r\n?/g, "\n").trim();
       if (!rawText) return refuse(`message "${canonical}" has no text to cite`);
@@ -108,7 +108,7 @@ export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defau
     seen.add(canonical);
     const sender = String(row.sender ?? "");
     if (sender !== person.id && sender !== String(me.name)) {
-      return refuse(`context_message_ids can only cite ${person.name}'s messages or your own messages ("${canonical}" was authored by @${sender})`);
+      return refuse(`context_message_ids can only cite the user's messages or your own messages ("${canonical}" was authored by @${sender})`);
     }
     if (sender === person.id) {
       const reason = citationBlock(b, me, row, canonical, targets);
@@ -125,7 +125,7 @@ export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defau
 
   const humanItems = items.filter((item) => item.from === person.id);
   if (!humanItems.length) {
-    return refuse(`context_message_ids must include at least one message from ${person.name} (you may also include your own adjacent message IDs for context)`);
+    return refuse(`context_message_ids must include at least one message from the user (you may also include your own adjacent message IDs for context)`);
   }
   return {
     items,
@@ -643,8 +643,8 @@ export function createTools(b: Board) {
       const shown = pinTarget === "none"
         ? "Not pinned: runs silently in the background (no notifications)."
         : pinTarget === "toplevel"
-          ? `Pinned at top level in ${person.name}'s sidebar (notifies ${person.name}).`
-          : `Pinned under @${pinTarget} in ${person.name}'s sidebar.`;
+          ? `Pinned at top level in the user's sidebar (notifies them).`
+          : `Pinned under @${pinTarget} in the user's sidebar.`;
       return `Started @${a.name} on ${place.machine}:${a.cwd} with ${model.engine}/${model.model}. Its brief is ${channel}#${seq}${citeNote}. ${state} ${shown}`;
     },
 

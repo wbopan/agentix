@@ -4,7 +4,7 @@ Use one folder level and one subject per file. Create a project folder when its 
 
 | Path | Use for |
 | --- | --- |
-| `people/<slug>.md` | A person and their relationship to {{name}} |
+| `people/<slug>.md` | A person and their relationship to the user |
 | `areas/<slug>.md` | An ongoing responsibility or activity |
 | `topics/<slug>.md` | Stable background, a preference or a resource |
 | `proj-<name>/<slug>.md` | A lasting project decision or constraint outside the codebase |
@@ -34,6 +34,6 @@ Source: <YYYY-MM-DD, channel#seq and a short quote, or a verified source>
 Include the last two fields for feedback and project entries. Leave unknown reasons
 blank. Preserve quotes in their original language and use absolute dates. Link related
 topics with `[[slug]]`. When linking external docs or spreadsheets, note the `creator`
-and whether it is authored by {{name}} or is a shared team doc/sheet. Keep the whole page
+and whether it is authored by the user or is a shared team doc/sheet. Keep the whole page
 under 4 KB including frontmatter.
 The maintainer adds an index entry in the form `[Title](folder/slug.md) — when to read it`.

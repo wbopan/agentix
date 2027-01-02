@@ -106,12 +106,6 @@ function hasExistingActivity(h: Hub, stored: OnboardingState | undefined): boole
   return postChannels.some((r) => !ignoredChannels.has(String(r.channel)));
 }
 
-function currentPronoun(): "he" | "she" | "they" {
-  if (person.he === "he") return "he";
-  if (person.he === "she") return "she";
-  return "they";
-}
-
 /** `GET /v1/onboarding`: live setup readiness, detected engines, and whether first-run setup is still pending. */
 export function getOnboarding(h: Hub): Response {
   if (!h.appState.homeAgent()) h.ensureHome();
@@ -151,11 +145,8 @@ export function getOnboarding(h: Hub): Response {
   });
 }
 
-function buildSetupKickoff(displayName: string, lang: Lang, goals: string[]): string {
+function buildSetupKickoff(lang: Lang, goals: string[]): string {
   const langLabel = `${LANGUAGES[lang].name} (${lang})`;
-  const identityNote = displayName && displayName !== "the user"
-    ? `Address the user as "${displayName}" and reply in ${langLabel}.`
-    : `Reply in ${langLabel}.`;
   const goalsSection = goals.length
     ? [
       "Selected setup goals:",
@@ -171,7 +162,7 @@ function buildSetupKickoff(displayName: string, lang: Lang, goals: string[]): st
     "Load the onboarding skill before anything else.",
     "",
     "The user just finished the first-run connection sheet and launched you to complete Agentix setup.",
-    identityNote,
+    `Reply in ${langLabel}.`,
     "",
     ...goalsSection,
   ].join("\n");
@@ -196,7 +187,7 @@ export async function startOnboarding(h: Hub, request: Request): Promise<Respons
 
   function saveIdentity() {
     if (nextName === person.name && nextLang === person.lang && langAuto === person.langAuto) return;
-    const pronoun = currentPronoun();
+    const { pronoun } = person;
     h.local?.savePerson?.({ user: person.id, name: nextName, pronoun, lang: nextLang, langAuto });
     setPerson(person.id, nextName, pronoun, nextLang, langAuto);
   }
@@ -285,7 +276,7 @@ export async function startOnboarding(h: Hub, request: Request): Promise<Respons
 
   // Respect explicit empty goals array `[]`; only default when omitted/null.
   const goals = body.goals == null ? ["repos", "memory"] : Array.from(new Set(body.goals));
-  const kickoff = buildSetupKickoff(nextName, nextLang, goals);
+  const kickoff = buildSetupKickoff(nextLang, goals);
   // Post as system ("agentix") with channel-only delivery so auto-generated instructions are never
   // misattributed as user-authored citable speech and never wake wildcard subscribers.
   const recipient = String(agent.name);

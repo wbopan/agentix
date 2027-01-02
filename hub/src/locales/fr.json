@@ -11,7 +11,7 @@
   "Token": "Jeton",
   "a machine or service restart": "un redémarrage de la machine ou du service",
   "an engine restart": "un redémarrage du moteur",
-  "cannot recycle yourself ({name}); ask a peer or {Name} once idle": "impossible de vous recycler vous-même ({name}) ; demandez à un autre agent ou à {Name} une fois inactif",
+  "cannot recycle yourself ({name}); ask a peer or the user once idle": "impossible de vous recycler vous-même ({name}) ; demandez à un autre agent ou à l’utilisateur une fois inactif",
   "client version does not support /recycle session switch; please update the app": "cette version du client ne prend pas en charge le changement de session via /recycle ; mettez l’app à jour",
   "conversation is not an active board agent": "la conversation n’est pas un agent actif du tableau",
   "machine offline": "machine hors ligne",

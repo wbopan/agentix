@@ -29,7 +29,7 @@ import { marketplace } from "../env/identity";
 import { HOME } from "../env/paths";
 import { LANGUAGES } from "@agentix/protocol";
 import { overlay } from "../overlay";
-import { type Person, type Pronoun, render } from "../text/render";
+import { type TemplateFields, render } from "../text/render";
 import { RESIDENT, residentFiles, residentText, WikiError } from "./wiki";
 
 const GUIDES: Record<string, readonly string[]> = {
@@ -56,14 +56,14 @@ export function repoRoot(): string {
   return resolve(here, "../../..");
 }
 
-export function personOf(user = "user", name = "the user", pronoun: Pronoun = "they", lang = ""): Partial<Person> {
+export function personOf(user = "user", lang = ""): TemplateFields {
   const language = (LANGUAGES as Record<string, { name: string } | undefined>)[lang]?.name || lang || "the user's language";
-  return { id: user, name, Name: name.slice(0, 1).toUpperCase() + name.slice(1), pronoun, language };
+  return { id: user, language };
 }
 
-function defaultPerson(person?: Partial<Person>): Partial<Person> {
+function defaultPerson(person?: TemplateFields): TemplateFields {
   if (person && Object.keys(person).length > 0) return person;
-  if (overlay.person && Object.keys(overlay.person).length > 0) return overlay.person as Partial<Person>;
+  if (overlay.person && Object.keys(overlay.person).length > 0) return overlay.person;
   return {};
 }
 
@@ -150,7 +150,7 @@ function gitSync(cwd: string, ...args: string[]): string {
   });
 }
 
-export function seedWiki(root: string, person: Partial<Person>, templatesDir = join(repoRoot(), "home")): void {
+export function seedWiki(root: string, person: TemplateFields, templatesDir = join(repoRoot(), "home")): void {
   mkdirSync(root, { recursive: true });
   gitSync(root, "init", "--quiet");
   for (const folder of ["people", "areas", "topics"]) mkdirSync(join(root, folder), { recursive: true });
@@ -164,7 +164,7 @@ export function seedWiki(root: string, person: Partial<Person>, templatesDir = j
   gitSync(root, "-c", "user.name=agentix", "-c", "user.email=agentix@localhost", "commit", "--quiet", "-m", "New Wiki");
 }
 
-export function installRules(home: string, person?: Partial<Person>, templatesDir = join(repoRoot(), "home")): void {
+export function installRules(home: string, person?: TemplateFields, templatesDir = join(repoRoot(), "home")): void {
   const rules = join(home, RULES);
   if (!lexists(rules)) {
     const tpl = join(templatesDir, RULES);
@@ -185,18 +185,18 @@ export function installRules(home: string, person?: Partial<Person>, templatesDi
 export interface SetupWikiOptions {
   origin?: string;
   cold?: boolean;
-  person?: Partial<Person>;
+  person?: TemplateFields;
   templatesDir?: string;
 }
 
 export function setupWiki(
   home: string,
-  personOrOpts?: Partial<Person> | SetupWikiOptions,
+  personOrOpts?: TemplateFields | SetupWikiOptions,
   templatesDirArg?: string,
 ): void {
   let origin = overlay.wikiOrigin || "";
   let cold = false;
-  let person: Partial<Person> | undefined;
+  let person: TemplateFields | undefined;
   let templatesDir = templatesDirArg ?? join(repoRoot(), "home");
 
   if (personOrOpts && ("origin" in personOrOpts || "cold" in personOrOpts || "templatesDir" in personOrOpts || "person" in personOrOpts)) {
@@ -206,7 +206,7 @@ export function setupWiki(
     person = o.person;
     if (o.templatesDir) templatesDir = o.templatesDir;
   } else if (personOrOpts) {
-    person = personOrOpts as Partial<Person>;
+    person = personOrOpts as TemplateFields;
   }
 
   const root = join(home, "personal-wiki");
@@ -271,16 +271,32 @@ export function setupWiki(
 
 const identityFile = (home: string) => join(home, ".config", "agentix", "person");
 
+// Reconstruct a lookup key for guides installed before neutral wording. Apply these
+// substitutions to the repository template only, never to text from a user's file.
+function legacyGuideLine(line: string, saved: Record<string, unknown>): string {
+  const name = typeof saved.name === "string" ? saved.name : "the user";
+  const subject = saved.pronoun === "he" || saved.pronoun === "she" ? saved.pronoun : "they";
+  const object = subject === "he" ? "him" : subject === "she" ? "her" : "them";
+  const possessive = subject === "he" ? "his" : subject === "she" ? "her" : "their";
+  return line
+    .replace("they explicitly clear", `${subject} explicitly clears`)
+    .replace("people they know", `people ${subject} knows`)
+    .replace("When they say", `When ${subject} says`)
+    .replace("who they are", `who ${subject} is`)
+    .replace(/\bthey (?=did not state|can make)/g, subject + " ")
+    .replace(/(reply to|asking) them\b/g, `$1 ${object}`)
+    .replace(/\btheir (?=message|submitted|intent|words)/g, possessive + " ")
+    .replace(/\bthe user\b/g, () => name);
+}
+
 const renderedSkills = (home: string) => join(home, ".local", "share", "agentix", "skills");
 
 // A generated guide or skill can also contain handwritten rules. Only replace whole lines
 // matching a known rendering, never arbitrary occurrences of a name or pronoun.
-function refreshRendered(home: string, root: string, next: Partial<Person>): void {
+function refreshRendered(home: string, root: string, next: TemplateFields): void {
   const saved = readObject(identityFile(home));
   const previous = personOf(
     typeof saved.user === "string" ? saved.user : undefined,
-    typeof saved.name === "string" ? saved.name : undefined,
-    saved.pronoun === "he" || saved.pronoun === "she" ? saved.pronoun : "they",
     typeof saved.lang === "string" ? saved.lang : "en",
   );
   const skills = renderedSkills(home);
@@ -293,8 +309,10 @@ function refreshRendered(home: string, root: string, next: Partial<Person>): voi
     if (!stat?.isFile() || !existsSync(template)) continue;
     const replacements = new Map<string, string>();
     for (const line of readFileSync(template, "utf8").split("\n")) {
-      if (!line.includes("{{")) continue;
-      replacements.set(render(line, previous), render(line, next));
+      const old = render(line, previous);
+      const updated = render(line, next);
+      replacements.set(old, updated);
+      replacements.set(legacyGuideLine(old, saved), updated);
     }
     const text = readFileSync(file, "utf8");
     const updated = text.replace(/[^\r\n]+/g, line => replacements.get(line) ?? line);
@@ -302,15 +320,15 @@ function refreshRendered(home: string, root: string, next: Partial<Person>): voi
   }
 }
 
-export function savePerson(identity: { user: string; name: string; pronoun: Pronoun; lang: string; langAuto?: boolean }, home = HOME): void {
-  refreshRendered(home, repoRoot(), personOf(identity.user, identity.name, identity.pronoun, identity.lang));
+export function savePerson(identity: { user: string; name: string; pronoun: "he" | "she" | "they"; lang: string; langAuto?: boolean }, home = HOME): void {
+  refreshRendered(home, repoRoot(), personOf(identity.user, identity.lang));
   const { langAuto = false, ...saved } = identity;
   writeAtomic(identityFile(home), JSON.stringify({ ...readObject(identityFile(home)), ...saved, lang_auto: langAuto }) + "\n", 0o600);
 }
 
 export function installHome(
   home = HOME,
-  person: Partial<Person> = personOf(),
+  person: TemplateFields = personOf(),
   opts: { wikiOn?: boolean; skillsOn?: boolean; repoDir?: string; notes?: string[] } = {},
 ): string[] {
   const notes = opts.notes ?? [];

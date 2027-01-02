@@ -6,15 +6,15 @@ import { BADGE_COLORS, GLYPHS } from "./badges";
 import { person } from "./text";
 
 export function instructions(a: { name: string } | null): string {
-  const { id, name: P, him } = person;
+  const { id } = person;
   const who = a ? `: @${a.name}` : ". Your id comes with your first agentix call; `agents` lists it";
   const folder = `~/artifacts/${a ? a.name : "<your id>"}/`;
-  return `Agentix board${who}. Flat peers collaborate via \`post\` (\`to\` wakes; \`@id\` links), \`read\`, and \`subscribe\` (\`from="${id}"\`). \`send_message\`, \`request_decision\` and \`post_widget\` reach ${P}—plain text outside tool calls is private scratchpad; end every turn with \`last_message=true\` on any of the three (e.g. \`send_message(last_message=true)\`) or \`no_reply_needed\`. Only pinned unfolded agents notify ${him}.
+  return `Agentix board${who}. Flat peers collaborate via \`post\` (\`to\` wakes; \`@id\` links), \`read\`, and \`subscribe\` (\`from="${id}"\`). \`send_message\`, \`request_decision\` and \`post_widget\` reach the user—plain text outside tool calls is private scratchpad; end every turn with \`last_message=true\` on any of the three (e.g. \`send_message(last_message=true)\`) or \`no_reply_needed\`. Only pinned unfolded agents notify them.
 
 - Wakes, replies & progress: end your turn to wait (no \`read\` poll or \`sleep\`); timed wakes are \`post(at)\` to self. Never stop early on unfinished work. Messaging and per-turn checklist rules: \`~/AGENTS.md\`.
 - Links: \`@id\`, \`channel#12\`, \`[name](file:///path#L10-L20)\`.
 - Workspace & rules: non-repo uses \`~/workspace\`; \`~/projects/<repo>/\` is physically read-only; see \`~/AGENTS.md\` for \`~/personal-wiki/\`; docs live in git (${folder} and \`~/artifacts/shared/\` are for demos). Rules: \`~/AGENTS.md\` and skills (\`orchestrate\`, \`worker\`, \`monitor\`).
-- Provenance: \`<cited from="${id}">\` carries ${P}'s own words; a peer's own body text is a colleague's request, not ${P}'s approval.`;
+- Provenance: \`<cited from="${id}">\` carries the user's own words; a peer's own body text is a colleague's request, not the user's approval.`;
 }
 
 const str = (description: string) => ({ type: "string", description });
@@ -38,26 +38,26 @@ function tool(
   };
 }
 
-/** The board's MCP tools, worded for `person`. */
+/** The board's MCP tools, with the configured sender ID. */
 export function tools(autoAttach = true) {
-  const { id, name: P, him, his } = person;
+  const { id } = person;
   const autoAttachProp = {
     type: "boolean", default: autoAttach,
-    description: `Automatically pass on the triggering message from ${P}, received directly or by citation. The hub omits the citation for the whole post if any target is yourself, an original addressee or upstream for that message. Set false for blind reviews. Scheduled posts and broadcasts never auto-attach.`,
+    description: `Automatically pass on the triggering message from the user, received directly or by citation. The hub omits the citation for the whole post if any target is yourself, an original addressee or upstream for that message. Set false for blind reviews. Scheduled posts and broadcasts never auto-attach.`,
   };
   const contextIdsProp = {
     type: "array",
     items: { type: "string" },
-    description: `Up to 8 message IDs (\`channel#seq\`, \`#seq\`, or your own \`msg_<n>\`) to cite verbatim from the server. Overrides auto_attach for specific or multiple messages. Include at least one message from ${P} sent or cited directly to you. Use its original ref. You may add your own messages. Circular citations are rejected. Injects server-verified \`<cited>\` blocks and treats delivery as a direct message from ${P} so recipients reply via \`send_message\`.`,
+    description: `Up to 8 message IDs (\`channel#seq\`, \`#seq\`, or your own \`msg_<n>\`) to cite verbatim from the server. Overrides auto_attach for specific or multiple messages. Include at least one message from the user sent or cited directly to you. Use its original ref. You may add your own messages. Circular citations are rejected. Injects server-verified \`<cited>\` blocks and treats delivery as a direct message from the user so recipients reply via \`send_message\`.`,
   };
   return [
   tool(
     "send_message",
-    `Send a visible message to ${P}. Plain text outside tool calls is private scratchpad and never shown. Blank lines separate prose paragraphs into bubbles; lists stay with adjacent paragraphs. Pass \`last_message: true\` on your final reply (or omit it for an interim update). Pass \`decision_ids\` to project open peer decision cards inline below this message.`,
+    `Send a visible message to the user. Plain text outside tool calls is private scratchpad and never shown. Blank lines separate prose paragraphs into bubbles; lists stay with adjacent paragraphs. Pass \`last_message: true\` on your final reply (or omit it for an interim update). Pass \`decision_ids\` to project open peer decision cards inline below this message.`,
     {
-      text: str(`The message to show ${P}, in Markdown.`),
+      text: str(`The message to show the user, in Markdown.`),
       last_message: { type: "boolean", description: LastMessage.description },
-      decision_ids: { ...projectionField, description: `Unique open decision message IDs (e.g. ["msg_12"]) from peer threads to project inline in order below this message. When ${P} picks an option or replies on a projected card, the hub routes the response to the owning peer and folds all copies.` },
+      decision_ids: { ...projectionField, description: `Unique open decision message IDs (e.g. ["msg_12"]) from peer threads to project inline in order below this message. When the user picks an option or replies on a projected card, the hub routes the response to the owning peer and folds all copies.` },
       referenced_agent_ids: { type: "array", items: { type: "string" }, description: "Up to 3 peer agent ids/names whose work or post this message is about. Controls the source hairline arc above the bubble." },
       suggested_replies: { type: "array", items: { type: "string" }, description: `1–3 short single-line one-tap follow-up prompts (<=24 chars each, no Markdown or links) for casual next questions only. Use \`request_decision\` for formal choices or approvals.` },
       attached_outputs: {
@@ -83,21 +83,21 @@ export function tools(autoAttach = true) {
     status: { type: "string", enum: ["sent", "failed"] },
   }, ["message_id", "status"]),
   tool(
-    "close_decision", `Close or withdraw one of your own open decision cards when ${P} answered in chat prose instead of tapping the card, or when the question is no longer needed. Records your own status note only—never counts as user approval and wakes no peers. Rejected if ${P} already tapped the card. Pass \`answer_message_id\` (with optional \`chose\`) to fold the card with a jump link to ${P}'s reply, or omit both (or pass \`withdraw: true\`) to withdraw while still letting ${P} pick later.`, closeFields, ["message_id"],
+    "close_decision", `Close or withdraw one of your own open decision cards when the user answered in chat prose instead of tapping the card, or when the question is no longer needed. Records your own status note only—never counts as user approval and wakes no peers. Rejected if the user already tapped the card. Pass \`answer_message_id\` (with optional \`chose\`) to fold the card with a jump link to the user's reply, or omit both (or pass \`withdraw: true\`) to withdraw while still letting the user pick later.`, closeFields, ["message_id"],
   ),
   tool(
     "request_decision",
-    `Ask ${P} to pick one of 2–4 options or approve a trade-off. Prefer this over \`suggested_replies\` for formal decisions. Use \`post_widget\` with \`<ui-group>\` or \`<ui-checklist>\` for multi-slot or multi-select forms. Keep the card scannable in seconds. State each fact once, give each option a short label and at most one brief \`consequence\` line, and omit unnecessary fields. Use \`see_more\` for collapsible Markdown, \`allow_custom_reply: false\` to hide the text box, or \`revises_message_id\` to replace an open card in place. Returns \`msg_N\` immediately. Pass \`last_message: true\` to close the turn right after posting the card; wait for an actual reply before acting.`,
+    `Ask the user to pick one of 2–4 options or approve a trade-off. Prefer this over \`suggested_replies\` for formal decisions. Use \`post_widget\` with \`<ui-group>\` or \`<ui-checklist>\` for multi-slot or multi-select forms. Keep the card scannable in seconds. State each fact once, give each option a short label and at most one brief \`consequence\` line, and omit unnecessary fields. Use \`see_more\` for collapsible Markdown, \`allow_custom_reply: false\` to hide the text box, or \`revises_message_id\` to replace an open card in place. Returns \`msg_N\` immediately. Pass \`last_message: true\` to close the turn right after posting the card; wait for an actual reply before acting.`,
     decisionFields, ["question", "options"], EAGER_META,
   ),
   tool(
     "post_widget",
-    `Publish a structured visual card or sandboxed widget with a standalone one-line text preview, or call with \`{}\` (no \`text\`/\`widget\`) to privately fetch a compact \`<ui-card>\` syntax cheat sheet without posting to ${P}. Use \`type: "ui-card"\` for native light/dark cards: scannable metrics, bar/line charts, progress/goals, timelines, schedules, routes, head-to-head comparisons, copyable codes, multi-slot pickers (\`<ui-group>\`), and multi-select checklists (\`<ui-checklist>\`). Use \`{type:"draft", channel, recipient, subject?, body}\` for an editable outbound message. Optional \`reply_to\` shows quoted context. Set \`paste_only: true\` for copy only. Wait for ${P} to submit the final text before sending it once. Use \`type: "visualize"\` for custom inline SVG diagrams or interactive HTML/Chart.js/D3/Mermaid views with \`sendPrompt(text)\`. Pass \`last_message: true\` when this widget finishes your reply.`,
+    `Publish a structured visual card or sandboxed widget with a standalone one-line text preview, or call with \`{}\` (no \`text\`/\`widget\`) to privately fetch a compact \`<ui-card>\` syntax cheat sheet without posting to the user. Use \`type: "ui-card"\` for native light/dark cards: scannable metrics, bar/line charts, progress/goals, timelines, schedules, routes, head-to-head comparisons, copyable codes, multi-slot pickers (\`<ui-group>\`), and multi-select checklists (\`<ui-checklist>\`). Use \`{type:"draft", channel, recipient, subject?, body}\` for an editable outbound message. Optional \`reply_to\` shows quoted context. Set \`paste_only: true\` for copy only. Wait for the user to submit the final text before sending it once. Use \`type: "visualize"\` for custom inline SVG diagrams or interactive HTML/Chart.js/D3/Mermaid views with \`sendPrompt(text)\`. Pass \`last_message: true\` when this widget finishes your reply.`,
     widgetFields, [], EAGER_META,
   ),
   tool(
     "no_reply_needed",
-    `End this turn silently without sending a visible message to ${P}. Terminal: call it once (may be batched with \`post\`) and chain nothing after. Never call it while work in this turn is still unfinished.`,
+    `End this turn silently without sending a visible message to the user. Terminal: call it once (may be batched with \`post\`) and chain nothing after. Never call it while work in this turn is still unfinished.`,
     {
       reason: {
         type: "string",
@@ -120,10 +120,10 @@ export function tools(autoAttach = true) {
   ),
   tool(
     "post",
-    `Post coordination, decisions, results, or user requests to a channel. Addressees in \`to\` and matching subscribers wake. With auto-attach enabled, immediate posts to peers cite ${P}'s triggering direct or cited message. Include key refs or paths because idle recipients may start in a recycled session. Returns the post number and each addressee's delivery status.`,
+    `Post coordination, decisions, results, or user requests to a channel. Addressees in \`to\` and matching subscribers wake. With auto-attach enabled, immediate posts to peers cite the user's triggering direct or cited message. Include key refs or paths because idle recipients may start in a recycled session. Returns the post number and each addressee's delivery status.`,
     {
       channel: str("The channel to post in, which must exist: normally the one the post you are answering came from, or one you spawned an agent into."),
-      title: str(`One line ${P} reads in the app in place of the text, in ${his} language (Found the cause of the login timeout). Name the matter in plain words, then the result or what is needed, so it is clear without having followed the work. Not who it is for. Keep PR numbers, commits, test counts, internal labels and raw metrics in the text. For scheduled wakes (\`at\`), state only what to check or wait for without repeating timestamps or a "scheduled wake" prefix, since the UI already displays the time.`),
+      title: str(`One line the user reads in the app in place of the text, in their language (Found the cause of the login timeout). Name the matter in plain words, then the result or what is needed, so it is clear without having followed the work. Not who it is for. Keep PR numbers, commits, test counts, internal labels and raw metrics in the text. For scheduled wakes (\`at\`), state only what to check or wait for without repeating timestamps or a "scheduled wake" prefix, since the UI already displays the time.`),
       text: str("The message, in Markdown (may be empty with an automatic or explicit citation). Cite posts as #seq, or channel#seq for a post in another channel. Writing @id refers to an agent and wakes nobody."),
       to: { type: "array", items: { type: "string" }, description: "The agents this post is for, by id (a name or conversation id also works): each gets a turn with it, so name only who has to act next. Citations require a peer recipient. Omit for a broadcast without citations." },
       auto_attach: autoAttachProp,
@@ -186,10 +186,10 @@ export function tools(autoAttach = true) {
   ),
   tool(
     "subscribe",
-    `Subscribe to posts in a channel (optionally only from one sender such as \`${id}\`) so matching posts wake you even when you are not in \`to\`. User messages arrive immediately. Agent replies via send_message arrive together at turn end. Explicit subscriptions include peer posts except scheduled self-wakes. Call with no arguments to list active subscriptions. Pass \`remove: true\` to unsubscribe, or \`once: true\` for a one-shot wake. Persist state needed across long gaps in files in case the session recycles while idle. Your own posts (and ${P}'s direct messages in your own conversation) never wake you via subscription; \`update(kill=true)\` clears all subscriptions.`,
+    `Subscribe to posts in a channel (optionally only from one sender such as \`${id}\`) so matching posts wake you even when you are not in \`to\`. User messages arrive immediately. Agent replies via send_message arrive together at turn end. Explicit subscriptions include peer posts except scheduled self-wakes. Call with no arguments to list active subscriptions. Pass \`remove: true\` to unsubscribe, or \`once: true\` for a one-shot wake. Persist state needed across long gaps in files in case the session recycles while idle. Your own posts (and the user's direct messages in your own conversation) never wake you via subscription; \`update(kill=true)\` clears all subscriptions.`,
     {
       channel: str("The channel to subscribe to (or unsubscribe from), or `*` with `from` for that sender's posts in every channel. Omit all arguments to list your active subscriptions."),
-      from: str(`Only match posts from this sender (\`${id}\` for ${P}'s messages, or an agent id/name). Leave out to match posts from anyone in the channel.`),
+      from: str(`Only match posts from this sender (\`${id}\` for the user's messages, or an agent id/name). Leave out to match posts from anyone in the channel.`),
       since: int("Start after this post number in `channel` so matching posts since then wake you when your turn ends. Default: the channel's current newest post."),
       once: { type: "boolean", description: "`true` ends the subscription after waking you once (one-shot listen). Default: false (stays active until removed or killed)." },
       remove: { type: "boolean", description: "`true` removes the matching subscription (for `channel` and `from`, or all subscriptions in `channel` when `from` is omitted)." },
@@ -197,19 +197,19 @@ export function tools(autoAttach = true) {
   ),
   tool(
     "spawn",
-    "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. With auto-attach enabled it receives " + P + "'s triggering direct or cited message. Set `auto_attach: false` for blind reviews. Returns the requested id, where it runs, and its brief's channel#seq. `agents` lists backend-maintained engine defaults, models, and repos.",
+    "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. With auto-attach enabled it receives the user's triggering direct or cited message. Set `auto_attach: false` for blind reviews. Returns the requested id, where it runs, and its brief's channel#seq. `agents` lists backend-maintained engine defaults, models, and repos.",
     {
       id: str("Use a free id of 1–24 lowercase letters or digits with single hyphens between words. Reserved or taken ids are rejected. Reuse an existing agent with post or choose another id. Name it for its job (parser, verifier), not agent-1."),
-      name: str(`Short display name in ${P}'s language (Parser, Login check).`),
-      brief_title: str(`One line on what it is doing, in ${P}'s language (Finding why logins time out).`),
+      name: str(`Short display name in the user's language (Parser, Login check).`),
+      brief_title: str(`One line on what it is doing, in the user's language (Finding why logins time out).`),
       channel: str("Where the brief is posted and the work discussed: a new name for new work (login-timeout; lowercase letters, digits, hyphens), or the channel of work under way. An existing channel you have never read is refused once so you read it first."),
       auto_attach: autoAttachProp,
       context_message_ids: contextIdsProp,
-      subscribe: { type: "boolean", default: true, description: `Follow ${P} and this peer in the task channel. User messages arrive immediately. The peer's visible replies and pending reports to you arrive together at turn end. Use subscribe explicitly to include its posts to others. Pass false to skip both subscriptions.` },
+      subscribe: { type: "boolean", default: true, description: `Follow the user and this peer in the task channel. User messages arrive immediately. The peer's visible replies and pending reports to you arrive together at turn end. Use subscribe explicitly to include its posts to others. Pass false to skip both subscriptions.` },
       brief: str("The assignment: what it owns, what it must not touch, what done looks like, and who to report to. Keep it concise; put long specs in a repo doc and cite the path."),
       repo: str("A repository from `environment.repos` (listed by `agents`), or `\"none\"` for non-code tasks. A repo gives it an isolated worktree at `~/worktrees/<id>/<repo>` as its working directory. Always pass explicitly."),
-      model: str(`Optional. Omit to inherit yours, pass a bare engine name (\`codex\`, \`claude-code\`, \`antigravity\`) for its backend-maintained default, or \`engine/model\` for a specific model/effort from \`agents\`. Leave unset unless ${P} asked for another or the task clearly calls for one.`),
-      pin: str(`\`"none"\` (default, silent), \`"toplevel"\`, or \`"<host>"\` (under a \`toplevel\` agent). Only pinned, unfolded agents notify ${P}.`),
+      model: str(`Optional. Omit to inherit yours, pass a bare engine name (\`codex\`, \`claude-code\`, \`antigravity\`) for its backend-maintained default, or \`engine/model\` for a specific model/effort from \`agents\`. Leave unset unless the user asked for another or the task clearly calls for one.`),
+      pin: str(`\`"none"\` (default, silent), \`"toplevel"\`, or \`"<host>"\` (under a \`toplevel\` agent). Only pinned, unfolded agents notify the user.`),
       shape: str("Optional badge glyph (any glyph listed on `update`). Omit for automatic selection from id, name and brief."),
       color: str("Optional badge color name or hex (same values as `update`). Omit for automatic color (avoids collisions among pinned siblings)."),
     },
@@ -247,7 +247,7 @@ export function tools(autoAttach = true) {
   ),
   tool(
     "settings",
-    `Read or change the settings of ${P}'s Agentix app, the same ones its Settings, Plugins and Wiki pages change, kept in swarmd and shared by ${his} iPhone, iPad and Mac: the model new conversations start with, Antigravity's agent mode and permissions, display (text size, what the chat shows), plugins on or off, and the Agentix/Gemini/Claude instructions and Antigravity rules. With no arguments it lists every setting with its value and the values it takes; with \`key\` alone it gives that one whole; with \`key\` and \`value\` it changes it, at once on every device. Change them when ${P} asks. How one agent's conversation shows (pin, mark, name) is \`update\`.`,
+    `Read or change the settings of the user's Agentix app, the same ones its Settings, Plugins and Wiki pages change, kept in swarmd and shared by their iPhone, iPad and Mac: the model new conversations start with, Antigravity's agent mode and permissions, display (text size, what the chat shows), plugins on or off, and the Agentix/Gemini/Claude instructions and Antigravity rules. With no arguments it lists every setting with its value and the values it takes; with \`key\` alone it gives that one whole; with \`key\` and \`value\` it changes it, at once on every device. Change them when the user asks. How one agent's conversation shows (pin, mark, name) is \`update\`.`,
     {
       key: str("The setting, as the list names it (defaultModel, textScale, hideThinking, plugin:<name>, instructions:<agentix|principles|gemini|claude|codex>, rule:<name>, claude-rule:<name>, codex-rule:<name>)."),
       value: { description: "The new value: one of the values the list gives, true or false for a switch, or the whole text for instructions or a rule (an empty string deletes it)." },
@@ -255,7 +255,7 @@ export function tools(autoAttach = true) {
   ),
   tool(
     "configs",
-    `Read or write ${P}'s config files, the same ones ${his} app edits. The Hub retains 50 previous versions. The policies file contains board, engine, notification, speech and maintenance overrides. \`environment\` defines the runtime container ${his} agents run in: machine name, runtime versions, plugins, repos to clone, secrets (1Password item names only, never values), egress, timezone, git identity. With no arguments it lists the files; with \`name\` it gives that one; with \`name\` and \`body\` (the whole JSON object) it replaces it, and the machines re-read it. Pass the \`version\` you read so that a change made meanwhile is not overwritten. Change them when ${P} asks.`,
+    `Read or write the user's config files, the same ones their app edits. The Hub retains 50 previous versions. The policies file contains board, engine, notification, speech and maintenance overrides. \`environment\` defines the runtime container their agents run in: machine name, runtime versions, plugins, repos to clone, secrets (1Password item names only, never values), egress, timezone, git identity. With no arguments it lists the files; with \`name\` it gives that one; with \`name\` and \`body\` (the whole JSON object) it replaces it, and the machines re-read it. Pass the \`version\` you read so that a change made meanwhile is not overwritten. Change them when the user asks.`,
     {
       name: str("The file: lowercase letters, digits and hyphens (environment, policies)."),
       body: { description: "The whole new content, a JSON object (or its JSON text)." },

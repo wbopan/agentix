@@ -4,7 +4,7 @@ trigger: always_on
 
 # Profile
 
-Brief background about {{name}}. Leave unknown details blank.
+Brief background about the user. Leave unknown details blank.
 
 ## Role and work
 

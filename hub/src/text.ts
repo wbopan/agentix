@@ -5,7 +5,7 @@ import { catalogs } from "./locales";
 
 /** The one person the board works for: the only sender whose words carry authority (`cited from`, `subscribe
  *  from`). The Node host sets it at startup from --user/--name/--pronoun/--lang. */
-export const person = { id: "user", name: "the user", Name: "The user", he: "they", him: "them", his: "their", lang: "en" as Lang, langAuto: false };
+export const person = { id: "user", name: "the user", Name: "The user", pronoun: "they" as "he" | "she" | "they", lang: "en" as Lang, langAuto: false };
 
 /** The board's own notices in the person's language. `en` is the key in `locales/*.json`. Text a model reads stays English. */
 export const say = (en: string, vars?: Vars): string => translate(catalogs, person.lang, en, vars);
@@ -13,9 +13,8 @@ export const say = (en: string, vars?: Vars): string => translate(catalogs, pers
 /** `pronoun` is he, she or they; `Name` is `name` for the start of a sentence ("the user" → "The user").
  *  `langAuto` says `lang` was detected from the system, so a client may prefer its own locale. */
 export function setPerson(id: string, name: string, pronoun = "they", lang = "en", langAuto = false): void {
-  const forms: Record<string, [string, string, string]> = { he: ["he", "him", "his"], she: ["she", "her", "her"], they: ["they", "them", "their"] };
-  const [he, him, his] = forms[pronoun] ?? forms.they;
-  Object.assign(person, { id: id.toLowerCase(), name, Name: name.charAt(0).toUpperCase() + name.slice(1), he, him, his, lang: matchLang([lang]), langAuto });
+  person.pronoun = pronoun === "he" || pronoun === "she" ? pronoun : "they";
+  Object.assign(person, { id: id.toLowerCase(), name, Name: name.charAt(0).toUpperCase() + name.slice(1), lang: matchLang([lang]), langAuto });
 }
 
 const RESERVED_NAMES = new Set(["all", "agentix", "system", "none", "toplevel"]);

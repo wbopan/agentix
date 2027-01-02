@@ -77,14 +77,7 @@ async function main(): Promise<void> {
       !ablateSet.has("skills") &&
       !ablateSet.has("both") &&
       !rest.includes("--no-skills");
-    const rawPronoun = getFlag("--pronoun") || "they";
-    const pronoun = rawPronoun === "he" || rawPronoun === "she" || rawPronoun === "they" ? rawPronoun : "they";
-    const person = personOf(
-      getFlag("--id") || getFlag("--user") || "user",
-      getFlag("--name") || "the user",
-      pronoun,
-      getFlag("--lang") || "",
-    );
+    const person = personOf(getFlag("--id") || getFlag("--user") || "user", getFlag("--lang") || "");
     const notes = installHome(getFlag("--home") || HOME, person, { wikiOn, skillsOn });
     for (const note of notes) console.log(note);
     process.exit(0);

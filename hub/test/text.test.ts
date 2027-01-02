@@ -61,7 +61,7 @@ describe("the person the board works for", () => {
     vi.resetModules();  // a fresh copy, without what test/setup.ts set
     const { person, setPerson, say, RESERVED } = await import("../src/text");
     const { instructions, tools } = await import("../src/prompts");
-    expect(person).toEqual({ id: "user", name: "the user", Name: "The user", he: "they", him: "them", his: "their", lang: "en", langAuto: false });
+    expect(person).toEqual({ id: "user", name: "the user", Name: "The user", pronoun: "they", lang: "en", langAuto: false });
     expect(RESERVED.has("user")).toBe(true);
     expect(instructions(null)).toContain('<cited from="user">');
     expect(instructions(null)).toContain("notify them");
@@ -71,10 +71,10 @@ describe("the person the board works for", () => {
     expect(RESERVED.has("grace")).toBe(true);
     expect(RESERVED.has("user")).toBe(false);
     const text = instructions(null) + JSON.stringify(tools());
-    expect(text).not.toMatch(/the user/i);
+    expect(text).not.toMatch(/Grace|\b(?:he|him|his)\b/);
     expect(instructions(null)).toContain('<cited from="grace">');
-    expect(text).toContain("notify him");
-    expect(JSON.stringify(tools())).toContain("Grace's language");
+    expect(text).toContain("notify them");
+    expect(JSON.stringify(tools())).toContain("the user's language");
     setPerson("grace", "Grace", "he", "zh");
     expect(say("{name}'s turn failed", { name: "Ada" })).toBe("Ada 的回合失败");
     setPerson("grace", "Grace", "he", "ja");

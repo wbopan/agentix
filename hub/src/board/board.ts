@@ -343,7 +343,7 @@ export class Board {
     // Delivered privately via inbox (never written to public posts and never waking channel subscribers).
     for (const r of this.all("SELECT name FROM agents WHERE holding_due > 0 AND holding_due <= ?", now)) {
       this.sql.exec("UPDATE agents SET holding_due = 0, holding_max = 0 WHERE name = ?", r.name);
-      const wakeText = `[agentix] Your holding_updates timer fired. Send any batched updates to ${person.name} with send_message(last_message=true), or call no_reply_needed if nothing remains.`;
+      const wakeText = `[agentix] Your holding_updates timer fired. Send any batched updates to the user with send_message(last_message=true), or call no_reply_needed if nothing remains.`;
       this.sql.exec("INSERT INTO inbox (agent, text, ts) VALUES (?, ?, ?)", r.name, wakeText, now);
       this.pump(String(r.name));
     }

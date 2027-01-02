@@ -228,7 +228,7 @@ describe("instructions UI, /v1/control frontmatter, HTTP status mapping, and bra
 describe("setupWiki, env proxy fetch, cross-runner usage.db & socketRoot parity, and NaN quota guard (P0-8, P1-3, P1-17)", () => {
   it("setupWiki() creates lock, MEMORY-RULES.md, engine mounts, Codex wiki symlinks, and rejects symlinked Wiki (P0-8)", () => {
     const fakeHome = makeTemp("agx-wiki-setup-");
-    setupWiki(fakeHome, { person: { id: "ada", name: "Ada", Name: "Ada", pronoun: "they", language: "English" } });
+    setupWiki(fakeHome, { person: { id: "ada", language: "English" } });
 
     expect(existsSync(join(fakeHome, ".cache", "personal-wiki.lock"))).toBe(true);
     expect(existsSync(join(fakeHome, "personal-wiki", ".git"))).toBe(true);
@@ -434,7 +434,11 @@ describe("setupWiki, env proxy fetch, cross-runner usage.db & socketRoot parity,
     expect(r.status).toBe(0);
     // nowiki: ~/personal-wiki must NOT be created and ~/AGENTS.md omits MEMORY-RULES.md lines
     expect(existsSync(join(fakeHome, "personal-wiki"))).toBe(false);
-    expect(readFileSync(join(fakeHome, "AGENTS.md"), "utf8")).not.toContain("MEMORY-RULES.md");
+    const guide = readFileSync(join(fakeHome, "AGENTS.md"), "utf8");
+    expect(guide).not.toContain("MEMORY-RULES.md");
+    expect(guide).toContain('from="ada"');
+    expect(guide).toContain("Write to the user in English");
+    expect(guide).not.toMatch(/Ada|\b(?:she|her)\b/);
     // noskills: role skills (orchestrate, worker, monitor) must NOT be installed
     expect(existsSync(join(fakeHome, ".claude", "skills", "worker"))).toBe(false);
     expect(existsSync(join(fakeHome, ".claude", "skills", "orchestrate"))).toBe(false);

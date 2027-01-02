@@ -11,7 +11,7 @@
   "Token": "權杖",
   "a machine or service restart": "機器或服務重新啟動",
   "an engine restart": "引擎重新啟動",
-  "cannot recycle yourself ({name}); ask a peer or {Name} once idle": "你不能在目前回合中回收自己（{name}）；閒置後請由其他代理或 {Name} 回收",
+  "cannot recycle yourself ({name}); ask a peer or the user once idle": "你不能在目前回合中回收自己（{name}）；閒置後請由其他代理或 使用者 回收",
   "client version does not support /recycle session switch; please update the app": "目前的用戶端版本不支援以 /recycle 切換工作階段，請更新 App",
   "conversation is not an active board agent": "目前的對話不是看板上的使用中代理，無法回收上下文",
   "machine offline": "機器離線",

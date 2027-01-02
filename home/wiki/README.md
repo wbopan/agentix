@@ -1,6 +1,6 @@
 # Personal Wiki
 
-This is {{name}}'s local Git Wiki. Start with a fact you want future conversations to remember.
+This is the user's local Git Wiki. Start with a fact you want future conversations to remember.
 Find the relevant topic in `MEMORY.md` or search the folders before adding a page.
 Use the template in [SPEC.md](SPEC.md) for a new topic.
 

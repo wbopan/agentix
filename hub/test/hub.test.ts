@@ -1004,7 +1004,7 @@ describe("the person the board works for", () => {
     try {
       setPerson("grace", "Grace", "he");
       const { hub } = makeHub();
-      expect(person).toMatchObject({ id: "grace", name: "Grace", him: "him", his: "his" });
+      expect(person).toMatchObject({ id: "grace", name: "Grace", pronoun: "he" });
       const shown: boolean[] = [];
       (hub as any).board.channels = (_hours: number, withPerson: boolean) => (shown.push(withPerson), {});
       for (const query of ["", "?person=1", "?grace=1", "?ada=1"]) await hub.fetch(new Request(`https://hub.test/api/channels${query}`));

@@ -42,7 +42,7 @@ MCP     http://127.0.0.1:41100/mcp/<token>
 Agents reply in your system's language when it is [one Agentix speaks](configuration.md#language). You can also pass your identity up front, or set your name and language in either client during first-run setup:
 
 ```bash
-./agentix up --user ada --name Ada --pronoun she --lang ja
+./agentix up --user ada --name Ada --lang ja
 ```
 
 `up` remembers these flags for future restarts. Run `./agentix status --show-token` to view the sign-in link again, and `./agentix down` to stop everything.
@@ -57,7 +57,7 @@ Build and open the [native app](native-app.md). On first launch, Agentix opens a
 
 1. **Welcome** — Overview of your multi-engine swarm.
 2. **Connect Your Hub** — On macOS, Agentix detects a local Hub running on the same machine automatically (one-click connect in local builds, or pick `~/.agentix/hub/token` / paste the `Web` link in sandboxed builds). For a remote Mac, Linux server, or iPhone, paste the `Phone` HTTPS link from `./agentix status --show-token` (when `--expose` is enabled) or your reachable Hub URL and token—the address and token are extracted automatically.
-3. **Personalize & Launch** — Set your name, reply language, and the items you want configured, then click **Launch Setup Agent**. Both clients save your name and language in `~/.config/agentix/person`. Setup and subsequent launches update matching generated lines in your home instructions and leave edited lines alone.
+3. **Personalize & Launch** — Set your name, reply language, and the items you want configured, then click **Launch Setup Agent**. Both clients save your name and language in `~/.config/agentix/person`. The app uses your display name. Generated instructions use “the user” and your chosen reply language. Setup and subsequent launches leave edited lines alone.
 
 Agentix spawns a dedicated **Setup Agent** conversation in your workspace and opens it immediately. It walks you through the remaining setup interactively and archives itself when finished:
 
