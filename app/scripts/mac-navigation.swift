@@ -840,7 +840,7 @@ struct NavigationCheck {
         print("Attachment-only drafting, cross-window clearing and a single relaunch warning passed")
 
         let recordings = VoiceDrafts.shared
-        let recording = recordings.begin(chat: "second")
+        let recording = recordings.begin(chat: "second", cloud: false, context: false, language: "")
         recordings.endCapture(recording)
         recordings.handOver(recording, result: .init(text: "Voice note", audioPath: nil))
         let voiceFile = directory.appendingPathComponent("voice.json")
