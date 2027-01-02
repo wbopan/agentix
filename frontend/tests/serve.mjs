@@ -4,7 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = process.argv[3] ? path.resolve(process.argv[3]) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../app/Swarm/Web");
+const managed = process.argv[3] === "--playwright";
+const webRoot = managed ? process.env.WEB_ROOT : process.argv[3] || process.env.WEB_ROOT;
+const root = webRoot ? path.resolve(webRoot) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../app/Swarm/Web");
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -17,7 +19,7 @@ const MIME = {
 };
 const port = Number(process.argv[2] || 4173);
 
-http
+const server = http
   .createServer((req, res) => {
     const pathname = decodeURIComponent(new URL(req.url, "http://127.0.0.1").pathname);
     const file = path.resolve(root, pathname.replace(/^\/+/, ""));
@@ -29,3 +31,12 @@ http
     fs.createReadStream(file).pipe(res);
   })
   .listen(port, "127.0.0.1", () => console.log(`serving ${root} on http://127.0.0.1:${port}`));
+
+// Playwright owns stdin. Its pipe closes even when the CLI is killed.
+if (managed) {
+  process.stdin.on("end", () => {
+    server.close();
+    server.closeAllConnections();
+  });
+  process.stdin.resume();
+}
