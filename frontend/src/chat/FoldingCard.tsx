@@ -14,6 +14,7 @@ interface Snapshot { rect: DOMRect; radius: string; y: number }
 // any user-resized fields or expanded details. Mounting a receipt has no snapshot.
 export class FoldingCard extends Component<Props> {
   private box = createRef<HTMLDivElement>();
+  private fold?: Animation;
 
   getSnapshotBeforeUpdate(prev: Props): Snapshot | null {
     const el = this.box.current;
@@ -21,11 +22,17 @@ export class FoldingCard extends Component<Props> {
     return { rect: el.getBoundingClientRect(), radius: getComputedStyle(el).borderRadius, y: window.scrollY };
   }
 
-  componentDidUpdate(_prev: Props, _state: unknown, snapshot: Snapshot | null) {
+  componentDidUpdate(prev: Props, _state: unknown, snapshot: Snapshot | null) {
+    if (!prev.open && this.props.open) {
+      // Undo needs the full editor height before the next frame restores the caret.
+      this.fold?.cancel();
+      this.fold = undefined;
+    }
     const el = this.box.current;
     if (!el || !snapshot) return;
     const duration = motionMs(260);
     const animation = window.SwarmMotion?.morphFrom(el, snapshot.rect, snapshot.radius, { duration, morphWidth: false });
+    this.fold = animation ?? undefined;
     if (animation) this.props.trackFold(el, animation, duration, snapshot.y);
   }
 

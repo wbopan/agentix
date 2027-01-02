@@ -727,8 +727,9 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     });
   }
 
-  for (const mobile of [true, false]) {
-    (mobile ? phone : test)("Undo reveals the draft caret on " + (mobile ? "phone" : "desktop"), async ({ page }) => {
+  for (const mode of ["phone during folding", "phone", "desktop"]) {
+    const mobile = mode !== "desktop";
+    (mobile ? phone : test)("Undo reveals the draft caret on " + mode, async ({ page }) => {
       await page.setViewportSize({ width: mobile ? 390 : 1024, height: 844 });
       const body = Array.from({ length: 120 }, (_, i) => "Line " + (i + 1)).join("\n");
       await page.route("**/v1/drafts", route => route.fulfill({ json: { ...draft, body } }));
@@ -744,10 +745,11 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       await page.keyboard.press("Control+Enter");
       const undo = page.getByRole("button", { name: "Undo" });
       await expect(undo).toBeFocused();
-      await page.waitForTimeout(500);
+      if (mode !== "phone during folding") await page.waitForTimeout(500);
       if (mobile) await page.keyboard.press("Escape");
       else await undo.click();
       await expect(field).toBeFocused();
+      expect(await page.locator(".widget-draft").evaluate(el => el.getAnimations().length)).toBe(0);
       await page.keyboard.type("HELLO");
       await expect(field).toHaveValue(body.slice(0, offset) + "!HELLO" + body.slice(offset));
       await page.waitForTimeout(500);
@@ -761,7 +763,9 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       expect(bounds[0]).toBeGreaterThanOrEqual(0);
       expect(bounds[1]).toBeLessThanOrEqual(844);
     });
+  }
 
+  for (const mobile of [true, false]) {
     (mobile ? phone : test)("draft body fits wrapped text and edits on " + (mobile ? "phone" : "desktop"), async ({ page }) => {
       const width = mobile ? 390 : 1024;
       await page.setViewportSize({ width, height: 844 });
