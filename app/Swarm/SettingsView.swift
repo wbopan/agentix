@@ -694,16 +694,16 @@ struct SettingsView: View {
                     searchResultsSection
                 } else {
                     ForEach(SettingsGroup.allCases) { group in
-                        Section(group.title) {
+                        Section(group.title.localized) {
                             ForEach(group.panes) { pane in
                                 NavigationLink(value: pane) {
                                     LabeledContent {
-                                        Text(trailing(pane))
+                                        Text(trailing(pane).localized)
                                             .font(.subheadline.monospacedDigit())
                                             .foregroundStyle(trailingTint(pane))
                                     } label: {
                                         Label {
-                                            Text(pane.title)
+                                            Text(pane.title.localized)
                                         } icon: {
                                             SettingsIconSquare(pane: pane, size: 28)
                                         }
@@ -726,7 +726,7 @@ struct SettingsView: View {
                         onEditRule: { rule in editingRule = rule }
                     )
                 }
-                .navigationTitle(pane.title)
+                .navigationTitle(pane.title.localized)
                 .inlineNavigationTitle()
                 .refreshable { await data.load(model) }
                 .task { await data.loadOnce(model) }
@@ -952,7 +952,7 @@ struct MacSettingsWindow: View {
                     Section {
                         ForEach(group.panes) { entry in
                             Label {
-                                Text(entry.title)
+                                Text(entry.title.localized)
                             } icon: {
                                 SettingsIconSquare(pane: entry)
                             }
@@ -975,7 +975,7 @@ struct MacSettingsWindow: View {
         }
         .formStyle(.grouped)
         .id(pane)
-        .navigationTitle(pane.title)
+        .navigationTitle(pane.title.localized)
         .settingsToast(data.activeToast)
     }
 

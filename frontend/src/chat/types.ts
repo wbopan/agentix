@@ -1,5 +1,4 @@
 // Shared strict TypeScript types for the chat WebKit frontend (`frontend/src/chat/`).
-import type { Lang } from "./format";
 
 export type Platform = "ios" | "mac";
 export type Screen = "chat" | "artifact" | "file" | "none";
@@ -360,7 +359,6 @@ export interface DisplaySettings {
 
 export interface AppState {
   platform: Platform;
-  lang: Lang;
   hardwareKeyboard: boolean;
   nativeAnnotator: boolean;
   theme: string;

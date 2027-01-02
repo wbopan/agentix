@@ -1,4 +1,4 @@
-import { api as wire } from "@agentix/protocol";
+import { api as wire, type Lang, LANGUAGES } from "@agentix/protocol";
 import type { OnboardingState } from "../appstate";
 import { BADGE_COLORS } from "../badges";
 import { engineFamily, person, setPerson, uniqueName } from "../text";
@@ -141,7 +141,7 @@ export function getOnboarding(h: Hub): Response {
     needs_onboarding: needsOnboarding,
     setup_status: setupStatus,
     setup_error: skipped ? null : setup.error ?? null,
-    person: { id: person.id, name: person.name, lang: person.lang },
+    person: { id: person.id, name: person.name, lang: person.lang, lang_auto: person.langAuto },
     machine,
     engines,
     repos: h.board.availableRepos(),
@@ -151,8 +151,8 @@ export function getOnboarding(h: Hub): Response {
   });
 }
 
-function buildSetupKickoff(displayName: string, lang: string, goals: string[]): string {
-  const langLabel = lang === "zh" ? "Chinese (zh)" : "English (en)";
+function buildSetupKickoff(displayName: string, lang: Lang, goals: string[]): string {
+  const langLabel = `${LANGUAGES[lang].name} (${lang})`;
   const identityNote = displayName && displayName !== "the user"
     ? `Address the user as "${displayName}" and reply in ${langLabel}.`
     : `Reply in ${langLabel}.`;
@@ -184,9 +184,10 @@ export async function startOnboarding(h: Hub, request: Request): Promise<Respons
 
   if (!body.skip) await h.local?.refreshLogins?.();
   const hasName = Boolean(body.name?.trim());
-  const hasLang = body.lang === "en" || body.lang === "zh";
+  const hasLang = Boolean(body.lang);
   const nextName = body.name?.trim() || person.name;
-  const nextLang: "en" | "zh" = body.lang ?? (person.lang === "zh" ? "zh" : "en");
+  const nextLang = body.lang ?? person.lang;
+  const langAuto = person.langAuto && !hasLang;
 
   const homeName = h.appState.homeAgent();
   const home = homeName ? h.board.agent(homeName) : undefined;
@@ -194,10 +195,10 @@ export async function startOnboarding(h: Hub, request: Request): Promise<Respons
   const stored = h.appState.onboarding();
 
   function saveIdentity() {
-    if (nextName === person.name && nextLang === person.lang) return;
+    if (nextName === person.name && nextLang === person.lang && langAuto === person.langAuto) return;
     const pronoun = currentPronoun();
-    h.local?.savePerson?.({ user: person.id, name: nextName, pronoun, lang: nextLang });
-    setPerson(person.id, nextName, pronoun, nextLang);
+    h.local?.savePerson?.({ user: person.id, name: nextName, pronoun, lang: nextLang, langAuto });
+    setPerson(person.id, nextName, pronoun, nextLang, langAuto);
   }
 
   if (body.skip) {

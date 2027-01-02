@@ -1,6 +1,7 @@
 // The Hub owns and validates app settings such as display switches and voice.
 // The local engine receives a copy on startup and when preferences change.
 
+import { type Lang, LANGS } from "@agentix/protocol";
 import type { Row, Sql } from "./board";
 import type { StoredUsage } from "./usage";
 
@@ -36,7 +37,7 @@ export interface OnboardingState {
   setup_channels?: string[];
   goals?: string[];
   person_name?: string;
-  person_lang?: "en" | "zh";
+  person_lang?: Lang;
 }
 
 export class AppState {
@@ -84,7 +85,7 @@ export class AppState {
       ...(setupChannels ? { setup_channels: setupChannels } : {}),
       ...(Array.isArray(obj.goals) ? { goals: obj.goals.filter((g): g is string => typeof g === "string") } : {}),
       ...(typeof obj.person_name === "string" && obj.person_name ? { person_name: obj.person_name } : {}),
-      ...(obj.person_lang === "en" || obj.person_lang === "zh" ? { person_lang: obj.person_lang } : {}),
+      ...(LANGS.includes(obj.person_lang as Lang) ? { person_lang: obj.person_lang as Lang } : {}),
     };
   }
 

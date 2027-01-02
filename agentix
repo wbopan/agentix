@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run Agentix on this machine with one Node Hub for the board and local agents.
 
-    ./agentix up [--port 41100] [--user ada --name Ada --pronoun she --lang en]   start or restart the Hub
+    ./agentix up [--port 41100] [--user ada --name Ada --pronoun she --lang ja]   start or restart the Hub
     ./agentix up --expose tailscale|cloudflare              ... and reach the web client from a phone
     ./agentix down                                          stop the Hub and its engines
     ./agentix status                                        what runs, which engines it found, where to connect
@@ -19,7 +19,7 @@ the ACP adapter each one needs into ~/.local/share/agentix with npm.
 
 `up` also gives the home what its agents read (`runner-ts/dist/runner.mjs home`): the guide ~/AGENTS.md,
 ~/PRINCIPLES.md, the role skills and a Wiki of your own in ~/personal-wiki, written for the person given by
---user/--name/--pronoun/--lang (kept in ~/.config/agentix/person for the next `up`). Each git clone in ~/projects
+--user/--name/--pronoun/--lang (kept in ~/.config/agentix/person for the next `up`; without --lang, the system's language). Each git clone in ~/projects
 becomes a repository agents can be started in.
 
 `up --sandbox auto|bwrap|seatbelt|direct` runs every engine process in a sandbox of its own thread
@@ -415,6 +415,7 @@ def get(url, token, timeout=2, method="GET", body=None):
 
 PERSON = os.path.join(CONFIG, "person")
 PERSON_DEFAULTS = {"user": "user", "name": "the user", "pronoun": "they", "lang": "en"}
+LANGS = ("en", "zh", "zh-Hant", "ja", "ko", "es", "fr", "de")
 
 
 def person(args):
@@ -424,7 +425,19 @@ def person(args):
     except ValueError:
         saved = {}
     who = {k: getattr(args, k) if getattr(args, k) is not None else saved.get(k, v) for k, v in PERSON_DEFAULTS.items()}
+    # A detected language follows the system on every `up`. A chosen one (--lang, or first-run setup) stays.
+    who["lang_auto"] = args.lang == "auto" or (args.lang is None and saved.get("lang_auto", "lang" not in saved))
+    if who["lang_auto"]:
+        who["lang"] = system_lang()
     return who
+
+
+def system_lang():
+    """The supported language closest to this system's locale (`runner-ts/src/env/lang.ts`)."""
+    proc = subprocess.run(["node", RUNNER, "lang"], capture_output=True, text=True, timeout=30)
+    if proc.returncode:
+        fail("detecting the system language failed:\n" + (proc.stderr or proc.stdout)[-2000:])
+    return proc.stdout.strip()
 
 
 ABLATE = os.path.join(CONFIG, "ablate")
@@ -713,10 +726,10 @@ def up(args):
     if args.expose == "cloudflare" and not shutil.which("cloudflared"):
         fail(INSTALL["cloudflared"])
     tailnet = tailscale_name() if args.expose == "tailscale" else ""
-    who = person(args)
     off = ablation(args)
     build_hub()
     build_runner()
+    who = person(args)
     box = sandbox_choice(args)
     install_adapters()
     install_home(who, off)
@@ -734,7 +747,8 @@ def up(args):
         mcp_url = "%s/mcp/%s" % (hub.rstrip("/"), token)
         proc = spawn("hub", ["node", BUNDLE, "--local", "--port", str(args.port), "--host", args.host,
                              "--data", HUB_DATA, "--user", who["user"], "--name", who["name"],
-                             "--pronoun", who["pronoun"], "--lang", who["lang"], "--ablate", ",".join(off)],
+                             "--pronoun", who["pronoun"], "--lang", who["lang"], *(["--lang-auto"] if who["lang_auto"] else []),
+                             "--ablate", ",".join(off)],
                      ROOT, extra_env={"AGENTIX_MCP_URL": mcp_url})
         wait_for_hub(proc, hub, token, machine)
     except (Exception, SystemExit, KeyboardInterrupt):
@@ -748,6 +762,7 @@ def up(args):
         if off:
             say("Ablate  %s" % ", ".join(off))
         say("Sandbox %s" % box)
+        say("Lang    %s%s" % (who["lang"], " (from the system, change with --lang)" if who["lang_auto"] else ""))
         addresses = []
         if args.host in ANY and lan_address():
             addresses.append({"kind": "lan", "url": "http://%s:%d" % (url_host(lan_address()), args.port)})
@@ -861,7 +876,7 @@ def main():
     p.add_argument("--user", help="the id agents use for you (from=...); default user")
     p.add_argument("--name", help='how agents name you; default "the user"')
     p.add_argument("--pronoun", choices=("he", "she", "they"), help="default they")
-    p.add_argument("--lang", choices=("en", "zh"), help="the language of replies and the board's notices; default en")
+    p.add_argument("--lang", choices=("auto",) + LANGS, help="the language of replies and the board's notices; default auto, the system's language")
     p.add_argument("--ablate", metavar="LIST", help="the paper's ablations, comma-separated: %s; \"\" turns them off" % ", ".join(ABLATIONS))
     p.add_argument("--sandbox", choices=("auto", "bwrap", "seatbelt", "direct"),
                    help="run engines in a sandbox of their thread; default the last choice, else direct")

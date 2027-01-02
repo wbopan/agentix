@@ -57,7 +57,7 @@ struct AppCommand: Identifiable {
 
     let id: String
     let title: String
-    /// Chinese names, so pinyin finds the command too.
+    /// Other names that find the command: the English title, and Chinese ones for pinyin.
     let zh: [String]
     let symbol: String
     let group: Group
@@ -72,7 +72,7 @@ struct AppCommand: Identifiable {
     var needs: @MainActor (CommandContext) -> Bool = { _ in true }
     let run: @MainActor (CommandContext) -> CommandStep?
 
-    @MainActor func title(_ ctx: CommandContext) -> String { name?(ctx) ?? title }
+    @MainActor func title(_ ctx: CommandContext) -> String { name?(ctx).localized ?? title }
 
     var glyphs: String? {
         if let label { return label }
@@ -106,7 +106,7 @@ enum Cmd {
                              listed: Bool = true, name: (@MainActor (CommandContext) -> String)? = nil,
                              needs: @escaping @MainActor (CommandContext) -> Bool = { _ in true },
                              run: @escaping @MainActor (CommandContext) -> CommandStep?) -> AppCommand {
-        AppCommand(id: id, title: title, zh: zh, symbol: symbol, group: group, key: key, modifiers: modifiers,
+        AppCommand(id: id, title: title.localized, zh: [title] + zh, symbol: symbol, group: group, key: key, modifiers: modifiers,
                    label: label, listed: listed, name: name, needs: needs, run: run)
     }
 
@@ -416,8 +416,8 @@ enum Cmd {
         }
         return nil
     }
-    static let archiveHint = "Stop the agent and remove it from the sidebar."
-    static let unarchiveHint = "Reopen this archived agent."
+    static let archiveHint = "Stop the agent and remove it from the sidebar.".localized
+    static let unarchiveHint = "Reopen this archived agent.".localized
     static let archive = make("archive", "Archive", ["归档", "取消归档", "恢复", "撤销归档", "终止", "Kill"], "archivebox", .chats, "a", [.command, .shift],
                               name: { $0.model.archivedSessions.contains($0.target ?? "") ? "Unarchive" : "Archive" },
                               needs: movableAgent) { ctx in
@@ -1245,7 +1245,7 @@ extension Nav {
                 self.undoArchive(snapshot, model: model)
             }
         }
-        manager.setActionName("Archive")
+        manager.setActionName("Archive".localized)
     }
 
     private func registerArchiveRedoInManager(token: UUID, snapshot: ArchiveUndoSnapshot, model: AppModel) {
@@ -1258,7 +1258,7 @@ extension Nav {
                 self.performRedoArchive(snapshot, token: token, model: model)
             }
         }
-        manager.setActionName("Archive")
+        manager.setActionName("Archive".localized)
     }
 
     private func performRedoArchive(_ snapshot: ArchiveUndoSnapshot, token: UUID, model: AppModel) {
@@ -1980,7 +1980,7 @@ struct KeyboardHost: ViewModifier {
                 DraftReviewSheet(session: request.session).environment(model)
             }
             .iconPicker($keys.picking)
-            .textPrompt("Rename", isPresented: Binding(get: { keys.renaming != nil }, set: { if !$0 { keys.renaming = nil } }),
+            .textPrompt("Rename".localized, isPresented: Binding(get: { keys.renaming != nil }, set: { if !$0 { keys.renaming = nil } }),
                         text: $name, placeholder: "Name") {
                 let title = name.trimmingCharacters(in: .whitespaces)
                 if let id = keys.renaming { Task { await model.organize(id, ["title": title]) } }
@@ -1988,7 +1988,7 @@ struct KeyboardHost: ViewModifier {
             .onChange(of: keys.renaming) { _, id in
                 if let id { name = AgentFacts(id: id, model: model).name }
             }
-            .alert(activeActionError?.title ?? "Action Failed", isPresented: Binding(
+            .alert(activeActionError?.title.localized ?? "Action Failed".localized, isPresented: Binding(
                 get: { activeActionError != nil },
                 set: {
                     if !$0 {
@@ -1999,7 +1999,7 @@ struct KeyboardHost: ViewModifier {
             )) {
                 Button("OK") {}
             } message: {
-                Text(activeActionError?.message ?? "")
+                Text(activeActionError?.message.localized ?? "")
             }
             .onChange(of: keys.palette == nil) { _, closed in
                 if closed { returnFocus(unless: paletteSearch) } else { paletteSearch = keys.searchFocus }

@@ -145,13 +145,13 @@ struct UnifiedTraceStudioView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!canEdit)
-                    let subtitle = [address, modelLabel, state.traceLabel].compactMap { $0 }.joined(separator: "  ")
+                    let subtitle = [address, modelLabel, state.traceLabel.localized].compactMap { $0 }.joined(separator: "  ")
                     HStack(spacing: wide ? 9 : 4) {
                         if let address { Text(verbatim: address).truncationMode(.middle) }
                         if let modelLabel {
                             Text(verbatim: wide ? modelLabel : ComposerTextHelpers.shortModelTitle(modelLabel))
                         }
-                        Text(state.traceLabel).layoutPriority(1)
+                        Text(state.traceLabel.localized).layoutPriority(1)
                     }
                     .font(.ui(size: wide ? 11.5 : 11))
                     .foregroundStyle(Color.ink2)

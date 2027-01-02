@@ -1557,14 +1557,15 @@ test("first-run setup opens the chosen engine and stays dismissed on return", as
     const setup = page.getByRole("region", { name: "First run" });
     await expect(setup).toContainText("automatic memory updates use your coding engine’s quota");
     await setup.getByLabel("Name").fill("Ada");
-    await setup.getByLabel("Replies").selectOption("zh");
+    await setup.getByLabel("Language").selectOption("zh-Hant");
     await setup.getByLabel("Engine").selectOption("codex");
     await setup.getByRole("button", { name: "Launch Setup Agent" }).click();
     await expect(page).toHaveURL(/#\/chat\/conv-\d+$/);
     expect(fresh.sessions.get(page.url().split("#/chat/")[1])?.engine).toBe("codex");
     const response = page.waitForResponse(r => r.url().endsWith("/v1/onboarding"));
     await page.goto(fresh.url + "/#/chat/home-everything");
-    expect(await (await response).json()).toMatchObject({ completed: true, person: { name: "Ada", lang: "zh" } });
+    expect(await (await response).json()).toMatchObject({ completed: true, person: { name: "Ada", lang: "zh-Hant", lang_auto: false } });
+    await expect(page.locator("html")).toHaveAttribute("lang", "zh-Hant");
     await expect(setup).toHaveCount(0);
   } finally { await fresh.close(); }
 });
@@ -1583,6 +1584,71 @@ test("a failed first-run status request after Skip does not bring the welcome ba
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(setup).toHaveCount(0);
   } finally { await fresh.close(); }
+});
+
+test("the client follows the browser's language unless the person chose one", async ({ browser }) => {
+  const open = async (lang: string, langAuto: boolean) => {
+    const board = await startHub({ id: "ada", name: "Ada", lang, langAuto });
+    const context = await browser.newContext({ locale: "fr-FR" });
+    const page = await context.newPage();
+    try {
+      // The sign-in page comes from the Hub, before any script.
+      await page.goto(board.url);
+      const signInButton = await page.getByRole("button").first().innerText();
+      await page.goto(board.url + "/?token=" + encodeURIComponent(board.token));
+      await expect(page.locator("#draft")).toBeVisible();
+      return { signInButton, lang: await page.locator("html").getAttribute("lang"), placeholder: await page.locator("#draft").getAttribute("placeholder") };
+    } finally { await context.close(); await board.close(); }
+  };
+  expect(await open("ja", true)).toEqual({ signInButton: "Se connecter", lang: "fr", placeholder: "Posez votre question" });
+  expect(await open("ja", false)).toEqual({ signInButton: "サインイン", lang: "ja", placeholder: "何でも聞いてください" });
+});
+
+test("setup leaves language detection on until the person picks a language", async ({ page }) => {
+  for (const pick of [undefined, "ja"]) {
+    const board = await startHub({ id: "user", name: "the user", lang: "ja", langAuto: true });
+    try {
+      await page.goto(board.url + "/?token=" + encodeURIComponent(board.token));
+      const setup = page.getByRole("region", { name: "First run" });
+      const language = setup.getByLabel("Language");
+      await expect(language.locator("option:checked")).toHaveText("Automatic (日本語)");
+      if (pick) await language.selectOption(pick);
+      await setup.getByRole("button", { name: "Skip" }).click();
+      await expect(setup).toHaveCount(0);
+      await expect(page.locator("html")).toHaveAttribute("lang", pick ?? "en");
+      expect(await (await page.request.get(board.url + "/person.json")).json()).toMatchObject({ lang: "ja", lang_auto: !pick });
+    } finally { await board.close(); }
+  }
+});
+
+test("a language chosen during setup reaches the pages already open and keeps what they show", async ({ browser }) => {
+  const board = await startHub({ id: "user", name: "the user", lang: "zh-Hant", langAuto: true });
+  const context = await browser.newContext({ locale: "fr-FR" });
+  const page = await context.newPage();
+  try {
+    await page.goto(board.url + "/?token=" + encodeURIComponent(board.token));
+    const channels = page.frameLocator('#frames iframe[src="/app/channels.html"]');
+    const wiki = page.frameLocator('#frames iframe[src="/app/pages.html"]');
+    await page.click('a[href="#/channels"]');
+    await expect(channels.locator("#chans")).toHaveAttribute("aria-label", "Canaux");
+    await channels.locator("#gset").click();
+    await expect(channels.locator("#gcard")).toBeVisible();
+    await page.click('a[href="#/wiki"]');
+    await expect(wiki.locator("html")).toHaveAttribute("lang", "fr");
+    await wiki.locator("body").evaluate(() => { (window as any).kept = true; });
+    await page.evaluate(() => { location.hash = "#/chat/home-everything"; });
+    const setup = page.locator("section.setup");
+    await setup.locator('select[name="lang"]').selectOption("de");
+    await setup.getByRole("button", { name: "Passer" }).click();
+    await expect(setup).toHaveCount(0);
+    for (const root of [page.locator("html"), chatFrame(page).locator("html"), channels.locator("html"), wiki.locator("html")]) {
+      await expect(root).toHaveAttribute("lang", "de");
+    }
+    await page.click('a[href="#/channels"]');
+    await expect(channels.locator("#chans")).toHaveAttribute("aria-label", "Kanäle");
+    await expect(channels.locator("#gcard")).toBeVisible();
+    expect(await wiki.locator("body").evaluate(() => (window as any).kept)).toBe(true);
+  } finally { await context.close(); await board.close(); }
 });
 
 test("manual pins from a child or unpinned creator appear once in the sidebar @gate", async ({ page }) => {

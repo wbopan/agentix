@@ -281,12 +281,6 @@ final class AppModel {
         return raw.isEmpty ? "User" : raw
     }()
 
-    nonisolated static let configuredLang: String = {
-        let raw = (Bundle.main.object(forInfoDictionaryKey: "AgentixLang") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        return raw == "zh" ? "zh" : "en"
-    }()
-
     func agentRef(_ token: String, byLabel: Bool = true) -> AgentRef {
         let id = token.hasPrefix("@") ? String(token.dropFirst()) : token
         let lowered = id.lowercased()
@@ -582,6 +576,7 @@ final class AppModel {
     private(set) var connectionTrouble = false
     private(set) var connectionStalled = false
     var connectionFailure: ConnectionFailure?
+    /// English: the chat page's host compares it. Localize where it is drawn.
     var connectionNotice: String {
         guard connectionTrouble && loadedOnce else { return "" }
         switch connectionFailure {

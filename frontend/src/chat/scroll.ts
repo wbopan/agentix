@@ -2,10 +2,10 @@
 // back-to-bottom navigation state, composer state sync, and drag-and-drop file forwarding.
 import { installFileDropForwarder } from "./drop";
 import { createComposerState } from "./composer-state";
-import { L as LBase } from "./format";
 import { cardFold, layoutDocTop, motionMs, readerFoldAnchor, type FoldAnchor, type PinState } from "./motion";
 import { createWheelTracker } from "./wheel";
 import type { AppState, DockState, ProgressRow } from "./types";
+import { t } from "../shared/i18n";
 
 export interface ScrollDeps {
   root: HTMLElement;
@@ -27,7 +27,6 @@ export interface ScrollDeps {
 
 export function createScrollController(deps: ScrollDeps) {
   const { root, composerMask, pendingTray, dropRing, appState, reduceMotion, postToSwift } = deps;
-  const L = (en: string, zh: string) => LBase(appState.lang, en, zh);
 
   let stickToBottom = true;
   let isAutoScrolling = false;
@@ -684,7 +683,7 @@ export function createScrollController(deps: ScrollDeps) {
     setProgress(steps: ProgressRow[] | null | undefined, expanded: boolean, hasProgress = false) {
       const count = steps?.length
         ? `${steps.filter((r) => r.step.status === "completed").length}/${steps.length}`
-        : hasProgress ? L("Progress", "进度") : "";
+        : hasProgress ? t("Progress") : "";
       composerState.progress = steps ? { count, expanded: Boolean(expanded), wide: steps.length >= 10 } : null;
       pushComposerState();
     },
@@ -781,7 +780,7 @@ export function createScrollController(deps: ScrollDeps) {
     if (appState.screen !== "chat" || appState.readOnly || appState.working) return;
     markUserSending();
     composer.setCanContinue(false);
-    postToSwift({ action: "send", sessionId: appState.sessionId, text: L("Continue", "继续"), mode: "steer", attachments: [] });
+    postToSwift({ action: "send", sessionId: appState.sessionId, text: t("Continue"), mode: "steer", attachments: [] });
   }
 
   function syncVisualViewport(): void {

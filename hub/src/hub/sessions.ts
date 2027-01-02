@@ -280,14 +280,8 @@ export async function sessionPeers(h: Hub, id: string): Promise<PeerAgent[]> {
 /** Formats a user/peer-facing 409 error when a manual recycle is blocked by active work or local tasks. */
 export function busyRecycleMessage(h: Hub, agent: string, working: boolean): string {
   return working
-    ? say(
-      "该 Agent 正在执行当前回合，请先停止或等待完成后再回收上下文",
-      `${agent} is in a turn; stop it or wait for it to finish before recycling`,
-    )
-    : say(
-      "该 Agent 有正在运行的后台任务、子代理或未回复提问，暂不能回收上下文",
-      `${agent} has running background tasks, subagents, or a pending question`,
-    );
+    ? say("{name} is in a turn; stop it or wait for it to finish before recycling", { name: agent })
+    : say("{name} has running background tasks, subagents, or a pending question", { name: agent });
 }
 
 /** Executes a planned session recycle atomically against the owning runner via `POST /v1/sessions(recycle_from)`.
@@ -306,7 +300,7 @@ export async function executeSessionRecycle(
   if (!recycleEngine) {
     return {
       kind: "response",
-      response: json({ error: say("机器离线，暂无法回收上下文", `machine ${plan.machine} is offline`) }, 503),
+      response: json({ error: say("machine {machine} is offline", { machine: plan.machine }) }, 503),
     };
   }
   let resolveRecycle!: (res: { newSid: string; agent: string } | null) => void;
@@ -869,10 +863,7 @@ async function sendSessionMessage(
   if (manualCmd.matched) {
     if (!headerSupportsRecycle) {
       return json({
-        error: say(
-          "当前客户端版本不支持 /recycle 切换新会话，请更新 App 后重试",
-          "client version does not support /recycle session switch; please update the app",
-        ),
+        error: say("client version does not support /recycle session switch; please update the app"),
       }, 400);
     }
     let plan: UserRecyclePlan;

@@ -59,7 +59,6 @@ targets:
         SwarmDefaultToken: $(SWARM_DEFAULT_TOKEN)
         AgentixUserID: $(AGENTIX_USER_ID)
         AgentixUserName: $(AGENTIX_USER_NAME)
-        AgentixLang: $(AGENTIX_LANG)
         AgentixPortsHost: $(AGENTIX_PORTS_HOST)
         AgentixPortsOpenPath: $(AGENTIX_PORTS_OPEN_PATH)
         AgentixInAppDomains: $(AGENTIX_IN_APP_DOMAINS)

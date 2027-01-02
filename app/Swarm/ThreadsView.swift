@@ -713,8 +713,8 @@ private struct AttentionJump: View {
                     .glassControl(.circle)
             }
             .buttonStyle(.plain)
-            .help(title)
-            .accessibilityLabel(title)
+            .help(title.localized)
+            .accessibilityLabel(title.localized)
         }
     }
 }
@@ -748,7 +748,7 @@ private struct SidebarFoot: View {
         }
         .buttonStyle(.plain)
         .padHoverHighlight()
-        .accessibilityLabel(label)
+        .accessibilityLabel(label.localized)
     }
 }
 
@@ -1092,7 +1092,7 @@ private struct SectionHeader: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(title)
+            Text(title.localized)
                 .font(.system(size: RowMetrics.sectionHeaderFont, weight: .semibold))
                 .foregroundStyle(Color.ink2)
                 .lineLimit(1)
@@ -1160,7 +1160,7 @@ struct SidebarRow<Items: View>: View {
                 rowLabel
             } else {
                 Button(action: open) { rowLabel }
-                    .accessibilityValue(model.agentState(session.id) == .asking ? "Waiting on you" : unread ? "Unread" : "")
+                    .accessibilityValue(model.agentState(session.id) == .asking ? "Waiting on you".localized : unread ? "Unread".localized : "")
 #if os(macOS)
                     .buttonStyle(.plain)
 #else

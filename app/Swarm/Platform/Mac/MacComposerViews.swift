@@ -434,7 +434,7 @@ struct MacComposerPanelView: View {
                 Button { state.onContinue?() } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "play.fill").font(.system(size: 10, weight: .semibold))
-                        Text(AppModel.configuredLang == "zh" ? "继续" : "Continue")
+                        Text("Continue")
                             .font(.system(size: 13, weight: .medium))
                     }
                     .foregroundStyle(.white)

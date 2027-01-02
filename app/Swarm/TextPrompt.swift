@@ -6,7 +6,7 @@ extension View {
     func textPrompt(_ title: String, isPresented: Binding<Bool>, text: Binding<String>,
                     placeholder: String, onOK: @escaping () -> Void) -> some View {
         alert(title, isPresented: isPresented) {
-            TextField(placeholder, text: text)
+            TextField(placeholder.localized, text: text)
             Button("Cancel", role: .cancel) {}
             Button("OK", action: onOK)
         }

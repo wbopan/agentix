@@ -110,9 +110,9 @@ struct BoardMessageDetail: View {
     private var title: String {
         let names = message.who.map { $0 == "All" || $0.hasPrefix("#") ? $0 : "@\($0)" }
         switch message.dir {
-        case "out": return names.isEmpty ? "To Board" : "To " + names.joined(separator: ", ")
-        case "spawn": return names.isEmpty ? "New member" : "New member " + names.joined(separator: ", ")
-        default: return names.isEmpty ? "From Board" : "From " + names.joined(separator: ", ")
+        case "out": return names.isEmpty ? "To Board".localized : "To " + names.joined(separator: ", ")
+        case "spawn": return names.isEmpty ? "New member".localized : "New member " + names.joined(separator: ", ")
+        default: return names.isEmpty ? "From Board".localized : "From " + names.joined(separator: ", ")
         }
     }
 
@@ -239,10 +239,10 @@ struct ToolCall {
         default:
             if let r = resultStatus, ["failed", "error", "timeout", "lost"].contains(r) { status = r.capitalized } else { status = "Done" }
         }
-        facts.append(("Status", status, status != "Done" && status != "Running"))
-        if let exit { facts.append(("Exit Code", "\(exit)", exit != 0)) }
-        if let secs = t.secs ?? Self.double(result?["duration_seconds"]) { facts.append(("Duration", StepText.duration(secs), false)) }
-        if let cwd = t.cwd, !cwd.isEmpty { facts.append(("Folder", Self.home(cwd), false)) }
+        facts.append(("Status".localized, status.localized, status != "Done" && status != "Running"))
+        if let exit { facts.append(("Exit Code".localized, "\(exit)", exit != 0)) }
+        if let secs = t.secs ?? Self.double(result?["duration_seconds"]) { facts.append(("Duration".localized, StepText.duration(secs), false)) }
+        if let cwd = t.cwd, !cwd.isEmpty { facts.append(("Folder".localized, Self.home(cwd), false)) }
 
         // The request: a command apart, every other argument as a field.
         command = t.command.flatMap { $0.isEmpty ? nil : $0 }
@@ -274,7 +274,7 @@ struct ToolCall {
             for k in Self.outputKeys {
                 guard let v = result[k] as? String, !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 let text = v.replacingOccurrences(of: #"\s+\z"#, with: "", options: .regularExpression)
-                if k == "error", !text.contains("\n"), text.count <= 120 { facts.append(("Error", text, true)) } else { outputs.append((k, text)) }
+                if k == "error", !text.contains("\n"), text.count <= 120 { facts.append(("Error".localized, text, true)) } else { outputs.append((k, text)) }
             }
             response = Self.pretty(result) ?? t.output
             responseIsJSON = true
@@ -353,7 +353,7 @@ struct Field: Identifiable {
     static func field(_ key: String, _ v: Any) -> Field? {
         let label = words(key)
         if v is NSNull { return nil }
-        if ToolCall.isBool(v) { return Field(label: label, value: .short((v as! NSNumber).boolValue ? "Yes" : "No")) }
+        if ToolCall.isBool(v) { return Field(label: label, value: .short((v as! NSNumber).boolValue ? "Yes".localized : "No".localized)) }
         if let n = v as? NSNumber { return Field(label: label, value: .short(n.stringValue)) }
         if let s = v as? String {
             if s.isEmpty { return nil }
@@ -385,7 +385,7 @@ struct Field: Identifiable {
     private static func scalars(_ list: [Any]) -> [String]? {
         var out: [String] = []
         for v in list {
-            if ToolCall.isBool(v) { out.append((v as! NSNumber).boolValue ? "Yes" : "No") }
+            if ToolCall.isBool(v) { out.append((v as! NSNumber).boolValue ? "Yes".localized : "No".localized) }
             else if let n = v as? NSNumber { out.append(n.stringValue) }
             else if let s = v as? String { out.append(ToolCall.home(s)) }
             else { return nil }
@@ -620,7 +620,7 @@ private struct DetailSection<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.ui(size: 13, weight: .semibold)).foregroundStyle(Color.ink2)
+            Text(title.localized).font(.ui(size: 13, weight: .semibold)).foregroundStyle(Color.ink2)
                 .padding(.leading, 4)
                 .accessibilityAddTraits(.isHeader)
             content
@@ -810,7 +810,7 @@ private struct RawFold: View {
                 withAnimation(reduceMotion ? nil : Motion.fold) { open.toggle() }
             } label: {
                 HStack(spacing: 8) {
-                    Text(title).font(.ui(size: 15, weight: .medium))
+                    Text(title.localized).font(.ui(size: 15, weight: .medium))
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
                         .font(.system(size: ui(13), weight: .semibold))
@@ -823,7 +823,7 @@ private struct RawFold: View {
                 .hitArea(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(title)
+            .accessibilityLabel(title.localized)
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             FoldReveal(isExpanded: open) {
                 CodeBlock(code: json, lang: "json")

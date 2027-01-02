@@ -57,16 +57,16 @@ struct TrajectorySnapshot {
 
     var activityLabel: String {
         switch activity.unit {
-        case .calls: "Model calls"
-        case .cost: "Estimated spend"
-        case .loadedSteps: "Loaded steps"
+        case .calls: "Model calls".localized
+        case .cost: "Estimated spend".localized
+        case .loadedSteps: "Loaded steps".localized
         }
     }
     var axisUnit: String {
         switch activity.unit {
-        case .calls: "Calls"
-        case .cost: "Cost"
-        case .loadedSteps: "Steps"
+        case .calls: "Calls".localized
+        case .cost: "Cost".localized
+        case .loadedSteps: "Steps".localized
         }
     }
 }
@@ -155,8 +155,8 @@ struct TrajectoryTimelineView: View {
 
     private func timelineAccessibilityValue(_ snap: TrajectorySnapshot) -> String {
         var parts: [String] = [snap.activityLabel]
-        if info == nil { parts.append(infoLoadFailed ? "Context unavailable" : "Loading context") }
-        if !snap.activity.errors.isEmpty { parts.append("Errors marked in red") }
+        if info == nil { parts.append(infoLoadFailed ? "Context unavailable".localized : "Loading context".localized) }
+        if !snap.activity.errors.isEmpty { parts.append("Errors marked in red".localized) }
         if let pct = TimelineTrackGeometry.contextPercent(used: snap.usedContext, max: snap.maxContext),
            snap.hasDeclaredContextLimit {
             parts.append("Context \(compact(snap.usedContext)) of \(compact(snap.maxContext)), \(pct)%")

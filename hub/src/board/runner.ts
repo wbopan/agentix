@@ -142,26 +142,17 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
   if (recent.length >= limit) {
     finishTrigger(b, activeTrigger(a), "interrupted");
     b.sql.exec("UPDATE agents SET taken = NULL, turn_outcome = 'failed', resumes = ? WHERE name = ?", JSON.stringify(recent), a.name);
-    const why = reason === "agy_restart" ? say("引擎进程重启", "an engine restart") : say("机器或服务重启", "a machine or service restart");
-    const msg = limit === 0 ? say(
-      `回合因${why}中断，自动续跑已关闭。请检查当前进度后手动继续。`,
-      `The turn was cut short by ${why}. Automatic resume is disabled. Check progress and continue manually.`,
-    ) : say(
-      `回合因${why}中断，30 分钟内已自动续跑 ${limit} 次，已停止自动续跑。请检查当前进度后手动继续。`,
-      `The turn was cut short by ${why} and already resumed ${limit} times within 30 minutes, so it no longer resumes on its own. Check its progress and continue by hand.`,
-    );
+    const why = reason === "agy_restart" ? say("an engine restart") : say("a machine or service restart");
+    const msg = limit === 0 ? say("The turn was cut short by {why}. Automatic resume is disabled. Check progress and continue manually.", { why }) : say("The turn was cut short by {why} and already resumed {limit} times within 30 minutes, so it no longer resumes on its own. Check its progress and continue by hand.", { why, limit });
     b.step(a.name, "system", null, msg, null);
     if (a.session_id && b.link.connected(a.machine)) {
       b.link.send(a.machine, { type: "error", session: a.session_id, text: msg });
     }
     b.bounceError(
       a,
-      limit === 0 ? say(`${a.name} 的回合中断`, `${a.name}'s turn was interrupted`)
-        : say(`${a.name} 的回合多次被中断`, `${a.name}'s turn was cut short again and again`),
-      limit === 0 ? `@${a.name} ${msg}` : say(
-        `@${a.name} 的回合因${why}中断，30 分钟内已达到自动续跑上限（${limit} 次），已停止自动续跑。请检查其进度后决定是否继续。`,
-        `@${a.name}'s turn was cut short by ${why} and reached the limit of ${limit} automatic resumes within 30 minutes, so it stopped resuming. Check its progress and decide whether to continue.`,
-      ),
+      limit === 0 ? say("{name}'s turn was interrupted", { name: a.name })
+        : say("{name}'s turn was cut short again and again", { name: a.name }),
+      limit === 0 ? `@${a.name} ${msg}` : say("@{name}'s turn was cut short by {why} and reached the limit of {limit} automatic resumes within 30 minutes, so it stopped resuming. Check its progress and decide whether to continue.", { name: a.name, why, limit }),
     );
     return false;
   }
@@ -465,7 +456,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
         }
         b.bounceError(
           a,
-          say(`${a.name} 的输入送不进去`, `${a.name} could not be given its input`),
+          say("{name} could not be given its input", { name: a.name }),
           `@${a.name} could not be given its input after ${RETRY_MAX} tries and stopped retrying; it is kept and goes with the next post to it: ${error}`,
         );
       } else {
@@ -495,7 +486,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       }
       b.bounceError(
         a,
-        say(`${a.name} 的回合失败`, `${a.name}'s turn failed`),
+        say("{name}'s turn failed", { name: a.name }),
         `@${a.name}'s turn failed and what it was given was not resent: ${cut(String(m.error ?? "unknown error"), 300)}`,
       );
     } else {

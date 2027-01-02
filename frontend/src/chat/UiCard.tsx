@@ -4,20 +4,20 @@ import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, typ
 import type { AgentHelpers } from "./agents";
 import { cardText } from "./Cards";
 import type { CopyText } from "./clipboard";
-import { formatClock, L, type Lang } from "./format";
+import { formatClock } from "./format";
 import {
   normalizeUiAccent, normalizeUiTone, parseUiAction, parseUiBool, parseUiInlineText,
   parseUiNum, type UiAction, type UiNode,
 } from "./ui-card-parser";
 import { FoldingCard, type TrackCardFold } from "./FoldingCard";
 import type { CardReceipt } from "./types";
+import { t } from "../shared/i18n";
 
 export interface UiCardHostCallbacks {
   revealCardTarget: (el: HTMLElement) => void;
   agentTextHtml: AgentHelpers["agentTextHtml"];
   agentNames: AgentHelpers["agentNames"];
   trackFold: TrackCardFold;
-  lang: Lang;
   msgId: string;
   receipt?: CardReceipt | null;
   fallbackTs?: number;
@@ -116,7 +116,7 @@ function hasExplicitActionHost(node: UiNode): boolean {
   return node.children.some((c) => hasExplicitActionHost(c));
 }
 
-function UiChart({ node, lang, names }: { node: UiNode; lang: Lang; names: AgentHelpers["agentNames"] }) {
+function UiChart({ node, names }: { node: UiNode; names: AgentHelpers["agentNames"] }) {
   const [index, select] = useState<number>();
   const points = node.children.filter((c) => c.tag === "ui-point");
   if (!points.length) return null;
@@ -150,7 +150,7 @@ function UiChart({ node, lang, names }: { node: UiNode; lang: Lang; names: Agent
       select(e.key === "ArrowLeft" ? Math.max(0, (index ?? points.length) - 1) :
         Math.min(points.length - 1, (index ?? -1) + 1));
     },
-    "aria-description": L(lang, "Use left and right arrows to inspect values", "按左右方向键查看数值"),
+    "aria-description": t("Use left and right arrows to inspect values"),
   };
 
   if (kind === "line") {
@@ -176,7 +176,7 @@ function UiChart({ node, lang, names }: { node: UiNode; lang: Lang; names: Agent
     const markY = markVal !== null ? padTop + (1 - (markVal - min) / span) * innerH : null;
 
     return (
-      <div className={`uic-chart is-line size-${size}`} {...interactions} role="group" aria-label={summary || caption || "Line chart"}>
+      <div className={`uic-chart is-line size-${size}`} {...interactions} role="group" aria-label={summary || caption || t("Line chart")}>
         {readout}
         <svg className="uic-chart-svg" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
           {markY !== null ? (
@@ -222,7 +222,7 @@ function UiChart({ node, lang, names }: { node: UiNode; lang: Lang; names: Agent
   const markPct = markVal !== null && markVal >= 0 ? Math.min(100, Math.max(0, (markVal / maxData) * 100)) : null;
 
   return (
-    <div className={`uic-chart is-bars size-${size}`} {...interactions} role="group" aria-label={summary || caption || "Bar chart"}>
+    <div className={`uic-chart is-bars size-${size}`} {...interactions} role="group" aria-label={summary || caption || t("Bar chart")}>
       {readout}
       <div className="uic-bars-plot">
         {markPct !== null ? (
@@ -293,7 +293,7 @@ function UiMeter({ node, names }: { node: UiNode; names: AgentHelpers["agentName
   if (segs.length) {
     const total = segs.reduce((acc, s) => acc + Math.max(0, parseUiNum(s.attrs.value) ?? 0), 0) || 1;
     return (
-      <div className={`uic-meter-bar size-${size}`} role="img" aria-label={label || "Breakdown"}>
+      <div className={`uic-meter-bar size-${size}`} role="img" aria-label={label || t("Breakdown")}>
         <div className="uic-seg-track">
           {segs.map((s, i) => {
             const v = Math.max(0, parseUiNum(s.attrs.value) ?? 0);
@@ -545,7 +545,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
               {a.sub ? <div className="uic-item-sub">{inline(a.sub, !action)}</div> : null}
             </div>
             {isCopied ? (
-              <span className="uic-badge tone-positive">{L(host.lang, "Copied", "已复制")}</span>
+              <span className="uic-badge tone-positive">{t("Copied")}</span>
             ) : a.value ? (
               <span className={`uic-item-val${tone ? ` tone-${tone}` : ""}`}>{memberText(a.value, !action)}</span>
             ) : null}
@@ -605,7 +605,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
         );
       }
       case "ui-chart":
-        return <UiChart key={key} node={node} lang={host.lang} names={names} />;
+        return <UiChart key={key} node={node} names={names} />;
       case "ui-meter":
         return <UiMeter key={key} node={node} names={names} />;
       case "ui-bar": {
@@ -922,7 +922,7 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
               disabled={!action}
               onClick={e => runAction(e.currentTarget, action, bKey, label, mappedStyle)}>
               {isCopied ? <UiIcon name="check" size={14} /> : null}
-              <span>{isCopied ? L(host.lang, "Copied", "已复制") : memberText(label, false)}</span>
+              <span>{isCopied ? t("Copied") : memberText(label, false)}</span>
             </button>
           );
         })}
@@ -947,17 +947,17 @@ export function UiCard({ root, host }: { root: UiNode; host: UiCardHostCallbacks
               e.preventDefault();
               e.currentTarget.querySelector<HTMLButtonElement>(".primary")?.click();
             }
-          }} aria-label={L(host.lang, "Confirm message", "确认发送消息")}>
+          }} aria-label={t("Confirm message")}>
           <div key={pendingPrompt.text} className="widget-confirm-text" tabIndex={0}>{pendingPrompt.text}</div>
           <div className="widget-confirm-actions">
             <button type="button" className="widget-confirm-btn" onClick={cancelPrompt}>
-              {L(host.lang, "Cancel", "取消")}
+              {t("Cancel")}
             </button>
             <button type="button" className="widget-confirm-btn primary" onClick={() => {
               setPendingPrompt(undefined);
               host.onSendPrompt(pendingPrompt.text);
             }}>
-              {L(host.lang, "Send", "发送")}
+              {t("Send")}
             </button>
           </div>
         </div>

@@ -2165,7 +2165,7 @@ final class Nav {
             }
             return "Agent"
         case .web(let id):
-            return webTabs[id]?.name ?? "Web Page"
+            return webTabs[id]?.name ?? "Web Page".localized
         case .file(let ref):
             return ref.name
         case .artifact(let relPath, let sid):
@@ -3010,7 +3010,7 @@ private struct Detail: View {
                 ContentUnavailableView {
                     Label(model.connected ? "Waiting for Everything" : "Not connected", systemImage: "network")
                 } description: {
-                    Text(model.lastError ?? "Connect a Hub to start.")
+                    Text(model.lastError ?? "Connect a Hub to start.".localized)
                 } actions: {
                     if !model.connected {
                         Button("Set Up Agentix") {

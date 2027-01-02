@@ -2,6 +2,7 @@
 // The floating bits are drawn straight into <body>: they come and go through SwarmMotion.present,
 // which needs to own the element for its exit.
 import { esc } from "../shared/html";
+import { t } from "../shared/i18n";
 
 export const P: Record<string, string> = {
   brain: '<path d="M9.5 4.5A2.5 2.5 0 0 0 7 7a2.6 2.6 0 0 0-2.3 3.7A2.7 2.7 0 0 0 5.5 15.5 2.6 2.6 0 0 0 9 18.6a2 2 0 0 0 3 .9V6a2 2 0 0 0-2.5-1.5Z"/><path d="M14.5 4.5A2.5 2.5 0 0 1 17 7a2.6 2.6 0 0 1 2.3 3.7 2.7 2.7 0 0 1-.8 4.8A2.6 2.6 0 0 1 15 18.6a2 2 0 0 1-3 .9"/>',
@@ -62,11 +63,11 @@ export function confirmDlg(title: string, message: string, action: string, dange
   const el = document.createElement("div");
   el.className = "confirm";
   el.hidden = true;
-  el.innerHTML = `<div class="dlg" role="alertdialog"><b>${esc(title)}</b>${message ? `<p>${esc(message)}</p>` : ""}<div class="row"><button data-x>Cancel</button><button class="go${danger ? " danger" : ""}" data-go>${esc(action)}</button></div></div>`;
+  el.innerHTML = `<div class="dlg" role="alertdialog"><b>${esc(title)}</b>${message ? `<p>${esc(message)}</p>` : ""}<div class="row"><button data-x>${esc(t("Cancel"))}</button><button class="go${danger ? " danger" : ""}" data-go>${esc(action)}</button></div></div>`;
   const dismiss = () => motion()?.present(el, false, "fade", { remove: true });
   el.addEventListener("click", (e) => {
-    const t = e.target as Element;
-    if (t.closest("[data-go]")) { dismiss(); go(); } else if (t === el || t.closest("[data-x]")) dismiss();
+    const at = e.target as Element;
+    if (at.closest("[data-go]")) { dismiss(); go(); } else if (at === el || at.closest("[data-x]")) dismiss();
   });
   document.body.appendChild(el);
   motion()?.present(el, true, "fade");

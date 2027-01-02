@@ -45,9 +45,9 @@ struct ContextRingButton: View {
             return "Context \(compact(used)) used"
         }
         if info == nil && infoLoadFailed {
-            return "Context and usage unavailable"
+            return "Context and usage unavailable".localized
         }
-        return "Context and usage"
+        return "Context and usage".localized
     }
 
     private var tooltipText: String {
@@ -58,9 +58,9 @@ struct ContextRingButton: View {
             return "Context \(compact(used)) used"
         }
         if info == nil && infoLoadFailed {
-            return "Usage unavailable"
+            return "Usage unavailable".localized
         }
-        return "Context and usage"
+        return "Context and usage".localized
     }
 
     var body: some View {
@@ -140,9 +140,9 @@ struct ContextUsagePanel: View {
         let effectiveTotal = max(sumTokens, c.used)
         let denom = max(c.max, effectiveTotal, 1)
         let raw: [(String, String, Int, Double)] = [
-            ("messages", "Messages", messages, 0.84),
-            ("tools", "Tools", tools, 0.54),
-            ("thinking", "Thinking", thinking, 0.34),
+            ("messages", "Messages".localized, messages, 0.84),
+            ("tools", "Tools".localized, tools, 0.54),
+            ("thinking", "Thinking".localized, thinking, 0.34),
             ("other", "Other", other, 0.17),
         ]
         return raw.compactMap { id, label, tok, op in
@@ -362,7 +362,7 @@ struct TriggersPanel: View {
             if !bgTasks.isEmpty { parts.append("\(bgTasks.count) running") }
             if !wakes.isEmpty { parts.append("\(wakes.count) check-in\(wakes.count == 1 ? "" : "s")") }
             if !subs.isEmpty { parts.append("\(subs.count) sub\(subs.count == 1 ? "" : "s")") }
-            return isEmpty ? "Quiet" : parts.joined(separator: ", ")
+            return isEmpty ? "Quiet".localized : parts.joined(separator: ", ")
         }()
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -511,11 +511,11 @@ struct TriggersPanel: View {
     private func backgroundTaskRow(_ task: BackgroundTask) -> some View {
         let elapsed: String? = task.since.map { StepText.span(max(1, Date().timeIntervalSince1970 - $0)) }
         let kind = (task.kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let subtitle = kind.isEmpty ? "Background task" : "Background \(kind)"
+        let subtitle = kind.isEmpty ? "Background task".localized : "Background \(kind)"
         let row = HStack(spacing: 10) {
             triggerIconTile { NativeSpinner(size: 11.5) }
             VStack(alignment: .leading, spacing: 1.5) {
-                Text(task.title.isEmpty ? "Background task" : task.title)
+                Text(task.title.isEmpty ? "Background task".localized : task.title)
                     .font(.ui(size: 12.5, weight: .medium))
                     .foregroundStyle(Color.primary)
                     .lineLimit(1)
@@ -554,9 +554,9 @@ struct TriggersPanel: View {
     }
 
     private func scheduledWakeRow(_ wake: SessionInfo.Triggers.ScheduledWake) -> some View {
-        let title = wake.title.isEmpty ? "Scheduled check-in" : wake.title
+        let title = wake.title.isEmpty ? "Scheduled check-in".localized : wake.title
         let sub: String = wake.selfWake
-            ? (wake.channel.isEmpty ? "Self check-in" : "Check-in in #\(wake.channel)")
+            ? (wake.channel.isEmpty ? "Self check-in".localized : "Check-in in #\(wake.channel)")
             : "Check-in from @\(wake.sender)"
         return HStack(spacing: 10) {
             triggerIconTile {
@@ -593,8 +593,8 @@ struct TriggersPanel: View {
     }
 
     private func subscriptionRow(_ sub: SessionInfo.Triggers.Subscription) -> some View {
-        let channelLabel = sub.channel == "*" ? "All channels" : "#\(sub.channel)"
-        let filterText = sub.sender.isEmpty ? "all posts" : "from @\(sub.sender)"
+        let channelLabel = sub.channel == "*" ? "All channels".localized : "#\(sub.channel)"
+        let filterText = sub.sender.isEmpty ? "all posts".localized : "from @\(sub.sender)"
         return HStack(spacing: 10) {
             triggerIconTile {
                 Image(systemName: "bell")

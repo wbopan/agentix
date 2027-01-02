@@ -1,7 +1,7 @@
 import SwiftUI
 
 private extension RuntimePluginCheck {
-    var resultLabel: String { ok ? "Healthy" : RuntimeFormat.checkFailure(error) }
+    var resultLabel: String { (ok ? "Healthy" : RuntimeFormat.checkFailure(error)).localized }
 }
 
 /// Native Runtime > Plugins view: call-ordered plugin table/list with 7-day sparklines, failure
@@ -96,7 +96,7 @@ struct RuntimePluginsView: View {
         let subtitle: String = {
             if !plugin.enabled { return "Off" }
             guard let calls else { return "Local" }
-            if calls == 0 { return "No calls" }
+            if calls == 0 { return "No calls".localized }
             return "\(calls.formatted()) \(calls == 1 ? "call" : "calls")"
         }()
         return Button {
@@ -256,8 +256,8 @@ struct RuntimePluginsView: View {
             } else {
                 CheckStripView(checks: Array(recent.suffix(24)), slots: 24, mini: true)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(plugin.check?.resultLabel ?? "Recent checks")
-                    .help(plugin.check?.resultLabel ?? "Recent checks")
+                    .accessibilityLabel(plugin.check?.resultLabel ?? "Recent checks".localized)
+                    .help(plugin.check?.resultLabel ?? "Recent checks".localized)
             }
         } else {
             // The latest result can predate the runner's 24-hour check history.
@@ -360,7 +360,7 @@ struct RuntimePluginDetailCards: View {
                 HStack(spacing: 8) {
                     Image(systemName: failed ? "exclamationmark.circle" : (plugin.enabled && ck?.ok == true ? "checkmark.circle" : "minus.circle"))
                         .foregroundStyle(failed ? Color.red : Color.ink2)
-                    Text(word)
+                    Text(word.localized)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(failed ? Color.red : Color.primary)
                     Spacer(minLength: 4)
@@ -399,7 +399,7 @@ struct RuntimePluginDetailCards: View {
                 if let ck {
                     let msg = (ck.ok ? ck.text : ck.error) ?? ""
                     if !msg.isEmpty {
-                        DisclosureGroup(ck.tool ?? "Check details") {
+                        DisclosureGroup(ck.tool ?? "Check details".localized) {
                             Text(verbatim: msg)
                                 .font(.caption.monospaced())
                                 .foregroundStyle(Color.ink2)
@@ -569,7 +569,7 @@ struct RuntimePluginDetailCards: View {
 
     private func contentRow(_ key: String, value: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Text(key)
+            Text(key.localized)
                 .font(.caption)
                 .foregroundStyle(Color.ink2)
                 .frame(width: 52, alignment: .leading)

@@ -8,6 +8,8 @@
 // Write requests and WebSocket upgrades authenticated by the cookie require a matching same-origin Origin header
 // (and Sec-Fetch-Site: same-origin when present) to prevent same-site CSRF and CSWSH.
 
+import { matchLang, translate } from "@agentix/protocol";
+import { catalogs } from "./locales";
 import { person } from "./text";
 
 export const WEB_COOKIE = "agentix_web";
@@ -115,10 +117,14 @@ function signIn(request: Request, url: URL, key: string, to: string): Response {
   });
 }
 
-async function signInPage(host: WebHost, url: URL, failed: boolean): Promise<Response> {
+/** The sign-in page in the chosen language, else the browser's. Its `{{English}}` holes are keys in `locales/*.json`. */
+async function signInPage(host: WebHost, request: Request, url: URL, failed: boolean): Promise<Response> {
   // Always fetch /login.html with a clean GET (no POST method or conditional headers that Assets would reject or 304).
   const page = await host.asset("/login.html", new Request(new URL("/login.html", url), { method: "GET" }));
-  const html = (await page.text()).replace("<html", failed ? '<html data-failed="1"' : "<html");
+  const accepted = (request.headers.get("Accept-Language") ?? "").split(",").map(tag => tag.split(";")[0].trim());
+  const lang = person.langAuto ? matchLang(accepted) : person.lang;
+  const html = (await page.text()).replace("<html", failed ? '<html data-failed="1"' : "<html")
+    .replace(/\{\{(.+?)\}\}/g, (_, en: string) => (en === "lang" ? lang : translate(catalogs, lang, en)));
   return new Response(html, { status: 401, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
@@ -140,7 +146,7 @@ export async function web(request: Request, url: URL, host: WebHost): Promise<Re
   if (path === "/login" && request.method === "POST") {
     const form = await request.formData().catch(() => null);
     const key = String(form?.get("token") ?? "").trim();
-    return has(key) ? signIn(request, url, key, "/") : signInPage(host, url, true);
+    return has(key) ? signIn(request, url, key, "/") : signInPage(host, request, url, true);
   }
   if (path === "/logout") {
     if (request.method !== "POST") return new Response("method not allowed\n", { status: 405, headers: { Allow: "POST" } });
@@ -154,18 +160,18 @@ export async function web(request: Request, url: URL, host: WebHost): Promise<Re
   if (request.method !== "GET" && request.method !== "HEAD") return new Response("method not allowed\n", { status: 405 });
 
   const given = url.searchParams.get("token");
-  if (given !== null) return has(given.trim()) ? signIn(request, url, given.trim(), withoutKey(url)) : signInPage(host, url, true);
+  if (given !== null) return has(given.trim()) ? signIn(request, url, given.trim(), withoutKey(url)) : signInPage(host, request, url, true);
   if (OPEN.has(path)) return host.asset(path, request);
   if (path === "/manifest.webmanifest") return manifest(host, url, request.method === "HEAD");
 
   const key = keyOf(request);
   if (!has(key)) {
     const page = path === "/" || path.endsWith(".html") || (request.headers.get("Accept") ?? "").includes("text/html");
-    return page ? signInPage(host, url, false) : new Response("unauthorized\n", { status: 401 });
+    return page ? signInPage(host, request, url, false) : new Response("unauthorized\n", { status: 401 });
   }
   if (path === "/login.html") return new Response(null, { status: 303, headers: { Location: "/" } });
   // Who the board works for: the pages name and mark the person's own posts.
-  if (path === "/person.json") return Response.json({ id: person.id, name: person.Name, lang: person.lang }, { headers: { "Cache-Control": "no-store" } });
+  if (path === "/person.json") return Response.json({ id: person.id, name: person.Name, lang: person.lang, lang_auto: person.langAuto }, { headers: { "Cache-Control": "no-store" } });
   return host.asset(path === "/" ? "/index.html" : path, request);
 }
 

@@ -17,7 +17,7 @@ struct TraceFilterBar: View {
                     .focused(focused)
                     .onAppear { focused.wrappedValue = true }
                 if filter != .all {
-                    Button(filter.rawValue) { filter = .all }
+                    Button(filter.rawValue.localized) { filter = .all }
                         .buttonStyle(.borderless)
                         .accessibilityLabel("Clear \(filter.rawValue) filter")
                 }
@@ -31,7 +31,7 @@ struct TraceFilterBar: View {
                                 Haptics.selection()
                                 filter = option
                             } label: {
-                                Text(hasErrors ? "Errors \(errors)" : option.rawValue)
+                                Text(hasErrors ? "\(option.rawValue.localized) \(errors)" : option.rawValue.localized)
                                     .font(.ui(size: 11.5, weight: selected ? .semibold : .medium))
                                     .foregroundStyle(hasErrors ? Color.red : selected ? Color.primary : Color.ink2)
                                     .padding(.horizontal, 7)

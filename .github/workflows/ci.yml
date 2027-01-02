@@ -44,6 +44,8 @@ jobs:
           node-version: "22"
       - name: Hold the any, reflection and file-size ceilings
         run: node scripts/guardrails.mjs
+      - name: Check that every language has every string
+        run: node scripts/check-locales.mjs
 
   runner-ts:
     runs-on: ubuntu-latest

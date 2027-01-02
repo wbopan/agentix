@@ -15,6 +15,7 @@ import {
 } from "./selection";
 import { createSwipeController } from "./swipe";
 import type { ChatBlock, MemberLook } from "./types";
+import { t } from "../shared/i18n";
 
 export interface InsertQuoteOptions {
   focus?: boolean;
@@ -187,10 +188,10 @@ export function createGestureController(deps: GestureDeps) {
     const actions: { id: string; title: string; icon: string }[] = [];
     if (turn && turn.md) {
       actions.push({ id: "copy-md", title: "Copy Message", icon: "doc.on.doc" });
-      actions.push({ id: "view-md", title: "View Markdown", icon: "doc.plaintext" });
+      actions.push({ id: "view-md", title: t("View Markdown"), icon: "doc.plaintext" });
     }
     if (turn && turn.steps) {
-      actions.push({ id: "reasoning", title: `${turn.steps} step${turn.steps === 1 ? "" : "s"}`, icon: "list.bullet" });
+      actions.push({ id: "reasoning", title: t(turn.steps === 1 ? "{n} step" : "{n} steps", { n: turn.steps }), icon: "list.bullet" });
     }
     selectionTurn = turn;
     const key = JSON.stringify([canReply, actions]);
@@ -571,15 +572,15 @@ export function createGestureController(deps: GestureDeps) {
     if (nativeHandler) {
       const actions: { id: string; title: string; icon: string }[] = [];
       const add = (id: string, title: string, icon: string) => actions.push({ id, title, icon });
-      if (text && deps.getScreen() === "chat" && !deps.isReadOnly()) add("reply", "Reply", "arrowshape.turn.up.left");
+      if (text && deps.getScreen() === "chat" && !deps.isReadOnly()) add("reply", t("Reply"), "arrowshape.turn.up.left");
       if (turn && turn.md) {
-        add("copy-md", "Copy", "doc.on.doc");
-        add("view-md", "View Markdown", "doc.plaintext");
+        add("copy-md", t("Copy"), "doc.on.doc");
+        add("view-md", t("View Markdown"), "doc.plaintext");
       } else if (text) {
-        add("copy", "Copy", "doc.on.doc");
+        add("copy", t("Copy"), "doc.on.doc");
       }
-      if (activeContextCode) add("copy-code", "Copy Code", "chevron.left.forwardslash.chevron.right");
-      if (turn && turn.steps) add("reasoning", `${turn.steps} step${turn.steps === 1 ? "" : "s"}`, "list.bullet");
+      if (activeContextCode) add("copy-code", t("Copy Code"), "chevron.left.forwardslash.chevron.right");
+      if (turn && turn.steps) add("reasoning", t(turn.steps === 1 ? "{n} step" : "{n} steps", { n: turn.steps }), "list.bullet");
       if (!actions.length) return;
       let title: string | undefined;
       if (turn && turn.ts) {

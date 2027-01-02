@@ -10,7 +10,7 @@ import type { CardRenderCtx } from "./Cards";
 import type { WidgetRenderCtx } from "./WidgetCard";
 import { createChatCopy } from "./clipboard";
 import { attachTranscriptEvents } from "./events";
-import { L as LBase, lookSig, normalizeItem } from "./format";
+import { lookSig, normalizeItem } from "./format";
 import { createGestureController } from "./gestures";
 import { createMarkdownTools } from "./markdown-tools";
 import { createChatFind } from "./find";
@@ -30,6 +30,8 @@ import type {
   ProgressState, QuestionState, ToolArtifact,
 } from "./types";
 import "../fileview/main";
+import { lang, setLang, t } from "../shared/i18n";
+import { sayInCss } from "./css-labels";
 
 (function () {
   const root = document.getElementById("root") as HTMLElement;
@@ -62,7 +64,6 @@ import "../fileview/main";
 
   const appState: AppState = {
     platform: "ios",
-    lang: "en",
     hardwareKeyboard: false,
     nativeAnnotator: false,
     theme: "auto",
@@ -230,7 +231,6 @@ import "../fileview/main";
     revealCardTarget,
     trackFold: scroll.trackCardFold,
     draftScope, sessionId: appState.sessionId || "",
-    lang: appState.lang,
     agentTextHtml: agents.agentTextHtml,
     agentNames: agents.agentNames,
     sym,
@@ -245,7 +245,6 @@ import "../fileview/main";
     revealCardTarget,
     trackFold: scroll.trackCardFold,
     draftScope, sessionId: appState.sessionId || "",
-    lang: appState.lang,
     platform: appState.platform,
     agentTextHtml: agents.agentTextHtml,
     agentNames: agents.agentNames,
@@ -343,7 +342,7 @@ import "../fileview/main";
     onQuestionStored: (slot, block) => find.moveQuestion(slot, block),
     onTranscriptUpdated: () => {
       hoverCtrl?.refresh();
-      tools.enhance(root, appState.lang);
+      tools.enhance(root);
       unread.update();
       queueMicrotask(unread.land);
       find.refresh();
@@ -492,13 +491,12 @@ import "../fileview/main";
   // ---- Swift -> JS Message Router ------------------------------------------
   let connectionKey = "";
   function renderConnection(value: unknown): void {
-    const L = (en: string, zh: string) => LBase(appState.lang, en, zh);
     const data = value && typeof value === "object" ? value as Record<string, unknown> : null;
     const state = data?.state;
-    const text = typeof value === "string" ? value : state === "offline" ? L("Offline", "已离线") :
-      state === "stale" ? L("Conversation out of date", "对话未能更新") :
-      state === "stalled" ? L("Cannot reach Hub", "无法连接 Hub") : state === "authFailed" ? L("Sign in required", "请重新登录") :
-      state === "reconnecting" ? L("Reconnecting…", "正在重连…") : "";
+    const text = typeof value === "string" ? value : state === "offline" ? t("Offline") :
+      state === "stale" ? t("Conversation out of date") :
+      state === "stalled" ? t("Cannot reach Hub") : state === "authFailed" ? t("Sign in required") :
+      state === "reconnecting" ? t("Reconnecting…") : "";
     appState.linkDown = Boolean(text);
     if (!connPill) return;
     const key = JSON.stringify([text, state, data?.canSwitchRoute, data?.alternateLabel]);
@@ -514,10 +512,10 @@ import "../fileview/main";
     if (text) {
       connPill.replaceChildren(document.createTextNode(text));
       if (state === "stalled") {
-        action(L("Retry", "重试"), "retryConnection");
-        if (data?.canSwitchRoute === true) action(String(data.alternateLabel || L("Switch route", "切换线路")), "switchRoute");
-      } else if (state === "authFailed") action(L("Settings", "设置"), "openSettings");
-      else if (state === "stale") action(L("Retry", "重试"), "retryLoad");
+        action(t("Retry"), "retryConnection");
+        if (data?.canSwitchRoute === true) action(String(data.alternateLabel || t("Switch route")), "switchRoute");
+      } else if (state === "authFailed") action(t("Settings"), "openSettings");
+      else if (state === "stale") action(t("Retry"), "retryLoad");
     }
     window.SwarmMotion?.present(connPill, Boolean(text), "pill", { speed: CHAT_MOTION_SPEED });
   }
@@ -628,9 +626,10 @@ import "../fileview/main";
         appState.fillReply = msg.fillReply === true;
         if (typeof msg.draftScope === "string") draftScope = msg.draftScope;
         appState.platform = msg.platform === "mac" ? "mac" : "ios";
-        appState.lang = msg.lang === "zh" ? "zh" : "en";
         document.documentElement.dataset.platform = appState.platform;
-        document.documentElement.dataset.lang = appState.lang;
+        const spoken = lang();
+        setLang(msg.lang);
+        sayInCss();
         document.documentElement.dataset.phone = (typeof msg.phone === "boolean" ? msg.phone : (appState.platform === "ios" && window.innerWidth < 500)) ? "1" : "0";
         if (typeof msg.screenRadius === "number" && msg.screenRadius > 0) {
           document.documentElement.style.setProperty("--screen-radius", `${msg.screenRadius}px`);
@@ -645,6 +644,7 @@ import "../fileview/main";
         }
         applyTextScale();
         scroll.syncVisualViewport();
+        if (lang() !== spoken && appState.screen === "chat") reconciler.renderChat({});
         break;
 
       case "decisionChanged":

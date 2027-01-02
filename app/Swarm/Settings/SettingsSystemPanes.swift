@@ -127,9 +127,9 @@ struct EnvironmentSandboxPane: View {
         let value: String = {
             guard let status else { return repo.branch ?? "" }
             switch status.state {
-            case "cloning": return status.progress.map { "Cloning, \(Int(($0 * 100).rounded()))%" } ?? "Cloning"
-            case "missing": return "Not cloned yet"
-            case "error": return "Failed"
+            case "cloning": return status.progress.map { "Cloning, \(Int(($0 * 100).rounded()))%" } ?? "Cloning".localized
+            case "missing": return "Not cloned yet".localized
+            case "error": return "Failed".localized
             default:
                 let branch = repo.branch ?? status.branch ?? "main"
                 let count = status.worktreeCount
@@ -184,7 +184,7 @@ struct EnvironmentSandboxPane: View {
                     SettingsValueRow(
                         account.label,
                         detail: failed ? RuntimeFormat.secretError(reported?.error) : nil,
-                        value: failed ? "Failed" : (account.email ?? account.item ?? "")
+                        value: failed ? "Failed".localized : (account.email ?? account.item ?? "")
                     )
                 }
             }
@@ -204,7 +204,7 @@ struct EnvironmentSandboxPane: View {
                     SettingsValueRow(
                         secret.item,
                         detail: failed ? RuntimeFormat.secretError(reported?.error) : nil,
-                        value: failed ? "Failed" : secret.targetLabel
+                        value: failed ? "Failed".localized : secret.targetLabel
                     )
                 }
             }
@@ -421,10 +421,10 @@ struct NetworkServicesPane: View {
     private func addressField(_ title: String, text: Binding<String>) -> some View {
         Group {
 #if os(macOS)
-            TextField(title, text: text)
+            TextField(title.localized, text: text)
 #else
-            LabeledContent(title) {
-                TextField(title, text: text).multilineTextAlignment(.trailing)
+            LabeledContent(title.localized) {
+                TextField(title.localized, text: text).multilineTextAlignment(.trailing)
             }
 #endif
         }
@@ -453,7 +453,7 @@ struct NetworkServicesPane: View {
             Section {
                 ForEach(Array(outs.enumerated()), id: \.element) { idx, name in
                     let live = store.envStatus?.status.egress?[name]
-                    let state = (live?.active ?? (idx == 0)) ? "In use" : "Standby"
+                    let state = (live?.active ?? (idx == 0)) ? "In use".localized : "Standby".localized
                     SettingsValueRow(name, value: live?.ms.map { "\(state), \(Int($0.rounded())) ms" } ?? state)
                 }
                 if hasGuard {

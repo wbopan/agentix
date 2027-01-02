@@ -166,7 +166,7 @@ struct RuntimeUsageView: View {
 
     private func emptyCard(_ text: String) -> some View {
         HStack {
-            Text(text)
+            Text(text.localized)
                 .font(.subheadline)
                 .foregroundStyle(Color(.tertiaryLabel))
             Spacer()
