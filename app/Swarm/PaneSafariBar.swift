@@ -290,6 +290,19 @@ struct PaneSafariBar: View {
                     overviewTrailingCluster
                 } else {
                     leadingSlot
+                        .contextMenu {
+                            if nav.split {
+                                ForEach(nav.paneHistoryChoices(in: scopeID), id: \.index) { choice in
+                                    Button(choice.title) {
+                                        dismissKeyboard()
+                                        nav.selectPaneHistory(in: scopeID, index: choice.index, entry: choice.pane)
+                                    }
+                                }
+                            }
+                            if let open = nav.keys.openWindow, let target = nav.detachablePane {
+                                Button("Open in New Window") { open(target) }
+                            }
+                        }
                     centerSlot
                         .frame(maxWidth: .infinity)
                     if !isSubpage && isFullWidthOverlay {
@@ -370,6 +383,11 @@ struct PaneSafariBar: View {
             .padHoverHighlight()
             .help("Open in Main")
             .accessibilityLabel("Open in Main")
+            .contextMenu {
+                if let open = nav.keys.openWindow {
+                    Button("Open in New Window") { open(WindowLaunch(session: id)) }
+                }
+            }
 
             Rectangle()
                 .fill(Color.cardHairline)

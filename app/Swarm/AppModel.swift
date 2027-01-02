@@ -20,6 +20,10 @@ final class AppModel {
 
     /// The settings sheet on iPhone and iPad (the Mac opens its Settings window instead).
     var showSettings = false
+#if os(iOS)
+    var settingsSceneID: String?
+#endif
+    var requestedSettingsPane: SettingsPane?
     /// Apple-native first-run onboarding sheet (`OnboardingView`).
     var showOnboarding = false
     /// True when the user explicitly opened Setup Assistant from Settings or the disconnected prompt.
@@ -370,6 +374,66 @@ final class AppModel {
         var readAt: Double = 0
     }
     private(set) var readStates = Keyed<ReadState>()
+    private(set) var manualUnread = Keyed<Bool>()
+    @ObservationIgnored private var manualSeq: [String: Int] = [:]
+    @ObservationIgnored var webReadSupport: Bool?
+
+    func resetManualReadClock() { manualSeq.removeAll() }
+    @ObservationIgnored private var readWrites: [String: (id: UUID, manual: Bool, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var confirmedManual: [String: Bool] = [:]
+
+    /// Manual marks are independent of both clock-based reply watermarks. A list requested
+    /// before the write must not reverse it while the corresponding stream event is in flight.
+    func observeManualUnread(_ id: String, _ value: Bool?, seq: Int?) {
+        guard let value, readWrites[id]?.manual != true else { return }
+        if let last = manualSeq[id], (seq ?? -1) <= last { return }
+        manualSeq[id] = seq
+        confirmedManual[id] = value
+        manualUnread[id] = value
+    }
+
+    func toggleUnread(_ id: String) {
+        guard !id.isEmpty, !archivedSessions.contains(id) else { return }
+        if hasUnread(id) {
+            markRead(id, force: true)
+        } else {
+            manualUnread[id] = true
+            syncBadge(force: true)
+            postReadChange(id, unread: true, previous: false)
+        }
+    }
+
+    private func postReadChange(_ id: String, unread: Bool, previous: Bool) {
+        let generation = serverGeneration
+        let client = api
+        let device = NotificationManager.deviceID
+        let token = UUID()
+        let predecessor = readWrites[id]?.task
+        let manual = unread || previous
+        let task = Task { [weak self] in
+            await predecessor?.value
+            guard let self, generation == self.serverGeneration else { return }
+            defer {
+                if self.readWrites[id]?.id == token { self.readWrites[id] = nil }
+            }
+            // An earlier viewport receipt cannot supersede a later manual marker.
+            if !manual && self.manualUnread.peek(id) == true { return }
+            do {
+                if unread { try await client.markUnread(id) }
+                else { try await client.markRead(id, deviceID: device) }
+                guard generation == self.serverGeneration, manual else { return }
+                self.confirmedManual[id] = unread
+                self.manualSeq[id] = max(self.manualSeq[id] ?? 0, self.seq)
+            } catch {
+                guard generation == self.serverGeneration, self.readWrites[id]?.id == token, manual else { return }
+                self.manualUnread[id] = self.confirmedManual[id] ?? false
+                self.syncBadge(force: true)
+                self.actionError = ActionError(title: "Couldn’t update read status",
+                                              message: "Check your connection and Hub version.")
+            }
+        }
+        readWrites[id] = (token, manual, task)
+    }
 
     /// Returns whether a listed conversation changed unread status, for batched badge sync.
     @discardableResult
@@ -389,7 +453,9 @@ final class AppModel {
     /// Unlike `isUnread(_:)`, this is not gated on `isNotifiable` (RFC 1.2 push/app-badge eligibility)
     /// so inline `@mention` and source-arc avatars still show unread blue dots for unpinned peers.
     func hasUnread(_ id: String) -> Bool {
-        guard !archivedSessions.contains(id), !id.isEmpty, let st = readStates[id] else { return false }
+        guard !archivedSessions.contains(id), !id.isEmpty else { return false }
+        if manualUnread[id] == true { return true }
+        guard let st = readStates[id] else { return false }
         return st.unreadAt > st.readAt
     }
 
@@ -401,6 +467,7 @@ final class AppModel {
 
     func isUnread(_ s: SessionSummary) -> Bool {
         guard !archivedSessions.contains(s.id), isNotifiable(s) else { return false }
+        if manualUnread[s.id] ?? s.manualUnread ?? false { return true }
         let tracked = readStates[s.id]
         return max(s.unreadAt ?? 0, tracked?.unreadAt ?? 0) > max(s.readAt ?? 0, tracked?.readAt ?? 0)
     }
@@ -421,6 +488,10 @@ final class AppModel {
         let tracked = readStates.peek(id)
         let existingUnreadAt = max(existing?.unreadAt ?? 0, tracked?.unreadAt ?? 0)
         let existingReadAt = max(existing?.readAt ?? 0, tracked?.readAt ?? 0)
+        let wasManual = manualUnread.peek(id) == true
+        // Background list refreshes and view updates are not user intent to clear a manual mark.
+        guard force || !wasManual else { return }
+        if wasManual { manualUnread[id] = false }
         let wasUnread = existingUnreadAt > existingReadAt
         guard force || wasUnread else { return }
 
@@ -441,11 +512,7 @@ final class AppModel {
         let lastPosted = lastReadPostedAt[id] ?? .distantPast
         if force || wasUnread || Date().timeIntervalSince(lastPosted) >= 1.0 {
             lastReadPostedAt[id] = Date()
-            let deviceID = NotificationManager.deviceID
-            let api = self.api
-            Task {
-                try? await api.markRead(id, deviceID: deviceID)
-            }
+            postReadChange(id, unread: false, previous: wasManual)
         }
     }
 
@@ -511,6 +578,16 @@ final class AppModel {
     var loadedOnce = false
     /// True once the link has stayed down for `troubleDelay` seconds straight.
     private(set) var connectionTrouble = false
+    private(set) var connectionStalled = false
+    var connectionFailure: ConnectionFailure?
+    var connectionNotice: String {
+        guard connectionTrouble && loadedOnce else { return "" }
+        switch connectionFailure {
+        case .authentication: return "Sign In Required"
+        case .offline: return "Offline"
+        case nil: return connectionStalled ? "Can’t reach Hub" : "Reconnecting"
+        }
+    }
     @ObservationIgnored private var troubleTask: Task<Void, Never>?
     private static let troubleDelay: Duration = .seconds(3)
     private var linkDown: Bool { reconnecting || !connected }
@@ -519,6 +596,8 @@ final class AppModel {
         guard linkDown else {
             troubleTask?.cancel()
             troubleTask = nil
+            connectionFailure = nil
+            connectionStalled = false
             if connectionTrouble { connectionTrouble = false }
             return
         }
@@ -526,26 +605,35 @@ final class AppModel {
         troubleTask = Task { [weak self] in
             try? await Task.sleep(for: Self.troubleDelay)
             guard let self, !Task.isCancelled else { return }
+            guard self.linkDown else { self.troubleTask = nil; return }
+            self.connectionTrouble = true
+            try? await Task.sleep(for: .seconds(7))
+            guard !Task.isCancelled else { return }
             self.troubleTask = nil
-            if self.linkDown { self.connectionTrouble = true }
+            if self.linkDown { self.connectionStalled = true }
         }
     }
 
     /// Unsent composer text keyed by session id.
-    var drafts: [String: String] = [:]
-    /// Bumped whenever a failed background notification reply injects a draft.
-    var draftRevision = 0
+    private(set) var drafts = DraftStore()
+
+    private func reportDraftErrors() {
+        drafts.onFailure = { [weak self] in
+            self?.actionError = ActionError(title: "Drafts couldn’t be saved",
+                                            message: "Keep this window open or copy your text before leaving.")
+        }
+    }
     /// Currently visible conversation ids (main column + right pane); ref-counted across transitions.
     @ObservationIgnored var visibleCounts: [String: Int] = [:]
     var visibleSessionIDs: Set<String> { Set(visibleCounts.keys) }
 
     func retainVisible(_ id: String, windowID: String? = nil, allowMarkRead: Bool = true) {
-        // markRead runs before ChatView starts the first fetch.
+        // A legacy page may acknowledge before ChatView starts the first fetch.
         if details.peek(id) == nil && hasUnread(id) { openedUnread.insert(id) }
         visibleCounts[id, default: 0] += 1
         touchDetail(id)
         if allowMarkRead && NotificationManager.shared.isWindowActive(windowID) {
-            markRead(id)
+            markReadOnDisplay(id)
         }
     }
 
@@ -562,18 +650,10 @@ final class AppModel {
         let d = UserDefaults.standard
         guard let saved = d.dictionary(forKey: NotificationConstants.pendingDraftsKey) as? [String: String],
               !saved.isEmpty else { return }
-        var changed = false
         for (sid, text) in saved where !text.isEmpty {
-            let current = drafts[sid]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if current.isEmpty {
-                drafts[sid] = text
-            } else if current != text {
-                drafts[sid] = current + "\n" + text
-            }
-            changed = true
+            drafts.restoreReply(text, in: sid)
         }
-        d.removeObject(forKey: NotificationConstants.pendingDraftsKey)
-        if changed { draftRevision += 1 }
+        if drafts.flush() { d.removeObject(forKey: NotificationConstants.pendingDraftsKey) }
     }
 
     // MARK: Stored state for extensions (picker, connection, stream, sends)
@@ -600,6 +680,7 @@ final class AppModel {
     var serverGeneration = 0
 
     private func resetForServerSwitch() {
+        drafts.flushEditors()
         serverGeneration &+= 1
         visibleCounts.removeAll()
         lastReadPostedAt.removeAll()
@@ -609,11 +690,20 @@ final class AppModel {
         Mentions.reset()
         // A restored Hub may reuse session IDs with different read and reply timestamps.
         readStates = Keyed<ReadState>()
+        manualUnread = Keyed<Bool>()
+        confirmedManual.removeAll()
+        manualSeq.removeAll()
+        readWrites.removeAll()
+        requestedSettingsPane = nil
+        connectionFailure = nil
         for task in loading.values { task.cancel() }
         for id in loading.keys { loadGeneration[id, default: 0] &+= 1 }
         loading.removeAll()
         detailLoads = DetailLoadTracker()
-        for id in loadingOlder { loadGeneration[id, default: 0] &+= 1 }
+        for (id, task) in loadingOlder {
+            loadGeneration[id, default: 0] &+= 1
+            task.cancel()
+        }
         loadingOlder.removeAll()
         loadingPeers.removeAll()
         loadingOverview.removeAll()
@@ -632,13 +722,14 @@ final class AppModel {
         unsentPayloads.removeAll()
         awaitingReply.removeAll()
         removedItems.removeAll()
-        drafts.removeAll()
         sharedPrefsSynced = false
         sharedPrefs.removeAll()
         savedLooks.removeAll()
         API.switchServer()
+        drafts = DraftStore()
         NotificationManager.shared.resetForServerSwitch()
         actionError = nil
+        reportDraftErrors()
         ChatMediaCache.resetForServerSwitch()
         VoiceDrafts.resetForServerSwitch()
         sessions = []
@@ -760,7 +851,7 @@ final class AppModel {
     var loading: [String: Task<Void, Never>] = [:]
     var loadGeneration: [String: Int] = [:]
     @ObservationIgnored var detailLoads = DetailLoadTracker()
-    var loadingOlder = Set<String>()
+    @ObservationIgnored var loadingOlder: [String: Task<Void, Never>] = [:]
     var loadingPeers = Set<String>()
     var loadingOverview = Set<String>()
     @ObservationIgnored var overviewRefresh = OverviewRefreshState()
@@ -817,6 +908,7 @@ final class AppModel {
         Task.detached(priority: .background) { ChatMediaCache.trimDisk() }
         endpoints = API.configuredEndpoints
         token = API.configuredToken
+        reportDraftErrors()
         Looks.sessionLook = { [weak self] id in self.flatMap { m in m.summary(id).map { Looks.session($0, agent: m.boardIDs[id] ?? m.boardRetired[id]) } } }
         details.onChange = { [weak self] id in self?.refreshSummary(id) }
         listed.onChange = { [weak self] id in self?.refreshSummary(id) }

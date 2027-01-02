@@ -12,7 +12,10 @@ final class SidebarPinDragUITests: XCTestCase {
         let appearance = env["SIM_APPEARANCE"] ?? (pad ? "dark" : "light")
         XCUIDevice.shared.orientation = pad ? .landscapeLeft : .portrait
         let app = XCUIApplication()
-        app.launchArguments = ["-base", base, "-token", "mock", "-appearance", appearance, "-noNotifyPrompt", "YES"]
+        // This fixture uses a separate Hub with the same session IDs as the composer
+        // fixture. Preserve its scope across the relaunch at the end of this test.
+        app.launchArguments = ["-base", base, "-token", "mock", "-appearance", appearance,
+                               "-noNotifyPrompt", "YES", "-hubScope", UUID().uuidString]
         app.launch()
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20))
         if !pad { app.buttons["Chats"].firstMatch.tap() }
@@ -70,6 +73,13 @@ final class SidebarPinDragUITests: XCTestCase {
         app.buttons["Done"].firstMatch.tap()
         row(source).press(forDuration: 0.8)
         XCTAssertTrue(app.buttons["Unpin"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Rename"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Change Avatar"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Copy Link"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Find in Chat"].exists)
+        XCTAssertFalse(app.buttons["Review Unconfirmed Messages…"].exists)
+        XCTAssertFalse(app.buttons["Move Pin"].exists)
+        XCTAssertFalse(app.buttons["Recycle Context"].exists)
         XCTAssertFalse(app.buttons["Pin Under…"].exists)
         XCTAssertFalse(app.buttons["Kill"].exists)
         try shot("menu")
@@ -85,6 +95,12 @@ final class SidebarPinDragUITests: XCTestCase {
         XCTAssertTrue(progress.waitForExistence(timeout: 10))
         let chatBar = app.navigationBars[host]
         let chatsButton = chatBar.buttons["Chats"].firstMatch
+        if !pad {
+            // The new composer can appear while the drawer is still sliding away.
+            // Establish a fully closed reference before measuring the next open.
+            XCTAssertTrue(chatBar.wait(for: \.frame.minX, toEqual: app.frame.minX, timeout: 5),
+                          "selecting a chat did not close the drawer")
+        }
         let closedBar = pad ? CGRect.zero : chatBar.frame
         if !pad { chatsButton.tap() }
         @MainActor func session(_ id: String) async throws -> [String: Any] {
@@ -152,19 +168,47 @@ final class SidebarPinDragUITests: XCTestCase {
         }
         XCTAssertTrue(progress.waitForExistence(timeout: 5) && progress.isHittable)
         if pad {
-            app.typeKey("a", modifierFlags: [.command, .shift])
+            // A single Backspace cannot clear two characters without Select All.
+            let input = app.textViews["composer-input"].firstMatch
+            XCTAssertTrue(input.waitForExistence(timeout: 5) && input.isHittable)
+            XCTAssertEqual(input.value as? String ?? "", "")
+            input.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+            app.typeKey("x", modifierFlags: [])
+            XCTAssertEqual((input.value as? String)?.lowercased(), "x")
+            app.typeKey("y", modifierFlags: [])
+            XCTAssertEqual((input.value as? String)?.lowercased(), "xy")
+            app.typeKey("a", modifierFlags: .command)
+            // Send the editing key through the active keyboard. A separate
+            // hardware Delete event can be dropped while the selection changes.
+            app.typeText(XCUIKeyboardKey.delete.rawValue)
+            XCTAssertTrue(input.exists)
+            XCTAssertEqual(input.value as? String ?? "", "")
+            app.typeKey("A", modifierFlags: [.command, .shift])
         } else {
-            let avatar = app.webViews.buttons["Agent menu"].firstMatch
-            XCTAssertTrue(avatar.waitForExistence(timeout: 5) && avatar.isHittable)
+            // The live capsule opens Steps. The agent menu is now on the
+            // native title, outside the transcript and its scrolling content.
+            let status = app.webViews.buttons["Inspect live steps"].firstMatch
+            XCTAssertTrue(status.waitForExistence(timeout: 5) && status.isHittable)
             XCTAssertFalse(app.webViews.buttons["Progress and steps"].exists)
-            avatar.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
-                .withOffset(CGVector(dx: 48, dy: 0)).tap()
+            status.tap()
+            let close = app.buttons["Close"].firstMatch
+            XCTAssertTrue(close.waitForExistence(timeout: 5) && close.isHittable)
             XCTAssertFalse(app.webViews.staticTexts["Verify device click flows"].firstMatch.exists)
             try shot("read-only-status")
-            avatar.tap()
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(progress.value as? String, "collapsed")
+            let avatar = chatBar.buttons[host].firstMatch
+            XCTAssertTrue(avatar.waitForExistence(timeout: 5) && avatar.isHittable)
+            avatar.press(forDuration: 0.8)
             let menuAction = app.buttons["Archive"].firstMatch
             XCTAssertTrue(menuAction.waitForExistence(timeout: 5))
             XCTAssertEqual(menuAction.label, "Archive")
+            XCTAssertTrue(app.buttons["Find in Chat"].firstMatch.exists)
+            XCTAssertTrue(app.buttons["Recycle Context"].firstMatch.exists)
+            XCTAssertTrue(app.buttons["Copy"].firstMatch.exists)
+            XCTAssertFalse(app.buttons["Copy ID"].exists)
             try shot("avatar-menu")
             menuAction.tap()
         }

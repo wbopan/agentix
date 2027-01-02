@@ -64,6 +64,7 @@ extension AppModel {
         if fresh {
             boot = ""
             watermarks.reset()
+            resetManualReadClock()
             agentStates.restartStream()
             overviewRefresh.reset()
             for task in overviewRefreshTasks.values { task.cancel() }
@@ -217,7 +218,8 @@ extension AppModel {
                 needBootstrap = true
                 connected = false
                 reconnecting = firstDrop
-                lastError = error.localizedDescription
+                connectionFailure = ConnectionFailure(error)
+                lastError = UserFacingError.describe(error)
                 Telemetry.log("disconnect", ["code": (error as NSError).code, "retry_in": delay])
             }
             try? await Task.sleep(for: .seconds(delay))
@@ -534,9 +536,11 @@ extension AppModel {
         if !fromHub && boot != list.boot {
             agentStates.restartStream()
             watermarks.reset()
+            resetManualReadClock()
         }
         for s in list.sessions {
             report(s, seq: list.seq)
+            observeManualUnread(s.id, s.manualUnread, seq: list.seq)
             recordReadState(s.id, unreadAt: s.unreadAt, readAt: s.readAt)
         }
 
@@ -565,9 +569,9 @@ extension AppModel {
         if NotificationManager.shared.isAppActive {
             for id in NotificationManager.shared.activelyVisibleSessionIDs {
                 if let s = sessions.first(where: { $0.id == id }), isUnread(s) {
-                    markRead(id)
+                    markReadOnDisplay(id)
                 } else if hasUnread(id) {
-                    markRead(id)
+                    markReadOnDisplay(id)
                 }
             }
         }
@@ -800,9 +804,11 @@ extension AppModel {
                         watermarks.recordDetail(id, seq: appliedSeq)
                     }
                     report(incoming.state.summary, seq: appliedSeq)
+                    observeManualUnread(id, incoming.state.manualUnread, seq: r.seq)
                     let badgeChanged = recordReadState(id, unreadAt: incoming.state.unreadAt, readAt: incoming.state.readAt)
-                    if visibleSessionIDs.contains(id), NotificationManager.shared.isSessionActivelyVisible(id), hasUnread(id) {
-                        markRead(id)
+                    if webReadSupport == false, manualUnread.peek(id) != true, visibleSessionIDs.contains(id),
+                       NotificationManager.shared.isSessionActivelyVisible(id), hasUnread(id) {
+                        markReadOnDisplay(id)
                     } else if badgeChanged {
                         syncBadge()
                     }
@@ -857,10 +863,10 @@ extension AppModel {
                                   ["error": error.localizedDescription, "attempt": attempt + 1, "warm": warm])
                     let visible = visibleSessionIDs.contains(id)
                     if details[id] == nil, !warm || visible {
-                        failed[id] = error.localizedDescription
+                        failed[id] = UserFacingError.describe(error)
                     }
                     if !warm || visible {
-                        lastError = error.localizedDescription
+                        lastError = UserFacingError.describe(error)
                     }
                     return
                 }
@@ -880,10 +886,25 @@ extension AppModel {
 
     func loadOlder(_ id: String) async {
         guard let current = details[id], current.hasOlder, let before = current.oldestId, !before.isEmpty else { return }
-        guard !loadingOlder.contains(id) else { return }
-        let gen = loadGeneration[id] ?? 0
-        loadingOlder.insert(id)
-        defer { loadingOlder.remove(id) }
+        // A link, a scroll and a second window can request the same page.
+        // Every caller needs the result before inspecting the next cursor.
+        let task: Task<Void, Never>
+        if let active = loadingOlder[id] {
+            task = active
+        } else {
+            let gen = loadGeneration[id] ?? 0
+            task = Task {
+                guard !Task.isCancelled, (loadGeneration[id] ?? 0) == gen,
+                      details[id]?.oldestId == before else { return }
+                await fetchOlderPage(id, before: before, generation: gen)
+            }
+            loadingOlder[id] = task
+        }
+        await task.value
+        if loadingOlder[id] == task { loadingOlder[id] = nil }
+    }
+
+    private func fetchOlderPage(_ id: String, before: String, generation gen: Int) async {
         var attempt = 0
         while let attemptTimeout = DetailLoadPolicy.olderTimeout(attempt: attempt) {
             do {
@@ -1076,7 +1097,8 @@ extension AppModel {
         let projected = optimistic.applyToPeers(list, now: Date().timeIntervalSince1970)
         var badgeChanged = false
         for p in projected {
-            if let sid = p.session, (p.unreadAt != nil || p.readAt != nil) {
+            if let sid = p.session, p.unreadAt != nil || p.readAt != nil || p.manualUnread != nil {
+                observeManualUnread(sid, p.manualUnread, seq: nil)
                 if recordReadState(sid, unreadAt: p.unreadAt, readAt: p.readAt) { badgeChanged = true }
             }
         }

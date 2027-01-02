@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
     var onEvent: ((ComposerEvent) -> Void)?
+    var onArchiveShortcut: ((String) -> Void)?
     /// The composer's `@` menu: every board agent for the draft's chat (`Mentions.rows`).
     var agentRows: ((String?, String) async -> [Mentions.Row])?
     var apiProvider: (() -> API?)?
@@ -19,10 +20,21 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private(set) var config = ComposerConfig()
     // A promotion changes the session ID in place and keeps the same draft.
     private(set) var draftID = UUID()
+    weak var feedback: ToastCenter?
+    let draftScope = API.serverScope
+    var attachmentLoads = 0
+    var draftRevision = 0
+    var queuedDictationRevision: Int?
+    var isStoppingDictation: Bool { voice.phase == .finalizing && voice.finishMode == "stop" }
     private(set) var page = ComposerPageState()
     /// The keyboard is docked under the composer (iPhone and iPad): the sides and foot tighten.
     var keyboardUp = false {
         didSet { if keyboardUp != oldValue { setNeedsLayout() } }
+    }
+
+    /// Extra room below the top safe area for the title and the active Find bar.
+    var transcriptTopInset: CGFloat = 0 {
+        didSet { if transcriptTopInset != oldValue { setNeedsLayout() } }
     }
 
     // Panel
@@ -30,6 +42,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let field = UIView()
     private let annotationShelf = ComposerAnnotationShelf()
     private let textView = ComposerTextView()
+    var draftUndoManager: UndoManager? { textView.undoManager ?? undoManager }
     private let placeholder = UILabel()
     private let voiceListeningPlaceholder = UILabel()
     private var showsVoiceListening = false
@@ -45,6 +58,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let chipButton = ModelChipButton()
     private let progressButton = ProgressCapsule()
     private let downButton = ComposerDownButton()
+    private let unreadCount = UILabel()
     private let actionButton = ComposerActionButton()
     private let continueButton = UIButton(type: .system)
     // Voice
@@ -253,6 +267,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         downButton.isHidden = true
         downButton.addTarget(self, action: #selector(downTapped), for: .touchUpInside)
         addSubview(downButton)
+        unreadCount.isHidden = true
+        unreadCount.textAlignment = .center
+        unreadCount.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        unreadCount.backgroundColor = Self.accent
+        unreadCount.textColor = .white
+        unreadCount.layer.cornerRadius = 8
+        unreadCount.clipsToBounds = true
+        downButton.addSubview(unreadCount)
 
         var continueConfig = UIButton.Configuration.filled()
         continueConfig.baseBackgroundColor = .tintColor
@@ -398,6 +420,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if changed {
             flushDraft()
             draftID = UUID()
+            attachmentLoads = 0
+            expandedDraft = false
             // The host keeps the recording (`suspendVoiceInput`); its text comes back as a kept draft.
             if voice.phase != .idle { exitVoice(restore: true, animateVoiceTransition: false) }
             attachments = []
@@ -418,16 +442,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if let draft {
             if next.screen == .chat {
                 let split = AnnotationCodec.split(draft)
-                let restored: [DraftAnnotation]
-                if let sid = next.sessionId,
-                   !split.annotations.isEmpty,
-                   let cached = ChatMediaCache.shared.draftAnnotations(for: sid),
-                   !cached.isEmpty {
-                    restored = Self.validRestoredAnnotations(cached)
-                } else {
-                    restored = Self.validRestoredAnnotations(split.annotations)
-                }
-                annotations = restored
+                annotations = restoredAnnotations(split.annotations, session: next.sessionId)
                 annotationThumbs = [:]
                 rehydrateAnnotationThumbs()
                 syncDraftAnnotationsCache()
@@ -438,6 +453,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                 setText(draft)
             }
         }
+        if changed { restoreFiles() }
         isHidden = next.screen == .none
         chipButton.chip = next.readOnly ? nil : next.chip
         renderAnnotations(animated: shouldAnimate)
@@ -529,6 +545,30 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     private var fieldHeight: CGFloat { measureFieldHeight(forceReflow: false) }
 
+    private var panelChrome: CGFloat {
+        let m = ComposerMetrics.self
+        return 2 * m.pad + stripHeight + m.rowGap + m.toolbar
+    }
+
+    private var stackHeight: CGFloat {
+        let gap = ComposerMetrics.stackGap
+        let error: CGFloat = showsErrorPill ? 26 + gap : 0
+        return error + (voiceDraftRows.isEmpty ? 0 : CGFloat(voiceDraftRows.count) * 46 + gap - 6)
+    }
+
+    /// The dock lives inside a full-height host, even with a landscape keyboard.
+    /// Keep two lines of conversation above a collapsed editor in tight spaces.
+    private func textHeightLimit(expanded: Bool, quote: CGFloat) -> CGFloat {
+        let m = ComposerMetrics.self
+        guard let host = superview as? HostContainerView, host.bounds.height > 0 else { return .greatestFiniteMagnitude }
+        let safeTop = host.hostWebView?.safeAreaInsets.top ?? host.safeAreaInsets.top
+        let foot = bottomPadding(safeBottom: window?.safeAreaInsets.bottom ?? host.safeAreaInsets.bottom,
+                                 keyboardUpOverride: host.keyboardOverlap > 1)
+        let room = host.bounds.height - host.keyboardOverlap - safeTop - transcriptTopInset - foot
+        let remaining = room - panelChrome - stackHeight - quote
+        return max(m.field, floor(remaining - (expanded ? 0 : 2 * m.lineHeight)))
+    }
+
     private func measureFieldHeight(forceReflow: Bool) -> CGFloat {
         let m = ComposerMetrics.self
         let line = m.lineHeight
@@ -537,13 +577,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             let width = max(1, column.width - 2 * m.pad)
             let isEmpty = (voicePreview.attributedText?.length ?? 0) == 0
             let h = isEmpty ? m.field : voicePreview.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-            return quoteH + CGFloat(ComposerFieldHeight.clamped(
+            let height = CGFloat(ComposerFieldHeight.clamped(
                 measuredContentHeight: Double(h),
                 isEmpty: isEmpty,
                 minHeight: Double(m.field),
                 lineHeight: Double(line),
                 maxLines: m.maxLines
             ))
+            return quoteH + min(height, textHeightLimit(expanded: false, quote: quoteH))
         }
         if (textView.text ?? "").isEmpty { return quoteH + m.field }
         let width = max(1, column.width - 2 * m.pad)
@@ -555,13 +596,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         } else {
             content = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         }
-        return quoteH + CGFloat(ComposerFieldHeight.clamped(
+        let height = CGFloat(ComposerFieldHeight.clamped(
             measuredContentHeight: Double(content),
             isEmpty: false,
             minHeight: Double(m.field),
             lineHeight: Double(line),
-            maxLines: m.maxLines
+            maxLines: m.maxLines + m.additionalLines(expanded: expandedDraft, height: superview?.bounds.height ?? 0)
         ))
+        return quoteH + min(height, textHeightLimit(expanded: expandedDraft, quote: quoteH))
     }
 
     private var stripHeight: CGFloat { attachments.isEmpty ? 0 : 56 + 12 }
@@ -569,17 +611,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// The panel and what stacks above it, without the padding under it.
     var contentHeight: CGFloat {
         guard config.screen != .none else { return 0 }
-        let m = ComposerMetrics.self
-        var h: CGFloat
-        if config.readOnly {
-            h = 46
-        } else {
-            h = 2 * m.pad + stripHeight + (fieldHeightCache > 0 ? fieldHeightCache : fieldHeight) + m.rowGap + m.toolbar
-        }
-        if showsErrorPill { h += 26 + m.stackGap }
-        for _ in voiceDraftRows { h += 40 + 6 }
-        if !voiceDraftRows.isEmpty { h += m.stackGap - 6 }
-        return h
+        if config.readOnly { return 46 + stackHeight }
+        return panelChrome + (fieldHeightCache > 0 ? fieldHeightCache : fieldHeight) + stackHeight
     }
 
     /// Guards against re-entering host layout while `ComposerView.layoutSubviews` is running.
@@ -906,6 +939,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if !userEdit { syncFieldHeight(animated: animated, forceReflow: true) }
         if userEdit { scheduleDraftSync() }
     }
+    private var expandedDraft = false
     private var fieldHeightCache: CGFloat = 0
 
     func textViewDidChange(_ textView: UITextView) {
@@ -1029,6 +1063,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     func clearDraft(animated: Bool = false) {
+        draftRevision += 1
+        rememberFiles([])
+        expandedDraft = false
         draftTask?.cancel()
         draftTask = nil
         historyIndex = -1
@@ -1102,6 +1139,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     func removeAnnotation(id: String) {
         guard let idx = annotations.firstIndex(where: { $0.id == id }) else { return }
         let removed = annotations.remove(at: idx)
+        let media = removed.attachmentID.flatMap { ChatMediaCache.shared.draft($0) }
+        offerUndo("Annotation removed", name: "Remove Annotation") { composer in
+            _ = composer.addAnnotation(removed, attachment: media)
+        }
         if let attID = removed.attachmentID { annotationThumbs.removeValue(forKey: attID) }
         syncDraftAnnotationsCache()
         renderAnnotations(animated: true)
@@ -1120,14 +1161,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private func syncDraftAnnotationsCache() {
         guard config.screen == .chat, let sid = config.sessionId, !sid.isEmpty else { return }
         ChatMediaCache.shared.saveDraftAnnotations(annotations, for: sid)
-    }
-
-    private static func validRestoredAnnotations(_ list: [DraftAnnotation]) -> [DraftAnnotation] {
-        list.filter { ann in
-            guard ann.kind == .region else { return true }
-            guard let attID = ann.attachmentID, ChatMediaCache.shared.draft(attID) != nil else { return false }
-            return true
-        }
     }
 
     private func rehydrateAnnotationThumbs() {
@@ -1220,25 +1253,37 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         AnnotationCodec.canSend(text: text, attachmentCount: attachments.count, annotations: annotations)
     }
 
+    func canReplaceSharedDraft(_ previous: String) -> Bool {
+        draftTask == nil && textView.markedTextRange == nil && voice.phase == .idle
+            && attachmentLoads == 0 && serializedDraft == previous
+    }
+
+    var canRestoreSend: Bool {
+        !config.readOnly && attachmentLoads == 0 && text.isEmpty && attachments.isEmpty
+            && annotations.isEmpty && voice.phase == .idle && textView.markedTextRange == nil
+    }
+
     func submit(_ mode: String) {
         guard !config.readOnly, config.screen != .none, voice.phase == .idle else { return }
         let raw = expandMentions(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard AnnotationCodec.canSend(text: raw, attachmentCount: attachments.count, annotations: annotations) else { return }
+        guard canSubmitAttachments(annotations) else { return }
         motionHeld = false
         closeComplete()
         mentions = []
         let composed = AnnotationCodec.compose(annotations: annotations, body: raw)
         let body = Self.appendVoiceRecordings(composed, voiceRecordings)
         voiceRecordings = []
-        var atts = attachments.map { IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil) }
+        var atts = attachments.map { IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil, localFile: $0.attachment) }
         for ann in annotations {
             if let attID = ann.attachmentID, let staged = ChatMediaCache.shared.draft(attID) {
                 atts.append(IncomingAttachment(id: attID, name: ann.attachmentName ?? staged.name, mime: staged.mime, dataBase64: nil))
             }
         }
         onEvent?(.send(text: body, mode: mode == "queue" ? "queue" : "steer", attachments: atts))
+        // The send already handed its draft to the store. Clearing only this
+        // editor must not publish a second, unconditional deletion.
         clearDraft(animated: true)
-        onEvent?(.draftChanged(""))
     }
 
     static func appendVoiceRecordings(_ text: String, _ paths: [String]) -> String {
@@ -1282,7 +1327,15 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
         let downShouldShow = page.below != nil && config.screen == .chat
         if let below = page.below, downShouldShow {
-            downButton.show(below)
+            let badge = page.unreadBadge
+            downButton.show(badge == nil ? below : "")
+            unreadCount.isHidden = badge == nil
+            if let badge {
+                unreadCount.text = badge
+                let width = max(16, ceil(unreadCount.intrinsicContentSize.width) + 6)
+                unreadCount.frame = CGRect(x: ComposerDownButton.side + 4 - width, y: -4, width: width, height: 16)
+                downButton.accessibilityValue = "\(page.belowUnreadCount) unread messages"
+            }
         }
         if downShouldShow != showsDownButton {
             showsDownButton = downShouldShow
@@ -1376,6 +1429,27 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             UIAction(title: "Photos", image: UIImage(systemName: "photo")) { [weak self] _ in self?.onEvent?(.pickPhotos) },
             UIAction(title: "Files", image: UIImage(systemName: "paperclip")) { [weak self] _ in self?.onEvent?(.pickFiles) },
         ]
+        let inputs = VoiceInputDeviceManager.shared
+        inputs.refresh()
+        if inputs.devices.count > 1 {
+            let selected = inputs.effectiveSelectedUID
+            let sources = [("", VoiceInputDeviceManager.defaultOptionTitle)] + inputs.devices.map { ($0.uid, $0.name) }
+            let choices = sources.map { uid, title in
+                UIAction(title: title, state: selected == uid ? .on : .off) { _ in inputs.select(uid: uid) }
+            }
+            items.append(UIMenu(title: "Microphone", image: UIImage(systemName: "mic"), children: choices))
+        }
+        let quote = quoteSectionHeight
+        let visibleText = fieldHeightCache - quote
+        let canExpand = !textView.text.isEmpty && min(textView.contentSize.height, textHeightLimit(expanded: true, quote: quote)) > visibleText + 1
+        if expandedDraft || canExpand {
+            items.append(UIAction(title: expandedDraft ? "Collapse Composer" : "Expand Composer",
+                                  image: UIImage(systemName: expandedDraft ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")) { [weak self] _ in
+                guard let self else { return }
+                self.expandedDraft.toggle()
+                self.syncFieldHeight(animated: true, forceReflow: true)
+            })
+        }
         if actionKind != .voice {
             items.append(UIAction(title: "Voice input", image: UIImage(systemName: "waveform")) { [weak self] _ in
                 self?.startVoice(hold: false, at: nil)
@@ -1411,21 +1485,38 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     // MARK: Attachments
 
     @discardableResult
-    func appendAttachments(_ list: [(id: String, attachment: Attachment)]) -> Int {
-        guard !list.isEmpty else { return 0 }
+    func appendAttachments(_ list: [PendingFile], replacing previous: [String]? = nil) -> Int {
+        guard draftScope == API.serverScope else { return 0 }
+        if let previous {
+            guard previous == attachments.map(\.id),
+                  list.count + annotations.filter({ $0.attachmentID != nil }).count <= ImagePrep.maxAttachments
+            else { return 0 }
+            draftRevision += 1
+            attachments = []
+        } else if list.isEmpty {
+            return 0
+        }
         motionHeld = false
         showError(nil)
         var added = 0
         for entry in list {
+            if attachments.contains(where: {
+                $0.attachment.name == entry.attachment.name && $0.attachment.data == entry.attachment.data
+            }) {
+                feedback?.show("Already attached")
+                continue
+            }
             let totalAtts = attachments.count + annotations.filter { $0.attachmentID != nil }.count
             if totalAtts >= ImagePrep.maxAttachments {
                 showError("Up to \(ImagePrep.maxAttachments) attachments per message")
                 break
             }
+            ChatMediaCache.shared.saveDraft(entry.attachment, key: entry.id)
             let thumb = entry.attachment.isImage ? UIImage(data: entry.attachment.data)?.preparingThumbnail(of: CGSize(width: 168, height: 168)) : nil
             attachments.append((entry.id, entry.attachment, thumb))
             added += 1
         }
+        if previous == nil { rememberFiles(attachments.map { ($0.id, $0.attachment) }) }
         historyIndex = -1
         renderAttachments()
         syncActionButton()
@@ -1435,7 +1526,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// Images and files from paste or a drop, normalized like the pickers' and staged as draft media.
     @discardableResult
     func addFiles(_ items: [Attachment]) -> Int {
-        appendAttachments(items.map { (ChatMediaCache.shared.saveDraft($0), $0) })
+        appendAttachments(items.map { ($0.id.uuidString, $0) })
     }
 
     private func renderAttachments(animated: Bool = true) {
@@ -1651,7 +1742,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     private func removeAttachmentByID(_ id: String) {
         guard let idx = attachments.firstIndex(where: { $0.id == id }) else { return }
-        attachments.remove(at: idx)
+        let removed = attachments.remove(at: idx)
+        rememberFiles(attachments.map { ($0.id, $0.attachment) })
+        offerUndo("Attachment removed", name: "Remove Attachment") { composer in composer.addFiles([removed.attachment]) }
         renderAttachments()
         syncActionButton()
     }
@@ -1778,7 +1871,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let index = historyIndex
         if config.screen == .chat {
             let split = AnnotationCodec.split(value)
-            annotations = Self.validRestoredAnnotations(split.annotations)
+            annotations = restoredAnnotations(split.annotations)
             annotationThumbs = [:]
             rehydrateAnnotationThumbs()
             syncDraftAnnotationsCache()
@@ -2071,6 +2164,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     private func exitVoice(finalText: String?, scrollToCaret: Int? = nil, animateVoiceTransition: Bool = true) {
+        queuedDictationRevision = nil
         voice.phase = .idle
         voice.hold = false
         voice.zone = .send
@@ -2249,11 +2343,16 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             syncFieldHeight(animated: true)
         case "finalizing":
             guard voice.phase != .idle else { return }
+            if voice.phase == .recording, msg["mode"] as? String == "stop" {
+                feedback?.show("Recording interrupted. Finishing dictation…")
+            }
             voice.phase = .finalizing
             if let mode = msg["mode"] as? String, mode == "send" || mode == "stop" { voice.finishMode = mode }
             renderVoice()
         case "final":
-            let ack = { if let id = msg["draftId"] as? String { self.onEvent?(.voiceDelivered(id)) } }
+            defer {
+                if let id = msg["draftId"] as? String { onEvent?(.voiceDelivered(id)) }
+            }
             let finalText = ((msg["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if voice.phase == .idle {
                 // A recording that outlived its composer, transcribed from the device's copy.
@@ -2272,22 +2371,24 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                     }
                     scheduleDraftSync()
                 }
-                ack()
                 return
             }
-            ack()
+            if finalText.isEmpty { feedback?.show("No speech detected") }
             let mode = (msg["mode"] as? String).flatMap { $0 == "send" || $0 == "stop" ? $0 : nil } ?? voice.finishMode
             let pre = voice.preDraft, before = voice.preBefore, after = voice.preAfter
             let editAfter = voice.editAfter
             if !finalText.isEmpty, let path = msg["audioPath"] as? String { voiceRecordings.append(path) }
-            if mode == "send" {
+            let queue = mode == "stop" && queuedDictationRevision == draftRevision && !isHidden
+            if mode == "send" || queue {
                 if finalText.isEmpty {
                     exitVoice(restore: true)
                     return
                 }
                 let combined = Self.insertVoiceText(before, after, finalText).text
                 exitVoice(finalText: combined, animateVoiceTransition: false)
-                submit("steer")
+                // A blocked submission (e.g. an import still in progress) remains a draft.
+                scheduleDraftSync()
+                submit(queue ? "queue" : "steer")
                 return
             }
             let (combined, caret) = finalText.isEmpty ? (pre, (before as NSString).length) : Self.insertVoiceText(before, after, finalText)
@@ -2567,6 +2668,15 @@ final class ComposerTextView: UITextView {
 
     override var keyCommands: [UIKeyCommand]? {
         var list = super.keyCommands ?? []
+        // A focused UITextView can treat Shift-Command-A as Select All before
+        // the scene's Chat menu gets it. Keep plain Command-A in the editor.
+        if markedTextRange == nil, owner?.config.screen == .chat, owner?.onArchiveShortcut != nil,
+           let key = Cmd.archive.key {
+            let item = UIKeyCommand(input: String(key.character), modifierFlags: [.command, .shift],
+                                    action: #selector(archiveChat))
+            item.wantsPriorityOverSystemBehavior = true
+            list.append(item)
+        }
         let queue = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(queueDraft))
         queue.wantsPriorityOverSystemBehavior = true
         list.append(queue)
@@ -2588,6 +2698,12 @@ final class ComposerTextView: UITextView {
     @objc private func sendOrPick() {
         guard markedTextRange == nil else { return }
         owner?.handleReturn()
+    }
+
+    @objc private func archiveChat() {
+        guard isFirstResponder, markedTextRange == nil, let owner, owner.config.screen == .chat,
+              let id = owner.config.sessionId else { return }
+        owner.onArchiveShortcut?(id)
     }
 
     @objc private func queueDraft() {

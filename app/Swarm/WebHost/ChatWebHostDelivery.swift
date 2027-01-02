@@ -114,6 +114,15 @@ extension ChatWebHost {
             case "submitSteer": composer.submit("steer"); return
             case "clearDraft": composer.clearDraft(); return
             case "submitQueue":
+                // Only an explicit Queue command can attach to a pending transcript.
+                // Return by itself still stops recording for editing.
+                if composer.isStoppingDictation, !isHidden, !webView.domOwnsKey {
+                    if !composer.config.readOnly {
+                        composer.queuedDictationRevision = composer.draftRevision
+                        composer.feedback?.show("Waiting for dictation to queue the message")
+                    }
+                    return
+                }
                 // A question's free-form field in the page takes ⌘⏎ first (app.js hands it back otherwise).
                 if composer.isEditing { composer.submit("queue"); return }
             default: break
@@ -124,7 +133,9 @@ extension ChatWebHost {
         sendOrQueue(msg)
     }
 
-    var effectiveTopInset: Double {
+    var effectiveTopInset: Double { headerInset + finder.reservedHeight }
+
+    var headerInset: Double {
         guard minTopClearance > 0 else { return topInset }
 #if os(macOS)
         // On macOS, WKWebView's CSS env(safe-area-inset-top) stays 0 even when NSView.safeAreaInsets.top
@@ -137,7 +148,11 @@ extension ChatWebHost {
     }
 
     func updateEffectiveTopInset(force: Bool = false) {
+        finder.syncClearance()
         let next = effectiveTopInset
+#if os(iOS)
+        composer?.transcriptTopInset = CGFloat(next)
+#endif
         guard force || abs(next - lastSentTopInset) > 0.5 else { return }
         lastSentTopInset = next
         sendInset(top: next, bottom: bottomInset)
@@ -192,6 +207,12 @@ extension ChatWebHost {
     }
 
     func deliver(_ payload: [String: Any]) {
+        let connectionState: String = switch payload["connection"] as? String {
+        case "Offline": "offline"
+        case "Sign In Required": "authFailed"
+        case "Can’t reach Hub": "stalled"
+        default: "reconnecting"
+        }
         let type = payload["type"] as? String ?? ""
         Perf.count("deliver." + type)
         do {
@@ -200,8 +221,16 @@ extension ChatWebHost {
                                  "upsert": (payload["upsert"] as? [Any])?.count ?? (payload["items"] as? [Any])?.count ?? 0])
         }
         webView.callAsyncJavaScript(
-            "window.SwarmChat?.receive(msg)",
-            arguments: ["msg": payload],
+            """
+            if (msg.connection && window.SwarmChat?.supportsConnectionActions === true) {
+                msg.connection = { state, canSwitchRoute: !!alternate, alternateLabel: alternate };
+            }
+            window.SwarmChat?.receive(msg);
+            if (msg.type === 'patch' && typeof msg.unreadBoundary === 'number') {
+                window.SwarmChat?.setUnreadBoundary?.(msg.unreadBoundary, false);
+            }
+            """,
+            arguments: ["msg": payload, "state": connectionState, "alternate": otherRouteTitle ?? ""],
             in: nil,
             in: .page,
             completionHandler: nil
@@ -241,7 +270,7 @@ extension ChatWebHost {
         let store = VoiceDrafts.shared
         if voiceController?.isActive != true {
             for d in store.readyToInsert(chat: chat) {
-                guard let text = d.text else { continue }
+                guard let text = d.text, draftStore?.insertedRecordings.contains(d.id) != true else { continue }
                 store.handOver(d.id, result: .init(text: text, audioPath: d.audioPath))
                 var event: [String: Any] = ["type": "voice", "kind": "final", "text": text, "mode": "stop", "draftId": d.id]
                 if let path = d.audioPath { event["audioPath"] = path }
@@ -283,6 +312,7 @@ extension ChatWebHost {
 
     func handleProcessTerminated() {
         ready = false
+        presentedSession = nil
         sentIcons = hasUserScriptIcons
         lastVoiceDraftsSignature = nil
         needsFullResync = true
@@ -310,6 +340,13 @@ extension ChatWebHost {
 
     fileprivate func handleReady() {
         ready = true
+        if hostMode == nil {
+            webView.evaluateJavaScript("typeof window.SwarmChat?.setUnreadBoundary === 'function'") { [weak self] value, _ in
+                guard let self, let supported = value as? Bool else { return }
+                self.webReadSupport = supported
+                self.onWebReadSupport?(supported)
+            }
+        }
         if MotionProbe.enabled { MotionProbe.log("ready \(hostMode ?? "chat") pending=\(swapPending)") }
         if !sentIcons {
             injectIconNamesIfReady()
@@ -335,6 +372,8 @@ extension ChatWebHost {
             "screenRadius": Double(Corner.screen),
         ]
 #endif
+        initMsg["draftScope"] = API.localKey("chat")
+        initMsg["editPending"] = hostMode == nil && composer != nil
         initMsg["lang"] = AppModel.configuredLang
         initMsg["nativeAnnotator"] = true
         if let hostMode { initMsg["mode"] = hostMode }
@@ -574,6 +613,8 @@ extension ChatWebHost {
         guard webView.window != nil else { return }
         if minTopClearance > 0 {
             updateEffectiveTopInset()
+        } else {
+            finder.syncClearance()
         }
 #if os(iOS)
         // While a drag pulls the keyboard down, its place is the one tracked, not the last notification's.
@@ -628,6 +669,17 @@ extension ChatWebHost {
             Trace.log("from_web", ["action": action, "page": hostMode ?? "chat"])
         }
         switch action {
+        case "retryConnection", "switchRoute", "openSettings":
+            guard hostMode == nil, !isHidden, presentedSession != nil else { return }
+            onConnectionAction?(action)
+        case "markReadReached":
+            guard hostMode == nil, !isHidden,
+                  let id = body["sessionId"] as? String, presentedSession == id,
+                  let ts = (body["ts"] as? NSNumber)?.doubleValue else { return }
+            onReadReached?(id, ts)
+        case "findResult":
+            guard body["sessionId"] as? String == presentedSession else { return }
+            finder.update(body)
         case "ready":
             handleReady()
         case "arrived":
@@ -691,6 +743,10 @@ extension ChatWebHost {
         case "stop":
             onInteraction?()
             onAction?(.stop)
+        case "editPending":
+            guard hostMode == nil, !isHidden, let session = body["sessionId"] as? String,
+                  session == presentedSession, let id = body["itemId"] as? String ?? body["id"] as? String else { return }
+            onAction?(.editPending(itemId: id))
         case "retry":
             onInteraction?()
             if let id = body["itemId"] as? String { onAction?(.retry(itemId: id)) }
@@ -948,6 +1004,7 @@ extension ChatWebHost {
         state.stopping = (body["stopping"] as? Bool) ?? false
         state.history = (body["history"] as? [String]) ?? []
         state.below = body["below"] as? String
+        state.belowUnreadCount = max(0, body["belowUnreadCount"] as? Int ?? 0)
         if let p = body["progress"] as? [String: Any] {
             state.progress = .init(count: (p["count"] as? String) ?? "", expanded: (p["expanded"] as? Bool) ?? false,
                                    wide: (p["wide"] as? Bool) ?? false)

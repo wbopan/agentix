@@ -78,6 +78,7 @@ struct ChatView: View {
 #endif
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
+    @Environment(\.settingsOpener) private var settingsOpener
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -172,6 +173,14 @@ struct ChatView: View {
         var backgroundTasks: [BackgroundTask]
     }
 
+    private var offlineNotice: String? {
+        guard let state = detail?.state, state.offline == true else { return nil }
+        let owner = state.machine ?? model.overviewBySession[sessionID]?.workspace.machine ?? API.machine(of: sessionID)
+        guard let owner, !owner.isEmpty else { return "Machine offline" }
+        let name = nav.machines.first { $0.id == owner && !$0.name.isEmpty }?.name ?? owner
+        return "\(name) is offline"
+    }
+
     private var syncToken: Int {
         Perf.time("ChatView.syncToken") { computeSyncToken() }
     }
@@ -185,6 +194,7 @@ struct ChatView: View {
         h.combine(model.details.revision(sessionID))
         h.combine(model.detailSnapshotVersion[sessionID] ?? 0)
         h.combine(model.isRefreshing(sessionID))
+        h.combine(model.readStates.revision(sessionID))
         h.combine(model.artifacts(for: sessionID))
         h.combine(model.progress(for: sessionID))
         h.combine(model.liveSummary(for: sessionID))
@@ -201,6 +211,9 @@ struct ChatView: View {
         h.combine(model.connected)
         h.combine(model.reconnecting)
         h.combine(model.connectionTrouble)
+        h.combine(model.connectionNotice)
+        h.combine(offlineNotice)
+        h.combine(model.otherRouteTitle)
         h.combine(model.loadedOnce)
         h.combine(model.failed[sessionID])
         h.combine(model.lastError)
@@ -280,7 +293,7 @@ struct ChatView: View {
     @ViewBuilder
     private func archivedBannerOverlay(topPadding: CGFloat) -> some View {
         Group {
-            if isArchivedSession {
+            if isArchivedSession && !host.finder.visible {
                 archivedBanner
                     .padding(.top, topPadding)
                     .transition(.edgeSlide(.top, reduceMotion: reduceMotion))
@@ -376,8 +389,28 @@ struct ChatView: View {
         nav.togglePane()
     }
 
+    /// A search or a link can arrive before the first transcript, especially
+    /// on cold launch. Wait for WebKit's arrival event, independent of load time.
+    private var presentedTarget: MessageTarget? {
+        guard let target = nav.keys.messageTarget, target.session == sessionID,
+              host.presentedSession == sessionID else { return nil }
+        return target
+    }
+
     private var chat: some View {
         ChatWebView(host: host)
+            .modifier(FindOverlay(host: host, identity: sessionID))
+            .task(id: presentedTarget) {
+                if let presentedTarget { await revealMessage(presentedTarget) }
+            }
+            .onChange(of: nav.keys.waitingSession == sessionID && host.presentedSession == sessionID,
+                      initial: true) { _, ready in
+                guard ready, nav.keys.waitingSession == sessionID else { return }
+                nav.keys.waitingSession = nil
+                // The live question follows the transcript. An explicit jump to it
+                // takes precedence over landing on the first unread reply.
+                if state?.question != nil { host.sendCommand("scrollToBottom") }
+            }
             .background(Color.paper.ignoresSafeArea())
             .sheet(item: $selectedStep) { item in
                 StepDetail(item: item, sessionID: sessionID)
@@ -434,7 +467,7 @@ struct ChatView: View {
             }
             .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 if case .success(let urls) = result, let composer = host.composer, composer.draftID == fileDraftID {
-                    composer.prepareAttachments { await ImagePrep.files(urls) }
+                    composer.prepareFiles(urls)
                 }
             }
             .onChange(of: nav.keys.signal) { _, signal in
@@ -489,16 +522,32 @@ struct ChatView: View {
 #if os(macOS)
             .background(Watch(value: { isUnfocusedDualPane }) { syncComposerDimming() })
 #endif
-            .onChange(of: model.draftRevision) { _, _ in
-                if let draft = model.drafts[sessionID], !draft.isEmpty {
-                    host.applyExternalDraft(draft, for: sessionID)
+            .onChange(of: VoiceInputDeviceManager.shared.effectiveSelectedUID) { previous, current in
+                if host.isVoiceRecording, !previous.isEmpty, current.isEmpty {
+                    nav.keys.feedback.show("Microphone selection changed to automatic")
+                }
+            }
+            .onChange(of: handlesCommands ? sessionID : nil, initial: true) { _, session in
+                guard let session, model.drafts.consumeMissingFiles(session) else { return }
+                nav.keys.feedback.show("Draft attachments couldn’t be restored. Add them again before sending.")
+            }
+            .onChange(of: model.drafts.recoverable(sessionID).first, initial: true) { _, entry in
+                let keys = nav.keys
+                guard entry != nil, keys.draftReview?.session != sessionID else { return }
+                let drafts = model.drafts
+                keys.feedback.show("Delivery unconfirmed", label: "Review") { [weak keys, weak drafts, sessionID] in
+                    guard drafts?.recoverable(sessionID).isEmpty == false else { return }
+                    keys?.draftReview = DraftReview(session: sessionID)
                 }
             }
             .task(id: sessionID) {
                 // Opening a chat puts the cursor in the composer wherever typing needs no on-screen
                 // keyboard (Mac, iPad or iPhone with a keyboard attached); on touch alone the keyboard
                 // would cover the transcript, so it waits for a tap.
-                if handlesCommands, HardwareKeyboard.isConnected, nav.keys.palette == nil, UserDefaults.standard.string(forKey: "cycle") == nil {
+                if !inPane, nav.keys.sidebarKeyTarget == sessionID {
+                    nav.keys.sidebarKeyTarget = nil
+                } else if handlesCommands, HardwareKeyboard.isConnected, nav.keys.palette == nil,
+                          !host.finder.visible, UserDefaults.standard.string(forKey: "cycle") == nil {
                     host.sendCommand("focus")
                 }
                 await model.load(sessionID)
@@ -549,6 +598,33 @@ struct ChatView: View {
 
     private func bindHost() {
         let generation = model.serverGeneration
+        model.drafts.register(host)
+        host.composer?.feedback = nav.keys.feedback
+#if os(iOS)
+        host.composer?.onArchiveShortcut = { [weak nav, weak model, weak host, sessionID] id in
+            guard id == sessionID, let model, generation == model.serverGeneration, let nav,
+                  host?.isHidden == false, nav.focusedSessionID == id, nav.keys.palette == nil else { return }
+            let context = CommandContext(nav: nav, model: model, openWindow: nil, target: id)
+            guard Cmd.archive.needs(context) else { return }
+            _ = Cmd.archive.run(context)
+        }
+#endif
+        host.onWebReadSupport = { [weak model] supported in
+            guard let model, generation == model.serverGeneration else { return }
+            model.setWebReadSupport(supported)
+        }
+        if let supported = host.webReadSupport { model.setWebReadSupport(supported) }
+        host.onReadReached = { [weak model, weak host, weak nav, sessionID] id, ts in
+            guard id == sessionID, let model, let nav, let host, generation == model.serverGeneration,
+                  nav.windowVisibleSessionIDs.contains(id),
+                  NotificationManager.shared.isWindowActive(nav.presenceWindowID),
+                  host.readVisit.accepts(session: id, timestamp: ts, state: model.readStates.peek(id)) else { return }
+            model.markRead(id)
+        }
+        host.onConnectionAction = { [weak model, settingsOpener] action in
+            guard let model, generation == model.serverGeneration else { return }
+            model.handleConnectionAction(action, settings: settingsOpener)
+        }
         host.apiProvider = { [model] in model.api }
         host.mentionProvider = Mentions.provider(model)
         host.composer?.agentRows = { [model] session, query in await Mentions.rows(session: session, query: query, model: model) }
@@ -694,9 +770,9 @@ struct ChatView: View {
         let working = detail?.state.working ?? false
         let question = detail?.state.question
         let readOnly = detail?.state.canSend == false
-        let readOnlyText = detail?.state.offline == true ? "Machine offline"
-            : detail?.state.subagent == true ? "Subagent of \(detail?.state.swarm.flatMap { model.summary($0)?.title } ?? "another agent")"
-            : "Read only: from the Antigravity app"
+        let readOnlyText = offlineNotice ?? (detail?.state.subagent == true
+            ? "Subagent of \(detail?.state.swarm.flatMap { model.summary($0)?.title } ?? "another agent")"
+            : "Read only: from the Antigravity app")
         let source = detail?.state.source ?? model.summary(sessionID)?.source
         let account = detail?.state.account ?? model.summary(sessionID)?.account
         let models = (detail?.state.models?.isEmpty == false ? detail?.state.models : nil)
@@ -711,6 +787,8 @@ struct ChatView: View {
         let peerLooks = model.looks(of: currentPeers, parentID: sessionID)
         let artifacts = model.artifacts(for: sessionID)
 
+        let routeChanged = host.otherRouteTitle != model.otherRouteTitle
+        host.otherRouteTitle = model.otherRouteTitle
         let snapshot = SessionSnapshot(
             title: title,
             state: statusText,
@@ -735,7 +813,7 @@ struct ChatView: View {
             liveSummary: model.liveSummary(for: sessionID),
             hasOlder: hasOlder,
             refreshing: model.isRefreshing(sessionID),
-            connection: connection ?? "",
+            connection: model.connectionNotice,
             look: look,
             lookState: headerState,
             nextWake: detail?.state.nextWake,
@@ -754,6 +832,11 @@ struct ChatView: View {
             || refreshedSnapshot
             || (!lastHadDetail && hasDetail)
 
+        let unreadBoundary = host.readVisit.update(
+            sessionID, state: model.readStates.peek(sessionID),
+            latestReply: visible.last(where: { $0.kind == "agent" && $0.live != true })?.ts,
+            full: needsFull
+        )
         if needsFull {
             let placeholder = inPane && !title.isEmpty ? "Message \(title)" : "Reply"
             let promotedFrom: String? = {
@@ -799,7 +882,7 @@ struct ChatView: View {
                 nextWake: snapshot.nextWake,
                 nextWakeTitle: snapshot.nextWakeTitle,
                 backgroundTasks: snapshot.backgroundTasks,
-                promotedFrom: promotedFrom
+                promotedFrom: promotedFrom, unreadBoundary: unreadBoundary
             )
             lastSessionID = sessionID
             lastHadDetail = hasDetail
@@ -811,6 +894,7 @@ struct ChatView: View {
 
         // Incremental patch for same session
         var fields: [String: Any] = [:]
+        fields["unreadBoundary"] = unreadBoundary
         if let prev = lastSnapshot {
             if prev.title != snapshot.title { fields["title"] = snapshot.title }
             if prev.state != snapshot.state {
@@ -842,7 +926,7 @@ struct ChatView: View {
             if prev.liveSummary != snapshot.liveSummary { fields["liveSummary"] = snapshot.liveSummary?.json ?? NSNull() }
             if prev.hasOlder != snapshot.hasOlder { fields["hasOlder"] = snapshot.hasOlder }
             if prev.refreshing != snapshot.refreshing { fields["refreshing"] = snapshot.refreshing }
-            if prev.connection != snapshot.connection { fields["connection"] = snapshot.connection }
+            if prev.connection != snapshot.connection || routeChanged { fields["connection"] = snapshot.connection }
             if prev.look != snapshot.look || prev.lookState != snapshot.lookState {
                 fields["look"] = snapshot.look.map { ChatWebHost.serializeLook($0, state: snapshot.lookState) } ?? ChatWebHost.pendingLook
             }
@@ -868,6 +952,83 @@ struct ChatView: View {
         }
     }
 
+    private func revealMessage(_ target: MessageTarget) async {
+        defer {
+            if !Task.isCancelled, nav.keys.messageTarget == target { nav.keys.messageTarget = nil }
+        }
+        // Older renderers cannot land on a message. Avoid paging through
+        // history in that case and offer a text search when we have a query.
+        if let found = await jumpToItem(target.lookupID) {
+            if found { return }
+            var itemID = target.lookupID
+            let channel = model.hostKey(for: sessionID)
+            var remainingPages = 8
+            while let detail {
+                guard !Task.isCancelled, presentedTarget == target else { return }
+                if let i = detail.items.firstIndex(where: { target.matches($0, in: channel) }) {
+                    itemID = detail.items[i].id
+                    shown = max(shown, detail.items.count - i)
+                    syncHost(forceFull: false)
+                    break
+                }
+                guard detail.hasOlder else { break }
+                guard remainingPages > 0 else {
+                    pauseLookup(target, stalled: false)
+                    return
+                }
+                remainingPages -= 1
+                let before = detail.oldestId
+                await model.loadOlder(sessionID)
+                if let next = model.details[sessionID], next.hasOlder, next.oldestId == before {
+                    pauseLookup(target, stalled: true)
+                    return
+                }
+            }
+            for _ in 0..<12 {
+                guard !Task.isCancelled, presentedTarget == target else { return }
+                let found = await jumpToItem(target.lookupID, fallback: itemID)
+                if found == true { return }
+                if found == nil { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        guard !Task.isCancelled, presentedTarget == target else { return }
+        if let term = target.query?.trimmingCharacters(in: .whitespacesAndNewlines), !term.isEmpty,
+           host.presentedSession == sessionID {
+            host.finder.show()
+            host.finder.query = term
+            nav.keys.feedback.show("Exact message unavailable. Showing text matches.")
+        } else {
+            nav.keys.feedback.show("Message unavailable")
+        }
+    }
+
+    // Bound work initiated by a link, without claiming an unsearched message is missing.
+    private func pauseLookup(_ target: MessageTarget, stalled: Bool) {
+        guard !Task.isCancelled, presentedTarget == target else { return }
+        nav.keys.messageTarget = nil
+        nav.keys.feedback.show(stalled ? "Couldn’t load earlier messages" : "More history available",
+                               label: stalled ? "Retry" : "Keep Searching", navigation: true) { [weak nav, weak host] in
+            guard let nav, host?.presentedSession == target.session,
+                  nav.windowVisibleSessionIDs.contains(target.session) else { return }
+            nav.keys.messageTarget = MessageTarget(session: target.session, item: target.item,
+                                                   query: target.query, predecessor: target.predecessor)
+        }
+    }
+
+    private func jumpToItem(_ item: String, fallback: String = "") async -> Bool? {
+        await withCheckedContinuation { continuation in
+            host.webView.callAsyncJavaScript("""
+                const chat = window.SwarmChat;
+                if (typeof chat?.scrollToItem !== 'function') return null;
+                return chat.scrollToItem(item, true) ||
+                    (!!fallback && item !== fallback && chat.scrollToItem(fallback, true));
+                """, arguments: ["item": item, "fallback": fallback], in: nil, in: .page) { response in
+                continuation.resume(returning: (try? response.get()) as? Bool)
+            }
+        }
+    }
+
     // MARK: JS -> Swift action handling
 
     private func handleWebAction(_ action: WebAction) {
@@ -876,14 +1037,19 @@ struct ChatView: View {
         case .send(let rawText, let mode, let incoming):
             let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             let files = incoming.compactMap { $0.resolve() }
+            guard files.count == incoming.count else {
+                nav.keys.feedback.show("Message not sent. An attachment is unavailable.")
+                return
+            }
             guard !text.isEmpty || !files.isEmpty else { return }
-            model.drafts[sessionID] = ""
+            host.readVisit = ReadVisit()
+            let clientID = model.drafts.beginSend(sessionID, text: text, hasAttachments: !files.isEmpty, from: host)
             // Enter = steer (invert: false), Cmd+Enter = queue (invert: true).
             let invert = (mode == "queue")
             let generation = model.serverGeneration
             Task {
                 guard generation == model.serverGeneration else { return }
-                await model.send(sessionID, text: text, attachments: files, invert: invert)
+                await model.send(sessionID, text: text, attachments: files, invert: invert, clientMsgID: clientID)
             }
 
         case .stop:
@@ -896,10 +1062,27 @@ struct ChatView: View {
             }
 
         case .retry(let itemId):
+            guard model.unsentPayloads[itemId]?.sessionID == sessionID else { return }
             Task { await model.retry(itemId) }
 
-        case .discard(let itemId):
+        case .editPending(let itemId):
+            guard let payload = model.unsentPayloads[itemId], payload.sessionID == sessionID,
+                  let composer = host.composer, composer.config.sessionId == sessionID,
+                  model.sendGuard.unsent[itemId]?.sessionID == sessionID else { break }
+            guard model.drafts[sessionID] == nil, composer.canRestoreSend else {
+                nav.keys.feedback.show("Finish your current draft before editing this message.")
+                break
+            }
+            guard composer.restoreSend(text: payload.text, files: payload.attachments) else {
+                nav.keys.feedback.show("Couldn’t restore the attachments. The message is still available.")
+                break
+            }
+            model.drafts.publish(payload.text, for: sessionID, from: host)
             model.discard(itemId)
+            composer.focus()
+
+        case .discard(let itemId):
+            model.discardFailed(itemId, in: sessionID, feedback: nav.keys.feedback, undo: nav.keys.undo)
 
         case .loadOlder:
             shown = max(shown, initialShownCount(for: detail?.items)) + 80
@@ -959,7 +1142,7 @@ struct ChatView: View {
             previewImages = PreviewRequest(urls: urls, index: index, draftID: host.composer?.draftID, sourceRect: sourceRect)
 
         case .draftChanged(let sid, let text):
-            model.drafts[sid.isEmpty ? sessionID : sid] = text
+            model.drafts.publish(text, for: sid.isEmpty ? sessionID : sid, from: host)
 
         case .copyText(let text):
             Pasteboard.string = text
@@ -991,7 +1174,11 @@ struct ChatView: View {
             }
 
         case .openLink(let url):
-            nav.openWeb(url, in: nav.active ?? sessionID)
+            if let link = DeepLink(url, endpoints: model.endpoints) {
+                nav.follow(link, model: model, settings: settingsOpener)
+            } else {
+                nav.openWeb(url, in: nav.active ?? sessionID)
+            }
 
         case .openArtifact(let sid, let relPath, _):
             let targetSession = (sid?.isEmpty == false ? sid! : sessionID)
@@ -1062,6 +1249,7 @@ struct ChatView: View {
                         height: PaneSafariBar.circleSize,
                         fontSize: MacChatHeaderBar.titleSize,
                         glassCapsule: !sessionID.hasPrefix("new-"),
+                        longPressMenu: false,
                         onTap: openAgentDetail
                     )
                 }
@@ -1122,12 +1310,6 @@ struct ChatView: View {
             .sharedBackgroundVisibility(.hidden)
         }
 #endif
-    }
-
-    /// A link that has been down for 3 s, shown as a small pill floating above the composer. The app
-    /// keeps retrying until it reconnects, so the pill always says Reconnecting.
-    private var connection: String? {
-        model.connectionTrouble && model.loadedOnce ? "Reconnecting" : nil
     }
 
     private func handle(_ command: ChatCommand) {

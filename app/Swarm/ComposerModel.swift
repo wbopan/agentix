@@ -21,16 +21,132 @@ struct ComposerConfig: Equatable {
     var hasModels = false
 }
 
+typealias PendingFile = (id: String, attachment: Attachment)
+
 extension ComposerView {
     /// The host reuses one composer across conversations. Capture the destination before
     /// starting asynchronous file access or image conversion, including for transcript drops.
     func prepareAttachments(_ load: @escaping @MainActor () async -> [Attachment]) {
         guard config.screen == .chat, !config.readOnly else { return }
         let destination = draftID
+        attachmentLoads += 1
         Task { [weak self] in
             let files = await load()
-            guard let self, draftID == destination, !config.readOnly else { return }
-            addFiles(files)
+            guard let self, draftID == destination, draftScope == API.serverScope else { return }
+            attachmentLoads -= 1
+            guard !config.readOnly else { return }
+            if files.isEmpty { feedback?.show("Couldn’t add attachments") }
+            else { addFiles(files) }
+        }
+    }
+
+    func prepareFiles(_ urls: [URL]) {
+        guard config.screen == .chat, !config.readOnly else { return }
+        let destination = draftID
+        attachmentLoads += 1
+        Task { [weak self] in
+            let batch = await ImagePrep.fileBatch(urls)
+            guard let self, draftID == destination, draftScope == API.serverScope else { return }
+            attachmentLoads -= 1
+            guard !config.readOnly else { return }
+            addFiles(batch.files)
+            for reason in batch.reasons.sorted() { feedback?.show(reason) }
+        }
+    }
+
+    func rememberFiles(_ files: [PendingFile]) {
+        guard config.screen == .chat, let session = config.sessionId, draftScope == API.serverScope else { return }
+        let ids = files.map(\.id)
+        let cache = ChatMediaCache.shared
+        let previous = cache.pendingFileIDs.peek(session) ?? []
+        guard previous != ids else { return }
+        cache.pendingFileIDs[session] = ids.isEmpty ? nil : ids
+        onEvent?(.filesChanged(session: session, previous: previous, files: files))
+    }
+
+    func restoreFiles() {
+        let cache = ChatMediaCache.shared
+        guard config.screen == .chat, let session = config.sessionId,
+              let ids = cache.pendingFileIDs.peek(session) else { return }
+        let files: [(String, Attachment)] = ids.compactMap { id in cache.draft(id).map { (id, $0) } }
+        if appendAttachments(files) < ids.count {
+            if files.isEmpty { rememberFiles([]) }
+            feedback?.show("Some attachments are no longer available. Add them again before sending.")
+        }
+    }
+
+    /// Parsed drafts contain filenames, but only live annotations have a local crop ID.
+    /// Keep the note visible when its image has been evicted or the app was relaunched.
+    func restoredAnnotations(_ parsed: [DraftAnnotation], session: String? = nil) -> [DraftAnnotation] {
+        guard !parsed.isEmpty else { return [] }
+        var result = parsed
+        if let session, let cached = ChatMediaCache.shared.draftAnnotations(for: session),
+           AnnotationCodec.compose(annotations: cached, body: "") == AnnotationCodec.compose(annotations: parsed, body: "") {
+            result = cached
+        }
+        if !hasRegionImages(result) {
+            feedback?.show("An annotation is missing its image. Recreate or remove it before sending.")
+        }
+        return result
+    }
+
+    private func hasRegionImages(_ annotations: [DraftAnnotation]) -> Bool {
+        annotations.allSatisfy { annotation in
+            guard annotation.kind == .region else { return true }
+            guard let id = annotation.attachmentID else { return false }
+            return ChatMediaCache.shared.draft(id) != nil
+        }
+    }
+
+    func canSubmitAttachments(_ annotations: [DraftAnnotation]) -> Bool {
+        if attachmentLoads > 0 {
+            feedback?.show("Preparing attachments…")
+            return false
+        }
+        guard hasRegionImages(annotations) else {
+            feedback?.show("Recreate the missing image annotation or remove it before sending.")
+            return false
+        }
+        return true
+    }
+
+    /// Preflight every region reference before replacing an empty composer or
+    /// relinquishing the original message's retry payload.
+    func restoreSend(text: String, files: [Attachment]) -> Bool {
+        guard canRestoreSend, let session = config.sessionId, config.screen == .chat, !config.readOnly,
+              files.count <= ImagePrep.maxAttachments else { return false }
+        var notes = AnnotationCodec.split(text).annotations
+        var remaining = files
+        var regions: [(Int, Attachment)] = []
+        for index in notes.indices.reversed() where notes[index].kind == .region {
+            guard let name = notes[index].attachmentName,
+                  let position = remaining.lastIndex(where: { $0.name == name }) else { return false }
+            regions.append((index, remaining.remove(at: position)))
+        }
+        for index in remaining.indices {
+            let file = remaining[index]
+            if remaining[..<index].contains(where: { $0.name == file.name && $0.data == file.data }) { return false }
+        }
+        let cache = ChatMediaCache.shared
+        for (index, file) in regions { notes[index].attachmentID = cache.saveDraft(file) }
+        cache.saveDraftAnnotations(notes, for: session)
+        draftRevision += 1
+        configure(config, draft: text)
+        guard addFiles(remaining) == remaining.count,
+              notes.compactMap(\.attachmentID).allSatisfy({ cache.draft($0) != nil }) else {
+            clearDraft()
+            return false
+        }
+        return true
+    }
+
+    func offerUndo(_ title: String, name: String, restore: @escaping @MainActor (ComposerView) -> Void) {
+        let destination = draftID
+        let revision = draftRevision
+        feedback?.offerUndo(title, name: name, manager: draftUndoManager) { [weak self] in
+            guard let self, self.draftID == destination, self.draftRevision == revision,
+                  !self.config.readOnly else { return }
+            restore(self)
         }
     }
 }
@@ -46,6 +162,11 @@ struct ComposerPageState: Equatable {
     /// The agent's badge above the composer while the reader is away from the end of the chat: nil hides it, otherwise
     /// what waits at the end ("working", "unread", "waiting" or "").
     var below: String?
+    var belowUnreadCount = 0
+    var unreadBadge: String? {
+        guard below == "unread", belowUnreadCount > 1 else { return nil }
+        return belowUnreadCount > 99 ? "99+" : String(belowUnreadCount)
+    }
 
     struct Progress: Equatable {
         var count: String
@@ -63,6 +184,7 @@ enum ComposerEvent {
     /// The agent's badge above the composer: back to the end of the chat.
     case scrollToBottom
     case draftChanged(String)
+    case filesChanged(session: String, previous: [String], files: [PendingFile])
     case pickPhotos
     case pickFiles
     /// The panel's frame in the composer's coordinates.
@@ -130,6 +252,12 @@ enum ComposerMetrics {
     /// The embedded quote pill's corners, concentric with `field` (`radius - pad`).
     static var quoteRadius: CGFloat { (radius - pad) - quoteInset }
     static let maxLines = 8
+
+    static func additionalLines(expanded: Bool, height: CGFloat) -> Int {
+        guard expanded, lineHeight > 0, height.isFinite else { return 0 }
+        let availableLines = Int((height * 0.55 - field) / lineHeight) + 1
+        return max(0, availableLines - maxLines)
+    }
     /// Above the docked keyboard and at each side of the panel while it is up (iPhone).
     static let keyboardGap: CGFloat = 10
     /// Between rows stacked above the panel (an error, kept recordings).

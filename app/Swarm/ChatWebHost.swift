@@ -23,9 +23,11 @@ struct IncomingAttachment: Sendable {
     var name: String
     var mime: String
     var dataBase64: String?
+    var localFile: Attachment? = nil
 
     @MainActor
     func resolve() -> Attachment? {
+        if let localFile { return localFile }
         if let id, let staged = ChatMediaCache.shared.draft(id) {
             return staged
         }
@@ -42,6 +44,7 @@ enum WebAction: Sendable {
     case send(text: String, mode: String, attachments: [IncomingAttachment])
     case stop
     case retry(itemId: String)
+    case editPending(itemId: String)
     case discard(itemId: String)
     case loadOlder
     case setModel(model: String)
@@ -355,12 +358,32 @@ final class ChatWebHost {
     /// Every agent's name and mark for the page's chips (`Mentions.labels`).
     var mentionProvider: (() async -> Data)?
     var onAction: ((WebAction) -> Void)?
+    weak var draftStore: DraftStore?
+    /// Last text this editor accepted or published. A sibling can move ahead while
+    /// this editor has marked text, imports a file or records a voice note.
+    var syncedDraft = ""
     /// Optional delivery handler for text annotations on composerless hosts (`FileViewer`,
     /// `ArtifactPaneView`) that reports whether the annotation was actually accepted by the target
     /// composer so the inline Reply box never dismisses on a failed delivery.
     var onAnnotateText: ((DraftAnnotation) -> Bool)?
+    var onConnectionAction: ((String) -> Void)?
+    var onReadReached: ((String, Double) -> Void)?
+    var onWebReadSupport: ((Bool) -> Void)?
+    var webReadSupport: Bool?
+    var readVisit = ReadVisit()
+    var otherRouteTitle: String?
+    lazy var finder = DocumentFind(host: self)
+    // Only the arrival of a transcript needs to wake pending navigation.
+    // Keep all other WebKit state out of SwiftUI's dependency graph.
+    @MainActor @Observable fileprivate final class Presentation {
+        var session: String?
+    }
+    private let presentation = Presentation()
     /// Set only after the transcript is laid out, never for the delayed spinner.
-    var presentedSession: String?
+    var presentedSession: String? {
+        get { presentation.session }
+        set { presentation.session = newValue }
+    }
     var onTranscriptReady: (() -> Void)?
     /// Called when the WebContent process recovers after a termination and reaches `ready`.
     var onReloadReady: (() -> Void)?
@@ -750,6 +773,10 @@ final class ChatWebHost {
         apiProvider = nil
         mentionProvider = nil
         onReloadReady = nil
+        onConnectionAction = nil
+        onReadReached = nil
+        onWebReadSupport = nil
+        readVisit = ReadVisit()
         onInteraction = nil
         onVoiceRecordingChanged = nil
         setVoiceRecording(false)
@@ -780,6 +807,10 @@ final class ChatWebHost {
         apiProvider = nil
         mentionProvider = nil
         onReloadReady = nil
+        onConnectionAction = nil
+        onReadReached = nil
+        onWebReadSupport = nil
+        readVisit = ReadVisit()
         if hide { setHidden(true) }
     }
 
@@ -787,6 +818,7 @@ final class ChatWebHost {
         guard isHidden != hidden else { return }
         isHidden = hidden
         if hidden {
+            composer?.queuedDictationRevision = nil
             webView.domOwnsKey = false
             selectionAnchor.clear()
 #if os(macOS)
@@ -815,7 +847,7 @@ final class ChatWebHost {
                     items: [Item], peers: [PeerAgent], peerStates: [String: AgentState], peerUnread: Set<String> = [], peerLookFor: (PeerAgent) -> Look, artifacts: [ArtifactSummary] = [], progress: WorkProgress? = nil, liveSummary: LiveSummary? = nil,
                     hasOlder: Bool, refreshing: Bool = false, connection: String = "", draft: String,
                     look: [String: Any] = [:], nextWake: Double? = nil, nextWakeTitle: String? = nil, backgroundTasks: [BackgroundTask] = [],
-                    promotedFrom: String? = nil) {
+                    promotedFrom: String? = nil, unreadBoundary: Double? = nil) {
         clearPendingPatch()
         let prevSession = latestBootstrap?["sessionId"] as? String
         let isPromoted = promotedFrom != nil && prevSession == promotedFrom
@@ -878,6 +910,7 @@ final class ChatWebHost {
             "backgroundTasks": Self.serializeBackgroundTasks(backgroundTasks),
         ]
         payload["draftId"] = composer?.draftID.uuidString
+        payload["unreadBoundary"] = unreadBoundary
         if isPromoted, let promotedFrom {
             payload["promotedFrom"] = promotedFrom
         }
@@ -1138,6 +1171,10 @@ final class ChatWebHost {
     }
 
     func fileCommand(_ command: String, extra: [String: Any] = [:]) {
+        if command == "find", finder.visible {
+            finder.show()
+            return
+        }
         var payload = extra
         payload["type"] = "fileCommand"
         payload["command"] = command
@@ -1201,16 +1238,11 @@ final class ChatWebHost {
 
     // MARK: Composer
 
-    /// Injects an externally updated draft (e.g. failed lock-screen notification reply) directly
-    /// into the active composer without triggering a full web transcript reload, preserving any
-    /// live text typed in the field that has not yet flushed back to `model.drafts`.
-    func applyExternalDraft(_ draft: String, for sessionID: String) {
-        guard composerConfig.screen == .chat, composerConfig.sessionId == sessionID else { return }
-        let live = (composer?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let incoming = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !incoming.isEmpty, live != incoming else { return }
-        let merged = live.isEmpty || incoming.contains(live) ? draft : "\(composer?.text ?? live)\n\(draft)"
-        configureComposer(composerConfig, draft: merged)
+    func applySharedDraft(_ draft: String, replacing previous: String, for sessionID: String) {
+        guard composerConfig.screen == .chat, composerConfig.sessionId == sessionID,
+              let composer, composer.config.sessionId == sessionID, composer.canReplaceSharedDraft(previous) else { return }
+        composer.draftRevision += 1
+        configureComposer(composerConfig, draft: draft)
     }
 
     /// Applies a composer height change on the container and notifies the web page. While the iOS
@@ -1239,6 +1271,7 @@ final class ChatWebHost {
         // configure synchronously flushes the previous chat's pending draft via handleComposer.
         composer.configure(next, draft: draft)
         composerConfig = next
+        if let draft { syncedDraft = draft }
         let animated = sameSession && draft == nil
         syncComposerLayout(animated: animated)
     }
@@ -1288,6 +1321,8 @@ final class ChatWebHost {
         case .scrollToBottom:
             onInteraction?()
             sendOrQueue(["type": "command", "name": "scrollToBottom"])
+        case .filesChanged(let session, let previous, let files):
+            draftStore?.publishFiles(files, replacing: previous, for: session, from: self)
         case .draftChanged(let text):
             onAction?(.draftChanged(sessionId: composerConfig.sessionId ?? "", text: text))
         case .pickPhotos:
@@ -1331,7 +1366,9 @@ final class ChatWebHost {
                 Task { await VoiceDrafts.shared.transcribe(id) }
             }
         case .voiceDelivered(let id):
-            VoiceDrafts.shared.delivered(id)
+            guard onAction != nil, let draftStore else { return }
+            flushDraft()
+            draftStore.acceptRecording(id)
         case .mentioned(let name, let session):
             Mentions.picked(name, session: session)
         case .layout(let animated):

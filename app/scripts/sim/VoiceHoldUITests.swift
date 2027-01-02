@@ -24,7 +24,8 @@ final class VoiceHoldUITests: XCTestCase {
 
         let app = XCUIApplication()
         let base = env["SIM_HOLD_BASE_URL"] ?? env["SIM_BASE_URL"] ?? "http://127.0.0.1:41180"
-        app.launchArguments = ["-base", base, "-token", "mock",
+        // The hold fixture is an independent Hub, even when it reuses the same chat ID.
+        app.launchArguments = ["-base", base, "-token", "mock", "-hubScope", UUID().uuidString,
                                "-appearance", env["SIM_APPEARANCE"] ?? "light", "-paneTabs", "", "-noNotifyPrompt", "YES",
                                "-open", "coord-demo-1", "-motionProbe", "YES"]
         app.launch()
@@ -46,9 +47,7 @@ final class VoiceHoldUITests: XCTestCase {
         let menuVoice = app.buttons["Voice input"].firstMatch
         XCTAssertTrue(menuVoice.waitForExistence(timeout: 5) && menuVoice.isHittable)
         menuVoice.tap()
-        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-            .alerts["kTCCServiceMicrophone-alert"].buttons["kTCCServiceMicrophone-allow-button"].firstMatch
-        if allow.waitForExistence(timeout: 2) { allow.tap() }
+        app.allowMicrophoneIfRequested()
         let cancelTapBtn = app.buttons["Cancel voice input"].firstMatch
         XCTAssertTrue(cancelTapBtn.waitForExistence(timeout: 6))
         cancelTapBtn.tap()

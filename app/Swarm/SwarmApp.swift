@@ -20,8 +20,8 @@ struct SwarmApp: App {
         IconFont.register()
     }
 
-    private var rootView: some View {
-        RootView()
+    private func rootView(_ launch: WindowLaunch?) -> some View {
+        RootView(launch: launch)
             .id(model.serverGeneration)
             .writingToolsBehavior(.disabled)
             .writingToolsAffordanceVisibility(.hidden)
@@ -48,8 +48,8 @@ struct SwarmApp: App {
     }
 
     var body: some Scene {
-        WindowGroup(id: "main") {
-            rootView
+        WindowGroup(id: "main", for: WindowLaunch.self) { $launch in
+            rootView(launch)
         }
         .commands {
             SwarmCommands(model: model)
@@ -64,7 +64,7 @@ struct SwarmApp: App {
                 NotificationManager.shared.refreshAuthorizationStatus()
                 if NotificationManager.shared.isAppActive {
                     for id in NotificationManager.shared.activelyVisibleSessionIDs {
-                        model.markRead(id)
+                        model.markReadOnDisplay(id)
                     }
                 }
                 model.syncBadge(force: true)
@@ -96,27 +96,35 @@ struct SwarmApp: App {
 /// Opens Settings: the Settings window on the Mac, the settings sheet on iPhone and iPad.
 #if os(macOS)
 typealias SettingsOpener = OpenSettingsAction
-#else
-typealias SettingsOpener = OpenWindowAction
-#endif
-
 extension EnvironmentValues {
-    var settingsOpener: SettingsOpener {
-#if os(macOS)
-        openSettings
-#else
-        openWindow
-#endif
-    }
+    var settingsOpener: SettingsOpener { openSettings }
 }
+#else
+struct SettingsOpener: Sendable {
+    var sceneID: String?
+}
+extension EnvironmentValues {
+    @Entry var settingsOpener = SettingsOpener()
+}
+#endif
 
 extension AppModel {
     func openSettings(_ open: SettingsOpener) {
 #if os(macOS)
         open()
 #else
+        settingsSceneID = open.sceneID ?? NotificationManager.shared.activeSceneID
         showSettings = true
 #endif
+    }
+
+    func settingsPresented(in nav: Nav?) -> Bool {
+#if os(iOS)
+        if let owner = settingsSceneID, owner != (nav?.sceneID ?? NotificationManager.shared.activeSceneID) {
+            return false
+        }
+#endif
+        return showSettings
     }
 }
 
@@ -165,19 +173,21 @@ final class Nav {
 #if os(macOS)
     /// Stable ID of the `NSWindow` hosting this `RootView`, used to scope focus & read-ack per window.
     var macWindowID: String?
+#else
+    let sceneID = UUID().uuidString
 #endif
     var presenceWindowID: String? {
 #if os(macOS)
         macWindowID
 #else
-        AppActivityState.primaryWindowID
+        sceneID
 #endif
     }
     /// Every conversation currently shown inside this window (main column + open split pane).
     var windowVisibleSessionIDs: Set<String> {
         guard page == nil else { return [] }
         var out: Set<String> = []
-        if let current, !current.isEmpty { out.insert(current) }
+        if let current, !current.isEmpty, !mainChatCovered { out.insert(current) }
         if (split ? showPane : drawer == .swarm), let member = paneMember, !member.isEmpty {
             out.insert(member)
         }
@@ -500,7 +510,13 @@ final class Nav {
         }
     }
     /// A restored full-width pane would hide the newly selected conversation.
-    var paneCoversMain = false
+    var paneCoversMain = false {
+        didSet { if paneCoversMain != oldValue { syncPaneHostVisibility() } }
+    }
+
+    private var mainChatCovered: Bool {
+        split ? (showPane && paneCoversMain) : drawer != .none
+    }
 
     /// Closes the content subpage: back to the peer it was opened from, or the Overview.
     func closeContent() {
@@ -714,7 +730,7 @@ final class Nav {
             _artifactHost?.inner.setHidden(true, resignFocus: false)
             return
         }
-        rootHost.setHidden(page != nil)
+        rootHost.setHidden(page != nil || mainChatCovered)
 
         let paneVisible: Bool
         var visiblePanes: [Pane] = []
@@ -1646,6 +1662,9 @@ final class Nav {
     /// Select an agent from any surface. History and explicit Open in Main restore a
     /// specific column and bypass selection. Only switching main chats swaps saved layouts.
     func open(_ id: String) {
+        keys.pendingLink = nil
+        keys.pageLink = nil
+        keys.messageTarget = nil
         let target = resolvedSessionID(id)
         guard !target.isEmpty else { return }
         let model = appModel
@@ -1657,6 +1676,7 @@ final class Nav {
             current: activeMain, previous: previous, home: model?.homeSessionID, split: split
         )
         applyAgentDestination(destination, target: target)
+        if model?.manualUnread.peek(target) == true { model?.markRead(target, force: true) }
     }
 
     private func applyAgentDestination(_ destination: SwarmRouting.AgentDestination, target: String) {
@@ -1693,7 +1713,7 @@ final class Nav {
         // does not restart that task, so hand the keyboard to its mounted composer here.
         let selected = toPane ? loadedPaneHost : rootHost
         if let selected, let id = toPane ? paneMember : current,
-           selected.presentedSession == id, !selected.webView.containsFirstResponder,
+           selected.presentedSession == id, keys.sidebarKeyTarget != id, !selected.webView.containsFirstResponder,
            HardwareKeyboard.isConnected, keys.palette == nil {
             selected.sendCommand("focus")
         }
@@ -1826,7 +1846,9 @@ final class Nav {
     /// build 182 only the agent rows did, so a pinned worker row (and the right drawer) dropped the
     /// drawer in one frame instead of sliding it back.
     private func selectMain(_ id: String) {
+        keys.pendingLink = nil
         let target = resolvedSessionID(id)
+        if keys.sidebarKeyTarget != target { keys.sidebarKeyTarget = nil }
         keys.memberCycle = nil
         keys.paneFocused = false
         if split && paneCoversMain && showPane && target == current {
@@ -1864,6 +1886,9 @@ final class Nav {
     }
 
     func openPage(_ p: Page) {
+        keys.pendingLink = nil
+        keys.pageLink = nil
+        keys.messageTarget = nil
         keys.memberCycle = nil
         paneTransitionAnimated = false
         withoutAnimation {
@@ -1968,11 +1993,20 @@ final class Nav {
                 windowID: presenceWindowID
             )
             if let current, NotificationManager.shared.isWindowActive(presenceWindowID) {
-                model?.markRead(current)
+                model?.markReadOnDisplay(current)
             }
         case .page(let p):
             openPage(p)
         }
+    }
+
+    func selectMainHistory(index: Int, entry: MainDestination) {
+        guard mainHistory.select(at: index, matching: entry) else { return }
+        applyMainDestination(entry, model: appModel)
+    }
+
+    func mainHistoryTitle(_ entry: MainDestination) -> String {
+        title(for: entry, model: appModel)
     }
 
     func backMainTitle(model: AppModel? = nil) -> String? {
@@ -2073,6 +2107,22 @@ final class Nav {
               let target = history.goForward(where: { isValidPaneHistoryEntry($0, in: scope) }) else { return }
         paneHistories[scope] = history
         applyPaneFromHistory(target, in: scope)
+    }
+
+    func paneHistoryChoices(in scope: String) -> [(index: Int, title: String, pane: Pane)] {
+        guard let history = paneHistories[scope] else { return [] }
+        return history.entries.indices.reversed().compactMap { index in
+            let entry = history.entries[index]
+            guard index != history.index, isValidPaneHistoryEntry(entry, in: scope) else { return nil }
+            return (index, title(for: entry, scope: scope, model: appModel), entry)
+        }
+    }
+
+    func selectPaneHistory(in scope: String, index: Int, entry: Pane) {
+        guard split, scope == (activeLayoutScope ?? current), isValidPaneHistoryEntry(entry, in: scope),
+              paneHistories[scope]?.select(at: index, matching: entry) == true else { return }
+        keys.paneFocused = true
+        applyPaneFromHistory(entry, in: scope)
     }
 
     private func applyPaneFromHistory(_ target: Pane, in scope: String) {
@@ -2257,6 +2307,7 @@ enum Page: String, Hashable, CaseIterable, Sendable {
 }
 
 struct RootView: View {
+    var launch: WindowLaunch? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
@@ -2346,9 +2397,7 @@ struct RootView: View {
         }
     }
 
-    var body: some View {
-        let _ = Perf.count("body.RootView")
-        @Bindable var model = model
+    private var columns: some View {
         Group {
             if compact ?? (sizeClass == .compact) {
                 // iPhone: left Chats stays a push-aside drawer; right Overview replaces 100% of the screen
@@ -2595,7 +2644,15 @@ struct RootView: View {
 #endif
             }
         }
+    }
+
+    private var mountedWindow: some View {
+        columns
         .modifier(KeyboardHost())
+        .modifier(WindowRoutes(launch: launch, nav: nav))
+#if os(iOS)
+        .environment(\.settingsOpener, SettingsOpener(sceneID: nav.sceneID))
+#endif
         .environment(nav)
         .onAppear {
             nav.appModel = model
@@ -2605,7 +2662,7 @@ struct RootView: View {
                 nav.openPage(page)
             } else {
 #if os(macOS)
-                if UserDefaults.standard.string(forKey: "open") == nil,
+                if launch == nil, UserDefaults.standard.string(forKey: "open") == nil,
                    let restored = MacWindows.consumeLastClosedDestination() {
                     if let page = restored.page {
                         nav.openPage(page)
@@ -2628,6 +2685,11 @@ struct RootView: View {
             if live || compact == nil { applySize(size) }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                nav.rootHost.flushDraft()
+                nav.loadedPaneHost?.flushDraft()
+                model.drafts.flush()
+            }
             nav.setSceneActive(phase == .active)
             guard phase == .active else { return }
             activeSince = Date()
@@ -2755,8 +2817,16 @@ struct RootView: View {
                 }
             }
         }
+    }
+
+    var body: some View {
+        let _ = Perf.count("body.RootView")
+        mountedWindow
 #if os(iOS)
-        .sheet(isPresented: $model.showSettings) { SettingsView().environment(model) }
+        .sheet(isPresented: Binding(
+            get: { model.settingsPresented(in: nav) },
+            set: { if !$0 && model.settingsPresented(in: nav) { model.showSettings = false } }
+        )) { SettingsView().environment(model) }
 #endif
         .onChange(of: model.connected, initial: true) { _, isConnected in
             if isConnected { model.refreshOnboardingStatusIfNeeded() }
@@ -2789,7 +2859,12 @@ struct RootView: View {
             PhoneCoverHost(scopeID: nav.active).environment(nav).environment(model)
         }
         .onChange(of: model.loadedOnce ? NotificationManager.shared.pendingRoute : nil, initial: true) { _, route in
-            if let route {
+            if let route, NotificationManager.shared.pendingRoute?.id == route.id {
+#if os(macOS)
+                if let front = MacWindows.chatWindows.first, let owner = MacWindows.nav(for: front), owner !== nav { return }
+#else
+                if let front = NotificationManager.shared.activeSceneID, front != nav.sceneID { return }
+#endif
                 handleNotificationRoute(route)
             }
         }
@@ -2800,7 +2875,7 @@ struct RootView: View {
             syncWindowPresenceState(focused: nav.focusedSessionID ?? nav.active)
             if NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
                 for id in visible where model.hasUnread(id) {
-                    model.markRead(id)
+                    model.markReadOnDisplay(id)
                 }
             }
         }
@@ -2816,7 +2891,7 @@ struct RootView: View {
             syncWindowPresenceState(focused: nav.focusedSessionID ?? nav.active)
             if NotificationManager.shared.isWindowActive(wid) {
                 for id in nav.windowVisibleSessionIDs {
-                    model.markRead(id)
+                    model.markReadOnDisplay(id)
                 }
             }
         }
@@ -2824,6 +2899,11 @@ struct RootView: View {
             if let wid = nav.macWindowID {
                 NotificationManager.shared.removeWindow(wid)
             }
+        }
+#else
+        .onDisappear {
+            if model.settingsPresented(in: nav) { model.showSettings = false }
+            NotificationManager.shared.removeWindow(nav.sceneID)
         }
 #endif
         .onChange(of: model.connected) { _, connected in Trace.log("connected", ["connected": connected]) }
@@ -2837,7 +2917,7 @@ struct RootView: View {
                 windowID: nav.presenceWindowID
             )
             if let current, NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
-                model.markRead(current)
+                model.markReadOnDisplay(current)
             }
         }
         .onChange(of: nav.pane) { _, _ in
@@ -2851,7 +2931,7 @@ struct RootView: View {
             guard active else { return }
             if NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
                 for id in nav.windowVisibleSessionIDs {
-                    model.markRead(id)
+                    model.markReadOnDisplay(id)
                 }
             }
             model.syncBadge(force: true)
@@ -2865,12 +2945,12 @@ struct RootView: View {
         guard let wid = nav.macWindowID else { return }
         NotificationManager.shared.updateWindowState(
             windowID: wid,
-            focusedSession: focused,
+            focusedSession: focused.flatMap { nav.windowVisibleSessionIDs.contains($0) ? $0 : nil },
             visibleSessions: nav.windowVisibleSessionIDs
         )
 #else
         NotificationManager.shared.updateWindowState(
-            windowID: AppActivityState.primaryWindowID,
+            windowID: nav.sceneID,
             focusedSession: focused,
             visibleSessions: nav.windowVisibleSessionIDs
         )
@@ -2886,7 +2966,7 @@ struct RootView: View {
             windowID: nav.presenceWindowID
         )
         if NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
-            model.markRead(focused)
+            model.markReadOnDisplay(focused)
         }
     }
 
@@ -2895,7 +2975,7 @@ struct RootView: View {
         if nav.hasPhoneCover {
             nav.dismissPhoneCover(in: nav.active)
         }
-        model.showSettings = false
+        if model.settingsPresented(in: nav) { model.showSettings = false }
         let targetID = nav.resolvedSessionID(route.sessionID)
         nav.open(targetID)
         model.consumePendingNotificationDrafts()
@@ -2942,7 +3022,10 @@ private struct Detail: View {
                         }
                         .buttonStyle(.borderedProminent)
                     }
-                    Button("Show Sidebar") { nav.toggle() }
+                    Button("Show Sidebar") {
+                        if nav.split { nav.keys.columns = .all }
+                        else if !nav.showThreads { nav.toggle() }
+                    }
                 }
             }
         }
@@ -2950,17 +3033,11 @@ private struct Detail: View {
         .splitCover(nav.pendingSplit, spinnerSize: .large)
 #endif
         .fadeSwap(nav.page)
-        .onChange(of: model.homeSessionID, initial: true) { previous, home in
-            guard let home, nav.page == nil, nav.current == nil || nav.current == previous else { return }
-            if let previous, nav.current == previous,
-               SwarmRouting.resolvedSession(previous, replacements: model.createdNew) == home {
-                nav.followRecycledCurrent(from: previous, to: home)
-            } else {
-                nav.open(home)
-            }
+        .onChange(of: model.homeSessionID, initial: true) { previous, _ in
+            nav.restoreDefaultHome(model, replacing: previous)
         }
-        .onChange(of: nav.current) { _, current in
-            if current == nil, nav.page == nil, let home = model.homeSessionID { nav.open(home) }
+        .onChange(of: nav.needsDefaultHome) { _, needed in
+            if needed { nav.restoreDefaultHome(model) }
         }
         .onChange(of: nav.recycledPaneReplacements(in: model.createdNew), initial: true) { _, updates in
             if !updates.isEmpty {

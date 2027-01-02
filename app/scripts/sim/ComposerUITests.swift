@@ -1,6 +1,26 @@
 import Foundation
 import XCTest
 
+@MainActor
+extension XCUIApplication {
+    /// Resolve the first-use prompt before timing a recording. Otherwise
+    /// XCTest can accept it only when it tries to tap Stop.
+    func allowMicrophoneIfRequested() {
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let prompt = system.alerts.matching(NSPredicate(
+            format: "identifier == %@ OR (label CONTAINS %@ AND label CONTAINS[c] %@)",
+            "kTCCServiceMicrophone-alert", "Agentix", "microphone"
+        )).firstMatch
+        guard prompt.waitForExistence(timeout: 2) else { return }
+        let allow = prompt.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "kTCCServiceMicrophone-allow-button", "Allow"
+        )).firstMatch
+        XCTAssertTrue(allow.waitForExistence(timeout: 2) && allow.isHittable)
+        allow.tap()
+        XCTAssertTrue(prompt.waitForNonExistence(timeout: 5))
+    }
+}
+
 /// The composer in Everything, driven by real taps: the iPhone panel opens above the
 /// keyboard, the toolbar opens the model picker, a pick keeps the keyboard up, and
 /// losing focus settles the panel back. Screenshots go to SIM_SHOT_DIR; `/tmp/composer-rec-start` and
@@ -168,7 +188,8 @@ final class ComposerUITests: XCTestCase {
             wait(0.8)
         }
         let voiceFrame = voice.frame
-        app.typeText("Compare the two runs and tell me which one to keep")
+        let sample = "Compare the two runs and tell me which one to keep"
+        app.typeText(sample)
         wait(0.6)
         XCTAssertTrue(app.buttons["Send"].firstMatch.waitForExistence(timeout: 5), "typing must reveal the Send button")
         XCTAssertFalse(voice.exists, "waveform still occupies the toolbar while editing")
@@ -184,6 +205,25 @@ final class ComposerUITests: XCTestCase {
             mark("end")
             wait(0.5)
         }
+
+        // Leaving the app now persists the draft. Exercise the opposite transition
+        // before the next launch, without sending anything to the test server.
+        let input = app.textViews["composer-input"].firstMatch
+        guard input.value as? String == sample else {
+            XCTFail("Unexpected text in the composer after editing")
+            return
+        }
+        input.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        app.typeKey("a", modifierFlags: .command)
+        app.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(voice.waitForExistence(timeout: 5), "clearing the draft must restore voice input")
+        XCTAssertFalse(app.buttons["Send"].exists)
+        XCTAssertEqual(input.value as? String ?? "", "")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(voice.waitForExistence(timeout: 25), "a cleared draft reappeared after relaunch")
+        XCTAssertFalse(app.buttons["Send"].exists)
     }
 
     func testProgressOverlay() throws {
@@ -313,7 +353,8 @@ final class ComposerUITests: XCTestCase {
         func mark(_ name: String) { FileManager.default.createFile(atPath: "/tmp/composer-rec-\(name)", contents: Data()) }
         let app = XCUIApplication()
         app.launchArguments = ["-base", env["SIM_BASE_URL"] ?? "http://127.0.0.1:41180", "-token", "mock",
-                               "-appearance", env["SIM_APPEARANCE"] ?? "light", "-paneTabs", "", "-noNotifyPrompt", "YES"]
+                               "-appearance", env["SIM_APPEARANCE"] ?? "light", "-paneTabs", "",
+                               "-noNotifyPrompt", "YES", "-hubScope", UUID().uuidString]
         app.launch()
         let voice = app.buttons["Voice input"].firstMatch
         XCTAssertTrue(voice.waitForExistence(timeout: 25), "the composer did not load")
@@ -327,9 +368,7 @@ final class ComposerUITests: XCTestCase {
                 XCTAssertTrue(item.waitForExistence(timeout: 5) && item.isHittable)
                 item.tap()
             }
-            let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-                .alerts["kTCCServiceMicrophone-alert"].buttons["kTCCServiceMicrophone-allow-button"].firstMatch
-            if allow.waitForExistence(timeout: 2) { allow.tap() }
+            app.allowMicrophoneIfRequested()
             let button = app.buttons[finish].firstMatch
             XCTAssertTrue(button.waitForExistence(timeout: 8), "recording did not start")
             wait(2.5)
@@ -340,6 +379,9 @@ final class ComposerUITests: XCTestCase {
         wait(0.6)
         dictate("Stop recording")
         capture("voice-stopped")
+        let transcript = app.textViews["composer-input"].firstMatch.value as? String
+        XCTAssertTrue(transcript?.contains("Please compare the two builds") == true,
+                      "Stopping must keep a transcript from the captured audio")
         XCTAssertFalse(app.keyboards.firstMatch.exists, "the stop button raised the keyboard")
         // With a draft, hands-free dictation is in the + menu.
         app.buttons["Add photos or files"].firstMatch.tap()

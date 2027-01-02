@@ -8,30 +8,50 @@ struct ArchiveUndoToast: View {
     let onDismiss: () -> Void
 
     var body: some View {
+        FeedbackPill(title: "Archived \(title)", icon: "archivebox", actionTitle: "Undo",
+                     action: onUndo, onDismiss: onDismiss, titleLines: 1)
+    }
+}
+
+struct FeedbackPill: View {
+    let title: String
+    let icon: String
+    let actionTitle: String?
+    let action: () -> Void
+    let onDismiss: () -> Void
+    var titleLines: Int? = nil
+
+    private var target: CGFloat { isMac ? 22 : 44 }
+
+    var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "archivebox")
+            Image(systemName: icon)
                 .font(.system(size: ui(13), weight: .medium))
                 .foregroundStyle(Color.ink2)
                 .fixedSize()
-            Text("Archived \(title)")
+            Text(title)
                 .font(.ui(size: 13.5, weight: .medium))
                 .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Button("Undo", action: onUndo)
+                .lineLimit(titleLines)
+                .fixedSize(horizontal: false, vertical: true)
+            if let actionTitle {
+                Button(action: action) {
+                    Text(actionTitle)
+                        .font(.ui(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: target, minHeight: target)
+                        .hitArea(.capsule)
+                }
                 .buttonStyle(.plain)
-                .font(.ui(size: 13.5, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
                 .fixedSize()
                 .layoutPriority(1)
-                .hitArea(.capsule)
+            }
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: ui(10.5), weight: .semibold))
                     .foregroundStyle(Color.ink2)
-                    .frame(width: 22, height: 22)
+                    .frame(width: target, height: target)
                     .hitArea(.circle)
             }
             .buttonStyle(.plain)
@@ -40,8 +60,8 @@ struct ArchiveUndoToast: View {
             .accessibilityLabel("Dismiss")
         }
         .padding(.leading, 14)
-        .padding(.trailing, 8)
-        .padding(.vertical, 8)
+        .padding(.trailing, isMac ? 8 : 2)
+        .padding(.vertical, isMac ? 8 : 3)
         .glassPanel(Capsule())
         .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
         .padding(.horizontal, 16)

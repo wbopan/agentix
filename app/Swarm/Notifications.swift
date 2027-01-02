@@ -180,6 +180,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var activity = AppActivityState(isMac: true)
 #else
     @ObservationIgnored private var activity = AppActivityState(isMac: false)
+    @ObservationIgnored private var scenes = SceneSessions()
 #endif
     @ObservationIgnored private var lastInteractionAt = Date()
     @ObservationIgnored private var activeSessionID: String?
@@ -595,12 +596,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         guard let sid = payload.sessionID, !sid.isEmpty else {
             return [.banner, .list, .sound]
         }
-        if isFrontmostForSuppression, isCurrentlyViewing(sessionID: sid) {
-            model?.markRead(sid, force: true)
-            model?.syncBadge(force: true)
-            clearDelivered(sessionID: sid)
-            return []
-        }
+        // Delivery can lag behind a manual mark or an unread reply above the
+        // viewport. Suppressing this banner says nothing about what was read.
+        if isFrontmostForSuppression, isCurrentlyViewing(sessionID: sid) { return [] }
         return [.banner, .list, .sound]
     }
 
@@ -644,12 +642,31 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     func isWindowActive(_ windowID: String?) -> Bool {
         guard isAppActive else { return false }
 #if os(macOS)
-        guard let windowID, !windowID.isEmpty else { return true }
+        // A second window can mount a chat before AppKit binds its identity.
+        // The binding callback checks again once the window is on screen.
+        guard let windowID, !windowID.isEmpty else { return false }
         return Self.queryVisibleWindowOrder().contains(windowID)
 #else
-        return true
+        guard let windowID, windowID != AppActivityState.primaryWindowID else { return true }
+        return scenes.isActive(windowID)
 #endif
     }
+
+#if os(iOS)
+    var activeSceneID: String? { scenes.front }
+
+    func setSceneActive(_ id: String, active: Bool) {
+        scenes.activate(id, active)
+        projectScenes()
+        activeSessionID = activity.effectiveSession(visibleWindowOrder: [])
+        recomputePresence(immediate: true)
+    }
+
+    private func projectScenes() {
+        activity.setFocusedSession(scenes.focused)
+        activity.setVisibleSessions(scenes.visible)
+    }
+#endif
 
     private func dispatchNotificationResponse(
         actionID: String,
@@ -744,7 +761,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 await postLocalReplyFailure(
                     title: payload.title ?? "Agentix",
                     subtitle: "Question expired",
-                    body: text,
+                    body: "Your answer was saved as a draft.",
                     sessionID: sessionID
                 )
             }
@@ -754,8 +771,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             saveFailedReplyDraft(sessionID: sessionID, text: text)
             await postLocalReplyFailure(
                 title: payload.title ?? "Agentix",
-                subtitle: "Reply not sent",
-                body: text,
+                subtitle: "Delivery unconfirmed",
+                body: "Your reply was saved as a draft. Check the chat before resending.",
                 sessionID: sessionID
             )
         }
@@ -828,7 +845,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
     private func saveFailedReplyDraft(sessionID: String, text: String) {
         var stored = UserDefaults.standard.dictionary(forKey: NotificationConstants.pendingDraftsKey) as? [String: String] ?? [:]
-        stored[sessionID] = text
+        let previous = stored[sessionID] ?? ""
+        stored[sessionID] = previous.isEmpty || previous == text ? text : previous + "\n" + text
         UserDefaults.standard.set(stored, forKey: NotificationConstants.pendingDraftsKey)
         model?.consumePendingNotificationDrafts()
     }
@@ -897,9 +915,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
     func updateWindowState(windowID: String, focusedSession: String?, visibleSessions: Set<String>) {
         let previousEffective = activeSessionID
+#if os(macOS)
         activity.setFocusedSession(focusedSession, forWindow: windowID)
         activity.setVisibleSessions(visibleSessions, forWindow: windowID)
-#if os(macOS)
         let visibleIDs = Self.queryVisibleWindowOrder()
         let nextEffective = activity.effectiveSession(visibleWindowOrder: visibleIDs)
         let appActive = Self.queryMacAppIsActive()
@@ -913,6 +931,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         activity.macHasVisibleWindow = hasWindow
         recomputePresence(immediate: true)
 #else
+        scenes.update(windowID, focus: focusedSession, visible: visibleSessions)
+        projectScenes()
         let nextEffective = activity.effectiveSession(visibleWindowOrder: [])
         guard previousEffective != nextEffective else { return }
         activeSessionID = nextEffective
@@ -921,10 +941,12 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func removeWindow(_ windowID: String) {
-        activity.removeWindow(windowID)
 #if os(macOS)
+        activity.removeWindow(windowID)
         syncMacActivityState()
 #else
+        scenes.remove(windowID)
+        projectScenes()
         activeSessionID = activity.effectiveSession(visibleWindowOrder: [])
         recomputePresence(immediate: true)
 #endif
@@ -982,11 +1004,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             needsRecompute = true
         }
 #else
-        let resolvedWindowID = windowID ?? AppActivityState.primaryWindowID
-        activity.setFocusedSession(activeSession, forWindow: resolvedWindowID)
-        if let visibleSessions {
-            activity.setVisibleSessions(visibleSessions, forWindow: resolvedWindowID)
-        }
+        let resolvedWindowID = windowID ?? scenes.front ?? AppActivityState.primaryWindowID
+        scenes.update(resolvedWindowID, focus: activeSession, visible: visibleSessions, interacted: true)
+        projectScenes()
         let nextEffective = activity.effectiveSession(visibleWindowOrder: [])
         if activeSessionID != nextEffective {
             activeSessionID = nextEffective
@@ -1036,7 +1056,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 nextVisibleWindows: visibleIDs
             )
             for sid in sessionsToRead {
-                model.markRead(sid)
+                model.markReadOnDisplay(sid)
             }
         }
     }
@@ -1045,6 +1065,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     private func setScreenLocked(_ locked: Bool) {
         guard activity.screenLocked != locked else { return }
         activity.screenLocked = locked
+#if os(macOS)
+        if locked { MacWindows.suspendRecordingWindows() }
+#endif
         if !locked {
             lastInteractionAt = Date()
             activity.isIdle = false
@@ -1127,6 +1150,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
     func resetForServerSwitch() {
         pendingRoute = nil
+#if os(iOS)
+        scenes = SceneSessions()
+#endif
         activity.focusedSessions.removeAll()
         activity.visibleSessions.removeAll()
         activeSessionID = nil
@@ -1183,7 +1209,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 MainActor.assumeIsolated { self?.syncMacActivityState(activeOverride: false) }
             }
         )
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification, NSWindow.didDeminiaturizeNotification] {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification,
+                     NSWindow.didDeminiaturizeNotification, NSWindow.didChangeOcclusionStateNotification] {
             appObservers.append(
                 center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.syncMacActivityState() }
@@ -1258,7 +1285,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private static func queryVisibleWindowOrder(excluding closingWindow: NSWindow? = nil) -> [String] {
-        MacWindows.visibleChatWindowIDs(excluding: closingWindow)
+        MacWindows.visibleChatWindowIDs(excluding: closingWindow, requireExposure: true)
     }
 
     private static func queryMacHasVisibleWindow(excluding closingWindow: NSWindow? = nil) -> Bool {
@@ -1266,7 +1293,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private static func hasActiveMacWindow() -> Bool {
-        MacWindows.hasVisibleChatWindow() && (NSApp.keyWindow != nil || NSApp.mainWindow != nil)
+        queryMacHasVisibleWindow() && (NSApp.keyWindow != nil || NSApp.mainWindow != nil)
     }
 #endif
 }

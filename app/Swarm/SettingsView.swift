@@ -113,7 +113,7 @@ final class SettingsData {
     var policiesVersion: Int = 0
     var policiesBackendAvailable = false
     var resettingEgressGuard = false
-    var toastMessage: String?
+    private var notices = ToastCenter()
     /// The pane whose `Advanced…` sheet is open.
     var advancedPane: SettingsPane?
 
@@ -124,15 +124,18 @@ final class SettingsData {
     @ObservationIgnored private var isFlushingPolicies = false
     @ObservationIgnored private var sandboxRequestSeq = 0
 
-    var activeToast: String? { toastMessage ?? runtime.toastMessage }
+    var activeToast: String? { notices.first?.text ?? runtime.toastMessage }
 
     func showToast(_ message: String) {
-        toastTask?.cancel()
-        toastMessage = message
+        notices.show(message)
+        guard toastTask == nil else { return }
         toastTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3.2))
-            guard !Task.isCancelled else { return }
-            self?.toastMessage = nil
+            while let notice = self?.notices.first {
+                try? await Task.sleep(for: .seconds(3.2))
+                guard !Task.isCancelled else { return }
+                self?.notices.dismiss(notice.id)
+            }
+            self?.toastTask = nil
         }
     }
 
@@ -155,7 +158,8 @@ final class SettingsData {
             sandboxRequestSeq += 1
             resettingEgressGuard = false
             toastTask?.cancel()
-            toastMessage = nil
+            toastTask = nil
+            notices = ToastCenter()
             advancedPane = nil
         }
         async let cfg: Void = loadConfig(model, api: api, refresh: refresh)
@@ -199,7 +203,7 @@ final class SettingsData {
             loadedExtras = true
         } catch {
             if api.scope == API.serverScope, !isCancellation(error) {
-                instructionsError = error.localizedDescription
+                instructionsError = UserFacingError.describe(error)
             }
         }
     }
@@ -244,7 +248,7 @@ final class SettingsData {
                     resetPoliciesState()
                     model.overviewExpiryHours = SettingsDefaults.overviewSignalExpiryHours
                 } else if notifyOnTransientError {
-                    showToast(error.localizedDescription)
+                    showToast(UserFacingError.describe(error))
                 }
             }
             return false
@@ -345,7 +349,7 @@ final class SettingsData {
                 if !Task.isCancelled {
                     policies = confirmedPolicies
                     model.overviewExpiryHours = confirmedPolicies.effectiveOverviewSignalExpiryHours(defaults: policiesDefaults)
-                    showToast(error.localizedDescription)
+                    showToast(UserFacingError.describe(error))
                 }
                 return
             }
@@ -385,7 +389,7 @@ final class SettingsData {
                         cur.runtime = rt
                         config.value = cur
                     }
-                    showToast(error.localizedDescription)
+                    showToast(UserFacingError.describe(error))
                 }
             }
         }
@@ -406,7 +410,7 @@ final class SettingsData {
             } catch {
                 guard api.scope == API.serverScope else { return }
                 if !isCancellation(error) {
-                    showToast(error.localizedDescription)
+                    showToast(UserFacingError.describe(error))
                 }
             }
         }
@@ -442,7 +446,7 @@ final class SettingsData {
                 config.error = nil
             } catch {
                 guard api.scope == API.serverScope else { return }
-                if !isCancellation(error) { config.error = error.localizedDescription }
+                if !isCancellation(error) { config.error = UserFacingError.describe(error) }
                 if let fresh = try? await api.config(), api.scope == API.serverScope { config.value = fresh }
             }
         }
@@ -702,6 +706,12 @@ struct SettingsView: View {
             }
         }
         .settingsSheets(data, editingRule: $editingRule, model: model)
+        .onChange(of: model.requestedSettingsPane, initial: true) { _, target in
+            guard let target else { return }
+            searchQuery = ""
+            path = [target]
+            model.requestedSettingsPane = nil
+        }
         .settingsToast(data.activeToast)
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
@@ -813,7 +823,8 @@ enum AboutInfo {
     static var version: String {
         let info = Bundle.main.infoDictionary
         let v = info?["CFBundleShortVersionString"] as? String ?? "?"
-        return v
+        guard let build = info?["CFBundleVersion"] as? String else { return v }
+        return "\(v) (\(build))"
     }
 }
 
@@ -862,6 +873,13 @@ struct MacSettingsWindow: View {
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 720, idealWidth: 780, minHeight: 520, idealHeight: 680)
         .settingsSheets(data, editingRule: $editingRule, model: model)
+        .onChange(of: model.requestedSettingsPane, initial: true) { _, target in
+            guard let target else { return }
+            searchQuery = ""
+            selectedHit = nil
+            pane = target
+            model.requestedSettingsPane = nil
+        }
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
         .background {

@@ -41,11 +41,14 @@ enum MacWindows {
 
     /// Visible, non-miniaturized chat window IDs ordered front-to-back (key window first, then main,
     /// then remaining visible chat windows). Excludes `closing` during `willCloseNotification`.
-    static func visibleChatWindowIDs(excluding closing: NSWindow? = nil) -> [String] {
+    /// Presence requires exposed content. Reopen and last-close handling still
+    /// count ordered windows behind another window or on a different Space.
+    static func visibleChatWindowIDs(excluding closing: NSWindow? = nil, requireExposure: Bool = false) -> [String] {
         var ordered: [NSWindow] = []
         var seen: Set<String> = []
         func appendIfVisible(_ w: NSWindow?) {
             guard let w, w !== closing, w.isVisible, !w.isMiniaturized else { return }
+            if requireExposure, !w.occlusionState.contains(.visible) || w.alphaValue == 0 { return }
             let id = windowID(for: w)
             if seen.insert(id).inserted { ordered.append(w) }
         }
@@ -197,6 +200,7 @@ enum MacWindows {
         guard let chatNav = nav(for: window) else { return }
         chatNav.rootHost.flushDraft()
         chatNav.loadedPaneHost?.flushDraft()
+        chatNav.appModel?.drafts.flush()
     }
 
     /// Flushes chat drafts and awaits any registered pre-close guard (such as Wiki auto-saves)
@@ -295,9 +299,27 @@ enum MacWindows {
         installLifecycleObservers()
     }
 
+    static func suspendRecordingWindows() {
+        for window in chatWindows {
+            guard let nav = nav(for: window), nav.isVoiceRecording else { continue }
+            nav.suspendAllComposerVoice()
+            nav.keys.feedback.show("Dictation interrupted")
+        }
+    }
+
     private static func installLifecycleObservers() {
         guard !observersInstalled else { return }
         observersInstalled = true
+        _ = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
+                                                             object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { suspendRecordingWindows() }
+        }
+        _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                                   object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                for window in chatWindows { flushDrafts(in: window) }
+            }
+        }
         NotificationCenter.default.addObserver(
             lifecycleObserver,
             selector: #selector(WindowLifecycleObserver.handleWillClose(_:)),
@@ -326,7 +348,9 @@ enum MacWindows {
         hasAdoptedAnyChatWindow = true
         tracked.add(window)
         window.tabbingMode = .disallowed
-        if UserDefaults.standard.string(forKey: "macWindow") == nil, window.setFrameAutosaveName(frameName) {
+        if let previous = chatWindows.first(where: { $0 !== window && $0.isVisible }) {
+            _ = window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX + 22, y: previous.frame.maxY - 22))
+        } else if UserDefaults.standard.string(forKey: "macWindow") == nil, window.setFrameAutosaveName(frameName) {
             window.setFrameUsingName(frameName)
         }
         applyWindowSizeArgument(window)

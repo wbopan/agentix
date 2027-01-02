@@ -75,6 +75,7 @@ final class PageWebHost {
     /// How far the native toolbar reaches over the page, for a page that runs up under it.
     @ObservationIgnored private var top: CGFloat = 0
     @ObservationIgnored private var ready = false
+    @ObservationIgnored private var postIDs = ChannelPostIDs()
     @ObservationIgnored private var queue: [String] = []
     @ObservationIgnored private let page: String
     @ObservationIgnored private var tab: String
@@ -139,7 +140,9 @@ final class PageWebHost {
 
     func command(_ name: String) { run("Page.command(\(Self.literal(name)))") }
 
-    func select(_ name: String) { run("Page.select(\(Self.literal(name)))") }
+    func select(_ name: String) {
+        run("document.getElementById('timeline')?.agentixPostReveal?.abort(); Page.select(\(Self.literal(name)))")
+    }
 
     func setTop(_ value: CGFloat) {
         guard value != top else { return }
@@ -185,27 +188,18 @@ final class PageWebHost {
         webView.stopLoading()
     }
 
-#if os(macOS)
-    /// Flushes any queued Wiki/instruction auto-saves before closing a window.
-    /// Returns true only when no unsaved, empty, conflicting, or failed drafts remain.
+    /// The editor vetoes a close for empty, conflicting or unsaved drafts.
     func flushPendingSaves() async -> Bool {
         guard ready else { return true }
-        do {
-            let result = try await webView.callAsyncJavaScript(
-                "return await (window.Page && window.Page.flushPendingSaves ? window.Page.flushPendingSaves() : { ok: true })",
-                arguments: [:],
-                in: nil,
-                in: .page
-            )
-            if let dict = result as? [String: Any], let ok = dict["ok"] as? Bool {
-                return ok
+        return await withCheckedContinuation { done in
+            webView.callAsyncJavaScript(
+                "return (await window.Page.flushPendingSaves()).ok === true",
+                arguments: [:], in: nil, in: .page
+            ) { result in
+                done.resume(returning: (try? result.get()) as? Bool == true)
             }
-            return false
-        } catch {
-            return false
         }
     }
-#endif
 
     private func run(_ js: String) {
         guard ready else { queue.append(js); return }
@@ -217,18 +211,105 @@ final class PageWebHost {
         return String(decoding: data, as: UTF8.self).dropFirst().dropLast().description
     }
 
+    private func startPage() {
+        let d = UserDefaults.standard
+        var launch: [String: String] = [:]
+        if let v = d.string(forKey: "memoryFile") { launch["file"] = v }
+        if let v = d.string(forKey: "memoryDays") { launch["days"] = v }
+        launch.merge(launchExtra) { _, new in new }
+        let opts: [String: Any] = ["page": page, "tab": tab, "theme": theme, "platform": isMac ? "mac" : "ios", "windowActive": windowActive, "launch": launch, "top": Double(top)]
+        let json = (try? JSONSerialization.data(withJSONObject: opts)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        webView.evaluateJavaScript("Page.init(\(json))")
+    }
+
+    func openWikiFile(_ path: String) async -> Bool {
+        // Reuse the page's launch contract on a warm link. A conflicting editor
+        // must be left intact until its owner has resolved the pending changes.
+        if ready, !(await flushPendingSaves()) { return false }
+        guard !Task.isCancelled else { return false }
+        launchExtra["file"] = path
+        if ready { startPage() }
+        return true
+    }
+
+    /// Use the timeline's own scrolling and selection so the diagram stays in
+    /// sync. Scrolling to the top requests older pages. A different selection
+    /// cancels this task and navigating away tears down the page.
+    func revealPost(_ number: Int, in channel: String) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(8)
+        let request = UUID().uuidString
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, ready, postIDs.channel == channel, !postIDs.rows.isEmpty else { continue }
+            let seq = postIDs.rows[number]
+            if seq == nil, let first = postIDs.rows.keys.min(), first <= number { return false }
+            let result: String = await withCheckedContinuation { done in
+                webView.callAsyncJavaScript("""
+                    const timeline = document.getElementById('timeline');
+                    const posts = document.getElementById('posts');
+                    if (!timeline || !posts || posts.style.opacity || !timeline.clientHeight) return '';
+                    if (timeline.agentixPostReveal?.id !== request) {
+                        timeline.agentixPostReveal?.abort();
+                        const move = timeline.agentixPostReveal = new AbortController();
+                        move.id = request;
+                        for (const name of ['wheel', 'touchstart', 'pointerdown', 'keydown', 'focusin']) {
+                            document.addEventListener(name, () => move.abort(), { capture: true, signal: move.signal });
+                        }
+                    }
+                    const move = timeline.agentixPostReveal;
+                    if (move.signal.aborted) return 'cancelled';
+                    if (!seq) {
+                        // Initial rendering can still be following the newest post.
+                        if (timeline.scrollTop > 0) timeline.scrollTop = 0;
+                        return '';
+                    }
+                    const row = posts.querySelector('article.post[data-seq="' + seq + '"]');
+                    if (!row) return '';
+                    // WebKit replaces estimated post heights even after a few seconds.
+                    // Keep the post aligned until input, allowing free scrolling past it.
+                    const height = timeline.clientHeight;
+                    row.style.contentVisibility = 'visible';
+                    const fraction = row.offsetTop / Math.max(1, timeline.scrollHeight);
+                    // Follow the reading line used by channels/sync.ts.
+                    const margin = 20 + (height - 60) * fraction - row.offsetHeight / 2;
+                    row.style.scrollMarginTop = Math.max(0, Math.min(height - row.offsetHeight, margin)) + 'px';
+                    row.style.scrollSnapAlign = 'start';
+                    timeline.style.scrollSnapType = 'y mandatory';
+                    move.signal.onabort = () => {
+                        timeline.style.removeProperty('scroll-snap-type');
+                        row.style.removeProperty('scroll-snap-align');
+                        row.style.removeProperty('scroll-margin-top');
+                        row.style.removeProperty('content-visibility');
+                        move.signal.onabort = null;
+                    };
+                    const align = () => row.scrollIntoView({ block: 'start', behavior: 'instant' });
+                    align();
+                    await new Promise(resolve => setTimeout(resolve, 320));
+                    if (move.signal.aborted) return 'cancelled';
+                    if (!row.isConnected) {
+                        move.abort();
+                        delete timeline.agentixPostReveal;
+                        return '';
+                    }
+                    // The page can still follow the newest post for its first frames.
+                    align();
+                    row.click();
+                    timeline.style.scrollSnapType = 'y proximity';
+                    return 'found';
+                    """, arguments: ["seq": seq.map(String.init) ?? "", "request": request], in: nil, in: .page) { response in
+                    done.resume(returning: (try? response.get()) as? String ?? "")
+                }
+            }
+            if result == "found" || result == "cancelled" { return true }
+        }
+        return false
+    }
+
     fileprivate func receive(_ body: [String: Any]) {
         switch body["op"] as? String {
         case "ready":
-            let d = UserDefaults.standard
-            var launch: [String: String] = [:]
-            if let v = d.string(forKey: "memoryFile") { launch["file"] = v }
-            if let v = d.string(forKey: "memoryDays") { launch["days"] = v }
-            launch.merge(launchExtra) { _, new in new }
-            let opts: [String: Any] = ["page": page, "tab": tab, "theme": theme, "platform": isMac ? "mac" : "ios", "windowActive": windowActive, "launch": launch, "top": Double(top)]
-            let json = (try? JSONSerialization.data(withJSONObject: opts)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
             ready = true
-            webView.evaluateJavaScript("Page.init(\(json))")
+            startPage()
             queue.forEach { webView.evaluateJavaScript($0) }
             queue.removeAll()
 #if os(iOS)
@@ -264,6 +345,9 @@ final class PageWebHost {
                 let text = (try? JSONSerialization.data(withJSONObject: answer)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
                 reply(id, 200, text)
             }
+        case "channels":
+            postIDs.select(body["selected"] as? String ?? "")
+            onMessage?(body)
         default:
             onMessage?(body)
         }
@@ -284,6 +368,10 @@ final class PageWebHost {
                     text = String(decoding: data, as: UTF8.self)
                 default:
                     let data = try await api.data(path)
+                    if page == "channels", path.hasPrefix("/api/posts?"), !postIDs.channel.isEmpty,
+                       let rows = try? await API.decode([ChannelPostIDs.Row].self, from: data) {
+                        postIDs.include(rows)
+                    }
                     if body?["as"] as? String == "dataURL" {
                         let url = "data:image/png;base64," + data.base64EncodedString()
                         text = String(decoding: try JSONSerialization.data(withJSONObject: [url]), as: UTF8.self)
@@ -393,6 +481,7 @@ struct PageChrome: ViewModifier {
 /// ~/.claude/CLAUDE.md) are items in the tree under Changes.
 struct MemoryView: View {
     @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var host: PageWebHost?
@@ -433,6 +522,11 @@ struct MemoryView: View {
 #endif
             .onAppear {
                 let h = host ?? PageWebHost(page: "memory", tab: "")
+                nav.keys.wikiHost = h
+                if case .wikiFile(let file) = nav.keys.pageLink {
+                    h.launchExtra["file"] = file
+                    nav.keys.pageLink = nil
+                }
                 host = h
                 h.api = { [model] in model.api }
                 h.setTheme(colorScheme == .dark ? "dark" : "light")
@@ -445,7 +539,15 @@ struct MemoryView: View {
                 }
 #endif
             }
+            .task(id: nav.keys.pageLink) {
+                guard let host, case .wikiFile(let path) = nav.keys.pageLink else { return }
+                let opened = await host.openWikiFile(path)
+                guard !Task.isCancelled, nav.keys.pageLink == .wikiFile(path) else { return }
+                nav.keys.pageLink = nil
+                if !opened { nav.keys.feedback.show("Resolve the unsaved Wiki edit before opening another file.") }
+            }
             .onDisappear {
+                if nav.keys.wikiHost === host { nav.keys.wikiHost = nil }
 #if os(macOS)
                 if let window = hostedWindow {
                     MacWindows.clearCloseGuard(for: window)
@@ -455,6 +557,32 @@ struct MemoryView: View {
                 host = nil
             }
             .onChange(of: colorScheme) { _, c in host?.setTheme(c == .dark ? "dark" : "light") }
+    }
+}
+
+/// Board links use the number within a channel. The timeline indexes the same
+/// posts by their global sequence. Retain only that mapping for the active feed,
+/// including pages fetched by scrolling, without another network request.
+struct ChannelPostIDs {
+    struct Row: Decodable, Sendable {
+        let channel: String
+        let seq: Int
+        let n: Int?
+    }
+
+    private(set) var channel = ""
+    private(set) var rows: [Int: Int] = [:]
+
+    mutating func select(_ name: String) {
+        guard channel != name else { return }
+        channel = name
+        rows.removeAll()
+    }
+
+    mutating func include(_ page: [Row]) {
+        for row in page where row.channel == channel {
+            rows[row.n ?? row.seq] = row.seq
+        }
     }
 }
 
@@ -473,10 +601,11 @@ struct ChannelsView: View {
     @Environment(Nav.self) private var nav
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @AppStorage("channel") private var channel = ""
+    @AppStorage("channel") private var lastChannel = ""
+    @State private var channel = ""
     @State private var host: PageWebHost?
     @State private var channels: [ChannelRow] = []
-
+    @State private var requestedPost: Int?
 
     private var title: String { channel.isEmpty ? "All Channels" : "# " + channel }
 
@@ -506,7 +635,9 @@ struct ChannelsView: View {
 
     private var pick: Binding<String> {
         Binding(get: { channel }, set: { name in
+            requestedPost = nil
             channel = name
+            lastChannel = name
             host?.select(name)
         })
     }
@@ -546,6 +677,13 @@ struct ChannelsView: View {
 #endif
             host = h
             h.api = { [model] in model.api }
+            if case .channel(let name, let post) = nav.keys.pageLink {
+                channel = name
+                requestedPost = post
+                nav.keys.pageLink = nil
+            } else {
+                channel = lastChannel
+            }
             if !channel.isEmpty { h.launchExtra = ["channel": channel] }
             h.onLooks = { [model] ids in
                 await Mentions.refresh(model)
@@ -569,7 +707,15 @@ struct ChannelsView: View {
                         return ChannelRow(name: name, posts: c["posts"] as? Int ?? 0, last: last)
                     }
                     if list != channels { channels = list }
-                    if let s = body["selected"] as? String, s != channel { channel = s }
+                    if let selection = body["selected"] as? String, selection != channel {
+                        if !channel.isEmpty && selection.isEmpty && !list.contains(where: { $0.name == channel }) {
+                            nav.keys.feedback.show("Channel unavailable in this time range")
+                        } else {
+                            lastChannel = selection
+                        }
+                        requestedPost = nil
+                        channel = selection
+                    }
                 case "open":
                     if let c = body["conversation"] as? String { nav.open(c) }
                 default:
@@ -577,6 +723,20 @@ struct ChannelsView: View {
                 }
             }
             h.setTheme(colorScheme == .dark ? "dark" : "light")
+        }
+        .onChange(of: nav.keys.pageLink) { _, link in
+            guard let host, case .channel(let name, let post) = link else { return }
+            channel = name
+            host.select(name)
+            requestedPost = post
+            nav.keys.pageLink = nil
+        }
+        .task(id: requestedPost.map { "\(channel)#\($0)" }) {
+            guard let host, let requestedPost else { return }
+            let reached = await host.revealPost(requestedPost, in: channel)
+            guard !Task.isCancelled, self.requestedPost == requestedPost else { return }
+            self.requestedPost = nil
+            if !reached { nav.keys.feedback.show("Post unavailable in this channel") }
         }
         .onDisappear {
             host?.tearDown()

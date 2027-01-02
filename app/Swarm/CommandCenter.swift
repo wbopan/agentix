@@ -4,8 +4,8 @@ import SwiftUI
 import AppKit
 #endif
 
-/// ⌘K / ⌘P / ⇧⌘P / ⌘O: one field for every agent and every command (VS Code's command palette). Without a prefix it
-/// mixes agents and commands; ">" keeps to commands, "@" to agents. Commands act on the agent shown
+/// ⌘K searches message bodies. ⌘P mixes commands, agents and matching messages.
+/// In that list, ">" keeps to commands, "@" to agents. Commands act on the agent shown
 /// at the left of the field: the conversation the keyboard was in, or an agent picked with ⇥. A
 /// command that needs more (a name, a model, a section) carries on in the same field.
 struct CommandCenter: View {
@@ -18,6 +18,7 @@ struct CommandCenter: View {
     let step: CommandStep?
 
     @State private var query: String
+    @State private var messagesOnly: Bool
     /// Moves when the field gets a mode prefix (">", "@") that the caret must stay after.
     @State private var prefixSignal: Int
     /// Bumped whenever the search field must take (or re-take) keyboard focus.
@@ -27,11 +28,19 @@ struct CommandCenter: View {
     /// Bumped when programmatic text (mode prefix or popped query) should place the caret at end.
     @State private var caretToEndToken: Int
     @State private var picked = 0
+    @State private var searchFailed = false
+    @State private var searchAttempt = 0
+
+    private struct BodySearch: Equatable {
+        var term: String
+        var attempt: Int
+    }
     @State private var matches: [SearchHit] = []
     @State private var matchedQuery = ""
 #if os(macOS)
     @State private var paletteKeys = MacKeyMonitor()
     @State private var escapeSignal = 0
+    @State private var windowSignal = 0
 #endif
     @State private var moveStep = 0
     @State private var moveSignal = 0
@@ -51,6 +60,7 @@ struct CommandCenter: View {
 
     init(request: PaletteRequest, step: CommandStep?) {
         self.request = request
+        _messagesOnly = State(initialValue: request.messagesOnly)
         self.step = step
         _stack = State(initialValue: step.map { [$0] } ?? [])
         if case .input(_, _, let initial, _)? = step {
@@ -86,6 +96,8 @@ struct CommandCenter: View {
         var checked = false
         var archived = false
         var keys: String?
+        var message: String?
+        var matchedAt: Double?
     }
 
     private enum Mark {
@@ -114,11 +126,24 @@ struct CommandCenter: View {
     // MARK: Rows
 
     private var bodyQuery: String {
-        guard stack.isEmpty, !query.hasPrefix(">"), !query.hasPrefix("@") else { return "" }
+        guard stack.isEmpty, messagesOnly || !(query.hasPrefix(">") || query.hasPrefix("@")) else { return "" }
         return query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private func searchRow(_ hit: SearchHit) -> Row {
+        Row(id: hit.id, kind: .agent, title: hit.title, detail: hit.snippet,
+            mark: .conversation(hit.id), archived: index.archived.contains(hit.id),
+            message: hit.source == "title" ? nil : hit.sourceId,
+            matchedAt: hit.source == "title" ? nil : hit.ts)
+    }
+
     private var rows: [Row] {
+        // A similarly named chat or command must never steal Return from a
+        // message match, even while the request is still in flight.
+        if messagesOnly {
+            guard !bodyQuery.isEmpty, matchedQuery == bodyQuery else { return [] }
+            return matches.filter { $0.source != "title" }.map(searchRow)
+        }
         if let top = stack.last {
             guard case .pick(_, let choices) = top else { return [] }
             let all = choices.map { c in
@@ -144,10 +169,11 @@ struct CommandCenter: View {
         for hit in matches {
             if let i = positions[hit.id] {
                 result[i].detail = hit.snippet
+                result[i].message = hit.source == "title" ? nil : hit.sourceId
+                result[i].matchedAt = hit.source == "title" ? nil : hit.ts
             } else {
                 positions[hit.id] = result.count
-                result.append(Row(id: hit.id, kind: .agent, title: hit.title, detail: hit.snippet,
-                                  mark: .conversation(hit.id), archived: index.archived.contains(hit.id)))
+                result.append(searchRow(hit))
             }
         }
         return result
@@ -309,6 +335,7 @@ struct CommandCenter: View {
                     moveStep = delta
                     moveSignal &+= 1
                 },
+                onNewWindow: { windowSignal &+= 1 },
                 onEscape: {
                     escapeSignal &+= 1
                 }
@@ -321,6 +348,20 @@ struct CommandCenter: View {
         .onChange(of: nav.keys.palette?.id) { _, activeID in
             if activeID != request.id { paletteKeys.stop() }
         }
+        .onChange(of: windowSignal) { _, _ in
+            guard rows.indices.contains(picked), let open = nav.keys.openWindow else { return }
+            let row = rows[picked]
+            switch row.kind {
+            case .agent:
+                close()
+                open(WindowLaunch(session: row.id, message: row.message, searchQuery: bodyQuery))
+            case .command(let cmd):
+                guard let page = Page(rawValue: cmd.id) else { return }
+                close()
+                open(WindowLaunch(page: page))
+            default: break
+            }
+        }
         .onChange(of: moveSignal) { _, _ in
             if moveStep != 0 { move(moveStep, rows) }
         }
@@ -328,14 +369,16 @@ struct CommandCenter: View {
             back(closing: true)
         }
 #endif
-        .task(id: bodyQuery) {
+        .task(id: BodySearch(term: bodyQuery, attempt: searchAttempt)) {
             let term = bodyQuery
             matchedQuery = ""
+            searchFailed = false
             guard !term.isEmpty else { return }
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
             let hits = try? await model.api.searchSessions(term, bodiesOnly: true)
             guard !Task.isCancelled, term == bodyQuery else { return }
+            searchFailed = hits == nil
             matches = hits ?? []
             matchedQuery = term
         }
@@ -344,6 +387,26 @@ struct CommandCenter: View {
             if case .pick? = stack.last, next.isEmpty { return }
             picked = 0
         }
+    }
+
+    private var failedQuery: Bool {
+        searchFailed && !bodyQuery.isEmpty && matchedQuery == bodyQuery
+    }
+
+    private var retrySearch: some View {
+        HStack {
+            Text("Couldn’t search messages").foregroundStyle(Color.ink2)
+            Button("Retry") {
+                searchAttempt &+= 1
+                focusToken &+= 1
+#if !os(macOS)
+                focused = true
+#endif
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Retry Message Search")
+        }
+        .font(.caption)
     }
 
     private func card(_ rows: [Row], maxList: CGFloat) -> some View {
@@ -365,13 +428,23 @@ struct CommandCenter: View {
                 Divider()
                 list(rows)
                     .frame(height: min(CGFloat(rows.count) * 40 + 12, maxList))
+                if failedQuery { retrySearch.padding(.bottom, 8) }
+#if os(macOS)
+                if stack.isEmpty && !failedQuery {
+                    Text(footerHint(rows)).font(.caption).foregroundStyle(Color.ink2).padding(.bottom, 8)
+                }
+#endif
             } else if !isInput, !query.isEmpty {
                 Divider()
-                Text("No Results")
-                    .font(.ui(size: 14))
-                    .foregroundStyle(Color.ink2)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
+                if failedQuery {
+                    retrySearch.padding(.vertical, 14)
+                } else {
+                    Text(matchedQuery != bodyQuery ? "Searching…" : "No Results")
+                        .font(.ui(size: 14))
+                        .foregroundStyle(Color.ink2)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                }
             }
         }
         .glassPanel(.rect(cornerRadius: Corner.card))
@@ -403,6 +476,8 @@ struct CommandCenter: View {
                 .padding(.vertical, 4)
                 .background(Color.primary.opacity(0.07), in: Capsule())
                 .fixedSize()
+        } else if messagesOnly {
+            Image(systemName: "magnifyingglass").foregroundStyle(Color.ink2)
         } else if let target, query.first != "@" {
             let agent = AgentFacts(id: target, model: model)
             AgentSpan(look: agent.look, name: agent.name, size: 14, height: 26)
@@ -411,12 +486,26 @@ struct CommandCenter: View {
         }
     }
 
+#if os(macOS)
+    private func footerHint(_ rows: [Row]) -> String {
+        if !bodyQuery.isEmpty && matchedQuery != bodyQuery { return "Searching messages…" }
+        if rows.indices.contains(picked) {
+            switch rows[picked].kind {
+            case .agent: return "⌘↩ Open in New Window     ⇥ Actions"
+            case .command(let command) where Page(rawValue: command.id) != nil: return "⌘↩ Open in New Window"
+            default: break
+            }
+        }
+        return "↩ Run Command"
+    }
+#endif
+
     private func list(_ rows: [Row]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                        let button = Button { picked = i; submit(rows) } label: { RowView(row: row, selected: i == picked) }
+                        let button = Button { picked = i; submit(rows) } label: { RowView(row: row, selected: i == picked, term: bodyQuery) }
                             .buttonStyle(.plain)
                             .id(row.id)
                         if case .command(let command) = row.kind, command.id == Cmd.archive.id {
@@ -439,6 +528,7 @@ struct CommandCenter: View {
         @Environment(AppModel.self) private var model
         let row: Row
         let selected: Bool
+        let term: String
 
         var body: some View {
             HStack(spacing: 10) {
@@ -461,9 +551,24 @@ struct CommandCenter: View {
                 .frame(width: 22, height: 22)
                 Text(row.title).font(.ui(size: 15)).lineLimit(1)
                 if let detail = row.detail {
-                    model.agentText(detail, size: 13).font(.ui(size: 13)).foregroundStyle(Color.ink2).lineLimit(1).agentSpans()
+                    if row.matchedAt != nil {
+                        Text(SearchSnippet.highlight(detail, query: term, size: 13))
+                            .font(.ui(size: 13)).foregroundStyle(Color.ink2).lineLimit(1)
+                    } else {
+                        model.agentText(detail, size: 13).font(.ui(size: 13)).foregroundStyle(Color.ink2).lineLimit(1).agentSpans()
+                    }
                 }
                 Spacer(minLength: 8)
+                if let timestamp = row.matchedAt {
+                    HStack(spacing: 4) {
+                        Image(systemName: "text.bubble")
+                            .accessibilityLabel("Matching Message")
+                        if timestamp > 0 { Text(ago(timestamp)).monospacedDigit() }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Color.ink2)
+                    .fixedSize()
+                }
                 if row.archived {
                     Text("Archived")
                         .font(.ui(size: 11, weight: .medium))
@@ -495,7 +600,7 @@ struct CommandCenter: View {
         switch stack.last {
         case .input(_, let placeholder, _, _)?: placeholder
         case .pick?: "Search"
-        case nil: "Agents and Commands"
+        case nil: messagesOnly ? "Search Messages" : "Agents and Commands"
         }
     }
 
@@ -523,7 +628,10 @@ struct CommandCenter: View {
         switch row.kind {
         case .agent:
             close()
-            nav.open(row.id)
+            nav.prepareDestination(row.id) { [bodyQuery] nav in
+                nav.open(row.id)
+                nav.keys.messageTarget = nav.target(from: row.id, message: row.message, query: bodyQuery)
+            }
         case .command(let command):
             RecentUse.note(row.id)
             let ctx = context
@@ -579,6 +687,7 @@ struct CommandCenter: View {
     private func retarget(_ rows: [Row]) -> Bool {
         guard stack.isEmpty, picked < rows.count, case .agent = rows[picked].kind else { return false }
         target = rows[picked].id
+        messagesOnly = false
         query = ">"
         prefixSignal += 1
         focusToken &+= 1
@@ -719,7 +828,7 @@ private struct PaletteField: View {
 }
 
 #if os(macOS)
-private struct MacPaletteField: View {
+struct MacPaletteField: View {
     let placeholder: String
     @Binding var query: String
     let focusToken: Int
@@ -731,6 +840,7 @@ private struct MacPaletteField: View {
     let tab: () -> Bool
     let back: (_ closing: Bool) -> Void
 
+    var findMode = false
     @State private var hasMarkedText = false
 
     private static let fieldHeight: CGFloat = 26
@@ -757,6 +867,7 @@ private struct MacPaletteField: View {
                 caretToEndToken: caretToEndToken,
                 isActive: isActive,
                 fieldHeight: Self.fieldHeight,
+                findMode: findMode,
                 onSubmit: submit,
                 onMove: move,
                 onTab: tab,
@@ -779,6 +890,7 @@ private struct MacPaletteTextField: NSViewRepresentable {
     let caretToEndToken: Int
     let isActive: () -> Bool
     let fieldHeight: CGFloat
+    let findMode: Bool
     let onSubmit: () -> Void
     let onMove: (Int) -> Void
     let onTab: () -> Bool
@@ -819,7 +931,8 @@ private struct MacPaletteTextField: NSViewRepresentable {
         tv.textContainer?.lineFragmentPadding = 0
         tv.textContainer?.maximumNumberOfLines = 1
         _ = tv.layoutManager
-        tv.setAccessibilityIdentifier("command-center-input")
+        tv.findMode = findMode
+        tv.setAccessibilityIdentifier(findMode ? "find-input" : "command-center-input")
         tv.applySingleLineStyle(fontSize: ui(18), fieldHeight: fieldHeight)
 
         scroll.documentView = tv
@@ -923,6 +1036,7 @@ private final class MacPaletteTextView: NSTextView {
     @objc var allowsWritingToolsAffordance: Bool { false }
 
     var isActiveProvider: (() -> Bool)?
+    var findMode = false
     var onSubmit: (() -> Void)?
     var onMove: ((Int) -> Void)?
     var onTab: (() -> Bool)?
@@ -1280,6 +1394,15 @@ private final class MacPaletteTextView: NSTextView {
         return mods.isEmpty
     }
 
+    override func keyDown(with event: NSEvent) {
+        if findMode, !hasMarkedText(), event.isReturn,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]) == .shift {
+            onMove?(-1)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
     override func insertNewline(_ sender: Any?) {
         guard !hasMarkedText() else {
             super.insertNewline(sender)
@@ -1338,8 +1461,14 @@ private final class MacPaletteTextView: NSTextView {
     }
 
     override func cancelOperation(_ sender: Any?) {
-        guard !hasMarkedText() else {
-            super.cancelOperation(sender)
+        if hasMarkedText() {
+            // NSTextView does not implement cancelOperation: on every system. Cancel just
+            // the composition, leaving both the committed query and the panel intact.
+            imeUpdateDepth += 1
+            inputContext?.discardMarkedText()
+            if hasMarkedText() { insertText("", replacementRange: markedRange()) }
+            imeUpdateDepth -= 1
+            syncMarkedTextState()
             return
         }
         onBack?(true)
@@ -1369,11 +1498,16 @@ private extension MacKeyMonitor {
     func startPalette(
         isActive: @escaping @MainActor () -> Bool,
         onMove: @escaping (Int) -> Void,
+        onNewWindow: @escaping () -> Void,
         onEscape: @escaping () -> Void
     ) {
         _ = MacKeyMonitor.isMenuTracking
         start { event in
             guard isActive(), !MacKeyMonitor.isMenuTracking else { return false }
+            if event.isReturn, event.modifierFlags.intersection([.command, .control, .shift, .option]) == .command {
+                if !event.isARepeat { onNewWindow() }
+                return true
+            }
             if let delta = SwarmRouting.paletteControlMove(
                 modifierFlags: UInt64(event.modifierFlags.rawValue),
                 charactersIgnoringModifiers: event.charactersIgnoringModifiers,

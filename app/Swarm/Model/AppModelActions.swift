@@ -18,7 +18,7 @@ extension AppModel {
             try await work()
         } catch {
             guard generation == serverGeneration else { return }
-            lastError = error.localizedDescription
+            lastError = UserFacingError.describe(error)
         }
     }
 
@@ -110,6 +110,7 @@ extension AppModel {
                 d.items.contains { $0.id == entry.key }
             } ?? true
             guard placeholderPresent else {
+                drafts.resolve(payload.clientMsgID)
                 ChatMediaCache.shared.removeDrafts(payload.draftKeys)
                 continue
             }
@@ -144,7 +145,6 @@ extension AppModel {
         let now = Date().timeIntervalSince1970
         if let i = sessions.firstIndex(where: { $0.id == id }) {
             sessions[i].sortAt = max(sessions[i].effectiveSortAt, now)
-            sessions[i].readAt = max(sessions[i].readAt ?? 0, now)
         }
         markRead(id, force: true)
         let working = details[id]?.state.working ?? listed[id]?.working ?? false
@@ -202,6 +202,7 @@ extension AppModel {
             let placeholderPresent = details.peek(id).map { d in d.items.contains { $0.id == key } } ?? true
             guard sendGuard.shouldContinueRetry(key, localPlaceholderPresent: placeholderPresent) else {
                 sendGuard.succeed(key)
+                drafts.resolve(clientMsgID)
                 unsentPayloads.removeValue(forKey: key)
                 ChatMediaCache.shared.removeDrafts(draftKeys)
                 awaitingReply[id] = nil
@@ -226,8 +227,9 @@ extension AppModel {
                         text: text, attachments: attachments, invert: invert,
                         draftKeys: draftKeys, clientMsgID: clientMsgID, started: started
                     )
-                    lastError = URLError(.timedOut).localizedDescription
+                    lastError = UserFacingError.describe(URLError(.timedOut))
                 } else {
+                    drafts.resolve(clientMsgID)
                     ChatMediaCache.shared.removeDrafts(draftKeys)
                 }
                 awaitingReply[id] = nil
@@ -241,6 +243,7 @@ extension AppModel {
                 guard generation == serverGeneration else { return }
                 let sent = result.item
                 sendGuard.succeed(key)
+                drafts.resolve(clientMsgID)
                 unsentPayloads.removeValue(forKey: key)
                 if let serverMedia = sent?.media {
                     for (m, att) in zip(serverMedia, imageAttachments) {
@@ -304,8 +307,9 @@ extension AppModel {
                         text: text, attachments: attachments, invert: invert,
                         draftKeys: draftKeys, clientMsgID: clientMsgID, started: started
                     )
-                    lastError = error.localizedDescription
+                    lastError = UserFacingError.describe(error)
                 } else {
+                    drafts.resolve(clientMsgID)
                     ChatMediaCache.shared.removeDrafts(draftKeys)
                 }
                 awaitingReply[id] = nil
@@ -333,10 +337,45 @@ extension AppModel {
         )
     }
 
+    /// Only a local failure can be undone. Restoring the original retry key preserves
+    /// deduplication, and a reconnect must never send a restored message automatically.
+    func discardFailed(_ key: String, in session: String, feedback: ToastCenter, undo: UndoManager?) {
+        guard let payload = unsentPayloads[key], payload.sessionID == session,
+              sendGuard.unsent[key]?.sessionID == session,
+              let item = details.peek(session)?.items.first(where: { $0.id == key && $0.local == "failed" }) else { return }
+        let generation = serverGeneration
+        discard(key)
+        feedback.offerUndo("Message removed", name: "Remove Message", manager: undo) { [weak self, weak feedback] in
+            guard let self, generation == self.serverGeneration,
+                  !self.sendGuard.inFlight.contains(key), self.unsentPayloads[key] == nil else { return }
+            guard var detail = self.details.peek(session), self.createdNew[session] == nil else {
+                feedback?.show("Conversation changed. Couldn’t restore the message.")
+                return
+            }
+            detail.apply(upsert: [item], remove: [])
+            guard detail.items.contains(where: { $0.id == key }) else {
+                feedback?.show("Message already delivered")
+                return
+            }
+            let entry = SendQueueGuard.Entry(key: key, sessionID: session, seq: payload.seq, retryable: false,
+                                             clientMsgID: payload.clientMsgID, startedAt: payload.started.timeIntervalSince1970)
+            guard self.sendGuard.fail(entry) else { return }
+            self.unsentPayloads[key] = payload
+            for (id, image) in zip(payload.draftKeys, payload.attachments.filter(\.isImage)) {
+                ChatMediaCache.shared.saveDraft(image, key: id)
+            }
+            self.drafts.retainSend(payload.clientMsgID, session: session, text: payload.text,
+                                   hasAttachments: !payload.attachments.isEmpty)
+            self.drafts.flush()
+            self.details[session] = detail
+        }
+    }
+
     func discard(_ key: String) {
         sendGuard.discard(key)
         sendSleepTasks.removeValue(forKey: key)?.cancel()
         if let payload = unsentPayloads.removeValue(forKey: key) {
+            drafts.resolve(payload.clientMsgID)
             ChatMediaCache.shared.removeDrafts(payload.draftKeys)
             details[payload.sessionID]?.apply(upsert: [], remove: [key])
             return
@@ -546,7 +585,7 @@ extension AppModel {
             return nil
         } catch {
             guard generation == serverGeneration else { return nil }
-            let message = error.localizedDescription
+            let message = UserFacingError.describe(error)
             optimistic.fail(token)
             let now = Date().timeIntervalSince1970
             rollbackList(fallback: prevSessions, now: now)
@@ -901,15 +940,16 @@ extension AppModel {
 
     /// Preserve the server's cascade when demoting a host. Send the new pin and its
     /// exact position together so other devices never see a temporary append.
-    func movePin(_ drop: SidebarFolds.Drop, in tree: SidebarFolds.Tree) async {
+    @discardableResult
+    func movePin(_ drop: SidebarFolds.Drop, in tree: SidebarFolds.Tree) async -> Bool {
         let generation = serverGeneration
         func stillCurrent() -> Bool {
             generation == serverGeneration && tree.top == topLevelPins.map(\.id) && tree.children == childrenByHostID.mapValues { $0.map(\.id) }
         }
-        guard stillCurrent(), let index = drop.order.firstIndex(of: drop.source) else { return }
+        guard stillCurrent(), let index = drop.order.firstIndex(of: drop.source) else { return false }
         let host = drop.hostID.map { hostKey(for: $0) } ?? "toplevel"
         if hostSessionID(of: drop.source) == drop.hostID {
-            guard await reorderPins(host: host, order: drop.order) else { return }
+            guard await reorderPins(host: host, order: drop.order) else { return false }
         } else {
             let siblings = drop.hostID.map { pinnedChildren(of: $0) } ?? topLevelPins
             let positions = siblings.map { $0.pinOrder ?? 0 }
@@ -917,14 +957,15 @@ extension AppModel {
             if position == nil {
                 // Normalize tied or exhausted ranks before moving, while every ID is
                 // still a sibling in the server's tree.
-                guard await reorderPins(host: host, order: siblings.map(\.id)), stillCurrent() else { return }
+                guard await reorderPins(host: host, order: siblings.map(\.id)), stillCurrent() else { return false }
                 position = Double(index) * 1000 + 500
             }
-            guard await setPin(drop.source, to: host, order: position) else { return }
+            guard await setPin(drop.source, to: host, order: position) else { return false }
         }
         if generation == serverGeneration, let id = drop.hostID, isFolded(id) {
             await setFolded(id, folded: false)
         }
+        return generation == serverGeneration
     }
 
     /// Reorders siblings within one pin level (`host == "toplevel"` or `"<host_agent_name>"`).
@@ -983,7 +1024,7 @@ extension AppModel {
     }
 
     func reportActionError(title: String, error: Error) {
-        let msg = error.localizedDescription
+        let msg = UserFacingError.describe(error)
         lastError = msg
         actionError = ActionError(title: title, message: msg)
     }

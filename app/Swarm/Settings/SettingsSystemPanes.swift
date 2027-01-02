@@ -556,7 +556,15 @@ struct AdvancedPane: View {
 
     var body: some View {
         Section("Versions") {
-            SettingsValueRow(Telemetry.isBeta ? "Agentix Beta" : "Agentix", value: AboutInfo.version)
+            Button {
+                Pasteboard.string = AboutInfo.version
+                Haptics.copied()
+                data.showToast("Version copied")
+            } label: {
+                SettingsValueRow(Telemetry.isBeta ? "Agentix Beta" : "Agentix", value: AboutInfo.version)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Copy version")
             let runtime = data.config.value?.runtime
             let env = data.runtime.envConfig
             version("Antigravity", data.config.value?.version, nil)

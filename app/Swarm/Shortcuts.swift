@@ -130,7 +130,7 @@ enum Cmd {
         return nil
     }
     static let searchMessages = make("searchMessages", "Search Messages", [], "magnifyingglass", .general, "k", listed: false) {
-        $0.nav.keys.openPalette()
+        $0.nav.keys.openPalette(messagesOnly: true)
         return nil
     }
     static let commandCenter = make("commandCenter", "Command Center", ["命令中心"], "command", .general, "p", listed: false) {
@@ -158,7 +158,11 @@ enum Cmd {
         return nil
     }
     static let settings = make("settings", "Settings", ["设置"], "gearshape", .general, ",") { ctx in
-        if let open = ctx.openWindow { ctx.model.openSettings(open) } else { ctx.model.showSettings = true }
+#if os(macOS)
+        if let open = ctx.openWindow { ctx.model.openSettings(open) }
+#else
+        ctx.model.openSettings(SettingsOpener(sceneID: ctx.nav.sceneID))
+#endif
         return nil
     }
     static let appearance = make("appearance", "Change Appearance", ["外观", "深色模式", "浅色模式"], "circle.lefthalf.filled", .general) { _ in
@@ -183,6 +187,72 @@ enum Cmd {
             let hide = nav.keys.columns == .all || (nav.keys.columns == .automatic && nav.keys.sidebarVisible)
             withAnimation(Motion.slow) { nav.keys.columns = hide ? .detailOnly : .all }
         }
+        return nil
+    }
+    static let shortcuts = make("shortcuts", "Keyboard Shortcuts", [], "keyboard", .general, "/") {
+        $0.nav.keys.showShortcuts = true
+        return nil
+    }
+    static let refresh = make("refresh", "Refresh", [], "arrow.clockwise", .general, "r") { ctx in
+        let generation = ctx.model.serverGeneration
+        let session = ctx.nav.focusedSessionID
+        Task {
+            do { try await ctx.model.refreshList() }
+            catch {
+                if generation == ctx.model.serverGeneration { ctx.nav.keys.feedback.show("Couldn’t refresh chats") }
+            }
+            if let session, generation == ctx.model.serverGeneration { await ctx.model.load(session, force: true) }
+        }
+        return nil
+    }
+    static let newWindow = make("newWindow", "New Window", [], "macwindow.badge.plus", .general, "n", [.command, .shift],
+                                needs: { $0.nav.keys.openWindow != nil }) {
+        $0.nav.keys.openWindow?(WindowLaunch())
+        return nil
+    }
+    static let detach = make("detach", "Open Side Pane in New Window", [], "rectangle.on.rectangle", .swarm,
+                             "o", [.command, .option, .shift], needs: { $0.nav.keys.openWindow != nil && $0.nav.detachablePane != nil }) {
+        if let target = $0.nav.detachablePane { $0.nav.keys.openWindow?(target) }
+        return nil
+    }
+    static let find = make("find", "Find…", [], "magnifyingglass", .general, "f", [.command, .shift], needs: { $0.nav.activeFinder != nil }) {
+        $0.nav.activeFinder?.show()
+        return nil
+    }
+    static let findNext = make("findNext", "Find Next", [], "chevron.down", .general, "g",
+                               needs: { $0.nav.activeFinder?.visible == true }) {
+        $0.nav.activeFinder?.step(1)
+        return nil
+    }
+    static let findPrevious = make("findPrevious", "Find Previous", [], "chevron.up", .general, "g", [.command, .shift],
+                                   needs: { $0.nav.activeFinder?.visible == true }) {
+        $0.nav.activeFinder?.step(-1)
+        return nil
+    }
+    static let findSelection = make("findSelection", "Use Selection for Find", [], "text.magnifyingglass", .general, "e",
+                                    needs: { $0.nav.activeFinder != nil }) {
+        $0.nav.activeFinder?.show(selection: true)
+        return nil
+    }
+    static let findJump = make("findJump", "Jump to Match", [], "scope", .general, "j",
+                               needs: { $0.nav.activeFinder?.visible == true }) {
+        $0.nav.activeFinder?.run("findJump")
+        return nil
+    }
+    static let toggleUnread = make("toggleUnread", "Mark as Unread", [], "envelope.badge", .chats, "u", [.command, .shift],
+                                   name: { $0.model.hasUnread($0.target ?? "") ? "Mark as Read" : "Mark as Unread" },
+                                   needs: { liveAgent($0) && !$0.model.archivedSessions.contains($0.target ?? "") }) {
+        if let id = $0.target { $0.model.toggleUnread(id) }
+        return nil
+    }
+    static let nextUnread = make("nextUnread", "Next Unread", [], "envelope", .chats, "u", [.command, .option],
+                                 needs: { $0.nav.nextAttention($0.model, waiting: false) != nil }) {
+        if let id = $0.nav.nextAttention($0.model, waiting: false) { $0.nav.open(id) }
+        return nil
+    }
+    static let nextWaiting = make("nextWaiting", "Next Waiting for You", [], "questionmark.bubble", .chats, "j", [.command, .option],
+                                  needs: { $0.nav.nextAttention($0.model, waiting: true) != nil }) {
+        if let id = $0.nav.nextAttention($0.model, waiting: true) { $0.nav.openWaiting(id) }
         return nil
     }
     static let searchChats = make("searchChats", "Search Chats", ["搜索对话"], "magnifyingglass", .general, "f") { ctx in
@@ -515,7 +585,8 @@ enum Cmd {
     /// In the command center's order.
     static let all: [AppCommand] = [
         goToEverything, commandCenter, searchMessages, showCommands, goToAgent, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, zoomIn, zoomOut, zoomReset, reportBug,
-        nextChat, previousChat, chatN, back, forward, pin, pinUnder, rename, avatar, changeModel, recycle, stop, archive, archivedAgents, copyID,
+        newWindow, detach, shortcuts, refresh, find, findNext, findPrevious, findSelection, findJump,
+        toggleUnread, nextUnread, nextWaiting, nextChat, previousChat, chatN, back, forward, pin, pinUnder, rename, avatar, changeModel, recycle, stop, archive, archivedAgents, copyID,
         memberN, goToMember, nextMember, previousMember, overview, artifact, newTab, editWebAddress, desktop, closeTab,
         queue, attach,
     ]
@@ -556,11 +627,27 @@ struct PaletteRequest: Identifiable {
     var id = UUID()
     /// "" for agents and commands, ">" for commands, "@" for agents.
     var prefix = ""
+    var messagesOnly = false
 }
 
 /// The keyboard's share of a window's state.
 @Observable @MainActor
 final class Keys {
+    var showShortcuts = false
+    var pdfFind: (file: FileRef, finder: DocumentFind)?
+    var draftReview: DraftReview?
+    var pendingLink: UUID?
+    @ObservationIgnored weak var wikiHost: PageWebHost?
+    var pageLink: DeepLink?
+    var waitingSession: String?
+    var messageTarget: MessageTarget? {
+        didSet {
+            waitingSession = nil
+            feedback.dismissNavigation()
+        }
+    }
+    let feedback = ToastCenter()
+    var openWindow: ((WindowLaunch) -> Void)?
     var signal: Signal<ChatCommand>?
     @ObservationIgnored var dismissPreview: DismissAction?
     @ObservationIgnored var homeAfterPreview = false
@@ -581,6 +668,8 @@ final class Keys {
     }
     /// Whether the split sidebar column is currently mounted on screen (for accurate ⌘B in `.automatic`).
     var sidebarVisible = false
+    /// A keyboard selection should keep the pin list focused through the chat swap.
+    @ObservationIgnored var sidebarKeyTarget: String?
     /// Whether the iOS/iPadOS sidebar pin list is currently in native drag-to-reorder edit mode.
     var reorderingSidebar = false
     var palette: PaletteRequest?
@@ -686,13 +775,13 @@ final class Keys {
     func send(_ command: ChatCommand) { signal = Signal(value: command) }
 
     /// Opens the command center, or closes it when it is open in the same list.
-    func openPalette(_ prefix: String = "", step: CommandStep? = nil) {
-        if step == nil, let open = palette, open.prefix == prefix {
+    func openPalette(_ prefix: String = "", step: CommandStep? = nil, messagesOnly: Bool = false) {
+        if step == nil, let open = palette, open.prefix == prefix, open.messagesOnly == messagesOnly {
             palette = nil
             return
         }
         paletteStep = step
-        palette = PaletteRequest(prefix: prefix)
+        palette = PaletteRequest(prefix: prefix, messagesOnly: messagesOnly)
     }
 }
 
@@ -794,7 +883,7 @@ extension Nav {
             allowActiveRecording: allowActiveRecording
         )
 #else
-        let hasModalOrSheet = keys.dismissPreview != nil || Self.activeIOSPresentedViewController() != nil
+        let hasModalOrSheet = keys.dismissPreview != nil || Self.activeIOSPresentedViewController(in: self) != nil
         let mainCanVoice = (rootHost.composer?.canStartVoice == true)
             || (allowActiveRecording && rootHost.composer?.isRecording == true)
         let paneCanVoice = (loadedPaneHost?.composer?.canStartVoice == true)
@@ -981,7 +1070,7 @@ extension Nav {
             || keys.renaming != nil
             || keys.archiveError != nil
             || model.actionError != nil
-            || model.showSettings
+            || model.settingsPresented(in: self)
             || model.bugDraft != nil
 #if os(macOS)
         open = open || step != nil
@@ -998,7 +1087,7 @@ extension Nav {
         guard let window else { return false }
         return handleMacUnfocusedEnter(model: model, window: window, checkResponder: checkResponder)
 #else
-        let hasModalOrSheet = keys.dismissPreview != nil || Self.activeIOSPresentedViewController() != nil
+        let hasModalOrSheet = keys.dismissPreview != nil || Self.activeIOSPresentedViewController(in: self) != nil
         let target = SwarmRouting.unfocusedEnterTarget(
             hasActiveChat: active != nil,
             hasPage: page != nil,
@@ -1026,14 +1115,14 @@ extension Nav {
     }
 
 #if !os(macOS)
-    static func activeIOSPresentedViewController() -> UIViewController? {
+    static func activeIOSPresentedViewController(in nav: Nav?) -> UIViewController? {
+        // Several Stage Manager scenes can each have a key window. Never close
+        // a sheet in a sibling just because its scene happened to appear first.
+        let window = nav?.rootHost.webView.window ?? nav?.loadedPaneHost?.webView.window
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let keyWindow = scenes
             .filter { $0.activationState == .foregroundActive }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)
-            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
-            ?? scenes.first { $0.activationState == .foregroundActive }?.windows.first
+        let scene = window?.windowScene ?? (scenes.count == 1 ? scenes.first : nil)
+        let keyWindow = scene?.windows.first(where: \.isKeyWindow) ?? window
         var top = keyWindow?.rootViewController
         guard top?.presentedViewController != nil else { return nil }
         while let next = top?.presentedViewController { top = next }
@@ -1257,6 +1346,25 @@ extension Nav {
         open(id)
     }
 
+    func openWaiting(_ id: String) {
+        open(id)
+        keys.waitingSession = resolvedSessionID(id)
+    }
+
+    func nextAttention(_ model: AppModel, waiting: Bool) -> String? {
+        let ids = order(model)
+        let start = focusedSessionID.flatMap { ids.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+        for id in ids.dropFirst(start) + ids.prefix(start) where id != focusedSessionID {
+            guard !model.archivedSessions.contains(id) else { continue }
+            if waiting ? model.agentState(id) == .asking : model.listed[id].map(model.isUnread) == true { return id }
+        }
+        guard waiting, let active else { return nil }
+        return model.peers(for: active).first {
+            !$0.isSubagent && $0.session != nil && $0.session != focusedSessionID
+                && !model.archivedSessions.contains($0.session ?? "") && model.agentState($0) == .asking
+        }?.session
+    }
+
     func stepChat(_ by: Int, _ model: AppModel) {
         let ids = order(model)
         guard !ids.isEmpty else { return }
@@ -1370,17 +1478,41 @@ extension Nav {
 
 // MARK: Menu bar
 
+private struct MainHistoryMenu: View {
+    let nav: Nav
+
+    var body: some View {
+        let history = nav.mainHistory
+        Menu("Main History") {
+            ForEach(history.entries.indices.reversed(), id: \.self) { index in
+                let entry = history.entries[index]
+                Button {
+                    nav.selectMainHistory(index: index, entry: entry)
+                } label: {
+                    Label(nav.mainHistoryTitle(entry), systemImage: index == history.index ? "checkmark" :
+                            index < history.index ? "arrow.backward" : "arrow.forward")
+                }
+                .disabled(index == history.index)
+            }
+        }
+        .disabled(history.entries.count < 2)
+    }
+}
+
 struct SwarmCommands: Commands {
     let model: AppModel
     @FocusedValue(Nav.self) private var nav
     @Environment(\.settingsOpener) private var openWindow
+#if os(macOS)
+    @Environment(\.openWindow) private var openChatWindow
+#endif
 
     var body: some Commands {
         // Remove default system groups whose shortcuts collide with Agentix's own:
         // - Format would take ⌘B, ⌘I and ⌘U
         // - Save/Close would take ⌘W (bypassing sheets/subpages) and ⌘S (Wiki editor save)
         // - Print would take ⌘P (Command Center)
-        // - Text Editing's Find submenu would take ⌘F (Search Chats)
+        // - Keep Search Chats on ⌘F and expose document search on ⇧⌘F.
         CommandGroup(replacing: .textFormatting) {}
 #if os(macOS)
         CommandGroup(replacing: .saveItem) {
@@ -1406,17 +1538,37 @@ struct SwarmCommands: Commands {
         }
 #endif
         CommandGroup(replacing: .printItem) {}
-        CommandGroup(replacing: .textEditing) {}
+        CommandGroup(replacing: .textEditing) {
+            Menu("Find") {
+                item(Cmd.find)
+                item(Cmd.findNext)
+                item(Cmd.findPrevious)
+                item(Cmd.findSelection)
+                item(Cmd.findJump)
+            }
+        }
 #if os(iOS)
         // The Mac's Settings scene brings its own Settings… (⌘,).
         CommandGroup(replacing: .appSettings) {
             // Not through `item`: Settings opens with no chat window in front too.
-            Button("Settings…") { model.openSettings(openWindow) }
+            Button("Settings…") { model.openSettings(SettingsOpener(sceneID: nav?.sceneID)) }
                 .keyboardShortcut(",", modifiers: .command)
         }
 #endif
         CommandGroup(replacing: .newItem) {
             item(Cmd.goToEverything)
+#if os(macOS)
+            // File → New Window must also work when Settings is the only window left.
+            Button(Cmd.newWindow.title) {
+                openChatWindow(id: MacWindows.mainWindowID, value: WindowLaunch())
+            }
+            .keyboardShortcut(Cmd.newWindow.key.map { KeyboardShortcut($0, modifiers: Cmd.newWindow.modifiers) })
+#else
+            if Idiom.current == .pad && UIApplication.shared.supportsMultipleScenes {
+                item(Cmd.newWindow)
+                item(Cmd.detach)
+            }
+#endif
             item(Cmd.commandCenter)
             item(Cmd.searchMessages)
             item(Cmd.showCommands)
@@ -1426,6 +1578,11 @@ struct SwarmCommands: Commands {
             item(Cmd.voice)
         }
         CommandGroup(replacing: .help) {
+            item(Cmd.shortcuts)
+            Button("Setup Assistant…") {
+                model.onboardingOpenedManually = true
+                model.showOnboarding = true
+            }
             // Not through `item`: Report a Bug works even from Settings or with no chat window focused.
             Button(Cmd.reportBug.title) {
                 BugReport.begin(model: model, nav: nav)
@@ -1433,6 +1590,7 @@ struct SwarmCommands: Commands {
             .keyboardShortcut("b", modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .sidebar) {
+            item(Cmd.refresh)
             item(Cmd.chatList)
             item(Cmd.searchChats)
             item(Cmd.members)
@@ -1448,6 +1606,7 @@ struct SwarmCommands: Commands {
         CommandMenu("Chat") {
             item(Cmd.back)
             item(Cmd.forward)
+            if let nav { MainHistoryMenu(nav: nav) }
             item(Cmd.nextChat)
             item(Cmd.previousChat)
             Menu("Go to Chat") {
@@ -1458,11 +1617,15 @@ struct SwarmCommands: Commands {
             }
             .disabled(nav == nil)
             Divider()
+            item(Cmd.nextUnread)
+            item(Cmd.nextWaiting)
+            item(Cmd.toggleUnread)
             item(Cmd.pin)
             item(Cmd.pinUnder)
             item(Cmd.rename)
             item(Cmd.changeModel)
             item(Cmd.copyID)
+            item(Cmd.recycle)
             Divider()
             item(Cmd.archive).help(archiveMenuHelp)
             item(Cmd.archivedAgents)
@@ -1489,6 +1652,7 @@ struct SwarmCommands: Commands {
         }
 #if os(macOS)
         CommandGroup(after: .windowList) {
+            item(Cmd.detach)
             Button("Show Main Window") {
                 MacWindows.bringChatWindowToFront()
             }
@@ -1510,12 +1674,12 @@ struct SwarmCommands: Commands {
     }
 #else
     private func activeIOSPresentedViewController() -> UIViewController? {
-        Nav.activeIOSPresentedViewController()
+        Nav.activeIOSPresentedViewController(in: nav)
     }
 
     private func iosCloseDecision() -> IOSCloseAction? {
         let hasSwiftUIModal = nav?.keys.dismissPreview != nil
-            || model.showSettings
+            || model.settingsPresented(in: nav)
             || model.bugDraft != nil
             || nav?.keys.picking != nil
             || nav?.keys.renaming != nil
@@ -1570,7 +1734,7 @@ struct SwarmCommands: Commands {
             }
             if let dismiss = nav?.keys.dismissPreview {
                 dismiss()
-            } else if model.showSettings {
+            } else if model.settingsPresented(in: nav) {
                 model.showSettings = false
             } else if nav?.keys.picking != nil {
                 nav?.keys.picking = nil
@@ -1686,20 +1850,22 @@ struct KeyboardHost: ViewModifier {
                 StepSheet(step: step).modifier(PreviewShortcut(nav: nav)).environment(model)
             }
 #endif
-            .overlay(alignment: .top) {
+            .overlay(alignment: nav.showThreads ? .bottom : .top) {
                 if let notice = keys.archiveUndo, keys.palette == nil {
                     ArchiveUndoToast(
                         title: notice.snapshot.title,
                         onUndo: { nav.triggerToastUndo(notice, model: model) },
                         onDismiss: { keys.invalidateArchiveUndo(token: notice.token) }
                     )
-                    .padding(.top, archiveUndoTopPadding)
-                    .transition(reduceMotion
-                        ? .opacity
-                        : .move(edge: .top).combined(with: .opacity))
+                    .padding(nav.showThreads ? .bottom : .top, feedbackInset)
+                    .transition(.edgeSlide(nav.showThreads ? .bottom : .top, reduceMotion: reduceMotion))
+                } else if let notice = keys.feedback.first, keys.palette == nil {
+                    ChatToast(center: keys.feedback, notice: notice)
+                        .padding(nav.showThreads ? .bottom : .top, feedbackInset)
+                        .transition(.edgeSlide(nav.showThreads ? .bottom : .top, reduceMotion: reduceMotion))
                 }
             }
-            .animation(reduceMotion ? nil : Motion.surface, value: keys.archiveUndo?.id)
+            .animation(reduceMotion ? nil : Motion.toast, value: keys.archiveUndo?.id ?? keys.feedback.first?.id)
             .overlay {
                 if let request = keys.palette {
                     CommandCenter(request: request, step: keys.paletteStep)
@@ -1782,7 +1948,10 @@ struct KeyboardHost: ViewModifier {
         let keys = nav.keys
         return content
             .onChange(of: undo, initial: true) { _, u in keys.undo = u }
-            .onChange(of: model.serverGeneration) { _, _ in keys.invalidateAllArchiveUndo() }
+            .onChange(of: model.serverGeneration) { _, _ in
+                keys.invalidateAllArchiveUndo()
+                keys.feedback.clear()
+            }
             .task {
                 // Screenshots: `-palette all` (or ">", "@") opens the command center at launch.
                 if let prefix = UserDefaults.standard.string(forKey: "palette") {
@@ -1806,6 +1975,10 @@ struct KeyboardHost: ViewModifier {
     private func promptsAndFocus<V: View>(_ content: V) -> some View {
         @Bindable var keys = nav.keys
         return content
+            .sheet(isPresented: $keys.showShortcuts) { KeyboardShortcutsSheet() }
+            .sheet(item: $keys.draftReview) { request in
+                DraftReviewSheet(session: request.session).environment(model)
+            }
             .iconPicker($keys.picking)
             .textPrompt("Rename", isPresented: Binding(get: { keys.renaming != nil }, set: { if !$0 { keys.renaming = nil } }),
                         text: $name, placeholder: "Name") {
@@ -1897,11 +2070,12 @@ struct KeyboardHost: ViewModifier {
     }
 #endif
 
-    private var archiveUndoTopPadding: CGFloat {
+    private var feedbackInset: CGFloat {
 #if os(macOS)
         10
 #else
-        nav.split ? 58 : 54
+        // Leave the first pinned rows reachable while the phone drawer is open.
+        nav.showThreads ? 66 : (nav.split ? 58 : 54)
 #endif
     }
 
@@ -1915,7 +2089,7 @@ struct KeyboardHost: ViewModifier {
     private func returnFocus(unless search: Int?) {
         guard HardwareKeyboard.isConnected else { return }
         DispatchQueue.main.async {
-            guard nav.keys.palette == nil, !overlayOpen, search == nil || search == nav.keys.searchFocus else { return }
+            guard nav.keys.palette == nil, !overlayOpen, nav.activeFinder?.visible != true, search == nil || search == nav.keys.searchFocus else { return }
             nav.keys.send(.focus)
         }
     }

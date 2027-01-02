@@ -185,7 +185,7 @@ struct API {
     }
 
     /// Decodes JSON off the main actor when payloads are non-trivial, keeping scrolling and typing smooth.
-    private nonisolated static func decode<T: Decodable & Sendable>(_ type: T.Type, from data: Data) async throws -> T {
+    nonisolated static func decode<T: Decodable & Sendable>(_ type: T.Type, from data: Data) async throws -> T {
         if data.count >= 8192 {
             return try await Task.detached(priority: .userInitiated) {
                 try makeDecoder().decode(type, from: data)
@@ -570,6 +570,10 @@ struct API {
 
     func answer(_ requestID: String, payload: Data) async throws {
         try await postRaw("/v1/requests/\(requestID)", body: payload)
+    }
+
+    func markUnread(_ sessionID: String) async throws {
+        try await post("/v1/sessions/\(sessionID)/unread", [:], timeout: 20)
     }
 
     func markRead(_ sessionID: String, deviceID: String? = nil) async throws {

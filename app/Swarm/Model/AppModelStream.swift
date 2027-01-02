@@ -73,6 +73,7 @@ extension AppModel {
                 if let b = e.boot { boot = b }
                 seq = e.seq ?? 0
                 watermarks.reset()
+                resetManualReadClock()
                 agentStates.restartStream()
             }
             removedItems.removeAll()
@@ -126,6 +127,11 @@ extension AppModel {
                 report(st.summary, seq: e.seq)
                 return
             }
+            if !replaying, freshForDetail, visibleSessionIDs.contains(st.id),
+               let previous = details.peek(st.id)?.state,
+               (st.waitingOnYou && !previous.waitingOnYou) || (previous.working && !st.working) {
+                Haptics.arrival(in: st.id)
+            }
             if st.models == nil {
                 let prev = details.peek(st.id)?.state
                 let keepPrev = prev?.account == nil || st.account == nil || prev?.account == st.account
@@ -166,12 +172,14 @@ extension AppModel {
                     if prev != updatedSummary { sessions[i] = updatedSummary }
                 }
             }
+            observeManualUnread(st.id, st.manualUnread, seq: e.seq)
             recordReadState(st.id, unreadAt: updatedSummary.unreadAt, readAt: updatedSummary.readAt)
             let isUnreadAfter = isUnread(updatedSummary)
             let hasAnyUnread = hasUnread(st.id)
             let freshForRead = hasDetail ? freshForDetail : freshForList
-            if freshForRead, visibleSessionIDs.contains(st.id), NotificationManager.shared.isSessionActivelyVisible(st.id), hasAnyUnread {
-                markRead(st.id)
+            if freshForRead, webReadSupport == false, manualUnread.peek(st.id) != true,
+               visibleSessionIDs.contains(st.id), NotificationManager.shared.isSessionActivelyVisible(st.id), hasAnyUnread {
+                markReadOnDisplay(st.id)
             } else if inPinnedList {
                 badgeDirty = true
                 if wasUnreadBefore != isUnreadAfter { badgeForce = true }

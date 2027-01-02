@@ -37,6 +37,7 @@ final class FileViewerController {
     var copyableImage: PlatformImage? = nil
     var shareLoading: Bool = false
     var capturingRegion: Bool = false
+    var pdfFinder: DocumentFind?
 
     @ObservationIgnored var onCommand: ((String) -> Void)?
     @ObservationIgnored var onShare: (() -> Void)?
@@ -60,6 +61,7 @@ final class FileViewerController {
         copyableText = nil
         copyableImage = nil
         capturingRegion = false
+        pdfFinder = nil
         onCommand = nil
         onShare = nil
         onReload = nil
@@ -69,6 +71,7 @@ final class FileViewerController {
 
     func clearCallbacks() {
         capturingRegion = false
+        pdfFinder = nil
         onCommand = nil
         onShare = nil
         onReload = nil
@@ -81,7 +84,7 @@ final class FileViewerController {
     }
 
     var supportsSearch: Bool {
-        ["markdown", "csv", "json", "jsonl", "diff", "code", "directory", "archive"].contains(viewKind)
+        pdfFinder != nil || ["markdown", "csv", "json", "jsonl", "diff", "code", "directory", "archive"].contains(viewKind)
     }
 
     var showsWrapToggle: Bool {
@@ -236,6 +239,7 @@ struct FileViewerView: View {
     private var documentBody: some View {
         ZStack(alignment: .bottom) {
             ArtifactWebView(host: host)
+                .modifier(FindOverlay(host: host.inner, identity: fileIdentityKey))
                 .background(Color.paper)
                 .overlay {
                     if isLoading && loadedFile == nil && loadedArchive == nil {
@@ -1295,7 +1299,8 @@ struct FileCapsule: View {
                 }
                 if controller.supportsSearch {
                     Button {
-                        controller.onCommand?("find")
+                        if let pdf = controller.pdfFinder { pdf.show() }
+                        else { controller.onCommand?("find") }
                     } label: {
                         Label("Find in File", systemImage: "magnifyingglass")
                     }

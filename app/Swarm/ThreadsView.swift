@@ -13,8 +13,19 @@ struct ThreadsView: View {
     var sidebar = false
     @State private var drag = PinDrag()
     @State private var query = ""
+    @State private var searchPresented = false
+    @State private var scope: SearchScope = .all
+    private enum SearchScope: Hashable { case all, messages, archived }
     @State private var contentHits: [SearchHit] = []
     @State private var contentSearching = false
+    @State private var searchFailed = false
+    @State private var searchAttempt = 0
+
+    private struct SearchRequest: Hashable {
+        let term: String
+        let scope: SearchScope
+        let attempt: Int
+    }
     /// Every board agent, pinned or not, so a search finds one by its name or task title.
     @State private var boardAgents: [BoardAgent] = []
     @Environment(Nav.self) private var nav
@@ -27,7 +38,9 @@ struct ThreadsView: View {
     private var isReordering: Bool { false }
 #endif
 
-    private var searchingNow: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var searchingNow: Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || scope == .archived
+    }
 
     private func matchesQuery(_ s: SessionSummary) -> Bool {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -51,6 +64,7 @@ struct ThreadsView: View {
     private var renderedRows: [RenderedRow] {
         var out: [RenderedRow] = []
         let searching = searchingNow
+        if searching && scope != .all { return [] }
         for host in model.topLevelPins {
             let kids = model.pinnedChildren(of: host.id)
             if searching {
@@ -86,27 +100,36 @@ struct ThreadsView: View {
                 exitReordering(animated: false)
             }
 #if os(macOS)
-            .searchable(text: $query, placement: .sidebar)
+            .searchable(text: $query, isPresented: $searchPresented, placement: .sidebar)
 #else
-            .searchable(text: $query)
+            .searchable(text: $query, isPresented: $searchPresented)
 #endif
             .searchFocused($searching)
-            .task(id: query) {
+            .searchScopes($scope, activation: .onSearchPresentation) {
+                Text("All").tag(SearchScope.all)
+                Text("Messages").tag(SearchScope.messages)
+                Text("Archived").tag(SearchScope.archived)
+            }
+            .onChange(of: searchPresented) { _, presented in
+                if !presented { scope = .all }
+            }
+            .task(id: SearchRequest(term: query, scope: scope, attempt: searchAttempt)) {
+                contentHits = []
+                searchFailed = false
                 let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard trimmed.count >= 2 else {
-                    contentHits = []
+                guard scope != .archived, trimmed.count >= (scope == .messages ? 1 : 2) else {
                     contentSearching = false
                     return
                 }
                 contentSearching = true
-                defer { contentSearching = false }
+                defer { if !Task.isCancelled { contentSearching = false } }
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled else { return }
                 do {
-                    let hits = try await model.api.searchSessions(trimmed, limit: 20)
+                    let hits = try await model.api.searchSessions(trimmed, limit: 20, bodiesOnly: scope == .messages)
                     if !Task.isCancelled { contentHits = hits }
                 } catch {
-                    if !Task.isCancelled { contentHits = [] }
+                    if !Task.isCancelled { searchFailed = true }
                 }
             }
             .onChange(of: nav.keys.searchFocus) { _, _ in searching = true }
@@ -207,9 +230,11 @@ struct ThreadsView: View {
     @ViewBuilder
     private func chatList(rows: [RenderedRow]) -> some View {
         let localIDs = Set(rows.map(\.id) + [model.homeSessionID].compactMap { $0 })
-        let nameHits = searchingNow ? agentHits(excluding: localIDs) : []
+        let nameHits = searchingNow && scope != .messages ? agentHits(excluding: localIDs) : []
         let shownIDs = localIDs.union(nameHits.map(\.id))
-        let remoteHits = searchingNow ? contentHits.filter { !shownIDs.contains($0.id) } : []
+        let remoteHits = searchingNow && scope != .archived ? contentHits.filter {
+            scope == .messages || ($0.sourceId != nil && $0.source != "title") || !shownIDs.contains($0.id)
+        } : []
         let hostOfSelection = selection.flatMap { model.hostSessionID(of: $0) }
         let editing = isReordering
         let listSig = ListAnimationSignature(
@@ -223,7 +248,7 @@ struct ThreadsView: View {
             if !model.loadedOnce, model.lastError == nil { return .loading }
             if model.loadedOnce, model.sessions.isEmpty, !searchingNow { return .empty }
             if model.lastError != nil, !model.connected, model.sessions.isEmpty { return .disconnected }
-            if searchingNow, rows.isEmpty, nameHits.isEmpty, remoteHits.isEmpty {
+            if searchingNow, !searchFailed, rows.isEmpty, nameHits.isEmpty, remoteHits.isEmpty {
                 return contentSearching ? .searching : .noResults
             }
             return .none
@@ -246,8 +271,13 @@ struct ThreadsView: View {
                         ContentUnavailableView("Not connected", systemImage: "network.slash", description: Text(model.lastError ?? ""))
                             .transition(.arrive)
                     case .noResults:
-                        ContentUnavailableView.search(text: query)
-                            .transition(.arrive)
+                        if scope == .archived && query.trimmingCharacters(in: .whitespaces).isEmpty {
+                            ContentUnavailableView("No archived chats", systemImage: "archivebox")
+                                .transition(.arrive)
+                        } else {
+                            ContentUnavailableView.search(text: query)
+                                .transition(.arrive)
+                        }
                     case .none:
                         EmptyView()
                     }
@@ -262,7 +292,7 @@ struct ThreadsView: View {
     private func agentHits(excluding shown: Set<String>) -> [SearchHit] {
         let q = query.trimmingCharacters(in: .whitespaces)
         var seen = shown
-        let parsed = ArchiveUndo.parseArchivedSearch(q)
+        let parsed = ArchiveUndo.parseArchivedSearch(scope == .archived ? "archived " + q : q)
         var out: [SearchHit] = []
         if parsed.isArchivedQuery {
             let bySession = Dictionary(boardAgents.compactMap { a in a.session.map { ($0, a) } },
@@ -301,7 +331,7 @@ struct ThreadsView: View {
                     ts: ts
                 ))
             }
-            if !parsed.filterTerm.isEmpty {
+            if scope == .archived || !parsed.filterTerm.isEmpty {
                 return out
             }
         }
@@ -322,8 +352,7 @@ struct ThreadsView: View {
         hostOfSelection: String?,
         editing: Bool
     ) -> some View {
-        let tree = SidebarFolds.Tree(rows: rows.map(\.treeRow), top: model.topLevelPins.map(\.id),
-                                     children: model.childrenByHostID.mapValues { $0.map(\.id) })
+        let tree = model.pinTree(rows: rows.map(\.treeRow))
         let core = List {
             Section {
                 if let home = model.homeSession {
@@ -332,6 +361,9 @@ struct ThreadsView: View {
                         guard !editing, !nav.isIgnoringDrawerTap else { return }
                         open(home.id)
                     }, fold: nil) { AgentMenu(id: home.id) }
+#if os(macOS)
+                    .id(home.id)
+#endif
                     .modifier(RowChrome(sidebar: sidebar))
                     .deleteDisabled(true)
                     .moveDisabled(true)
@@ -396,10 +428,20 @@ struct ThreadsView: View {
                             id: entry.id, tree: tree, folded: !entry.expanded, drag: drag,
                             commit: { drop in
                                 guard !searchingNow else { return }
-                                Task { await model.movePin(drop, in: tree) }
+                                nav.commitPinMove(drop, in: tree, model: model)
                             }
                         ), searching: searchingNow, editing: editing))
                         .modifier(RowChrome(sidebar: sidebar))
+                        .swipeActions(edge: .trailing) {
+                            if !editing && !entry.session.isSubagent {
+                                let unread = model.hasUnread(entry.id)
+                                Button { model.toggleUnread(entry.id) } label: {
+                                    Label(unread ? "Mark as Read" : "Mark as Unread",
+                                          systemImage: unread ? "envelope.open" : "envelope.badge")
+                                }
+                                .tint(Color.accentColor)
+                            }
+                        }
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
                             if !editing && !entry.session.isSubagent {
                                 Button {
@@ -427,16 +469,29 @@ struct ThreadsView: View {
                         .deleteDisabled(true)
                     }
                 } header: {
-                    SectionHeader(title: "Agents", sidebar: sidebar)
+                    SectionHeader(title: scope == .archived ? "Archived" : "Agents", sidebar: sidebar)
                 }
             }
 
-            if !remoteHits.isEmpty {
+            if searchingNow && (searchFailed || !remoteHits.isEmpty) {
                 Section {
+                    if searchFailed {
+                        Button {
+                            searchAttempt += 1
+                        } label: {
+                            Label("Retry Message Search", systemImage: "arrow.clockwise")
+                        }
+                        .modifier(RowChrome(sidebar: sidebar))
+                    }
                     ForEach(remoteHits) { hit in
                         SearchHitRow(hit: hit, query: query, selected: hit.id == selection) {
                             guard !nav.isIgnoringDrawerTap else { return }
-                            open(hit.id)
+                            nav.prepareDestination(hit.id) { [open, query] nav in
+                                open(hit.id)
+                                if hit.source != "title" {
+                                    nav.keys.messageTarget = nav.target(from: hit.id, message: hit.sourceId, query: query)
+                                }
+                            }
                         }
                         .modifier(RowChrome(sidebar: sidebar))
                         .contextMenu { AgentMenu(id: hit.id) }
@@ -457,13 +512,20 @@ struct ThreadsView: View {
                 }
             }
 #else
-        core
+        ScrollViewReader { reader in
+            core.background {
+                if sidebar, !searchingNow, !searching {
+                    MacPinKeys(nav: nav, model: model, tree: tree, open: open, reader: reader)
+                }
+            }
+        }
 #endif
     }
 
 }
 
 private struct PinRowChrome: ViewModifier {
+    @Environment(AppModel.self) private var model
     let surface: PinSurface
     let searching: Bool
     let editing: Bool
@@ -482,9 +544,23 @@ private struct PinRowChrome: ViewModifier {
 #endif
         }
         .contextMenu {
-            if !editing { AgentMenu(id: surface.id) }
+            if !editing { AgentMenu(id: surface.id, pinRow: searching ? nil : surface) }
         }
+        .accessibilityActions { if !searching { surface.moveButtons } }
 #if os(macOS)
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
+            guard !searching else { return .ignored }
+            if key.modifiers == .option && (key.key == .upArrow || key.key == .downArrow),
+               let drop = surface.tree.adjacentMove(surface.id, by: key.key == .upArrow ? -1 : 1) {
+                surface.commit(drop)
+                return .handled
+            }
+            guard key.modifiers.isEmpty, key.key == .leftArrow || key.key == .rightArrow,
+                  surface.tree.children[surface.id]?.isEmpty == false,
+                  surface.folded == (key.key == .rightArrow) else { return .ignored }
+            Task { await model.setFolded(surface.id, folded: key.key == .leftArrow) }
+            return .handled
+        }
         .modifier(MacPinDragTarget(surface: surface, enabled: !searching))
 #else
         .background {
@@ -573,6 +649,10 @@ private struct FootChrome: ViewModifier {
                         .buttonBorderShape(.circle)
                         .accessibilityLabel("Settings")
                 }
+                ToolbarItem(placement: .bottomBar) {
+                    AttentionJump()
+                    ConnectionMenu()
+                }
                 ToolbarSpacer(.flexible, placement: .bottomBar)
                 DefaultToolbarItem(kind: .search, placement: .bottomBar)
             }
@@ -613,6 +693,31 @@ private struct FootChrome: ViewModifier {
     }
 }
 
+private struct AttentionJump: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
+
+    var body: some View {
+        let waiting = nav.nextAttention(model, waiting: true)
+        let unread = nav.nextAttention(model, waiting: false)
+        if let id = waiting ?? unread {
+            let title = waiting == nil ? "Next Unread" : "Next Waiting for You"
+            Button {
+                guard !nav.isIgnoringDrawerTap else { return }
+                if let waiting { nav.openWaiting(waiting) }
+                else { nav.open(id) }
+            } label: {
+                Image(systemName: waiting == nil ? "envelope.badge" : "questionmark.bubble")
+                    .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                    .glassControl(.circle)
+            }
+            .buttonStyle(.plain)
+            .help(title)
+            .accessibilityLabel(title)
+        }
+    }
+}
+
 private struct SidebarFoot: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
@@ -621,6 +726,8 @@ private struct SidebarFoot: View {
     var body: some View {
         HStack {
             button("gearshape", label: "Settings") { model.openSettings(openWindow) }
+            AttentionJump()
+            ConnectionMenu()
             Spacer(minLength: 0)
         }
         .padding(.horizontal, PaneSafariBar.horizontalPad)
@@ -663,7 +770,7 @@ private struct PinnedChildRow: View {
         let _ = Perf.count("body.PinnedChildRow")
         let look = model.look(of: session.id)
         let name = plain(session.title).isEmpty ? "Agent" : plain(session.title)
-        let unread = !selected && model.isUnread(session)
+        let unread = (!selected || model.manualUnread[session.id] == true) && model.isUnread(session)
         let state = model.agentState(session.id)
         let rowLabel = HStack(spacing: 0) {
             AgentIcon(look: look, size: RowMetrics.workerIcon,
@@ -675,6 +782,12 @@ private struct PinnedChildRow: View {
                 .lineLimit(1)
                 .padding(.leading, RowMetrics.gap)
             Spacer(minLength: 6)
+            if !selected && !showingMore && !reordering && model.drafts.hasDraft(session.id) {
+                Image(systemName: "pencil.line")
+                    .font(.caption)
+                    .foregroundStyle(Color.ink2)
+                    .accessibilityLabel("Unsent draft")
+            }
         }
         .padding(.leading, RowMetrics.childLead)
         .padding(.trailing, trailingClearance)
@@ -719,7 +832,7 @@ private struct PinnedChildRow: View {
         .onHover { hovering = $0 }
         .onChange(of: selected ? (session.unreadAt ?? session.effectiveSortAt) : nil, initial: true) { _, _ in
             if selected, NotificationManager.shared.isSessionActivelyVisible(session.id) {
-                model.markRead(session.id)
+                model.markReadOnDisplay(session.id)
             }
         }
         .accessibilityLabel(state == .asking ? "\(name), waiting on you" : unread ? "\(name), unread" : name)
@@ -1006,7 +1119,7 @@ struct SidebarRow<Items: View>: View {
     @ViewBuilder let items: () -> Items
     @State private var hovering = false
 
-    private var unread: Bool { !selected && model.isUnread(session) }
+    private var unread: Bool { (!selected || model.manualUnread[session.id] == true) && model.isUnread(session) }
     private var showingMore: Bool { !reordering && hovering }
 
     private var trailingClearance: CGFloat {
@@ -1030,6 +1143,12 @@ struct SidebarRow<Items: View>: View {
                 .lineLimit(1)
                 .padding(.leading, RowMetrics.gap)
             Spacer(minLength: 6)
+            if !selected && !showingMore && !reordering && model.drafts.hasDraft(session.id) {
+                Image(systemName: "pencil.line")
+                    .font(.caption)
+                    .foregroundStyle(Color.ink2)
+                    .accessibilityLabel("Unsent draft")
+            }
         }
         .padding(.trailing, trailingClearance)
         .frame(minHeight: RowMetrics.height)
@@ -1080,9 +1199,34 @@ struct SidebarRow<Items: View>: View {
         .onHover { hovering = $0 }
         .onChange(of: selected ? (session.unreadAt ?? session.effectiveSortAt) : nil, initial: true) { _, _ in
             if selected, NotificationManager.shared.isSessionActivelyVisible(session.id) {
-                model.markRead(session.id)
+                model.markReadOnDisplay(session.id)
             }
         }
+    }
+}
+
+enum SearchSnippet {
+    static func highlight(_ snippet: String, query: String, size: CGFloat) -> AttributedString {
+        let clean = plain(snippet)
+        var attr = AttributedString(clean)
+        let terms = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        for term in terms {
+            var cursor = clean.startIndex
+            while cursor < clean.endIndex,
+                  let r = clean.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: cursor..<clean.endIndex) {
+                guard r.upperBound > cursor else { break }
+                if let lo = AttributedString.Index(r.lowerBound, within: attr),
+                   let hi = AttributedString.Index(r.upperBound, within: attr) {
+                    attr[lo..<hi].foregroundColor = Color.accentColor
+                    attr[lo..<hi].font = .system(size: size, weight: .semibold)
+                }
+                cursor = r.upperBound
+            }
+        }
+        return attr
     }
 }
 
@@ -1094,28 +1238,6 @@ private struct SearchHitRow: View {
     let selected: Bool
     let open: () -> Void
     @State private var hovering = false
-
-    private var highlightedSnippet: AttributedString {
-        let clean = plain(hit.snippet)
-        var attr = AttributedString(clean)
-        let terms = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-            .filter { !$0.isEmpty }
-        for term in terms {
-            var cursor = clean.startIndex
-            while cursor < clean.endIndex,
-                  let r = clean.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: cursor..<clean.endIndex) {
-                if let lo = AttributedString.Index(r.lowerBound, within: attr),
-                   let hi = AttributedString.Index(r.upperBound, within: attr) {
-                    attr[lo..<hi].foregroundColor = Color.accentColor
-                    attr[lo..<hi].font = .system(size: RowMetrics.searchSnippetFont, weight: .semibold)
-                }
-                cursor = r.upperBound
-            }
-        }
-        return attr
-    }
 
     var body: some View {
         let isArchived = model.archivedSessions.contains(hit.id)
@@ -1150,7 +1272,7 @@ private struct SearchHitRow: View {
                         }
                     }
                     if !hit.snippet.isEmpty {
-                        Text(highlightedSnippet)
+                        Text(SearchSnippet.highlight(hit.snippet, query: query, size: RowMetrics.searchSnippetFont))
                             .font(.system(size: RowMetrics.searchSnippetFont))
                             .foregroundStyle(Color.ink2)
                             .lineLimit(2)

@@ -36,6 +36,9 @@ targets:
     info:
       path: Swarm/Info.plist
       properties:
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleURLSchemes: [agentix]
         LSApplicationCategoryType: public.app-category.developer-tools
         CFBundleDisplayName: $(AGENTIX_NAME)
         CFBundleDevelopmentRegion: en

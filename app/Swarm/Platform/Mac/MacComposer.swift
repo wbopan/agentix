@@ -18,8 +18,15 @@ final class ComposerView: NSView {
     private(set) var config = ComposerConfig()
     // A promotion changes the session ID in place and keeps the same draft.
     private(set) var draftID = UUID()
+    weak var feedback: ToastCenter?
+    let draftScope = API.serverScope
+    var attachmentLoads = 0
+    var draftRevision = 0
+    var queuedDictationRevision: Int?
+    var isStoppingDictation: Bool { state.voicePhase == .finalizing && state.voiceFinishMode == "stop" }
     private(set) var page = ComposerPageState()
     let state = MacComposerState()
+    var draftUndoManager: UndoManager? { state.textView?.undoManager ?? undoManager }
 
     // `panelHost` spans the full column height above `bottomPad` so its top-left AppKit origin
     // never shifts when the composer grows or shrinks; `hitTest(_:)` gates pointer and scroll
@@ -161,6 +168,8 @@ final class ComposerView: NSView {
         if changed {
             flushDraft()
             draftID = UUID()
+            attachmentLoads = 0
+            state.expandedDraft = false
             if state.voicePhase != .idle { exitVoice(restore: true, animateVoiceTransition: false) }
             state.attachments = []
             state.annotations = []
@@ -187,16 +196,7 @@ final class ComposerView: NSView {
         if let draft {
             if next.screen == .chat {
                 let split = AnnotationCodec.split(draft)
-                let restored: [DraftAnnotation]
-                if let sid = next.sessionId,
-                   !split.annotations.isEmpty,
-                   let cached = ChatMediaCache.shared.draftAnnotations(for: sid),
-                   !cached.isEmpty {
-                    restored = Self.validRestoredAnnotations(cached)
-                } else {
-                    restored = Self.validRestoredAnnotations(split.annotations)
-                }
-                state.annotations = restored
+                state.annotations = restoredAnnotations(split.annotations, session: next.sessionId)
                 state.annotationThumbs = [:]
                 state.inspectedAnnotationID = nil
                 rehydrateAnnotationThumbs()
@@ -209,6 +209,7 @@ final class ComposerView: NSView {
                 setText(draft, animated: false)
             }
         }
+        if changed { restoreFiles() }
         isHidden = next.screen == .none
         if isHidden {
             hideDownOverlay(animated: false)
@@ -259,6 +260,9 @@ final class ComposerView: NSView {
     }
 
     func clearDraft(animated: Bool = false) {
+        draftRevision += 1
+        rememberFiles([])
+        state.expandedDraft = false
         let canAnimate = animated && canMove
         state.animateTransitions = canAnimate
         draftTask?.cancel()
@@ -335,6 +339,10 @@ final class ComposerView: NSView {
         guard let idx = state.annotations.firstIndex(where: { $0.id == id }) else { return }
         state.animateTransitions = canMove
         let removed = state.annotations.remove(at: idx)
+        let media = removed.attachmentID.flatMap { ChatMediaCache.shared.draft($0) }
+        offerUndo("Annotation removed", name: "Remove Annotation") { composer in
+            _ = composer.addAnnotation(removed, attachment: media)
+        }
         if let attID = removed.attachmentID { state.annotationThumbs.removeValue(forKey: attID) }
         if state.inspectedAnnotationID == id { state.inspectedAnnotationID = nil }
         if state.annotations.isEmpty { state.measuredShelfHeight = 0 }
@@ -355,14 +363,6 @@ final class ComposerView: NSView {
         ChatMediaCache.shared.saveDraftAnnotations(state.annotations, for: sid)
     }
 
-    private static func validRestoredAnnotations(_ list: [DraftAnnotation]) -> [DraftAnnotation] {
-        list.filter { ann in
-            guard ann.kind == .region else { return true }
-            guard let attID = ann.attachmentID, ChatMediaCache.shared.draft(attID) != nil else { return false }
-            return true
-        }
-    }
-
     private func rehydrateAnnotationThumbs() {
         for ann in state.annotations {
             guard let attID = ann.attachmentID, state.annotationThumbs[attID] == nil,
@@ -373,22 +373,39 @@ final class ComposerView: NSView {
     }
 
     @discardableResult
-    func appendAttachments(_ list: [(id: String, attachment: Attachment)]) -> Int {
-        guard !list.isEmpty else { return 0 }
+    func appendAttachments(_ list: [PendingFile], replacing previous: [String]? = nil) -> Int {
+        guard draftScope == API.serverScope else { return 0 }
+        if let previous {
+            guard previous == state.attachments.map(\.id),
+                  list.count + state.annotations.filter({ $0.attachmentID != nil }).count <= ImagePrep.maxAttachments
+            else { return 0 }
+            draftRevision += 1
+            state.attachments = []
+        } else if list.isEmpty {
+            return 0
+        }
         motionHeld = false
         state.animateTransitions = canMove
         showError(nil)
         var added = 0
         for entry in list {
+            if state.attachments.contains(where: {
+                $0.attachment.name == entry.attachment.name && $0.attachment.data == entry.attachment.data
+            }) {
+                feedback?.show("Already attached")
+                continue
+            }
             let totalAtts = state.attachments.count + state.annotations.filter { $0.attachmentID != nil }.count
             if totalAtts >= ImagePrep.maxAttachments {
                 showError("Up to \(ImagePrep.maxAttachments) attachments per message")
                 break
             }
+            ChatMediaCache.shared.saveDraft(entry.attachment, key: entry.id)
             let thumb = entry.attachment.isImage ? PlatformImage.decoded(entry.attachment.data) : nil
             state.attachments.append(MacComposerAttachment(id: entry.id, attachment: entry.attachment, thumb: thumb))
             added += 1
         }
+        if previous == nil { rememberFiles(state.attachments.map { ($0.id, $0.attachment) }) }
         historyIndex = -1
         relayout(animated: true)
         return added
@@ -396,13 +413,24 @@ final class ComposerView: NSView {
 
     @discardableResult
     func addFiles(_ items: [Attachment]) -> Int {
-        appendAttachments(items.map { (ChatMediaCache.shared.saveDraft($0), $0) })
+        appendAttachments(items.map { ($0.id.uuidString, $0) })
+    }
+
+    func canReplaceSharedDraft(_ previous: String) -> Bool {
+        draftTask == nil && !state.hasMarkedText && state.voicePhase == .idle
+            && attachmentLoads == 0 && persistedDraft() == previous
+    }
+
+    var canRestoreSend: Bool {
+        !config.readOnly && attachmentLoads == 0 && text.isEmpty && state.attachments.isEmpty
+            && state.annotations.isEmpty && state.voicePhase == .idle && !state.hasMarkedText
     }
 
     func submit(_ mode: String) {
         guard !config.readOnly, config.screen != .none, state.voicePhase == .idle else { return }
         let raw = expandMentions(state.text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard AnnotationCodec.canSend(text: raw, attachmentCount: state.attachments.count, annotations: state.annotations) else { return }
+        guard canSubmitAttachments(state.annotations) else { return }
         motionHeld = false
         closeComplete()
         mentions = []
@@ -410,7 +438,7 @@ final class ComposerView: NSView {
         let body = Self.appendVoiceRecordings(composed, voiceRecordings)
         voiceRecordings = []
         var atts = state.attachments.map {
-            IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil)
+            IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil, localFile: $0.attachment)
         }
         for ann in state.annotations {
             if let attID = ann.attachmentID, let staged = ChatMediaCache.shared.draft(attID) {
@@ -418,8 +446,9 @@ final class ComposerView: NSView {
             }
         }
         onEvent?(.send(text: body, mode: mode == "queue" ? "queue" : "steer", attachments: atts))
+        // The send already handed its draft to the store. Clearing only this
+        // editor must not publish a second, unconditional deletion.
         clearDraft(animated: true)
-        onEvent?(.draftChanged(""))
     }
 
     func handleEscape() -> Bool {
@@ -530,6 +559,9 @@ final class ComposerView: NSView {
             relayout(animated: true)
         case "finalizing":
             guard state.voicePhase != .idle else { return }
+            if state.voicePhase == .recording, msg["mode"] as? String == "stop" {
+                feedback?.show("Recording interrupted. Finishing dictation…")
+            }
             state.animateTransitions = canMove
             state.voicePhase = .finalizing
             if let mode = msg["mode"] as? String, mode == "send" || mode == "stop" { state.voiceFinishMode = mode }
@@ -541,7 +573,9 @@ final class ComposerView: NSView {
                 animateVoiceTransition: canMove
             )
         case "final":
-            let ack = { if let id = msg["draftId"] as? String { self.onEvent?(.voiceDelivered(id)) } }
+            defer {
+                if let id = msg["draftId"] as? String { onEvent?(.voiceDelivered(id)) }
+            }
             let finalText = ((msg["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if state.voicePhase == .idle {
                 if !finalText.isEmpty {
@@ -558,22 +592,24 @@ final class ComposerView: NSView {
                     relayout(animated: canAnimate)
                     scheduleDraftSync()
                 }
-                ack()
                 return
             }
-            ack()
+            if finalText.isEmpty { feedback?.show("No speech detected") }
             let mode = (msg["mode"] as? String).flatMap { $0 == "send" || $0 == "stop" ? $0 : nil } ?? state.voiceFinishMode
             let pre = state.voicePreDraft, before = state.voicePreBefore, after = state.voicePreAfter
             let editAfter = state.voiceEditAfter
             if !finalText.isEmpty, let path = msg["audioPath"] as? String { voiceRecordings.append(path) }
-            if mode == "send" {
+            let queue = mode == "stop" && queuedDictationRevision == draftRevision && !isHidden
+            if mode == "send" || queue {
                 if finalText.isEmpty {
                     exitVoice(restore: true)
                     return
                 }
                 let combined = Self.insertVoiceText(before, after, finalText).text
                 exitVoice(finalText: combined, animateVoiceTransition: false)
-                submit("steer")
+                // A blocked submission (e.g. an import still in progress) remains a draft.
+                scheduleDraftSync()
+                submit(queue ? "queue" : "steer")
                 return
             }
             let (combined, caret) = finalText.isEmpty ? (pre, (before as NSString).length) : Self.insertVoiceText(before, after, finalText)
@@ -646,6 +682,8 @@ final class ComposerView: NSView {
             if downHost.frame != downFrame { downHost.frame = downFrame }
             state.downBottom = max(0, targetPanelFrame.height - downHitFrame.maxY - pad)
             state.downBelow = page.below
+            state.downUnreadBadge = page.unreadBadge
+            state.downUnreadCount = page.belowUnreadCount
             downHideTask?.cancel()
             downHideTask = nil
             if !state.showDown {
@@ -869,7 +907,10 @@ final class ComposerView: NSView {
         state.onRemoveAttachment = { [weak self] id in
             guard let self else { return }
             self.state.animateTransitions = self.canMove
-            self.state.attachments.removeAll { $0.id == id }
+            guard let idx = self.state.attachments.firstIndex(where: { $0.id == id }) else { return }
+            let removed = self.state.attachments.remove(at: idx)
+            self.rememberFiles(self.state.attachments.map { ($0.id, $0.attachment) })
+            self.offerUndo("Attachment removed", name: "Remove Attachment") { composer in composer.addFiles([removed.attachment]) }
             self.relayout(animated: true)
         }
         state.onPreviewAttachment = { [weak self] id in
@@ -989,7 +1030,7 @@ final class ComposerView: NSView {
     private func importAttachments(from pb: NSPasteboard) -> Bool {
         guard !config.readOnly, config.screen == .chat else { return false }
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            prepareAttachments { await ImagePrep.files(urls) }
+            prepareFiles(urls)
             return true
         }
         guard Self.hasPasteableImage(pb) else { return false }
@@ -1064,7 +1105,7 @@ final class ComposerView: NSView {
         let index = historyIndex
         let split = AnnotationCodec.split(value)
         state.animateTransitions = canMove
-        state.annotations = Self.validRestoredAnnotations(split.annotations)
+        state.annotations = restoredAnnotations(split.annotations)
         state.annotationThumbs = [:]
         state.inspectedAnnotationID = nil
         rehydrateAnnotationThumbs()
@@ -1239,6 +1280,7 @@ final class ComposerView: NSView {
     }
 
     private func exitVoice(finalText: String?, scrollToCaret: Int? = nil, animateVoiceTransition: Bool = true) {
+        queuedDictationRevision = nil
         let shouldAnimate = canMove
         state.animateTransitions = shouldAnimate
         state.voicePhase = .idle
