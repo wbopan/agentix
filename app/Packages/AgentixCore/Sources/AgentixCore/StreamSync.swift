@@ -310,3 +310,21 @@ public struct EventBatchStream<Item: Sendable>: AsyncSequence, Sendable {
         self.queue = queue
     }
 }
+
+extension Array where Element == ServerEvent {
+    /// An older read must run before a newer alert in the same burst. Delivery
+    /// metadata and ephemeral notifications do not invalidate a replay snapshot.
+    public func applyInOrder(notification: (ServerEvent) -> Void, update: (ServerEvent) -> Void) -> Bool {
+        var changed = false
+        for event in self {
+            switch event.type {
+            case "notification_mode", "local_notification": notification(event)
+            case "caught_up": continue
+            default:
+                changed = true
+                update(event)
+            }
+        }
+        return changed
+    }
+}

@@ -1569,6 +1569,7 @@ public struct DetailResponse: Decodable, Sendable {
 
 /// One message of the /v1/events stream.
 public struct ServerEvent: Decodable, Sendable {
+    public var notification: String?
     public var type: String?
     public var seq: Int?
     public var boot: String?

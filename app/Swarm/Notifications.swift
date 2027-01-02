@@ -292,29 +292,126 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: Authorization & APNs token
 
-    func requestAuthorizationAndRegister() {
-        configureAtLaunch()
-        Task {
-            let center = UNUserNotificationCenter.current()
-            let settings = await center.notificationSettings()
-            var status = settings.authorizationStatus
-            #if DEBUG
-            // `-noNotifyPrompt YES`: simulator screenshots without the permission alert on top.
-            if UserDefaults.standard.bool(forKey: "noNotifyPrompt") { didRequestAuth = true }
-            #endif
-            if status == .notDetermined, !didRequestAuth {
-                didRequestAuth = true
-                _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
-                status = await center.notificationSettings().authorizationStatus
+    private var remoteGeneration: Int?
+    private var localGeneration: Int?
+#if os(macOS)
+    @ObservationIgnored private var localAlerts = LocalAlertLedger()
+    @ObservationIgnored private var localDelivery: Task<Void, Never>?
+#endif
+    private var remoteEnabled: Bool {
+        guard let model else { return false }
+        return remoteGeneration == model.serverGeneration && !Telemetry.isBeta
+    }
+    var deliveryAvailable: Bool {
+        guard let model else { return false }
+        return remoteEnabled || localGeneration == model.serverGeneration
+    }
+
+    /// Each authenticated stream advertises its APNs topic. Unknown hubs never trigger a prompt.
+    func consumeFeedEvent(_ event: ServerEvent, model: AppModel) {
+        switch event.type {
+        case "notification_mode":
+            self.model = model
+#if os(macOS)
+            if localGeneration != model.serverGeneration || event.id != "off" {
+                localAlerts = LocalAlertLedger()
             }
-            authorizationStatus = status
-            // Beta gets no pushes: the runner sends with the main app's topic, and one
-            // notification per message on each device is enough.
-            if isAuthorized(status), !Telemetry.isBeta {
-                PlatformApp.registerForRemoteNotifications()
+#endif
+            remoteGeneration = nil
+            localGeneration = nil
+            guard !Telemetry.isBeta, let topic = event.id else { return }
+            if topic == Bundle.main.bundleIdentifier {
+                remoteGeneration = model.serverGeneration
+                syncPushRegistrationIfNeeded()
+                Task { await authorize() }
             }
+#if os(macOS)
+            if topic == "off" { localGeneration = model.serverGeneration }
+#endif
+            return
+        case "local_notification":
+#if os(macOS)
+            if let json = event.notification, localGeneration == model.serverGeneration {
+                enqueueLocal(json, generation: model.serverGeneration)
+            }
+#endif
+            return
+        default: return
         }
     }
+
+    private var authorizationTask: Task<UNAuthorizationStatus, Never>?
+
+    private func authorize() async {
+        guard deliveryAvailable else { return }
+        configureAtLaunch()
+        let center = UNUserNotificationCenter.current()
+        var status = await center.notificationSettings().authorizationStatus
+        if status == .notDetermined, deliveryAvailable,
+           ["cycle", "open", "palette", "bugReport"].allSatisfy({ UserDefaults.standard.string(forKey: $0) == nil }) {
+#if DEBUG
+            if UserDefaults.standard.bool(forKey: "noNotifyPrompt") { return }
+#endif
+            if !didRequestAuth {
+                didRequestAuth = true
+                authorizationTask = Task {
+                    _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+                    return await center.notificationSettings().authorizationStatus
+                }
+            }
+            if let authorizationTask { status = await authorizationTask.value }
+        }
+        authorizationStatus = status
+        if isAuthorized(status), remoteEnabled { PlatformApp.registerForRemoteNotifications() }
+    }
+
+#if os(macOS)
+    private func enqueueLocal(_ json: String, generation: Int) {
+        guard let info = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let aps = info["aps"] as? [String: Any] else { return }
+        let payload = NotificationPayload.parse(info)
+        // Invalidate synchronously, then serialize OS operations so a slow clear cannot remove a newer alert.
+        localAlerts.clear(expandedClearTargets(for: Set(payload.clearSessionIDs)))
+        let previous = localDelivery
+        guard let alert = aps["alert"] as? [String: String] else {
+            localDelivery = Task {
+                await previous?.value
+                guard localGeneration == generation, model?.serverGeneration == generation else { return }
+                _ = await handleSilentRemoteNotification(payload)
+            }
+            return
+        }
+        guard let id = localAlerts.reserve(session: payload.sessionID ?? "", step: payload.stepID,
+                                           request: payload.requestID) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = alert["title"] ?? ""
+        content.subtitle = alert["subtitle"] ?? ""
+        content.body = alert["body"] ?? ""
+        content.threadIdentifier = aps["thread-id"] as? String ?? ""
+        content.categoryIdentifier = aps["category"] as? String ?? ""
+        if aps["sound"] != nil { content.sound = .default }
+        content.userInfo = info
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        localDelivery = Task {
+            await previous?.value
+            guard localGeneration == generation, model?.serverGeneration == generation else { return }
+            defer { if localGeneration == generation { localAlerts.finish(id) } }
+            guard localAlerts.isPending(id), !presentationOptions(for: payload).isEmpty else { return }
+            await authorize()
+            guard localGeneration == generation, model?.serverGeneration == generation,
+                  localAlerts.isPending(id), isAuthorizedForDisplay,
+                  !presentationOptions(for: payload).isEmpty else { return }
+            let center = UNUserNotificationCenter.current()
+            do {
+                try await center.add(request)
+                if !localAlerts.isPending(id) {
+                    center.removePendingNotificationRequests(withIdentifiers: [id])
+                    center.removeDeliveredNotifications(withIdentifiers: [id])
+                }
+            } catch { Telemetry.log("local_notification_failed", ["error": error.localizedDescription]) }
+        }
+    }
+#endif
 
     func refreshAuthorizationStatus() {
         Task {
@@ -322,7 +419,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             authorizationStatus = status
             // Beta gets no pushes: the runner sends with the main app's topic, and one
             // notification per message on each device is enough.
-            if isAuthorized(status), !Telemetry.isBeta {
+            if isAuthorized(status), remoteEnabled {
                 PlatformApp.registerForRemoteNotifications()
             }
         }
@@ -331,7 +428,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     func handleSettingsAction() {
         if authorizationStatus == .notDetermined {
             didRequestAuth = false
-            requestAuthorizationAndRegister()
+            Task { await authorize() }
             return
         }
 #if os(macOS)
@@ -357,13 +454,13 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func didRegisterDeviceToken(_ tokenHex: String) {
-        guard !tokenHex.isEmpty else { return }
+        guard remoteEnabled, !tokenHex.isEmpty else { return }
         UserDefaults.standard.set(tokenHex, forKey: NotificationConstants.pushTokenKey)
         registerStoredTokenWithServer(tokenHex)
     }
 
     func syncPushRegistrationIfNeeded() {
-        guard let tokenHex = UserDefaults.standard.string(forKey: NotificationConstants.pushTokenKey),
+        guard remoteEnabled, let tokenHex = UserDefaults.standard.string(forKey: NotificationConstants.pushTokenKey),
               !tokenHex.isEmpty else { return }
         registerStoredTokenWithServer(tokenHex)
     }
@@ -462,13 +559,26 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     func clearDelivered(sessionIDs: Set<String>) {
         guard !sessionIDs.isEmpty else { return }
         let targets = expandedClearTargets(for: sessionIDs)
-        Task {
-            let center = UNUserNotificationCenter.current()
-            let delivered = await center.deliveredNotifications()
-            let matching = matchingDeliveredIdentifiers(in: delivered, targets: targets)
-            if !matching.isEmpty {
-                center.removeDeliveredNotifications(withIdentifiers: matching)
-            }
+#if os(macOS)
+        localAlerts.clear(targets)
+        let previous = localDelivery
+        let scope = API.serverScope
+        localDelivery = Task {
+            await previous?.value
+            guard scope == API.serverScope else { return }
+            await removeDelivered(targets)
+        }
+#else
+        Task { await removeDelivered(targets) }
+#endif
+    }
+
+    private func removeDelivered(_ targets: Set<String>) async {
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+        let matching = matchingDeliveredIdentifiers(in: delivered, targets: targets)
+        if !matching.isEmpty {
+            center.removeDeliveredNotifications(withIdentifiers: matching)
         }
     }
 

@@ -80,6 +80,15 @@ html[data-platform="mac"] {
   .arrive, .waits { animation: none; }
 }
 
+/* Suppress CSS transitions while switching themes or contrast so color-transitioning controls
+   never lag behind snapping surfaces or freeze at currentTime=0 in occluded WKWebViews. */
+:root.theme-switching,
+:root.theme-switching *,
+:root.theme-switching *::before,
+:root.theme-switching *::after {
+  transition: none !important;
+}
+
 /* System radial activity indicator matched 1:1 to macOS/iOS 8-spoke UIActivityIndicatorView
    (8 rounded pill spokes, 0.8s in 8 steps). Shared by chat, board, progress, composer, Memory
    and Plugins pages. */

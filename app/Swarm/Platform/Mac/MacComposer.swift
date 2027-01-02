@@ -542,7 +542,7 @@ final class ComposerView: NSView {
         case "level":
             guard state.voicePhase == .recording else { return }
             state.pushWaveLevel(CGFloat((msg["level"] as? Double) ?? 0))
-        case "partial":
+        case "preparing", "ready", "partial":
             guard state.voicePhase != .idle else { return }
             state.voiceText = (msg["text"] as? String) ?? ""
             state.voiceUtterances = ((msg["utterances"] as? [[String: Any]]) ?? []).compactMap { u in
@@ -599,7 +599,8 @@ final class ComposerView: NSView {
             let pre = state.voicePreDraft, before = state.voicePreBefore, after = state.voicePreAfter
             let editAfter = state.voiceEditAfter
             if !finalText.isEmpty, let path = msg["audioPath"] as? String { voiceRecordings.append(path) }
-            let queue = mode == "stop" && queuedDictationRevision == draftRevision && !isHidden
+            let warning = msg["attachmentError"] as? String
+            let queue = warning == nil && mode == "stop" && queuedDictationRevision == draftRevision && !isHidden
             if mode == "send" || queue {
                 if finalText.isEmpty {
                     exitVoice(restore: true)
@@ -614,6 +615,7 @@ final class ComposerView: NSView {
             }
             let (combined, caret) = finalText.isEmpty ? (pre, (before as NSString).length) : Self.insertVoiceText(before, after, finalText)
             exitVoice(finalText: combined, scrollToCaret: caret, animateVoiceTransition: true)
+            if let warning { showError(warning, clearAfter: 4) }
             if editAfter { focus(caret: caret, quiet: true) }
             scheduleDraftSync()
         case "cancelled":
@@ -1240,7 +1242,7 @@ final class ComposerView: NSView {
         state.voicePreDraft = draft
         state.voicePreBefore = ns.substring(to: start)
         state.voicePreAfter = ns.substring(from: end)
-        state.voiceText = ""
+        state.voiceText = "Preparing microphone…"
         state.voiceUtterances = []
         state.voicePhase = .recording
         state.voiceFinishMode = "send"

@@ -10,6 +10,9 @@ import { go, homeShortcut, installHost, reinitChat } from "./host";
 import { api } from "./hub";
 import { connect } from "./stream";
 import { changed, narrow, S } from "./store";
+import { watchSystemThemeTransitions } from "../shared/theme-switch";
+
+watchSystemThemeTransitions();
 
 installHost();
 const shellEl = document.getElementById("shell");

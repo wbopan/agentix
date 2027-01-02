@@ -664,15 +664,16 @@ export function asrStartPayload(hotwords: string[] = [], context: string[] = [],
   };
 }
 
-export function asrDirectConfig(sessionId?: string | null, store?: AsrStoreView, volcConfig = VOLC_CONFIG): Record<string, unknown> | null {
-  const raw = readJson<Record<string, unknown> | null>(volcConfig, null);
+export function asrDirectConfig(sessionId?: string | null, store?: AsrStoreView, deviceKey = false, context = false): Record<string, unknown> | null {
+  const raw = deviceKey ? null : readJson<Record<string, unknown> | null>(VOLC_CONFIG, null);
   const key = raw?.api_key ?? raw?.apiKey ?? raw?.credential;
-  if (typeof key !== "string" || !key.trim()) return null;
+  const credential = typeof key === "string" ? key.trim() : "";
+  if (!deviceKey && !credential) return null;
   return {
     url: VOLC_WSS_URL,
     resource_id: VOLC_RESOURCE_ID,
-    api_key: key.trim(),
-    start: asrStartPayload(buildAsrHotwords(sessionId, store), buildAsrContext(sessionId, store)),
+    ...deviceKey ? {} : { api_key: credential },
+    start: context ? asrStartPayload(buildAsrHotwords(sessionId, store), buildAsrContext(sessionId, store)) : asrStartPayload(),
     recording_dir: join(UPLOADS, "voice"),
   };
 }

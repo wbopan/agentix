@@ -5,6 +5,7 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { post, reply } from "../shared/page-bridge";
+import { setDocumentTheme, watchSystemThemeTransitions } from "../shared/theme-switch";
 import { editor } from "./editor";
 import { popDetail } from "./nav";
 import { loadEnv, loadPlugins, loadProcs, loadUsage, runCheck } from "./runtime-data";
@@ -114,8 +115,9 @@ document.addEventListener("keydown", (e) => {
 
 // ---- Native entry points ----------------------------------------------------------------------
 function applyTheme(theme?: string) {
-  document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
+  setDocumentTheme(theme === "dark" ? "dark" : "light");
 }
+watchSystemThemeTransitions();
 function measure() {
   const narrow = window.innerWidth < 640;
   if (narrow !== S.narrow) {

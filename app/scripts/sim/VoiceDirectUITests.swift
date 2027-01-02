@@ -7,13 +7,13 @@ import XCTest
 final class VoiceDirectUITests: XCTestCase {
     private func wait(_ s: TimeInterval) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
 
-    /// Starts with no voice config cached (an argument shadows the stored one), so the runner's answer decides.
+    /// Select the optional cloud provider and use the test runner’s key.
     private func launch(missingKey: Bool = false) -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment
         let app = XCUIApplication()
         app.launchArguments = ["-base", missingKey ? "http://127.0.0.1:41185" : (env["SIM_BASE_URL"] ?? "http://127.0.0.1:41180"), "-token", "mock",
                                "-appearance", env["SIM_APPEARANCE"] ?? "light", "-paneTabs", "", "-noNotifyPrompt", "YES",
-                               "-voiceDirectConfig", ""]
+                               "-voiceVolcengine", "YES", "-voiceUseRunnerKey", "YES"]
         app.launch()
         return app
     }

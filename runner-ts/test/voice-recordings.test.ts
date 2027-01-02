@@ -28,3 +28,19 @@ it("writes WAVs at the advertised voice paths without rounding decimal IDs or ch
     expect(wav.subarray(44)).toEqual(pcm);
   }
 });
+
+it("serves keyless recording options and only includes vocabulary on explicit opt-in", async () => {
+  const f = setup();
+  const { base } = await f.runner();
+  const get = (query: string) => fetch(base + "/v1/asr/direct" + query);
+  expect((await get("")).status).toBe(503);
+  const options = await get("?device=1");
+  expect(options.status).toBe(200);
+  expect(await options.json()).toMatchObject({ recording_dir: expect.any(String) });
+  writeFileSync(join(f.state, "volcengine.json"), JSON.stringify({ api_key: "test" }));
+  for (const query of ["", "?device=1", "?device=1&context=1"]) {
+    const config = await (await get(query)).json() as { api_key?: string; start: { request: object } };
+    expect(config.api_key).toBe(query ? undefined : "test");
+    expect("corpus" in config.start.request).toBe(query.endsWith("&context=1"));
+  }
+});

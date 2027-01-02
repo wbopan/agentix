@@ -839,4 +839,105 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await tray.getByRole("button", { name: "Send anyway" }).click();
     expect(await retries()).toEqual([{ action: "retry", itemId: "pending" }]);
   });
+  test("light to dark theme switch snaps working capsule and controls without frozen CSS transitions @gate", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await open(page, {
+      state: "working",
+      working: true,
+      hasOlder: true,
+      look: { shape: "cercle", color: "#5E6AD2", state: "working", pose: "working" },
+      items: [
+        { id: "u1", ord: 1, ts: 100, kind: "user", text: "Check theme switch contrast" },
+        {
+          id: "a1",
+          ord: 2,
+          ts: 101,
+          kind: "agent",
+          text: `${fence("bash", "app/scripts/web-gate.sh")}\n\n| Stage | Time |\n| - | - |\n| Build | 18s |`,
+        },
+        { id: "th1", ord: 3, ts: 102, kind: "thought", live: true, text: "Running web-gate.sh" },
+      ],
+    });
+    await receive(page, { type: "olderFailed", sessionId: "chat" });
+    await receive(page, { type: "setTheme", theme: "light" });
+    await expect(page.locator(".live-area.working-capsule .live-shell")).toBeVisible();
+    await expect(page.locator(".md-copy-btn")).toBeVisible();
+    await expect(page.locator(".earlier-btn")).toBeVisible();
+
+    // Switch light -> dark and inspect synchronously before any animation frame advances
+    // (matches an occluded macOS WKWebView where document.visibilityState === "hidden").
+    const darkCheck = await page.evaluate(() => {
+      const snap = () => {
+        const live = document.querySelector<HTMLElement>(".live-area.working-capsule .live-shell")!;
+        const copy = document.querySelector<HTMLElement>(".md-copy-btn")!;
+        const tableCopy = document.querySelector<HTMLElement>(".md-table-wrap .md-tools button")!;
+        const earlier = document.querySelector<HTMLElement>(".earlier-btn")!;
+        return {
+          liveBg: getComputedStyle(live).backgroundColor,
+          copyColor: getComputedStyle(copy).color,
+          tableCopyColor: getComputedStyle(tableCopy).color,
+          earlierBg: getComputedStyle(earlier).backgroundColor,
+        };
+      };
+      const light = snap();
+      window.SwarmChat!.receive({ type: "setTheme", theme: "dark" });
+      const dark = snap();
+      const transitions = document.getAnimations({ subtree: true })
+        .filter((a): a is CSSTransition => a instanceof CSSTransition)
+        .map(a => ({ el: (a.effect as KeyframeEffect | null)?.target?.className || "", prop: a.transitionProperty }));
+      // Normal interaction transitions must remain intact right after the theme switch.
+      const copy = document.querySelector<HTMLElement>(".md-copy-btn")!;
+      copy.classList.add("copied");
+      void copy.offsetHeight;
+      const copiedTransitions = copy.getAnimations()
+        .filter((a): a is CSSTransition => a instanceof CSSTransition)
+        .map(a => a.transitionProperty);
+      copy.classList.remove("copied");
+      void copy.offsetHeight;
+      return { light, dark, transitions, copiedTransitions };
+    });
+
+    expect(darkCheck.transitions).toEqual([]);
+    expect(darkCheck.dark.liveBg).not.toBe(darkCheck.light.liveBg);
+    expect(darkCheck.dark.copyColor).toBe(darkCheck.dark.tableCopyColor);
+    expect(darkCheck.dark.copyColor).not.toBe(darkCheck.light.copyColor);
+    expect(darkCheck.dark.earlierBg).not.toBe(darkCheck.light.earlierBg);
+    expect(darkCheck.copiedTransitions).toContain("color");
+
+    // Switching to auto and toggling prefers-color-scheme also stays transition-free once
+    // the media query change event fires (well before a 150-200ms transition could complete).
+    const autoTransitions = await page.evaluate(() => {
+      window.SwarmChat!.receive({ type: "setTheme", theme: "auto" });
+      return document.getAnimations({ subtree: true })
+        .filter((a): a is CSSTransition => a instanceof CSSTransition)
+        .map(a => a.transitionProperty);
+    });
+    expect(autoTransitions).toEqual([]);
+
+    await page.evaluate(() => {
+      (window as unknown as { __darkMediaDone?: Promise<void> }).__darkMediaDone = new Promise<void>(resolve => {
+        const mq = window.matchMedia("(prefers-color-scheme: dark)");
+        if (mq.matches) { resolve(); return; }
+        mq.addEventListener("change", () => resolve(), { once: true });
+      });
+    });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.evaluate(() => (window as unknown as { __darkMediaDone?: Promise<void> }).__darkMediaDone);
+    const mediaDarkCheck = await page.evaluate(() => {
+      const live = document.querySelector<HTMLElement>(".live-area.working-capsule .live-shell")!;
+      const copy = document.querySelector<HTMLElement>(".md-copy-btn")!;
+      const tableCopy = document.querySelector<HTMLElement>(".md-table-wrap .md-tools button")!;
+      return {
+        liveBg: getComputedStyle(live).backgroundColor,
+        copyColor: getComputedStyle(copy).color,
+        tableCopyColor: getComputedStyle(tableCopy).color,
+        transitions: document.getAnimations({ subtree: true })
+          .filter((a): a is CSSTransition => a instanceof CSSTransition)
+          .map(a => ({ el: (a.effect as KeyframeEffect | null)?.target?.className || "", prop: a.transitionProperty })),
+      };
+    });
+    expect(mediaDarkCheck.transitions).toEqual([]);
+    expect(mediaDarkCheck.liveBg).toBe(darkCheck.dark.liveBg);
+    expect(mediaDarkCheck.copyColor).toBe(mediaDarkCheck.tableCopyColor);
+  });
 });

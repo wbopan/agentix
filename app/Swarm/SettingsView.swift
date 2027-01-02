@@ -68,6 +68,7 @@ enum Prefs {
     @MainActor
     static func resetLocalDefaults(in defaults: UserDefaults = .standard) {
         let localOnlyKeys = [
+            VoiceProvider.cloudKey, VoiceProvider.contextKey, VoiceProvider.languageKey, VoiceProvider.runnerKey,
             appearance, holdSpaceToDictate, holdSpaceDelayMs, unfocusedEnterToSend,
             voiceTextFade, voiceSpeechGain, voiceKeepCancelledSeconds, hapticsEnabled, shakeToReportBug,
         ]

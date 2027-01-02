@@ -40,6 +40,10 @@ export class Hub {
   readonly archive: ArchivedSessions;
   appStateStore?: AppState;
 
+  get apnsTopic(): string | undefined {
+    return this.env.APNS?.trim() ? this.env.APNS_TOPIC?.trim() : undefined;
+  }
+
   pusherStore?: Pusher;
 
   /** The devices and the notifications sent to them (src/push.ts). */
@@ -69,8 +73,9 @@ export class Hub {
     this.publish(this.events.emit(event));
   }
 
-  publish(text: string): void {
+  publish(text: string, localNotification = false): void {
     for (const feed of this.feeds) {
+      if (localNotification && !feed.localNotifications) continue;
       try { feed.send(text); } catch { /* the client disconnected */ }
     }
   }

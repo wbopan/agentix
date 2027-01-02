@@ -16,11 +16,13 @@ extension Notification.Name {
 extension AppModel {
     // MARK: SSE Events
 
-    func applyBatch(_ events: [ServerEvent], replaying: Bool = false, requestedSince: Int? = nil) {
+    func applyBatch(_ events: [ServerEvent], replaying: Bool = false, requestedSince: Int? = nil) -> Bool {
         var needsListRefresh = false
         var badgeDirty = false
         var badgeForce = false
-        for e in events {
+        let changed = events.applyInOrder { event in
+            NotificationManager.shared.consumeFeedEvent(event, model: self)
+        } update: { e in
             Perf.time("event." + (e.type ?? "")) {
                 applyEvent(
                     e, replaying: replaying, requestedSince: requestedSince,
@@ -34,6 +36,7 @@ extension AppModel {
         // Advancing the cursor consumes the event even if the stream ends before
         // caught-up. Queue the refresh now. The replay gate defers the actual GET.
         if needsListRefresh { syncSidebar() }
+        return changed
     }
 
     private func reloadAfterReset() {

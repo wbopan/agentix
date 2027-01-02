@@ -4,7 +4,7 @@ import Foundation
 /// Every voice recording is written to disk while it is captured (16 kHz mono Int16 PCM) and stays there
 /// until its text is in a composer. When the live stream loses it (the network drops, Volcengine gives up,
 /// a call interrupts the mic), when its chat closes or the app quits mid-recording, or when a long one is
-/// cancelled, the device transcribes the file again with Volcengine (`VolcStream.transcribe`) and the text
+/// cancelled, the device transcribes the file again and the text
 /// comes back into the composer of the chat it was recorded in. Files live in Application Support/voice-drafts
 /// as `<id>.pcm` plus `<id>.json`; anything older than a week is dropped at launch.
 @MainActor
@@ -25,6 +25,10 @@ final class VoiceDrafts {
         /// The conversation it was recorded in. Older drafts may have an empty id.
         var chat: String
         var created: Date
+        // A later preference change must never send a local recording or its context to the cloud.
+        var cloud: Bool?
+        var context: Bool?
+        var language: String?
         /// Cancelled on purpose: shown with a button to transcribe, not transcribed on its own.
         var kept = false
         var failed = false
@@ -76,9 +80,9 @@ final class VoiceDrafts {
 
     // MARK: Capture
 
-    func begin(chat: String) -> String {
+    func begin(chat: String, cloud: Bool, context: Bool, language: String) -> String {
         let id = UUID().uuidString.lowercased()
-        let draft = Draft(id: id, chat: chat, created: Date())
+        let draft = Draft(id: id, chat: chat, created: Date(), cloud: cloud, context: context, language: language)
         drafts[id] = draft
         owned.insert(id)
         FileManager.default.createFile(atPath: pcmURL(id).path, contents: nil)
@@ -205,7 +209,7 @@ final class VoiceDrafts {
 
     // MARK: Transcription from the file
 
-    /// Transcribes the whole file with Volcengine from the device and, with Send Audio as Attachment on, hands
+    /// Transcribes the whole file and, with Send Audio as Attachment on, hands
     /// the recording to the runner. Stores the text on the draft; nil when it failed (the draft is marked failed).
     @discardableResult
     func transcribe(_ id: String) async -> Result? {
@@ -227,10 +231,19 @@ final class VoiceDrafts {
         }
         let api = api?()
         do {
-            guard let config = await DirectASRConfig.current(api: api, sessionId: draft.chat.isEmpty ? nil : draft.chat) else {
-                throw VolcStream.Failure("no Volcengine key")
+            let text: String
+            var directory: String?
+            if draft.cloud == true && VoiceProvider.cloud {
+                let config = try await DirectASRConfig.fetch(api: api, sessionId: draft.chat,
+                                                             allowContext: draft.context == true)
+                directory = config.recordingDir
+                text = try await VolcStream.transcribe(pcm, config: config).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                text = try await AppleDictation.transcribe(pcm, language: draft.language ?? VoiceProvider.language)
+                if UserDefaults.standard.bool(forKey: Prefs.sendAudioAttachment) {
+                    directory = try? await api?.voiceRecordingDirectory()
+                }
             }
-            let text = try await VolcStream.transcribe(pcm, config: config).trimmingCharacters(in: .whitespacesAndNewlines)
             Telemetry.log("voice_transcribe_file", ms: Date().timeIntervalSince(started) * 1000,
                           ["seconds": Double(pcm.count) / 32_000, "chars": text.count])
             guard drafts[id] != nil else { return nil }
@@ -239,7 +252,7 @@ final class VoiceDrafts {
                 remove(id)
                 return nil
             }
-            let result = Result(text: text, audioPath: Self.attach(api: api, pcm: pcm, config: config))
+            let result = Result(text: text, audioPath: draft.chat == "__inline-ephemeral__" ? nil : Self.attach(api: api, pcm: pcm, directory: directory))
             guard var current = drafts[id] else { return nil }
             current.text = result.text
             current.audioPath = result.audioPath
@@ -257,8 +270,8 @@ final class VoiceDrafts {
 
     /// Settings > General > Send Audio as Attachment: the path the recording will have on the runner (a WAV in
     /// the config's `recordingDir`), while it uploads in the background so the text need not wait. Nil when off.
-    static func attach(api: API?, pcm: Data, config: DirectASRConfig?) -> String? {
-        guard UserDefaults.standard.bool(forKey: Prefs.sendAudioAttachment), let api, let dir = config?.recordingDir else { return nil }
+    static func attach(api: API?, pcm: Data, directory: String?) -> String? {
+        guard UserDefaults.standard.bool(forKey: Prefs.sendAudioAttachment), let api, let dir = directory else { return nil }
         let attachment = VoiceAttachment(directory: dir)
         Task.detached {
             for attempt in 0..<3 {

@@ -86,6 +86,26 @@ With **Send Audio as Attachment** enabled, the app uploads the recording in the 
 and includes its WAV path with the transcript. New recordings use a single numeric filename
 so agents can copy the path without skipping a UUID segment. Existing recordings keep their paths.
 
+## Dictation and notifications
+
+Apple dictation runs on the device by default and needs no API key. The first recording may
+require an internet connection to install language files. Wait for the download to finish
+before speaking. Choose a supported dictation language in **Settings → Voice & Input** if
+it differs from the system language. Recognition uses one language at a time and can miss
+names or words in another language. **Send recording with message** separately uploads
+audio to the runner when enabled.
+
+For cloud transcription, select **Volcengine** and save an API key in this device’s
+Keychain, or explicitly choose an existing server key. Audio goes to Volcengine and usage
+may incur charges. **Share conversation context** is off by default. Enabling it can send
+excerpts from up to six recent messages, the conversation title, project and model names,
+frequent words and custom vocabulary. Switching to Apple turns sharing off.
+
+Without APNs, a connected Mac can show local notifications while the app is running.
+The first eligible alert requests permission. Missed alerts are not replayed.
+iPhone and iPad remote notifications require a Hub with APNs credentials and a topic
+matching the signed app. Connecting to an unconfigured Hub does not request push access.
+
 ## Build it
 
 You need Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen):

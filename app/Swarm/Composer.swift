@@ -2108,7 +2108,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         voice.preDraft = draft
         voice.preBefore = ns.substring(to: start)
         voice.preAfter = ns.substring(from: end)
-        voice.text = ""
+        voice.text = "Preparing microphone…"
         voice.utterances = []
         voice.hold = hold
         voice.phase = .recording
@@ -2332,7 +2332,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         case "level":
             guard voice.phase == .recording else { return }
             wave.push(CGFloat((msg["level"] as? Double) ?? 0))
-        case "partial":
+        case "preparing", "ready", "partial":
             guard voice.phase != .idle else { return }
             voice.text = (msg["text"] as? String) ?? ""
             voice.utterances = ((msg["utterances"] as? [[String: Any]]) ?? []).compactMap { u in
@@ -2378,7 +2378,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             let pre = voice.preDraft, before = voice.preBefore, after = voice.preAfter
             let editAfter = voice.editAfter
             if !finalText.isEmpty, let path = msg["audioPath"] as? String { voiceRecordings.append(path) }
-            let queue = mode == "stop" && queuedDictationRevision == draftRevision && !isHidden
+            let warning = msg["attachmentError"] as? String
+            let queue = warning == nil && mode == "stop" && queuedDictationRevision == draftRevision && !isHidden
             if mode == "send" || queue {
                 if finalText.isEmpty {
                     exitVoice(restore: true)
@@ -2393,6 +2394,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             }
             let (combined, caret) = finalText.isEmpty ? (pre, (before as NSString).length) : Self.insertVoiceText(before, after, finalText)
             exitVoice(finalText: combined, scrollToCaret: caret, animateVoiceTransition: true)
+            if let warning { showError(warning, clearAfter: 4) }
             if editAfter { focus(caret: caret, quiet: !voice.editByTouch) }
             scheduleDraftSync()
         case "cancelled":
