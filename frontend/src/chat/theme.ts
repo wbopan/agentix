@@ -1,6 +1,7 @@
 // Theme tokens, sandboxed generative UI (<agent-embed>) iframe host, carousel navigation, and rich hydration.
 import { stateBoot } from "./artifact-state";
 import { sameOriginFetchUrl } from "./format";
+import { setDocumentTheme, watchSystemThemeTransitions } from "../shared/theme-switch";
 import type { ToolArtifact } from "./types";
 import { widgetThemeVars } from "./widget-sandbox";
 
@@ -109,6 +110,7 @@ export function buildSandboxedHtml(
     `<meta http-equiv="Content-Security-Policy" content="${EMBED_CSP}">` +
     `<style data-swarm-embed-base="1">` +
     `:root{${varsCss};color-scheme:${theme};--swarm-inset-top:${topInset}px;--swarm-inset-bottom:${bottomInset}px;}` +
+    `:root.theme-switching,:root.theme-switching *,:root.theme-switching *::before,:root.theme-switching *::after{transition:none!important;}` +
     `html,body{margin:0;padding:0;color:var(--foreground);font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;font-optical-sizing:auto;font-synthesis:none;font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;}` +
     `html.light,html.light body{-webkit-font-smoothing:auto;}` +
     (mode === "inline"
@@ -121,8 +123,10 @@ export function buildSandboxedHtml(
     `window.addEventListener("message",function(e){` +
     `var d=e&&e.data;if(!d||typeof d!=="object")return;` +
     `if(d.type==="swarm-theme"){` +
-    `var isLight=d.theme==="light";root.classList.toggle("light",isLight);root.style.colorScheme=isLight?"light":"dark";` +
+    `var isLight=d.theme==="light";root.classList.add("theme-switching");` +
+    `root.classList.toggle("light",isLight);root.style.colorScheme=isLight?"light":"dark";` +
     `if(d.vars){for(var k in d.vars){if(Object.prototype.hasOwnProperty.call(d.vars,k))root.style.setProperty(k,d.vars[k]);}}` +
+    `void root.offsetHeight;root.classList.remove("theme-switching");` +
     `window.dispatchEvent(new CustomEvent("themechange",{detail:{theme:d.theme}}));` +
     `}else if(d.type==="swarm-inset"){` +
     `if(typeof d.top==="number")root.style.setProperty("--swarm-inset-top",Math.max(0,d.top)+"px");` +
@@ -245,16 +249,13 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
   function applyTheme(theme: unknown) {
     const next = theme === "light" || theme === "dark" ? theme : "auto";
     deps.setThemeState(next);
-    if (next === "auto") delete document.documentElement.dataset.theme;
-    else document.documentElement.dataset.theme = next;
+    setDocumentTheme(next);
     syncThemeDependents();
   }
 
-  if (darkMedia && typeof darkMedia.addEventListener === "function") {
-    darkMedia.addEventListener("change", () => {
-      if (deps.getTheme() === "auto") syncThemeDependents();
-    });
-  }
+  watchSystemThemeTransitions(() => {
+    if (deps.getTheme() === "auto") syncThemeDependents();
+  });
 
   window.addEventListener("message", (e) => {
     const d = e && e.data;
