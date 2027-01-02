@@ -77,7 +77,9 @@ describe("the person the board works for", () => {
     expect(JSON.stringify(tools())).toContain("Grace's language");
     setPerson("grace", "Grace", "he", "zh");
     expect(say("回合失败", "turn failed")).toBe("回合失败");
-    expect(JSON.stringify(tools())).toContain("(登录超时的根因已找到)");
+    expect(JSON.stringify(tools())).toContain("(Found the cause of the login timeout)");
+    expect(JSON.stringify(tools())).toContain("(Parser, Login check)");
+    expect(JSON.stringify(tools())).toContain("(Finding why logins time out)");
     vi.resetModules();
   });
 });

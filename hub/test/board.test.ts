@@ -1135,8 +1135,8 @@ describe("auto-resume on restart", () => {
     for (const msg of resumed) {
       expect(msg.by).toBe("runner");
       expect(msg.text).toMatch(/^\[agentix\] /);
-      expect(msg.text).toContain("避免重复发帖或重复执行对外操作");
-      expect(msg.text).toContain("第 1/2 次");
+      expect(msg.text).toContain("so that no post or outside action happens twice");
+      expect(msg.text).toContain("(1 of 2 within 30 minutes)");
     }
     expect(t.board.agent("w")!.working).toBe(1);
     expect(t.board.agent(chat)!.working).toBe(1);
@@ -1179,7 +1179,7 @@ describe("auto-resume on restart", () => {
     const sends1 = t.sent.slice(b1).filter((m) => m.type === "send");
     expect(sends1).toHaveLength(1);
     expect(sends1[0]).toMatchObject({ agent: "w", session_id: "S-W", by: "runner" });
-    expect(sends1[0].text).toContain("引擎进程（agy/Claude）重启");
+    expect(sends1[0].text).toContain("a restart of the engine process");
     expect(t.board.agent("lead")!.working).toBe(0);
 
     // Non-restart error still notifies lead and does NOT auto-resume
@@ -1198,7 +1198,7 @@ describe("auto-resume on restart", () => {
     const sends3 = t.sent.slice(b3).filter((m) => m.type === "send");
     expect(sends3).toHaveLength(1);
     expect(sends3[0]).toMatchObject({ agent: chat, session_id: "S-CHAT", by: "runner" });
-    expect(sends3[0].text).toContain("引擎进程（agy/Claude）重启");
+    expect(sends3[0].text).toContain("a restart of the engine process");
   });
 
   it("caps auto-resume at 2 times per 30-minute rolling window (persisted in SQLite), surfaces error and notifies parent", () => {
@@ -1212,7 +1212,7 @@ describe("auto-resume on restart", () => {
     // 1st restart -> auto-resume 1/2
     t.board.receive("mac", { type: "hello", home: "~", engines: t.engines, busy: [], own: [] });
     expect(t.board.agent("w")!.working).toBe(1);
-    expect(t.sent.filter((m) => m.type === "send" && m.agent === "w").at(-1).text).toContain("1/2");
+    expect(t.sent.filter((m) => m.type === "send" && m.agent === "w").at(-1).text).toContain("1 of 2");
 
     // Simulate swarmd DO restart (new Board instance on same SQLite DB) before 2nd restart
     let clock = t.now();
@@ -1226,7 +1226,7 @@ describe("auto-resume on restart", () => {
     clock += 5 * 60_000;
     board2.receive("mac", { type: "hello", home: "~", engines: t.engines, busy: [], own: [] });
     expect(board2.agent("w")!.working).toBe(1);
-    expect(sent2.filter((m) => m.type === "send" && m.agent === "w").at(-1).text).toContain("2/2");
+    expect(sent2.filter((m) => m.type === "send" && m.agent === "w").at(-1).text).toContain("2 of 2");
 
     // 3rd restart (another 5 min later, within 30 min window) -> CAP HIT: stops auto-resuming, sends visible error & notifies parent
     clock += 5 * 60_000;
@@ -1257,7 +1257,7 @@ describe("auto-resume on restart", () => {
     board2.receive("mac", { type: "hello", home: "~", engines: t.engines, busy: [], own: [] });
     const afterRefresh = sent2.slice(beforeRefresh).filter((m) => m.type === "send" && m.agent === "w");
     expect(afterRefresh).toHaveLength(1);
-    expect(afterRefresh[0].text).toContain("1/2");
+    expect(afterRefresh[0].text).toContain("1 of 2");
   });
 
   it("never auto-resumes a manually stopped turn (update stop, app cancel, or cancel-before-own_turn race)", () => {

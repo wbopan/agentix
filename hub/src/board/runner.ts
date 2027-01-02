@@ -123,10 +123,7 @@ export function restoreTaken(b: Board, agent: string, raw: unknown): void {
 
 export function resumeNotice(reason: "runner_restart" | "agy_restart", attempt: number, limit = AUTO_RESUME_MAX): string {
   const engine = reason === "agy_restart";
-  return say(
-    `[agentix] 上一轮因${engine ? "引擎进程（agy/Claude）重启" : "机器或服务重启"}中途中断，系统已自动续跑（30 分钟内第 ${attempt}/${limit} 次）。请先核对重启前已完成到哪一步、避免重复发帖或重复执行对外操作，未完成的部分接着做完；若重启前刚好已做完，直接收尾即可。`,
-    `[agentix] The last turn was cut short by ${engine ? "a restart of the engine process" : "a restart of the machine or service"} and resumes automatically (${attempt} of ${limit} within 30 minutes). First check how far it got before the restart, so that no post or outside action happens twice, then finish what is left; if it had already finished, just wrap up.`,
-  );
+  return `[agentix] The last turn was cut short by ${engine ? "a restart of the engine process" : "a restart of the machine or service"} and resumes automatically (${attempt} of ${limit} within 30 minutes). First check how far it got before the restart, so that no post or outside action happens twice, then finish what is left; if it had already finished, just wrap up.`;
 }
 
 /** Retain the trigger only while resuming an interrupted turn. Otherwise a
