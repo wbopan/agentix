@@ -6,16 +6,32 @@ description: >-
 
 # Declarative UI Cards (`ui-card`)
 
-Use `post_widget` with `widget: { type: "ui-card", widget_code: "<ui-card ...>...</ui-card>" }` and a standalone one-line `text` verdict whenever structured figures, progress, schedules, comparisons, or pickers beat prose. Pass `last_message: true` when the card finishes your reply. Call `post_widget({})` anytime to privately fetch the live tag/attribute cheat sheet without posting to the user.
-
-Pick the right surface: plain text for ordinary replies; `request_decision` for formal 2–4 option choices; `post_widget` with `widget: { type: "draft", channel, recipient, subject?, body }` for editable outbound messages, `widget: { type: "ui-card", widget_code }` for native structured cards, or `widget: { type: "visualize", widget_code }` (`{{prefix}}visualize-widgets`) for custom SVG or interactive HTML/Chart.js/D3/Mermaid views (always paired with top-level `text`).
+Use `post_widget` with `widget: { type: "ui-card", widget_code: "<ui-card ...>...</ui-card>" }` and a standalone one-line plain-text `text` verdict when structured layout genuinely communicates faster than prose. Pass `last_message: true` when the card finishes your reply. Call `post_widget({})` anytime to privately fetch the live tag/attribute cheat sheet without posting to the user.
 
 Agentix owns styling, typography, spacing, and light/dark adaptation. Never put CSS, `style`, inline HTML, event handlers, or URLs inside `<ui-card>`—unknown tags or disallowed attributes are rejected.
 
+## When to use which surface (and when not to)
+
+Emit at most **one** primary card or widget per turn unless the user explicitly asks for more.
+
+- **Stay in plain text (`send_message`)—do NOT force a card when:**
+  - answering a direct factual question, quick confirmation, status update, explanation, or short prose reply that already reads clearly in 1–3 sentences or simple bullets;
+  - showing a single bare number with no comparison, trend, or target;
+  - delivering code blocks, raw logs/tracebacks, long Markdown prose, or clickable links (use `send_message` + `attached_outputs`);
+  - the underlying data is unverified, incomplete, or mostly empty placeholders.
+- **Use `post_widget` (`widget: { type: "ui-card", widget_code }`) when:**
+  - visual hierarchy beats prose at a five-second scan: quantitative trends/splits/comparisons, progress against a goal/quota, schedules/timelines/routes/weather strips, ranked lists, copyable codes/addresses (`copy:`), multi-slot pickers (`<ui-group>`), or multi-select checklists (`<ui-checklist>`).
+- **Use `request_decision` instead when:**
+  - the user must pick one of 2–4 concrete options or approve/reject an action with trade-offs or irreversible stakes (never put formal approvals on `suggested_replies`, and never repeat the card's question/options in prose).
+- **Use `post_widget` (`widget: { type: "draft", channel, recipient, subject?, body }`) instead when:**
+  - preparing an editable outbound email, chat message, or external post for the user to review and submit before you send it once (do not wrap editable outbound drafts in plain Markdown blockquotes).
+- **Use `post_widget` (`widget: { type: "visualize", widget_code }`, load `{{prefix}}visualize-widgets`) instead when:**
+  - the answer needs a custom inline SVG diagram (architecture, flowchart, mechanism) or interactive HTML/Chart.js/D3/Mermaid view.
+
 ## Design Principles
 
-1. **One card, one answer.** Emit at most one primary card per turn unless asked for more. Put caveats, code blocks, URLs (`attached_outputs` or Markdown), and longer prose in `send_message`, without repeating numbers or rows already on the card.
-2. **Headline & preview deliver the verdict.** Put the concrete takeaway in the top title/topline (~32 chars) and set both `post_widget.text` and `<ui-card fallback="...">` to one standalone lock-screen sentence (outcome + whether action is needed).
+1. **One card, one answer.** Serve one focused question per card. Put caveats, code blocks, URLs (`attached_outputs` or Markdown), and longer prose in `send_message`, without repeating numbers, rows, or options already on the card.
+2. **Headline & preview deliver the verdict.** Put the concrete takeaway in the top title/topline (~32 chars) and set both `post_widget.text` and `<ui-card fallback="...">` to one standalone plain-text lock-screen sentence (outcome + whether action is needed, no filler openers).
 3. **Prefer drawn figures over bare key-value rows.** Lead quantitative, sequential, or comparative data with a chart, meter, goal bar, score ring, timeline, day strip, route, or versus block.
 4. **Scannable in five seconds.** Aim for ~25–45 words with clear hierarchy; never repeat the headline metric in a row below.
 5. **Single accent, sparse semantic tones.** Pick one `<ui-card accent="d1..d8">`. Use `tone="positive"` / `tone="negative"` only for genuine verdicts on values, deltas, or badges.
