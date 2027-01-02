@@ -686,6 +686,17 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
       expect((await call("send_message", { text: "Report", [key]: {} })).isError).toBe(true);
     }
     expect((await call("request_decision", { ...decision, recommended: 2 })).isError).toBe(true);
+    for (const invalid of [{ pro: "Fast" }, { con: "Cost" }, { consequence: "月".repeat(67) }, { warn: "月".repeat(27) }]) {
+      const options = [{ label: "A", ...invalid }, { label: "B" }];
+      expect((await call("request_decision", { ...decision, options })).isError).toBe(true);
+    }
+    const decisionFields = tools.find(t => t.name === "request_decision")!.inputSchema.properties;
+    expect(decisionFields.context).toMatchObject({ description: expect.stringMatching(/omit/i) });
+    expect(decisionFields.options).toMatchObject({ items: { additionalProperties: false, properties: {
+      consequence: { description: expect.stringContaining("200 UTF-8 bytes") },
+      warn: { description: expect.stringContaining("80 UTF-8 bytes") },
+    } } });
+    for (const key of ["pro", "con"]) expect(decisionFields.options).not.toHaveProperty("items.properties." + key);
     expect((await call("post_widget", { text: "x", widget: { ...widget, widget_code: "<ui-card><script></script></ui-card>" } })).isError).toBe(true);
     expect((await call("post_widget", { text: "x", widget, last_message: "true" })).isError).toBe(true);
     for (const [i, [tool, args]] of ([

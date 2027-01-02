@@ -318,6 +318,31 @@ it("replays decisions and multiple widgets from the same cell after reopening th
   }
 });
 
+it("restores historical decision options from the original tool call after reopening", () => {
+  const { session, store, exec, append, result, filePath } = rollout();
+  onTestFinished(() => store.telemetry.close());
+  const notes = { pro: "Fast", con: "Cost", warn: "月".repeat(100) };
+  const consequence = "日".repeat(100);
+  const receipt = "Sent interim msg_42.";
+  exec("await tools.mcp__agentix__request_decision(load('args'))");
+  append({
+    type: "item_completed", item: {
+      type: "McpToolCall", server: "agentix", tool: "request_decision", id: "exec-1", status: "completed",
+      arguments: { question: "Choose?", options: [{ label: "A", ...notes, consequence }, { label: "B" }],
+        recommended: 0, reason: "Time" },
+      result: { content: [{ type: "text", text: receipt }] },
+    },
+  }, "event_msg");
+  result(receipt);
+  const fresh = new CodexSession("demo", store.sessionBridge(), session.cwd);
+  Object.assign(fresh, { filePath });
+  fresh.readDb();
+  expect(fresh.chatItems().filter(i => i.tool?.name === "user_message")).toMatchObject([
+    { tool: { status: "done", msg: { head_id: "msg_42", decision_ids: ["msg_42"],
+      card_design: { options: [{ ...notes, line: consequence }, { label: "B" }] } } } },
+  ]);
+});
+
 it("keeps progress steering out of both rollout input streams without closing an open tool", () => {
   const { session, exec, append } = rollout();
   exec("await work()");

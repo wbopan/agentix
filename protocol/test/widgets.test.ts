@@ -57,8 +57,18 @@ it.each(["press: pick_1", "copy: 4417#", "prompt: Choose a time ($slot)", "promp
     expect(valid(`<ui-card><ui-button action="${action}">Go</ui-button></ui-card>`)).toBe(true);
   });
 
+it("preserves historical notes but rejects pro and con on new decisions", () => {
+  const notes = { pro: "Fast", con: "Cost", warn: "月".repeat(100), line: "A".repeat(300) };
+  const stored = { layout: "decision", options: [{ label: "A", ...notes }, { label: "B" }] };
+  expect(CardDesign.parse(stored).options?.[0]).toMatchObject(notes);
+  for (const key of ["pro", "con"]) {
+    const input = { ...decision, options: [{ ...options[0], [key]: "Fast" }, options[1]] };
+    expect(RequestDecision.safeParse(input).success).toBe(false);
+  }
+});
+
 it("accepts rich decision details on the live surface", () => {
-  const notes = { pro: "Fast", con: "Cost", warn: "Final" };
+  const notes = { warn: "Final" };
   const details = { see_more: "**More**", allow_custom_reply: true, revises_message_id: "msg_1" };
   const input = { ...decision, ...details, options: [{ ...options[0], ...notes }, options[1]], last_message: true };
   const result = RequestDecision.parse(input);
@@ -87,12 +97,16 @@ it("keeps draft text intact and rejects missing, oversized and mixed widget fiel
 });
 
 it("supports neutral decisions and CJK labels without inventing a recommendation", () => {
-  const choice = { label: "日".repeat(40), consequence: "月".repeat(100), warn: "月".repeat(100) };
+  const choice = { label: "日".repeat(40), consequence: "月".repeat(66) + "ab", warn: "月".repeat(26) + "ab" };
   const input = { question: "Which?", options: [choice, options[1]] };
   const neutral = RequestDecision.parse(input);
   expect(neutral.card_design).not.toHaveProperty("pick_button_id");
   expect(neutral.card.blocks).toEqual([{ type: "section", text: "Which?" }]);
-  expect(CardDesign.parse(neutral.card_design).options?.[0].line).toBe(choice.consequence);
+  expect(CardDesign.parse(neutral.card_design).options?.[0]).toMatchObject({ line: choice.consequence, warn: choice.warn });
+  for (const field of ["consequence", "warn"] as const) {
+    const oversized = { ...choice, [field]: choice[field] + "x" };
+    expect(RequestDecision.safeParse({ ...input, options: [oversized, options[1]] }).success).toBe(false);
+  }
   expect(RequestDecision.safeParse({ ...input, recommended: 0 }).success).toBe(false);
   expect(RequestDecision.safeParse({ ...input, recommended: 0, reason: "日".repeat(100) }).success).toBe(true);
   expect(RequestDecision.safeParse({ ...input, options: [{ label: "日".repeat(41) }, options[1]] }).success).toBe(false);

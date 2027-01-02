@@ -212,7 +212,7 @@ export type Card = z.infer<typeof Card>;
 
 const choiceId = z.string().trim().regex(/^[A-Za-z0-9_-]{1,40}$/).refine(id => id !== "dismiss", "dismiss is reserved");
 const choiceLabel = z.string().trim().min(1).max(40).regex(/^[^"\r\n]+$/);
-const optionNotes = {
+const storedOptionNotes = {
   pro: byteText(300).optional(),
   con: byteText(300).optional(),
   warn: byteText(300).optional(),
@@ -220,7 +220,7 @@ const optionNotes = {
 const designOption = z.strictObject({
   id: choiceId.optional(),
   button_id: choiceId.optional(),
-  ...optionNotes,
+  ...storedOptionNotes,
   label: choiceLabel,
   line: z.string().trim().min(1).max(300).optional(),
   tradeoff: z.string().trim().min(1).max(240).optional(),
@@ -261,12 +261,13 @@ const decisionId = z.string().regex(/^msg_[1-9]\d*$/);
 const decisionOption = z.strictObject({
   id: choiceId.optional(),
   label: choiceLabel.refine(v => utf8Bytes(v) <= 120, "Option label exceeds 120 bytes"),
-  consequence: byteText(300).optional(),
+  consequence: byteText(200).optional().describe("One short line on the main effect (200 UTF-8 bytes max). Omit if the label says it all."),
+  warn: byteText(80).optional().describe("Brief warning for irreversible or high-risk actions only (80 UTF-8 bytes max). Omit otherwise."),
 });
-export const RequestDecision = z.strictObject({
+const decisionInput = z.strictObject({
   last_message: LastMessage,
   question: byteText(300),
-  context: byteText(1200).optional(),
+  context: byteText(1200).optional().describe("One line of background (1200 UTF-8 bytes max). Omit if the question stands alone."),
   recommended: z.int().min(0).max(3).optional().describe("Zero-based index. Omit for a neutral choice."),
   reason: byteText(300).optional().describe("Required with recommended."),
   referenced_agent_ids: z.array(z.string()).optional(),
@@ -275,28 +276,39 @@ export const RequestDecision = z.strictObject({
   see_more: byteText(8192).optional(),
   allow_custom_reply: z.boolean().optional(),
   revises_message_id: decisionId.optional(),
-  options: z.array(decisionOption.extend(optionNotes)).min(2).max(4),
+  options: z.array(decisionOption).min(2).max(4),
 }).refine(d => d.recommended == null || !!d.reason, "Include reason with recommended")
   .refine(d => d.recommended == null || d.recommended < d.options.length, "recommended must index an option")
-  .refine(d => new Set(d.options.map((o, i) => o.id ?? "opt_" + (i + 1))).size === d.options.length, "Duplicate option id")
-  .transform(d => {
-    const options = d.options.map(({ id, consequence, ...option }, i) => ({
-      ...option, id: id ?? "opt_" + (i + 1), ...(consequence && { line: consequence }),
-    }));
-    const blocks: CardBlock[] = [];
-    if (d.context) blocks.push({ type: "section", text: d.context });
-    // The renderer treats the last section as the question. Longer reasons
-    // go above it so historical cards keep their 200-character context limit.
-    if (d.reason && d.reason.length > 200) blocks.push({ type: "section", text: d.reason });
-    blocks.push({ type: "section", text: d.question });
-    if (d.reason && d.reason.length <= 200) blocks.push({ type: "context", text: d.reason });
-    return {
-      text: d.question, card: { blocks }, last_message: d.last_message,
-      see_more: d.see_more, allow_custom_reply: d.allow_custom_reply, revises_message_id: d.revises_message_id,
-      referenced_agent_ids: d.referenced_agent_ids, attached_outputs: d.attached_outputs, notify: d.notify,
-      card_design: { layout: "decision", options, ...(d.recommended != null && { pick_button_id: options[d.recommended].id }) },
-    };
-  });
+  .refine(d => new Set(d.options.map((o, i) => o.id ?? "opt_" + (i + 1))).size === d.options.length, "Duplicate option id");
+
+// Transcripts store the original tool arguments, including retired option fields.
+const recordedInput = decisionInput.safeExtend({
+  options: z.array(decisionOption.extend({
+    ...storedOptionNotes,
+    consequence: byteText(300).optional(),
+  })).min(2).max(4),
+});
+
+function decisionCard(d: z.output<typeof recordedInput>) {
+  const options = d.options.map(({ id, consequence, ...option }, i) => ({
+    ...option, id: id ?? "opt_" + (i + 1), ...(consequence && { line: consequence }),
+  }));
+  const blocks: CardBlock[] = [];
+  if (d.context) blocks.push({ type: "section", text: d.context });
+  // The renderer treats the last section as the question. Longer reasons
+  // go above it so historical cards keep their 200-character context limit.
+  if (d.reason && d.reason.length > 200) blocks.push({ type: "section", text: d.reason });
+  blocks.push({ type: "section", text: d.question });
+  if (d.reason && d.reason.length <= 200) blocks.push({ type: "context", text: d.reason });
+  return {
+    text: d.question, card: { blocks }, last_message: d.last_message,
+    see_more: d.see_more, allow_custom_reply: d.allow_custom_reply, revises_message_id: d.revises_message_id,
+    referenced_agent_ids: d.referenced_agent_ids, attached_outputs: d.attached_outputs, notify: d.notify,
+    card_design: { layout: "decision", options, ...(d.recommended != null && { pick_button_id: options[d.recommended].id }) },
+  };
+}
+export const RequestDecision = decisionInput.transform(decisionCard);
+export const RecordedRequestDecision = recordedInput.transform(decisionCard);
 export type RequestDecision = z.input<typeof RequestDecision>;
 export const LiveRequestDecision = RequestDecision;
 
