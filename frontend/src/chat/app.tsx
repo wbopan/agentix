@@ -199,6 +199,18 @@ import "../fileview/main";
     const ref = agents.agentRef(id, false);
     return ref ? agents.agentChipHtml(ref, ref.label === ref.id ? esc("@" + ref.id) : null) : "";
   };
+  const ownerIconHtml = (id: string) => {
+    const ref = agents.agentRef(id, false);
+    return ref?.known ? agents.memberMarkHtml(ref.look, 14) : "";
+  };
+  const isSelfOwner = (id: string) => {
+    const clean = String(id || "").trim().replace(/^@/, "");
+    if (!clean) return false;
+    if (appState.look?.name && appState.look.name === clean) return true;
+    if (appState.look?.id && appState.look.id === clean) return true;
+    const ref = agents.agentRef(clean, false);
+    return Boolean(ref?.conv && appState.sessionId && ref.conv === appState.sessionId);
+  };
   // Keep an explicit expansion in view without fighting the transcript's
   // reading anchor. A long answer starts at its first line.
   const revealCardTarget = (el: HTMLElement) => {
@@ -212,6 +224,8 @@ import "../fileview/main";
   };
   const cardCtx = (): CardRenderCtx => ({
     ownerHtml,
+    ownerIconHtml,
+    isSelfOwner,
     scrollToItem: find.scrollToItem,
     revealCardTarget,
     trackFold: scroll.trackCardFold,

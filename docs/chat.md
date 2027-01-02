@@ -64,9 +64,12 @@ On a decision card, **Not now** keeps the question open. **Resume** brings back
 the choices and your unsent reply. Arrow keys and number keys move focus between
 choices. Enter activates the focused choice. Ctrl/Command + Enter submits a
 custom reply from its text field. If a question is revised while you are
-editing it, review the new wording before reusing your answer. Select the
-answer on a receipt to jump to the original reply. If that reply isn't in
-the loaded conversation, the receipt shows its text in place.
+editing it, review the new wording before reusing your answer. Once answered,
+the card folds into a compact single-row receipt pill showing your answer and a
+truncated question preview (cross-thread cards keep only the peer's icon).
+Select the pill to expand the full question, options and answer details, or use
+**View reply** to jump to a custom reply in chat (if it isn't in the loaded
+conversation, its text expands in place).
 
 On an [outbound draft](how-it-works.md#editable-drafts), **Send** or
 Ctrl/Command + Enter starts a three-second countdown. Choose **Undo** or press
