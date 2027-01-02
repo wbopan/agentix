@@ -3897,6 +3897,16 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
   user-select: text;
   -webkit-user-select: text;
 }
+/* Keep the two-row preview during Undo and in receipts. */
+@supports (field-sizing: content) {
+  .widget-draft textarea:enabled {
+    field-sizing: content;
+    width: 100%;
+    min-height: 3lh;
+    resize: none;
+    overflow: hidden;
+  }
+}
 .widget-draft .widget-confirm-actions { justify-content: flex-end; }
 .widget-draft button:disabled { opacity: .55; cursor: default; }
 .widget-vis-frame {

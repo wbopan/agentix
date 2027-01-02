@@ -727,6 +727,55 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     });
   }
 
+  for (const mobile of [true, false]) {
+    (mobile ? phone : test)("draft body fits wrapped text and edits on " + (mobile ? "phone" : "desktop"), async ({ page }) => {
+      const width = mobile ? 390 : 1024;
+      await page.setViewportSize({ width, height: 844 });
+      const body = [
+        "大家好，", "", "周五下午的讨论会改到三点，会议室和线上链接保持不变。",
+        "https://example.com/meetings/weekly-review/agenda-and-discussion-notes", "",
+        "这次主要讨论三件事：", "1. 上周的反馈", "2. 新版时间表", "3. 下周的安排", "", "周五见！",
+      ].join("\n");
+      await page.route("**/v1/drafts", route => route.fulfill({ json: { ...draft, body } }));
+      await visit(page, [draftItems[0]]);
+      if (mobile) await page.evaluate(() => window.SwarmChat!.receive({ type: "init", platform: "ios", phone: true }));
+      const field = page.locator(".widget-draft textarea");
+      await expect(field).toHaveValue(body);
+      const fittedHeight = async () => {
+        const box = await field.evaluate(el => ({
+          height: el.clientHeight, content: el.scrollHeight, scroll: el.scrollTop,
+        }));
+        expect(box.content).toBeLessThanOrEqual(box.height + 1);
+        expect(box.scroll).toBe(0);
+        return box.height;
+      };
+      const initial = await fittedHeight();
+      await field.selectText();
+      await page.keyboard.press("ControlOrMeta+c");
+      await page.keyboard.press("ArrowRight");
+      const y = await page.evaluate(() => window.scrollY);
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("PS");
+      const typed = await fittedHeight();
+      expect(typed).toBeGreaterThan(initial);
+      expect(await page.evaluate(() => window.scrollY)).toBe(y);
+
+      await page.keyboard.press("ControlOrMeta+v");
+      await expect(field).toHaveValue(body + "\nPS" + body);
+      const expanded = await fittedHeight();
+      expect(expanded).toBeGreaterThan(typed);
+      await expect(field).toBeFocused();
+      await page.setViewportSize({ width: mobile ? 1024 : 390, height: 844 });
+      if (mobile) expect(await fittedHeight()).toBeLessThan(expanded);
+      else expect(await fittedHeight()).toBeGreaterThan(expanded);
+
+      await field.fill("Line\n".repeat(100));
+      expect(await fittedHeight()).toBeGreaterThan(expanded);
+      await field.fill("Short");
+      expect(await fittedHeight()).toBeLessThan(initial);
+    });
+  }
+
   test("an oversized draft stays editable and navigation cancels a pending submission", async ({ page }) => {
     const requests: string[] = [];
     await page.route("**/v1/drafts", route => {
