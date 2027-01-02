@@ -192,6 +192,8 @@ describe("wiki & home bootstrap", () => {
       expect(codex).toContain(`always write step titles in ${expectedLanguage}`);
       expect(codex).toContain("mcp__codex_apps__*");
       expect(codex).toContain("collaboration.spawn_agent");
+      expect(codex).toContain("attached_outputs");
+      expect(codex).toContain("post_widget");
       const claude = readFileSync(join(fakeHome, ".claude", "CLAUDE.md"), "utf8");
       expect(claude).toContain("# Claude Code on Agentix");
       expect(claude).toContain(`Always write short step titles in ${expectedLanguage}`);
