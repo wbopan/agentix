@@ -355,6 +355,12 @@ export async function push(h: Hub, machine: string, input: unknown): Promise<Res
     h.trace("push_suppressed_unpinned", { machine, session: pushBody.session });
     return json({ sent: 0, devices: 0, suppressed: true, badge });
   }
+  if (!h.apnsTopic) {
+    // Use the same eligibility checks as APNs. Never persist alerts in the replay log.
+    const event = { type: "local_notification", notification: JSON.stringify(pushBody.payload ?? {}) };
+    h.publish(`data: ${JSON.stringify(event)}\n\n`, true);
+    return json({ sent: 0, devices: 0, badge: h.pusher.badge(machine, pushBody.badge) });
+  }
   return json(await h.pusher.send(machine, pushBody));
 }
 

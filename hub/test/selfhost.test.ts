@@ -140,3 +140,32 @@ it("delivers runner pushes over TLS h2, refreshes on 403 and removes 400/410 dev
     expect(protocols).toEqual(["h2"]);
   } finally { await host.close(); client.close(); server.close(); }
 }, 15000);
+
+it("delivers a local alert and its clear over the authenticated Mac event stream", async () => {
+  vi.stubEnv("APNS", undefined);
+  vi.stubEnv("APNS_TOPIC", undefined);
+  const engine = new TestEngine("m");
+  const { host, base } = await listen(engine);
+  const signal = AbortSignal.timeout(5000);
+  try {
+    const url = base + "/v1/events?notifications=mac";
+    expect((await fetch(url, { signal })).status).toBe(401);
+    const response = await fetch(url, { headers: auth("single"), signal });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("X-Agentix-APNs")).toBe("off");
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    const alert = { aps: { alert: { title: "Ready", body: "Done" } }, session_id: "a" };
+    const clear = { aps: { "content-available": 1 }, swarm_clear: "a" };
+    await engine.callbacks.push({ push_type: "alert", payload: alert });
+    await engine.callbacks.push({ push_type: "background", payload: clear });
+    let data = "";
+    while (!data.includes("swarm_clear")) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      data += chunk.value;
+    }
+    await reader.cancel();
+    const events = data.split("\n").filter(line => line.startsWith("data: ") && line.includes("local_notification"));
+    expect(events.map(line => JSON.parse(JSON.parse(line.slice(6)).notification))).toEqual([alert, clear]);
+  } finally { await host.close(); }
+});

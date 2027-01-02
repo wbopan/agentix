@@ -141,7 +141,8 @@ also serves the maintenance scripts. Existing deadlines and active turns keep th
   compaction and MCP conflict settings and Claude thinking display take effect on new hosts.
   `claudeGateways` overrides only the model and window of an existing gateway slot.
   `gatewayPlugins` can narrow the deployment's plugin list.
-- **Voice and notifications.** Custom hotwords have priority within the 100-word limit.
+- **Voice and notifications.** Cloud dictation uses vocabulary only when the device opts in to
+  [context sharing](native-app.md#dictation-and-notifications). Custom hotwords have priority within the 100-word limit.
   Disabling `asrDynamic` excludes session and conversation context. Notification delay
   affects new replies while another conversation is open. Child notification eligibility
   also controls badge counts.

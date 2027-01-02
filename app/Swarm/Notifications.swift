@@ -292,29 +292,98 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: Authorization & APNs token
 
-    func requestAuthorizationAndRegister() {
-        configureAtLaunch()
-        Task {
-            let center = UNUserNotificationCenter.current()
-            let settings = await center.notificationSettings()
-            var status = settings.authorizationStatus
-            #if DEBUG
-            // `-noNotifyPrompt YES`: simulator screenshots without the permission alert on top.
-            if UserDefaults.standard.bool(forKey: "noNotifyPrompt") { didRequestAuth = true }
-            #endif
-            if status == .notDetermined, !didRequestAuth {
-                didRequestAuth = true
-                _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
-                status = await center.notificationSettings().authorizationStatus
+    private var remoteGeneration: Int?
+    private var localGeneration: Int?
+    private var remoteEnabled: Bool {
+        guard let model else { return false }
+        return remoteGeneration == model.serverGeneration && !Telemetry.isBeta
+    }
+    var deliveryAvailable: Bool {
+        guard let model else { return false }
+        return remoteEnabled || localGeneration == model.serverGeneration
+    }
+
+    /// Each authenticated stream advertises its APNs topic. Unknown hubs never trigger a prompt.
+    func consumeFeedEvent(_ event: ServerEvent, model: AppModel) -> Bool {
+        switch event.type {
+        case "notification_mode":
+            self.model = model
+            remoteGeneration = nil
+            localGeneration = nil
+            guard !Telemetry.isBeta, let topic = event.id else { return true }
+            if topic == Bundle.main.bundleIdentifier {
+                remoteGeneration = model.serverGeneration
+                syncPushRegistrationIfNeeded()
+                Task { await authorize() }
             }
-            authorizationStatus = status
-            // Beta gets no pushes: the runner sends with the main app's topic, and one
-            // notification per message on each device is enough.
-            if isAuthorized(status), !Telemetry.isBeta {
-                PlatformApp.registerForRemoteNotifications()
+#if os(macOS)
+            if topic == "off" { localGeneration = model.serverGeneration }
+#endif
+            return true
+        case "local_notification":
+#if os(macOS)
+            if let json = event.notification, localGeneration == model.serverGeneration {
+                let generation = model.serverGeneration
+                Task { await presentLocal(json, generation: generation) }
             }
+#endif
+            return true
+        default: return false
         }
     }
+
+    private var authorizationTask: Task<UNAuthorizationStatus, Never>?
+
+    private func authorize() async {
+        guard deliveryAvailable else { return }
+        configureAtLaunch()
+        let center = UNUserNotificationCenter.current()
+        var status = await center.notificationSettings().authorizationStatus
+        if status == .notDetermined, deliveryAvailable,
+           ["cycle", "open", "palette", "bugReport"].allSatisfy({ UserDefaults.standard.string(forKey: $0) == nil }) {
+#if DEBUG
+            if UserDefaults.standard.bool(forKey: "noNotifyPrompt") { return }
+#endif
+            if !didRequestAuth {
+                didRequestAuth = true
+                authorizationTask = Task {
+                    _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+                    return await center.notificationSettings().authorizationStatus
+                }
+            }
+            if let authorizationTask { status = await authorizationTask.value }
+        }
+        authorizationStatus = status
+        if isAuthorized(status), remoteEnabled { PlatformApp.registerForRemoteNotifications() }
+    }
+
+#if os(macOS)
+    private func presentLocal(_ json: String, generation: Int) async {
+        guard localGeneration == generation, model?.serverGeneration == generation,
+              let info = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let aps = info["aps"] as? [String: Any] else { return }
+        let payload = NotificationPayload.parse(info)
+        guard let alert = aps["alert"] as? [String: String] else {
+            _ = await handleSilentRemoteNotification(payload)
+            return
+        }
+        guard !presentationOptions(for: payload).isEmpty else { return }
+        await authorize()
+        guard localGeneration == generation, model?.serverGeneration == generation,
+              isAuthorizedForDisplay, !presentationOptions(for: payload).isEmpty else { return }
+        let content = UNMutableNotificationContent()
+        content.title = alert["title"] ?? ""
+        content.subtitle = alert["subtitle"] ?? ""
+        content.body = alert["body"] ?? ""
+        content.threadIdentifier = aps["thread-id"] as? String ?? ""
+        content.categoryIdentifier = aps["category"] as? String ?? ""
+        if aps["sound"] != nil { content.sound = .default }
+        content.userInfo = info
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        do { try await UNUserNotificationCenter.current().add(request) }
+        catch { Telemetry.log("local_notification_failed", ["error": error.localizedDescription]) }
+    }
+#endif
 
     func refreshAuthorizationStatus() {
         Task {
@@ -322,7 +391,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             authorizationStatus = status
             // Beta gets no pushes: the runner sends with the main app's topic, and one
             // notification per message on each device is enough.
-            if isAuthorized(status), !Telemetry.isBeta {
+            if isAuthorized(status), remoteEnabled {
                 PlatformApp.registerForRemoteNotifications()
             }
         }
@@ -331,7 +400,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     func handleSettingsAction() {
         if authorizationStatus == .notDetermined {
             didRequestAuth = false
-            requestAuthorizationAndRegister()
+            Task { await authorize() }
             return
         }
 #if os(macOS)
@@ -357,13 +426,13 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func didRegisterDeviceToken(_ tokenHex: String) {
-        guard !tokenHex.isEmpty else { return }
+        guard remoteEnabled, !tokenHex.isEmpty else { return }
         UserDefaults.standard.set(tokenHex, forKey: NotificationConstants.pushTokenKey)
         registerStoredTokenWithServer(tokenHex)
     }
 
     func syncPushRegistrationIfNeeded() {
-        guard let tokenHex = UserDefaults.standard.string(forKey: NotificationConstants.pushTokenKey),
+        guard remoteEnabled, let tokenHex = UserDefaults.standard.string(forKey: NotificationConstants.pushTokenKey),
               !tokenHex.isEmpty else { return }
         registerStoredTokenWithServer(tokenHex)
     }

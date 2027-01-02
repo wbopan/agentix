@@ -857,7 +857,12 @@ struct API {
         let queue = EventBatchQueue<ServerEvent>()
         let req: URLRequest
         do {
-            req = try request("/v1/events?since=\(since)&boot=\(boot)" + (resume ? "&resume=1" : ""), timeout: 45)
+            #if os(macOS)
+            let local = "&notifications=mac"
+            #else
+            let local = ""
+            #endif
+            req = try request("/v1/events?since=\(since)&boot=\(boot)" + (resume ? "&resume=1" : "") + local, timeout: 45)
         } catch {
             queue.finish(throwing: error)
             return EventBatchStream(queue: queue)
@@ -890,6 +895,8 @@ struct API {
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                     throw APIError.status(http.statusCode, "")
                 }
+                let topic = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Agentix-APNs")
+                queue.push(ServerEvent(type: "notification_mode", id: topic))
                 connected = true
                 var connection = NetworkTiming.headers(response)
                 connection["route"] = route.rawValue
@@ -972,13 +979,19 @@ struct API {
     }
 
     /// What the device needs to stream to Volcengine itself (see `DirectASRConfig`), as the runner's JSON.
-    func asrDirect(sessionId: String?) async throws -> Data {
-        var path = "/v1/asr/direct"
-        if let sessionId, !sessionId.isEmpty,
-           let enc = sessionId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            path += "?session_id=\(enc)"
-        }
-        return try await data(path, timeout: 5)
+    func asrDirect(sessionId: String?, device: Bool, context: Bool) async throws -> Data {
+        var query = URLComponents()
+        query.queryItems = [
+            URLQueryItem(name: "device", value: device ? "1" : "0"),
+            URLQueryItem(name: "context", value: context ? "1" : "0"),
+        ]
+        if context, let sessionId { query.queryItems?.append(URLQueryItem(name: "session_id", value: sessionId)) }
+        return try await data("/v1/asr/direct?" + (query.percentEncodedQuery ?? ""), timeout: 5)
+    }
+
+    func voiceRecordingDirectory() async throws -> String? {
+        let data = try await asrDirect(sessionId: nil, device: true, context: false)
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["recording_dir"] as? String
     }
 
     /// Send Audio as Attachment: the recording (16 kHz mono Int16 PCM) kept on the runner as `<name>.wav` in the

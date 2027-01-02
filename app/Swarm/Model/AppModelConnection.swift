@@ -166,8 +166,10 @@ extension AppModel {
                 var awaitingReplay = fast
                 var reset = false
                 let requestedSince = seq
-                for try await batch in api.events(since: requestedSince, boot: boot, resume: fast) {
+                for try await events in api.events(since: requestedSince, boot: boot, resume: fast) {
                     if Task.isCancelled { return }
+                    let batch = events.filter { !NotificationManager.shared.consumeFeedEvent($0, model: self) }
+                    if batch.isEmpty { continue }
                     if awaitingReplay && batch.contains(where: { $0.type != "caught_up" }) { replayChanged = true }
                     applyBatch(batch, replaying: awaitingReplay, requestedSince: requestedSince)
                     if awaitingReplay && batch.contains(where: { $0.type == "reset" }) {
