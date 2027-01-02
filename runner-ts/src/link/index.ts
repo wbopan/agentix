@@ -47,7 +47,7 @@ export class Link {
   readonly turns = new Map<string, TurnState>();
   readonly own = new Map<string, TurnState>();
   private lastEnded = new Map<string, number>();
-  private offered: Record<string, EngineInfo> = {};
+  readySlots?: Set<string>;
 
   private haltedFlag = false;
   private swarmdRecycle = false;
@@ -109,17 +109,15 @@ export class Link {
     this.localReceive?.(msg);
   }
 
-  readySlots?: Set<string>;
-
   engines(): Record<string, EngineInfo> {
     return buildOfferedEngines(this.store.allEnginesMeta().filter(e => !this.readySlots || this.readySlots.has(e.id)));
   }
 
   refreshEngines(): void {
     const engines = this.engines();
-    if (JSON.stringify(engines) === JSON.stringify(this.offered)) return;
+    if (JSON.stringify(engines) === JSON.stringify(this.store.offered)) return;
     this.sendMessage({ type: "engines", engines });
-    this.offered = engines;
+    this.store.offered = engines;
   }
 
   private async adoptWorking(): Promise<string[] | null> {
@@ -141,12 +139,12 @@ export class Link {
   }
 
   async buildHello(): Promise<Extract<RunnerMessage, { type: "hello" }>> {
-    this.offered = this.engines();
+    this.store.offered = this.engines();
     const held = await this.adoptWorking();
     const msg: Extract<RunnerMessage, { type: "hello" }> = {
       type: "hello",
       home: "~",
-      engines: this.offered,
+      engines: this.store.offered,
       busy: [...this.turns.keys()].sort(),
       own: [...this.own.keys()].sort(),
       progress: 1,

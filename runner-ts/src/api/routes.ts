@@ -39,6 +39,7 @@ import {
 import { WorktreeRegistrationError } from "../home/worktrees";
 import { BodyTooLargeError, BusyError, ConflictError, ForbiddenError, NotFoundError, ReadOnlyError, ValidationError } from "../store/errors";
 import { type Store } from "../store/index";
+import type { EngineMetaEntry } from "../store/persist";
 import { sniffMime, validSid, withinDir } from "../transcript/text";
 import { AgentUse, dayStart } from "../usage/agentuse";
 import { sessionCalls, sessionInfo, turnStats } from "../usage/info";
@@ -397,21 +398,34 @@ export function buildRouter(deps: RouteDeps): Router {
     return json(200, { commands: store.pools.agyCommands(sid, folder) });
   });
 
-  router.get("/v1/meta", () =>
-    json(200, {
-      models: store.models || [],
-      model: store.defaultModel,
-      claudeModels: store.claudeModels || [],
-      claudeModel: store.claudeDefault,
-      codexModels: store.codexModels || [],
-      codexModel: store.codexDefault,
-      claudeEngines: store.claudeEnginesMeta(),
-      agyEngines: store.agyEnginesMeta(),
-      codexEngines: store.codexEnginesMeta(),
-      engines: store.allEnginesMeta(),
+  router.get("/v1/meta", () => {
+    // Keep configured accounts visible in settings, but only offer models for verified logins.
+    const { offered } = store;
+    const catalog = (entries: EngineMetaEntry[]) => entries.map(e => {
+      if (!offered) return e;
+      const slot = Object.hasOwn(offered, e.id) ? offered[e.id] : undefined;
+      if (!slot) return { ...e, models: [], model: null };
+      // New installations have no learned models yet. Use the Hub's initial choices.
+      return e.models.length ? e : { ...e, models: slot.models.map(id => ({ id })), model: slot.default };
+    });
+    const agyEngines = catalog(store.agyEnginesMeta());
+    const claudeEngines = catalog(store.claudeEnginesMeta());
+    const codexEngines = catalog(store.codexEnginesMeta());
+    const agy = agyEngines.some(e => e.models.length);
+    const claude = claudeEngines.some(e => e.family === "claude-code" && e.models.length);
+    const codex = codexEngines.some(e => e.models.length);
+    return json(200, {
+      models: agy ? store.models || [] : [],
+      model: agy ? store.defaultModel : null,
+      claudeModels: claude ? store.claudeModels || [] : [],
+      claudeModel: claude ? store.claudeDefault : null,
+      codexModels: codex ? store.codexModels || [] : [],
+      codexModel: codex ? store.codexDefault : null,
+      claudeEngines, agyEngines, codexEngines,
+      engines: [...agyEngines, ...claudeEngines, ...codexEngines],
       steering: steering(),
-    }),
-  );
+    });
+  });
 
   router.get("/v1/control", () => json(200, getControl(instPaths(), settingsView)));
   router.get("/v1/usage", async () => json(200, await allUsage(deps.readOnly)));

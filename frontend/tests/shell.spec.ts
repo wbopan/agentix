@@ -1567,3 +1567,19 @@ test("first-run setup opens the chosen engine and stays dismissed on return", as
     await expect(setup).toHaveCount(0);
   } finally { await fresh.close(); }
 });
+
+test("a failed first-run status request after Skip does not bring the welcome back", async ({ page }) => {
+  const fresh = await startHub();
+  try {
+    await page.goto(fresh.url + "/?token=" + encodeURIComponent(fresh.token));
+    const setup = page.getByRole("region", { name: "First run" });
+    await setup.getByRole("button", { name: "Skip" }).click();
+    await expect(setup).toHaveCount(0);
+    await page.route("**/v1/onboarding", route => route.abort());
+    const failure = page.waitForEvent("requestfailed", r => r.url().endsWith("/v1/onboarding"));
+    await page.reload();
+    await failure;
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(setup).toHaveCount(0);
+  } finally { await fresh.close(); }
+});

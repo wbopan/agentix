@@ -274,7 +274,6 @@ const identityFile = (home: string) => join(home, ".config", "agentix", "person"
 // matching a known rendering, never arbitrary occurrences of a name or pronoun.
 function refreshGuides(home: string, templates: string, next: Partial<Person>): void {
   const saved = readObject(identityFile(home));
-  const defaults = personOf("user", "the user", "they", "en");
   const previous = personOf(
     typeof saved.user === "string" ? saved.user : undefined,
     typeof saved.name === "string" ? saved.name : undefined,
@@ -288,7 +287,7 @@ function refreshGuides(home: string, templates: string, next: Partial<Person>): 
     const replacements = new Map<string, string>();
     for (const line of readFileSync(join(templates, name), "utf8").split("\n")) {
       if (!line.includes("{{")) continue;
-      for (const values of [defaults, previous]) replacements.set(render(line, values), render(line, next));
+      replacements.set(render(line, previous), render(line, next));
     }
     const text = readFileSync(file, "utf8");
     const updated = text.replace(/[^\r\n]+/g, line => replacements.get(line) ?? line);

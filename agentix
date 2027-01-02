@@ -720,7 +720,7 @@ def up(args):
     box = sandbox_choice(args)
     install_adapters()
     install_home(who, off)
-    write(PERSON, json.dumps(who))
+    write(PERSON, json.dumps(who), 0o600)
     hub, token = identity(args.port, args.host)
     if (args.host not in LOOPBACK or args.expose) and len(token) < 24:
         fail("the token in %s is too short to expose beyond this machine; remove it and run up again"

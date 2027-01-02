@@ -17,10 +17,10 @@ This guide takes you from zero to a running single-host Agentix swarm in about t
 - **Node.js 22.13+** (with npm), **Python 3.9+**, **Git**, and **Perl**
 - At least one coding engine installed and signed in:
   - [Claude Code](https://github.com/anthropics/claude-code): install `claude` and sign in
-  - [Codex](https://github.com/openai/codex): install `codex` and run `codex login`
+  - [Codex](https://github.com/openai/codex): install `codex` and sign in with ChatGPT using `codex login`
   - Antigravity: install `agy` and run `agy login`
 
-Install the CLI on your `PATH` or in `~/.local/bin`. Agentix checks the CLI login when it starts. No separate API key is required. After signing in, rerun `./agentix up` and reload the browser.
+Install the CLI in an absolute directory on your `PATH` or in `~/.local/bin`. Agentix checks the CLI login when it starts. No separate API key is required. After signing in, rerun `./agentix up` and reload the browser.
 
 ## 2. Start the single-host Hub
 

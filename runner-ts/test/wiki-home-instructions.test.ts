@@ -228,3 +228,17 @@ it("updates rendered home rules on onboarding and subsequent launches without re
   expect(text).toContain("Keep the user's English notes intact.");
   expect(text).toContain("Write to Bea in English");
 });
+
+it("preserves a guide line manually restored to the default wording", () => {
+  const home = makeTemp();
+  installHome(home, personOf("user", "the user", "they", "en"));
+  savePerson({ user: "user", name: "Ada Smith", pronoun: "they", lang: "zh" }, home);
+  const path = join(home, "AGENTS.md");
+  const custom = readFileSync(path, "utf8").replace("Write to Ada Smith in Chinese", "Write to the user in English");
+  expect(custom).toContain("Write to the user in English");
+  writeFileSync(path, custom);
+  installHome(home, personOf("user", "Ada Smith", "they", "zh"));
+  expect(readFileSync(path, "utf8")).toBe(custom);
+  installHome(home, personOf("user", "Bea", "they", "en"));
+  expect(readFileSync(path, "utf8")).toContain("Write to the user in English");
+});

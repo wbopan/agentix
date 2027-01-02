@@ -149,8 +149,7 @@ function gatewayMcpServers(): Record<string, unknown>[] {
 }
 export const accountMcpServers = (id?: string | null) => [...claudeMcpServers(), ...(claudeGateway(claudeAccount(id)) ? gatewayMcpServers() : [])];
 
-export function claudeEnv(id?: string | null): NodeJS.ProcessEnv {
-  const acc = claudeAccount(id);
+function claudeBaseEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...scrubEngineEnv(baseEnv()), ...loadDotenv() };
   for (const name of ROUTE_VARS) delete env[name];
   // Runner-owned settings win over ~/.env.
@@ -159,6 +158,26 @@ export function claudeEnv(id?: string | null): NodeJS.ProcessEnv {
   });
   delete env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
   delete env.CLAUDE_CODE_OAUTH_TOKEN;
+  return env;
+}
+
+export function claudeGatewayConfigured(acc: Account): boolean {
+  const key = claudeGateway(acc)?.key_env;
+  return !!(key && claudeBaseEnv()[key]?.trim());
+}
+
+export function claudeLoginEnv(acc: Account): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  if (acc.auth.dir) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = acc.auth.dir;
+  if (acc.auth.token_file) {
+    try { const t = readFileSync(acc.auth.token_file, "utf8").trim(); if (t) env.CLAUDE_CODE_OAUTH_TOKEN = t; } catch { /* no token yet */ }
+  }
+  return env;
+}
+
+export function claudeEnv(id?: string | null): NodeJS.ProcessEnv {
+  const acc = claudeAccount(id);
+  const env = claudeBaseEnv();
   const gw = claudeGateway(acc);
   if (gw) {
     const key = gw.key_env ? env[gw.key_env] : "";
@@ -175,11 +194,7 @@ export function claudeEnv(id?: string | null): NodeJS.ProcessEnv {
     env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(gw.context);
     return env;
   }
-  if (acc.auth.dir) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = acc.auth.dir;
-  if (acc.auth.token_file) {
-    try { const t = readFileSync(acc.auth.token_file, "utf8").trim(); if (t) env.CLAUDE_CODE_OAUTH_TOKEN = t; } catch { /* no token yet */ }
-  }
-  return env;
+  return Object.assign(env, claudeLoginEnv(acc));
 }
 
 /** macOS Keychain service Claude Code uses for a CLAUDE_SECURESTORAGE_CONFIG_DIR. */
