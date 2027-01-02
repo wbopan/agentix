@@ -9,6 +9,7 @@ import type { ScrollController } from "./scroll";
 import { trimSelectionText } from "./selection";
 import { HOVER_CHECK_SVG, HOVER_COPY_SVG } from "./TranscriptBlocks";
 import type { AppState, BoardPost, CardReceipt, ChatBlock } from "./types";
+import { t } from "../shared/i18n";
 
 export interface EventsDeps {
   root: HTMLElement;
@@ -60,7 +61,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
   root.addEventListener("pointerover", e => {
     const time = e.target;
     if (e.pointerType !== "touch" && time instanceof HTMLTimeElement && time.dataset.offset) {
-      time.title = localClock(time.dateTime, Number(time.dataset.offset), appState.lang);
+      time.title = localClock(time.dateTime, Number(time.dataset.offset));
     }
   });
 
@@ -175,11 +176,11 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
         const label = copyBtn.querySelector<HTMLElement>("span:last-child");
         const icon = copyBtn.querySelector<HTMLElement>(".sym");
         const glyph = icon && icon !== label ? icon.textContent : null;
-        if (label && label.textContent === "Copy") label.textContent = "Copied";
+        if (label) label.textContent = t("Copied");
         if (glyph && icon) icon.textContent = "check";
         window.setTimeout(() => {
           copyBtn.classList.remove("copied");
-          if (label && label.textContent === "Copied") label.textContent = "Copy";
+          if (label) label.textContent = t("Copy");
           if (glyph && icon) icon.textContent = glyph;
         }, 1400);
       });

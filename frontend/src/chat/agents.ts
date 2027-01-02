@@ -1,8 +1,9 @@
 // Shared HTML/glyph utilities, agent mention resolution, user text rendering, board formatting,
 // and persistent image dimension caching for the chat page.
 import type { Atom } from "../markdown/source";
-import { boardBody, boardWho, FENCE_RE, L, mentionsIn, sameOriginFetchUrl } from "./format";
+import { boardBody, boardWho, FENCE_RE, mentionsIn, sameOriginFetchUrl } from "./format";
 import type { AgentRef, AppState, BoardPost, MediaAttachment, MemberLook } from "./types";
+import { t } from "../shared/i18n";
 
 export const esc = (s: unknown): string => window.SwarmMarkdown.escapeHtml(String(s ?? ""));
 
@@ -49,7 +50,7 @@ export function resolveMediaUrl(url: string | undefined): string {
 
 export function renderStateGlyph(st: string, color: string): string {
   if (st === "working") {
-    return `<span class="state-glyph"><span class="spinner sm" aria-label="Working"></span></span>`;
+    return `<span class="state-glyph"><span class="spinner sm" aria-label="${esc(t("Working"))}"></span></span>`;
   }
   if (st === "asking") {
     return `<span class="state-glyph"><span class="state-dot" style="background:var(--warn)"></span></span>`;
@@ -160,16 +161,15 @@ export function installImageArrivalListener(root: HTMLElement, isArriving?: () =
     const src = img.getAttribute("src");
     if (!src) return;
     const frame = img.parentElement!;
-    const lang = document.documentElement.dataset.lang === "zh" ? "zh" : "en";
     const retry = frame.querySelector<HTMLButtonElement>(".md-img-retry") || document.createElement("button");
     retry.type = "button";
     retry.className = "md-img-retry";
-    retry.dataset.description = img.alt || L(lang, "Image unavailable", "图片加载失败");
-    retry.ariaLabel = L(lang, "Try again", "重试");
+    retry.dataset.description = img.alt || t("Image unavailable");
+    retry.ariaLabel = t("Try again");
     retry.disabled = false;
     retry.onclick = () => {
       retry.disabled = true;
-      retry.ariaLabel = L(lang, "Loading…", "加载中…");
+      retry.ariaLabel = t("Loading…");
       // WebKit ignores a repeated assignment of the failed URL.
       img.removeAttribute("src");
       img.setAttribute("src", src);
@@ -232,7 +232,7 @@ export function boardMessagePayload(p: BoardPost) {
     : [boardWho(p.agent || "")];
   return {
     dir: p.dir || "in",
-    who: who.filter(Boolean).map((w) => (w === "all" ? "All" : w)),
+    who: who.filter(Boolean).map((w) => (w === "all" ? t("All") : w)),
     seq: typeof p.seq === "number" ? p.seq : -1,
     done: Boolean(p.done),
     ts: typeof p.ts === "number" ? p.ts : 0,
@@ -279,16 +279,15 @@ export function createAgentHelpers(deps: {
   function refreshHint(chip: HTMLElement) {
     const ref = agentRef(chip.dataset.openMember, false);
     if (!ref?.known) return;
-    const lang = appState.lang;
     const phase = ref.look.state;
     chip.toggleAttribute("data-peer-failed", phase === "failed");
-    const status = phase === "asking" ? L(lang, "Needs input", "等待回复") :
-      phase === "working" ? L(lang, "Working", "处理中") :
-      phase === "failed" ? L(lang, "Failed", "失败") :
-      phase === "offline" ? L(lang, "Offline", "已离线") :
-      phase === "waiting" ? L(lang, "Waiting", "等待中") :
-      phase === "idle" || phase === "still" ? L(lang, "Idle", "空闲") : "";
-    chip.title = ["@" + ref.id, status, ref.look.unread ? L(lang, "Unread", "未读") : ""].filter(Boolean).join("\n");
+    const status = phase === "asking" ? t("Needs input") :
+      phase === "working" ? t("Working") :
+      phase === "failed" ? t("Failed") :
+      phase === "offline" ? t("Offline") :
+      phase === "waiting" ? t("Waiting") :
+      phase === "idle" || phase === "still" ? t("Idle") : "";
+    chip.title = ["@" + ref.id, status, ref.look.unread ? t("Unread") : ""].filter(Boolean).join("\n");
   }
   const chipSelector = ".member-ref[data-open-member]";
   function refreshMemberHints() {
@@ -483,13 +482,13 @@ export function createAgentHelpers(deps: {
     if (post.dir !== "out") {
       const who = boardWho(post.agent || "");
       if (!who) return "";
-      const done = post.done ? `<span class="msg-done" aria-label="Done">${sym("check", 14)}</span>` : "";
+      const done = post.done ? `<span class="msg-done" aria-label="${esc(t("Done"))}">${sym("check", 14)}</span>` : "";
       return memberChipHtml(who, "lead", post.subagent) + done;
     }
     const to = (leadingMentions(post.text).length ? leadingMentions(post.text) : (post.to || [])).map(boardWho);
     if (!to.length) return `<span class="board-who lead plain">Board</span>`;
     return to.map((w) => (w === "all" || w.startsWith("#")
-      ? `<span class="board-who lead plain">${esc(w === "all" ? "All" : w)}</span>`
+      ? `<span class="board-who lead plain">${esc(w === "all" ? t("All") : w)}</span>`
       : memberChipHtml(w, "lead"))).join("");
   }
 
@@ -559,7 +558,7 @@ export function createAgentHelpers(deps: {
         out.push(sep +
           `<span class="user-quote-fold${isOpen ? " open" : ""}" data-quote-fold="${esc(foldKey)}">` +
             `<span class="user-quote-body">${qHtml}</span>` +
-            `<span class="user-quote-toggle" role="button" tabindex="0" aria-label="Toggle quote" aria-expanded="${isOpen ? "true" : "false"}">${QUOTE_CHEVRON_SVG}</span>` +
+            `<span class="user-quote-toggle" role="button" tabindex="0" aria-label="${esc(t("Toggle quote"))}" aria-expanded="${isOpen ? "true" : "false"}">${QUOTE_CHEVRON_SVG}</span>` +
           `</span>`);
       } else {
         let leadBlank = 0;

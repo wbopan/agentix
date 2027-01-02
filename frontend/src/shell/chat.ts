@@ -7,6 +7,7 @@ import { openAgentDetail, renderDetailIfOpen } from "./detail";
 import { api, apiCamel } from "./hub";
 import { lookOf } from "./looks";
 import { changed, moveDraft, narrow, S, touch, type Chat, type PinEntry, type ShellItem, type ShellSession } from "./store";
+import { lang, t } from "../shared/i18n";
 
 interface SessionPageResponse {
   seq?: number;
@@ -29,8 +30,7 @@ export const toChat = (msg: Record<string, unknown>) => {
 };
 
 export const platform = () => (narrow() ? "ios" : "mac");
-const chatLang = () => (S.person && S.person.lang === "zh" ? "zh" : "en");
-export const chatInit = () => ({ type: "init", readTracking: true, fillReply: true, draftScope: S.person?.id, platform: platform(), lang: chatLang(), phone: narrow(), hardwareKeyboard: !touch() });
+export const chatInit = () => ({ type: "init", readTracking: true, fillReply: true, draftScope: S.person?.id, platform: platform(), lang: lang(), phone: narrow(), hardwareKeyboard: !touch() });
 
 // The app's `Item` for the page (`ChatWebHost.serializeItem`).
 const media = (u: unknown) => (typeof u === "string" && u.startsWith("/") ? location.origin + u : u);
@@ -47,8 +47,8 @@ export function serializeItem(raw: unknown): Record<string, unknown> {
   let text = it.text || "";
   if (kind === "note") {
     const timer = text.indexOf(" timer: Timer has expired");
-    if (timer >= 0) text = `Timer "${text.slice(0, timer)}" went off`;
-    else if (text.endsWith(" finished")) text = `Background task "${text.slice(0, -9)}" finished`;
+    if (timer >= 0) text = t("Timer \"{name}\" went off", { name: text.slice(0, timer) });
+    else if (text.endsWith(" finished")) text = t("Background task \"{name}\" finished", { name: text.slice(0, -9) });
   }
   const out: Record<string, unknown> = { ...it, role, status, text, live: !!it.live, queued: !!it.queued };
   if (kind === "inbox" && it.title) out.postTitle = it.title;
@@ -126,7 +126,7 @@ export async function openChat(id: string, again?: boolean) {
   try {
     const limit = Math.max(80, chat.items.size);
     d = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(id)}?limit=${limit}`);
-    if (!d?.session || d.session.id !== id || !Array.isArray(d.session.items)) throw new Error("Unexpected conversation response");
+    if (!d?.session || d.session.id !== id || !Array.isArray(d.session.items)) throw new Error(t("Unexpected conversation response"));
   } catch (e) {
     if (S.chat !== chat || chat.pending !== pending) return;
     chat.pending = undefined;
@@ -164,7 +164,7 @@ export async function loadOlder() {
     const d = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(chat.id)}?limit=80&before=${encodeURIComponent(before || "")}`);
     if (S.chat !== chat) return;
     if (chat.items !== current || d?.session?.id !== chat.id || !Array.isArray(d.session.items)) {
-      throw new Error("History page no longer matches the conversation");
+      throw new Error(t("History page no longer matches the conversation"));
     }
     const older = d.session.items.filter(it => !edited.has(it.id));
     for (const it of older) chat.items.set(it.id, it);
@@ -242,7 +242,7 @@ function buildRecycledFallbackItems(oldChat: Chat | null, from: string, nowSec: 
       kind: "event",
       event: "recycled",
       ts: nowSec,
-      text: "Context recycled",
+      text: t("Context recycled"),
       meta: { trigger: "auto" },
     });
   }

@@ -1,6 +1,7 @@
 // Request bodies for the app API and local engine notifications.
 
 import { z } from "zod";
+import { LANGS } from "./lang";
 
 /** Optional fields also take `null`: clients that build bodies from dictionaries send it for "not set". */
 const flag = z.boolean().nullish();
@@ -103,7 +104,7 @@ export type SyncPush = z.infer<typeof SyncPush>;
 export const OnboardingStart = z.strictObject({
   engine: z.string().trim().min(1).nullish(),
   name: z.string().trim().max(80).regex(/^[^\r\n\0]*$/).nullish(),
-  lang: z.enum(["en", "zh"]).nullish(),
+  lang: z.enum(LANGS).nullish(),
   goals: z.array(z.enum(["repos", "memory", "remote", "sandbox"])).max(8).nullish(),
   skip: z.boolean().nullish(),
 });

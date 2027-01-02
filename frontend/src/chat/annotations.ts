@@ -2,6 +2,7 @@
 // `app/Packages/AgentixCore/Sources/AgentixCore/DraftAnnotation.swift`.
 
 import { composeQuoted, normalizeQuote, previewQuote, splitQuotedDraft } from "../shell/quote";
+import { t } from "../shared/i18n";
 
 export type AnnotationKind = "text" | "region";
 
@@ -77,7 +78,7 @@ export function annotationTargetPreview(ann: DraftAnnotation): string {
     if (prefix) return ex ? `${prefix}: ${ex}` : prefix;
     if (ex) return ex;
   }
-  return prefix || singleLine(ann.source.label) || "Annotation";
+  return prefix || singleLine(ann.source.label) || t("Annotation");
 }
 
 export function annotationPillLabel(ann: DraftAnnotation): string {
@@ -97,7 +98,7 @@ export function annotationPillLabel(ann: DraftAnnotation): string {
     if (ex) return prefix ? `${prefix}: ${ex}` : ex;
   }
   if (note) return prefix ? `${prefix}: ${note}` : note;
-  return prefix || "Annotation";
+  return prefix || t("Annotation");
 }
 
 export function composeAnnotations(annotations: DraftAnnotation[], body: string): string {

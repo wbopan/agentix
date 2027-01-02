@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { FileViewApp, type FileViewActions, type FileViewState, type Heading } from "./FileView";
 import { canToggleMode, detectViewKind, extOf, parseDelimited, parseJsonl, stripJsonc, type FileMessage } from "./parsers";
+import { t } from "../shared/i18n";
 
 const rootEl = document.getElementById("root");
 if (rootEl) {
@@ -293,7 +294,7 @@ if (rootEl) {
         const raw = ext === "jsonc" ? stripJsonc(msg.text || "") : (msg.text || "");
         state.jsonData = JSON.parse(raw);
       } catch (e: unknown) {
-        state.jsonError = (e instanceof Error ? e.message : String(e)) || "Parse error";
+        state.jsonError = (e instanceof Error ? e.message : String(e)) || t("Parse error");
         state.mode = "source";
       }
     } else if (state.viewKind === "jsonl") {

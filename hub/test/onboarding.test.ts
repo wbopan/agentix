@@ -229,7 +229,7 @@ it("returns 409 without mutating person when no engine is live, and 400 on inval
   const badRes = await fetch(base + "/v1/onboarding/start", {
     method: "POST",
     headers,
-    body: JSON.stringify({ lang: "fr", goals: ["unknown"] }),
+    body: JSON.stringify({ lang: "xx", goals: ["repos"] }),
   });
   expect(badRes.status).toBe(400);
 

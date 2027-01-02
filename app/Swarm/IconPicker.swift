@@ -84,7 +84,7 @@ struct IconPicker: View {
 
     private func row<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.ui(size: 13, weight: .semibold)).foregroundStyle(Color.ink2)
+            Text(title.localized).font(.ui(size: 13, weight: .semibold)).foregroundStyle(Color.ink2)
                 .padding(.horizontal, 20)
             content().padding(.horizontal, 14)
         }

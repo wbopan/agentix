@@ -80,7 +80,7 @@ struct SettingsFootnote: View {
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        Text(text)
+        Text(text.localized)
 #if os(macOS)
             .font(.subheadline)
             .foregroundStyle(.secondary)
@@ -149,9 +149,9 @@ struct SettingsValueRow: View {
 
     var body: some View {
         LabeledContent {
-            Text(value)
+            Text(value.localized)
         } label: {
-            Text(title)
+            Text(title.localized)
             if let detail, !detail.isEmpty { Text(detail) }
         }
     }
@@ -170,7 +170,7 @@ struct SettingsToggleRow: View {
     }
 
     var body: some View {
-        Toggle(title, isOn: $isOn)
+        Toggle(title.localized, isOn: $isOn)
             .settingsReset(isOn != defaultValue) { isOn = defaultValue }
     }
 }
@@ -187,7 +187,7 @@ struct SettingsPolicyToggleRow: View {
 
     var body: some View {
         if editable {
-            Toggle(title, isOn: Binding(get: { value }, set: onChange))
+            Toggle(title.localized, isOn: Binding(get: { value }, set: onChange))
                 .disabled(disabled)
                 .settingsReset(isModified, onReset)
         } else {
@@ -210,9 +210,9 @@ struct SettingsPolicyChoiceRow<Value: Hashable>: View {
 
     var body: some View {
         if editable {
-            Picker(title, selection: Binding(get: { value }, set: onChange)) {
+            Picker(title.localized, selection: Binding(get: { value }, set: onChange)) {
                 ForEach(Array(options.enumerated()), id: \.offset) { _, option in
-                    Text(option.1).tag(option.0)
+                    Text(option.1.localized).tag(option.0)
                 }
             }
             .disabled(disabled)
@@ -289,9 +289,9 @@ struct SettingsTextRow: View {
 
     @ViewBuilder private var field: some View {
 #if os(macOS)
-        TextField(title, text: $draft, prompt: Text("Not set"))
+        TextField(title.localized, text: $draft, prompt: Text("Not set"))
 #else
-        LabeledContent(title) {
+        LabeledContent(title.localized) {
             TextField("Not set", text: $draft)
                 .multilineTextAlignment(.trailing)
         }
@@ -470,7 +470,7 @@ private struct SettingsToastModifier: ViewModifier {
         content
             .overlay(alignment: .bottom) {
                 if let message {
-                    Text(message)
+                    Text(message.localized)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.primary)
                         .multilineTextAlignment(.center)

@@ -3,13 +3,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentHelpers } from "./agents";
 import type { CopyText } from "./clipboard";
-import { L, type Lang } from "./format";
 import { parseUiCard } from "./ui-card-parser";
 import { DraftCard } from "./DraftCard";
 import { UiCard } from "./UiCard";
 import { buildWidgetSandboxedHtml } from "./widget-sandbox";
 import type { ChatBlock } from "./types";
 import type { TrackCardFold } from "./FoldingCard";
+import { t } from "../shared/i18n";
 
 export interface WidgetRenderCtx {
   revealCardTarget: (el: HTMLElement) => void;
@@ -19,7 +19,6 @@ export interface WidgetRenderCtx {
   ownerHtml: (id: string) => string;
   agentTextHtml: AgentHelpers["agentTextHtml"];
   agentNames: AgentHelpers["agentNames"];
-  lang: Lang;
   platform: string;
   effectiveTheme: () => "light" | "dark";
   registerWidgetFrame: (
@@ -92,15 +91,15 @@ function VisualizeWidget({
         className="widget-vis-frame"
         sandbox="allow-scripts"
         scrolling="no"
-        title={title || L(ctx.lang, "Interactive widget", "交互组件")}
+        title={title || t("Interactive widget")}
       />
       {pendingPrompt ? (
-        <div ref={confirm} className="widget-confirm" role="region" aria-label={L(ctx.lang, "Confirm message", "确认发送消息")}>
+        <div ref={confirm} className="widget-confirm" role="region" aria-label={t("Confirm message")}>
           <div key={pendingPrompt} className="widget-confirm-text" tabIndex={0}>{pendingPrompt}</div>
           <div className="widget-confirm-actions">
             <button type="button" className="widget-confirm-btn" data-widget-confirm-cancel="1"
               onClick={() => setPendingPrompt("")}>
-              {L(ctx.lang, "Cancel", "取消")}
+              {t("Cancel")}
             </button>
             <button type="button" className="widget-confirm-btn primary" data-widget-confirm-send="1"
               onClick={() => {
@@ -109,29 +108,29 @@ function VisualizeWidget({
                 setSentNotice(true);
                 ctx.onSendPrompt(text);
               }}>
-              {L(ctx.lang, "Send", "发送")}
+              {t("Send")}
             </button>
           </div>
         </div>
       ) : pendingLink ? (
-        <div ref={confirm} className="widget-confirm" role="region" aria-label={L(ctx.lang, "Confirm link", "确认打开链接")}>
+        <div ref={confirm} className="widget-confirm" role="region" aria-label={t("Confirm link")}>
           <div key={pendingLink} className="widget-confirm-text" tabIndex={0} data-widget-link-url="1">{pendingLink}</div>
           <div className="widget-confirm-actions">
             <button type="button" className="widget-confirm-btn" data-widget-link-cancel="1"
               onClick={() => setPendingLink("")}>
-              {L(ctx.lang, "Cancel", "取消")}
+              {t("Cancel")}
             </button>
             <a className="widget-confirm-btn primary" href={pendingLink}
               target={/^https?:/i.test(pendingLink) ? "_blank" : undefined}
               rel={/^https?:/i.test(pendingLink) ? "noopener noreferrer" : undefined}
               data-widget-link-open="1"
               onClick={() => { setTimeout(() => setPendingLink(""), 0); }}>
-              {L(ctx.lang, "Open", "打开")}
+              {t("Open")}
             </a>
           </div>
         </div>
       ) : sentNotice ? (
-        <div className="widget-sent-note" role="status">{L(ctx.lang, "Sent", "已发送")}</div>
+        <div className="widget-sent-note" role="status">{t("Sent")}</div>
       ) : null}
     </div>
   );
@@ -172,7 +171,6 @@ export function WidgetBlock({ block, ctx, daySep }: { block: ChatBlock; ctx: Wid
         <UiCard
           root={parsedUiCard.root}
           host={{
-            lang: ctx.lang,
             revealCardTarget: ctx.revealCardTarget,
             agentTextHtml: ctx.agentTextHtml,
             agentNames: ctx.agentNames,

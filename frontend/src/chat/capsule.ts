@@ -2,8 +2,9 @@
 // Keeps meaningful targets (filenames, domains, @agent/#channel recipients, and high-signal command
 // categories such as git/tests/build/named scripts) while dropping raw command args, inline Python,
 // paths, line ranges, search regexes, UUIDs, and thought headings.
-import { failureLabel, L as LBase, stepParts, type Lang } from "./format";
+import { failureLabel, stepParts } from "./format";
 import type { ChatItem, PhaseEntry, ToolInfo } from "./types";
+import { t } from "../shared/i18n";
 
 type CapsuleInput =
   | Partial<ChatItem>
@@ -390,63 +391,61 @@ function classifyShellSegment(segment: string): string | null {
   return null;
 }
 
-function classifyCommand(detail: string, command: string, lang: Lang): string {
-  const L = (en: string, zh: string) => LBase(lang, en, zh);
+function classifyCommand(detail: string, command: string): string {
   const raw = (command && !/^\s*(?:await\s+)?tools\./.test(command) ? command : detail).trim();
-  if (!raw) return L("Running command", "执行命令");
+  if (!raw) return t("Running command");
   const firstLine = raw.split(/\r?\n/, 1)[0] || "";
   const source = /<</.test(firstLine) ? firstLine : raw;
   const segments = splitShellOutsideQuotes(source, "seq");
   const kinds = segments.map(classifyShellSegment).filter((k) => k !== "__skip__");
   if (!kinds.length || kinds.some((k) => k === null)) {
-    return L("Running command", "执行命令");
+    return t("Running command");
   }
   const first = kinds[0]!;
-  if (!kinds.every((k) => k === first)) return L("Running command", "执行命令");
-  if (first === "git") return L("Running git", "执行 git");
-  if (first === "tests") return L("Running tests", "运行测试");
-  if (first === "build") return L("Building", "构建中");
+  if (!kinds.every((k) => k === first)) return t("Running command");
+  if (first === "git") return t("Running git");
+  if (first === "tests") return t("Running tests");
+  if (first === "build") return t("Building");
   if (first.startsWith("script:")) {
     const file = first.slice(7);
-    return L(`Running ${file}`, `运行 ${file}`);
+    return t("Running {file}", { file });
   }
-  return L("Running command", "执行命令");
+  return t("Running command");
 }
 
-export function capsuleSummaryPhrase(raw: unknown, lang: Lang = "en"): string {
+export function capsuleSummaryPhrase(raw: unknown): string {
   const s = String(raw || "").trim();
   if (/\b(?:retry|retrying|backoff|rate[\s-]?limit|429|throttle)\b|重试|退避|限流/i.test(s)) {
-    return LBase(lang, "Retrying", "重试中");
+    return t("Retrying");
   }
-  return LBase(lang, "Working", "处理中");
+  return t("Working");
 }
 
-export function capsulePhasePhrase(item: Partial<PhaseEntry> | null | undefined, lang: Lang = "en"): string {
-  const L = (en: string, zh: string) => LBase(lang, en, zh);
-  if (!item) return L("Working", "处理中");
+export function capsulePhasePhrase(item: Partial<PhaseEntry> | null | undefined): string {
+  if (!item) return t("Working");
   if (item.id === "ph:stop") {
-    if (item.error) return L("Stop failed", "停止失败");
-    return item.running ? L("Stopping", "停止中") : L("Stopped", "已停止");
+    if (item.error) return t("Stop failed");
+    return item.running ? t("Stopping") : t("Stopped");
   }
   if (item.id === "ph:error") {
-    return item.quiet ? L("Connection error", "连接异常") : failureLabel(item.act || "", lang) || L("Failed", "执行失败");
+    return item.quiet ? t("Connection error") : failureLabel(item.act || "") || t("Failed");
   }
   if (item.error || item.quiet) {
-    if (item.id === "ph:send") return L("Send failed", "发送失败");
-    if (item.id === "ph:start") return L("Start failed", "启动失败");
-    return L("Timed out", "等待超时");
+    if (item.id === "ph:send") return t("Send failed");
+    if (item.id === "ph:start") return t("Start failed");
+    return t("Timed out");
   }
   if (item.id === "ph:start") {
     const act = String(item.act || "");
-    if (/context|上下文/i.test(act)) return L("Loading context", "载入上下文");
-    return L("Starting", "启动中");
+    if (act === t("Loading previous context")) return t("Loading context");
+    return t("Starting");
   }
   if (item.id === "ph:send" || item.id === "ph:prep" || item.id === "ph:behind") {
-    return L("Starting", "启动中");
+    return t("Starting");
   }
-  if (item.id === "ph:ttft") return L("Thinking", "思考中");
-  if (item.id === "ph:work") return L("Working", "处理中");
-  return L("Working", "处理中");
+  if (item.id === "ph:ttft") return t("Thinking");
+  if (item.id === "ph:work") return t("Working");
+  return t("Working");
 }
 
 const CHANNEL_SLUG_RE = /^#?([A-Za-z0-9][A-Za-z0-9._-]{0,31})$/;
@@ -474,52 +473,51 @@ function mcpEntityObject(detail: string): string {
   return first;
 }
 
-function mcpActPhrase(rawAct: string, detail: string, command: string, tool: ToolInfo | undefined, lang: Lang): string {
-  const L = (en: string, zh: string) => LBase(lang, en, zh);
+function mcpActPhrase(rawAct: string, detail: string, command: string, tool: ToolInfo | undefined): string {
   const cleaned = rawAct
     .replace(/\b(?:the|a|an)\b\s*/gi, "")
     .replace(/\s+/g, " ")
     .trim();
-  if (!cleaned) return L("Using tool", "调用工具");
+  if (!cleaned) return t("Using tool");
 
-  if (/^run on\s+/i.test(cleaned)) return classifyCommand(detail, command, lang);
+  if (/^run on\s+/i.test(cleaned)) return classifyCommand(detail, command);
   if (/^(?:post to|message|send to)\s+/i.test(cleaned)) {
     const target = cleanBoardTarget(rawAct, detail, tool);
-    if (target) return L(`Messaging ${target}`, `发送给 ${target}`);
-    return /^post to\s+/i.test(cleaned) ? L("Messaging board", "发送看板帖") : L("Messaging agent", "联系同伴");
+    if (target) return t("Messaging {target}", { target });
+    return /^post to\s+/i.test(cleaned) ? t("Messaging board") : t("Messaging agent");
   }
   if (/^subscribe(?:\s+to\s+|$)/i.test(cleaned)) {
     const ch = /(#[^\s]+)/.exec(cleaned)?.[1] || "";
-    return ch ? L(`Subscribing ${ch}`, `订阅 ${ch}`) : L("Subscribing", "订阅频道");
+    return ch ? t("Subscribing {ch}", { ch }) : t("Subscribing");
   }
   if (/^read\s+(?:the\s+)?board$/i.test(cleaned)) {
     const ch = cleanChannel(detail);
-    return ch ? L(`Reading ${ch}`, `查看 ${ch}`) : L("Reading board", "查看看板");
+    return ch ? t("Reading {ch}", { ch }) : t("Reading board");
   }
   if (/^read\s+conversation$/i.test(cleaned)) {
     const who = formatMemberRef(detail);
-    return who && who.length <= 24 ? L(`Reading ${who}`, `查看 ${who}`) : L("Reading chat", "查看对话");
+    return who && who.length <= 24 ? t("Reading {who}", { who }) : t("Reading chat");
   }
   if (/^spawn\s+agent$/i.test(cleaned)) {
     const who = formatMemberRef(detail.split(",")[0] || "");
-    return who && who.length <= 24 ? L(`Starting ${who}`, `启动 ${who}`) : L("Starting agent", "启动代理");
+    return who && who.length <= 24 ? t("Starting {who}", { who }) : t("Starting agent");
   }
-  if (/^list\s+agents$/i.test(cleaned)) return L("Checking agents", "查看代理");
+  if (/^list\s+agents$/i.test(cleaned)) return t("Checking agents");
   if (/^update\s+agent$/i.test(cleaned) || /^switch\s+/i.test(cleaned)) {
     const who = formatMemberRef(detail.split(",")[0] || "");
-    return who && who.length <= 24 ? L(`Updating ${who}`, `更新 ${who}`) : L("Updating agent", "更新代理");
+    return who && who.length <= 24 ? t("Updating {who}", { who }) : t("Updating agent");
   }
-  if (/^(?:call|use)\s+(?:tool|mcp\s+tool)$/i.test(cleaned)) return L("Using tool", "调用工具");
+  if (/^(?:call|use)\s+(?:tool|mcp\s+tool)$/i.test(cleaned)) return t("Using tool");
 
   const tokens = cleaned.split(/\s+/);
-  if (tokens.length < 2 || tokens.length > 3) return L("Using tool", "调用工具");
+  if (tokens.length < 2 || tokens.length > 3) return t("Using tool");
   const [head, ...rest] = tokens;
-  if (!/^[A-Za-z]+$/.test(head)) return L("Using tool", "调用工具");
+  if (!/^[A-Za-z]+$/.test(head)) return t("Using tool");
   if (rest.some((tok) => /^[@#]/.test(tok) || /[/:.\\]/.test(tok) || /\d{4,}/.test(tok))) {
-    return L("Using tool", "调用工具");
+    return t("Using tool");
   }
   const obj = rest.join(" ").toLowerCase();
-  if (obj === "tool" || obj === "mcp tool") return L("Using tool", "调用工具");
+  if (obj === "tool" || obj === "mcp tool") return t("Using tool");
   if (MCP_NAMED_OBJECTS.has(obj)) {
     const entity = mcpEntityObject(detail);
     if (entity) return `${toGerund(head)} ${entity}`;
@@ -530,12 +528,10 @@ function mcpActPhrase(rawAct: string, detail: string, command: string, tool: Too
 export function capsulePhrase(
   item: CapsuleInput | null | undefined,
   running: boolean,
-  lang: Lang = "en",
 ): string {
-  const L = (en: string, zh: string) => LBase(lang, en, zh);
-  if (!item) return L("Working", "处理中");
-  if (item.kind === "thought") return L("Thinking", "思考中");
-  if (item.kind === "phase") return capsulePhasePhrase(item as Partial<PhaseEntry>, lang);
+  if (!item) return t("Working");
+  if (item.kind === "thought") return t("Thinking");
+  if (item.kind === "phase") return capsulePhasePhrase(item as Partial<PhaseEntry>);
 
   const tool = (item as Partial<ChatItem>).tool;
   const name = toolShortName(item);
@@ -545,9 +541,9 @@ export function capsulePhrase(
   const command = String(tool?.command || "").trim();
 
   // Explicit messaging
-  if (name === "user_message" || rawAct === "Message user") return L("Sending reply", "回复消息");
-  if (name === "update_message" || rawAct === "Update message") return L("Updating reply", "更新回复");
-  if (name === "no_reply_needed" || rawAct === "Stay silent") return L("Wrapping up", "收尾中");
+  if (name === "user_message" || rawAct === "Message user") return t("Sending reply");
+  if (name === "update_message" || rawAct === "Update message") return t("Updating reply");
+  if (name === "no_reply_needed" || rawAct === "Stay silent") return t("Wrapping up");
 
   // Codex JS code-mode `exec` already parses inner apply_patch, tool_search, and MCP calls in runner-ts.
   // Respect those parsed rows instead of flattening them to shell commands.
@@ -558,16 +554,16 @@ export function capsulePhrase(
   );
 
   // File & image reading
-  if (rawAct === "Read tool docs") return L("Reading tool docs", "读取工具文档");
-  if (rawAct === "Read saved output") return L("Reading output", "读取输出");
-  if (rawAct === "Read subagent transcript") return L("Reading transcript", "读取子代理记录");
+  if (rawAct === "Read tool docs") return t("Reading tool docs");
+  if (rawAct === "Read saved output") return t("Reading output");
+  if (rawAct === "Read subagent transcript") return t("Reading transcript");
   if (name === "read_file" || name === "Read") {
     const file = cleanFilename(detail);
-    return file ? L(`Reading ${file}`, `读取 ${file}`) : L("Reading file", "读取文件");
+    return file ? t("Reading {file}", { file }) : t("Reading file");
   }
   if (name === "view_image" || rawAct === "View an image") {
     const file = cleanFilename(detail);
-    return file ? L(`Viewing ${file}`, `查看 ${file}`) : L("Viewing image", "查看图片");
+    return file ? t("Viewing {file}", { file }) : t("Viewing image");
   }
 
   // File writing & creating
@@ -577,7 +573,7 @@ export function capsulePhrase(
     rawAct === "Write" || rawAct === "Create"
   ) {
     const file = cleanFilename(detail);
-    return file ? L(`Writing ${file}`, `写入 ${file}`) : L("Writing file", "写入文件");
+    return file ? t("Writing {file}", { file }) : t("Writing file");
   }
 
   // File editing (including Codex `exec` wrapping `apply_patch`)
@@ -588,7 +584,7 @@ export function capsulePhrase(
     /^(?:Edit|Rewrite|Append to)$/.test(rawAct)
   ) {
     const files = cleanFileList(detail);
-    return files ? L(`Editing ${files}`, `编辑 ${files}`) : L("Editing file", "编辑文件");
+    return files ? t("Editing {files}", { files }) : t("Editing file");
   }
 
   // Code & file search
@@ -596,7 +592,7 @@ export function capsulePhrase(
     name === "Grep" || name === "Glob" ||
     /^(?:Search code|Find files|Search files|List files)$/.test(rawAct)
   ) {
-    return L("Searching files", "搜索文件");
+    return t("Searching files");
   }
 
   // Web search & URL reading
@@ -607,19 +603,19 @@ export function capsulePhrase(
   ) {
     const domain = /^Search\s+(\S+)$/i.exec(rawAct)?.[1] || "";
     const host = cleanHost(domain);
-    return host ? L(`Searching ${host}`, `搜索 ${host}`) : L("Searching web", "搜索网页");
+    return host ? t("Searching {host}", { host }) : t("Searching web");
   }
   if (name === "read_url" || name === "WebFetch") {
     const host = cleanHost(detail);
-    return host ? L(`Reading ${host}`, `浏览 ${host}`) : L("Reading web", "浏览网页");
+    return host ? t("Reading {host}", { host }) : t("Reading web");
   }
   if (name === "execute_url" || rawAct === "Open") {
     const host = cleanHost(detail);
-    return host ? L(`Opening ${host}`, `打开 ${host}`) : L("Opening web", "打开网页");
+    return host ? t("Opening {host}", { host }) : t("Opening web");
   }
   if (name === "webview_browser" || rawAct === "Use the browser") {
     const host = cleanHost(detail);
-    return host ? L(`Browsing ${host}`, `浏览 ${host}`) : L("Browsing web", "浏览网页");
+    return host ? t("Browsing {host}", { host }) : t("Browsing web");
   }
 
   // Board / peer collaboration (including Codex `exec` wrapping Agentix MCP tools)
@@ -628,26 +624,26 @@ export function capsulePhrase(
     /^(?:Post to|Message|Send to)\s+/i.test(rawAct)
   ) {
     const target = cleanBoardTarget(rawAct, detail, tool);
-    if (target) return L(`Messaging ${target}`, `发送给 ${target}`);
+    if (target) return t("Messaging {target}", { target });
     return name === "post_message" || /^Post to\s+/i.test(rawAct)
-      ? L("Messaging board", "发送看板帖")
-      : L("Messaging agent", "联系同伴");
+      ? t("Messaging board")
+      : t("Messaging agent");
   }
   if (name === "read_board" || rawAct === "Read the board" || rawAct === "Read board") {
     const ch = cleanChannel(detail);
-    return ch ? L(`Reading ${ch}`, `查看 ${ch}`) : L("Reading board", "查看看板");
+    return ch ? t("Reading {ch}", { ch }) : t("Reading board");
   }
   if (name === "read_conversation" || rawAct === "Read conversation") {
     const who = formatMemberRef(detail);
-    return who && who.length <= 24 ? L(`Reading ${who}`, `查看 ${who}`) : L("Reading chat", "查看对话");
+    return who && who.length <= 24 ? t("Reading {who}", { who }) : t("Reading chat");
   }
   if (name === "swarm" || rawAct === "Spawn agent" || (tool?.icon === "person_add" && rawAct === "Start")) {
     const who = formatMemberRef(detail.split(",")[0] || "");
     if (tool?.icon === "person_remove" || rawAct === "Stop") {
-      return who && who.length <= 24 ? L(`Stopping ${who}`, `停止 ${who}`) : L("Stopping agent", "停止代理");
+      return who && who.length <= 24 ? t("Stopping {who}", { who }) : t("Stopping agent");
     }
-    if (rawAct === "Check the swarm") return L("Checking agents", "查看代理");
-    return who && who.length <= 24 ? L(`Starting ${who}`, `启动 ${who}`) : L("Starting agent", "启动代理");
+    if (rawAct === "Check the swarm") return t("Checking agents");
+    return who && who.length <= 24 ? t("Starting {who}", { who }) : t("Starting agent");
   }
 
   // Shell & command execution
@@ -661,7 +657,7 @@ export function capsulePhrase(
       rawAct === "Watch a command"
     )
   ) {
-    return classifyCommand(detail, command, lang);
+    return classifyCommand(detail, command);
   }
 
   // Subagents
@@ -672,46 +668,46 @@ export function capsulePhrase(
     name === "wait_agent" || name === "list_agents" || name === "close_agent" || name === "interrupt_agent" ||
     /\bsubagents?\b/i.test(rawAct)
   ) {
-    return L("Running subagent", "运行子代理");
+    return t("Running subagent");
   }
 
   // Steps, planning, questions, tasks, schedules
   if (name === "update_steps" || name === "update_plan" || rawAct === "Update steps") {
-    return L("Updating steps", "更新步骤");
+    return t("Updating steps");
   }
   if (
     name === "enter_plan_mode" || name === "exit_plan_mode" ||
     name === "EnterPlanMode" || name === "ExitPlanMode" ||
     rawAct === "Switch to planning" || rawAct === "Propose a plan"
   ) {
-    return L("Planning", "规划方案");
+    return t("Planning");
   }
   if (
     name === "ask_question" || name === "request_user_input" || name === "request_user_input_async" ||
     rawAct === "Ask"
   ) {
-    return L("Asking question", "提出问题");
+    return t("Asking question");
   }
   if (name === "manage_task" || name === "TaskStop" || name === "TaskOutput" || /background task/i.test(rawAct)) {
-    return L("Checking tasks", "查看任务");
+    return t("Checking tasks");
   }
   if (name === "schedule" || name === "ScheduleWakeup" || name === "CronCreate" || /^(?:Schedule|Wake up)\b/i.test(rawAct)) {
-    return L("Scheduling task", "设置定时");
+    return t("Scheduling task");
   }
   if (name === "Skill" || rawAct === "Use a skill") {
     const skill = unquote(detail);
-    return skill && !/\s/.test(skill) && skill.length <= 24 ? L(`Using ${skill}`, `使用 ${skill}`) : L("Using skill", "使用技能");
+    return skill && !/\s/.test(skill) && skill.length <= 24 ? t("Using {skill}", { skill }) : t("Using skill");
   }
   if (name === "ToolSearch" || name === "tool_search" || name === "search_tool_bm25" || rawAct === "Search tools" || rawAct === "Load tools") {
-    return L("Loading tools", "加载工具");
+    return t("Loading tools");
   }
 
   // Fallback for generic Read
   if (rawAct === "Read") {
     const file = cleanFilename(detail);
-    return file ? L(`Reading ${file}`, `读取 ${file}`) : L("Reading file", "读取文件");
+    return file ? t("Reading {file}", { file }) : t("Reading file");
   }
 
   // MCP / plugin tools
-  return mcpActPhrase(rawAct, detail, command, tool, lang);
+  return mcpActPhrase(rawAct, detail, command, tool);
 }

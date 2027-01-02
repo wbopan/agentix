@@ -42,7 +42,7 @@ struct AgentMenu: View {
         Section {
             buttons(entries.pins)
             if let pinRow, pinRow.canMove, !entries.pins.isEmpty {
-                Menu(entries.reorder?.title ?? "Move Pin", systemImage: "arrow.up.arrow.down") {
+                Menu((entries.reorder?.title ?? "Move Pin").localized, systemImage: "arrow.up.arrow.down") {
                     if let reorder = entries.reorder {
                         Button("Reorder by Dragging", systemImage: reorder.icon, action: reorder.perform)
                     }
@@ -66,7 +66,7 @@ struct AgentMenu: View {
     private func buttons(_ entries: [Action]) -> some View {
         ForEach(Array(entries.enumerated()), id: \.offset) { _, action in
             Button(role: action.destructive ? .destructive : nil, action: action.perform) {
-                Label(action.title, systemImage: action.icon)
+                Label(action.title.localized, systemImage: action.icon)
             }
         }
         .labelStyle(.titleAndIcon)

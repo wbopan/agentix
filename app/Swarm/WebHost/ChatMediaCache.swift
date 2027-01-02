@@ -67,23 +67,23 @@ enum ImagePrep {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let meta = try? url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .fileSizeKey])
             if meta?.isDirectory == true {
-                reasons.insert("Folders can’t be attached")
+                reasons.insert("Folders can’t be attached".localized)
                 continue
             }
             let type = UTType(filenameExtension: url.pathExtension)
             if type?.conforms(to: .image) != true, (meta?.fileSize ?? 0) > maxFileBytes {
-                reasons.insert("File exceeds the 8 MB limit")
+                reasons.insert("File exceeds the 8 MB limit".localized)
                 continue
             }
             guard meta?.isRegularFile != false, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
-                reasons.insert("Couldn’t read a file")
+                reasons.insert("Couldn’t read a file".localized)
                 continue
             }
             let mime = type?.preferredMIMEType ?? sniffMIME(data) ?? "application/octet-stream"
             if let att = await normalizeAsync(data: data, name: url.lastPathComponent, mime: mime) {
                 out.append(att)
             } else {
-                reasons.insert("Couldn’t prepare a file")
+                reasons.insert("Couldn’t prepare a file".localized)
             }
         }
         return (out, reasons)

@@ -1,7 +1,7 @@
-import { L } from "./format";
 import type { ReconcilerController } from "./reconciler";
 import type { ScrollController } from "./scroll";
 import type { AppState, ChatBlock } from "./types";
+import { t } from "../shared/i18n";
 
 function reply(b: ChatBlock) {
   return b.type === "board" || (["agent", "card", "widget", "outputs"].includes(b.type) && (!b.item?.live || b.explicit));
@@ -140,7 +140,7 @@ export function createUnread(state: AppState, transcript: ReconcilerController, 
     }
     if (since === undefined && tail && (!scroll.isStickToBottom() || !active())) since = acknowledged;
     if (since !== undefined && first) {
-      const label = L(state.lang, "New", "新消息");
+      const label = t("New");
       if (marker.textContent !== label) {
         marker.textContent = label;
         marker.setAttribute("aria-label", label);

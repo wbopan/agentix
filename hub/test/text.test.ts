@@ -61,12 +61,12 @@ describe("the person the board works for", () => {
     vi.resetModules();  // a fresh copy, without what test/setup.ts set
     const { person, setPerson, say, RESERVED } = await import("../src/text");
     const { instructions, tools } = await import("../src/prompts");
-    expect(person).toEqual({ id: "user", name: "the user", Name: "The user", he: "they", him: "them", his: "their", lang: "en" });
+    expect(person).toEqual({ id: "user", name: "the user", Name: "The user", he: "they", him: "them", his: "their", lang: "en", langAuto: false });
     expect(RESERVED.has("user")).toBe(true);
     expect(instructions(null)).toContain('<cited from="user">');
     expect(instructions(null)).toContain("notify them");
     expect(JSON.stringify(tools())).toContain("(Found the cause of the login timeout)");
-    expect(say("回合失败", "turn failed")).toBe("turn failed");
+    expect(say("{name}'s turn failed", { name: "Ada" })).toBe("Ada's turn failed");
     setPerson("Grace", "Grace", "he");
     expect(RESERVED.has("grace")).toBe(true);
     expect(RESERVED.has("user")).toBe(false);
@@ -76,7 +76,11 @@ describe("the person the board works for", () => {
     expect(text).toContain("notify him");
     expect(JSON.stringify(tools())).toContain("Grace's language");
     setPerson("grace", "Grace", "he", "zh");
-    expect(say("回合失败", "turn failed")).toBe("回合失败");
+    expect(say("{name}'s turn failed", { name: "Ada" })).toBe("Ada 的回合失败");
+    setPerson("grace", "Grace", "he", "ja");
+    expect(say("{name}'s turn failed", { name: "Ada" })).toBe("Ada のターンが失敗しました");
+    setPerson("grace", "Grace", "he", "pt");
+    expect(person.lang).toBe("en");
     expect(JSON.stringify(tools())).toContain("(Found the cause of the login timeout)");
     expect(JSON.stringify(tools())).toContain("(Parser, Login check)");
     expect(JSON.stringify(tools())).toContain("(Finding why logins time out)");

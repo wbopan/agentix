@@ -4,7 +4,7 @@
 import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
 import { post } from "../shared/page-bridge";
 import { Editor, focusEditor } from "./editor";
-import { dayName, keyDate, kfmt, MON, rangeName, tokensOf, utf8, WD } from "./format";
+import { dayName, keyDate, kfmt, rangeName, tokensOf, utf8 } from "./format";
 import { Ic } from "./Icon";
 import { popDetail } from "./nav";
 import { render, S, type Any, type Rule } from "./state";
@@ -14,6 +14,7 @@ import {
   pick, prettyName, rangeItems, revertFileDraft, revertInstr, ruleOf, sizeDelta, writeFile,
 } from "./wiki-data";
 import { Empty, Loading } from "./common";
+import { date, t } from "../shared/i18n";
 
 // ---- Small marks ------------------------------------------------------------------------------
 const MARK: Record<string, string> = {
@@ -41,7 +42,7 @@ function EngineChips({ r }: { r: Rule }) {
       {eng.includes("claude") && <span className="chip claude">Claude</span>}
       {eng.includes("codex") && <span className="chip codex">Codex</span>}
       {eng.includes("gemini") && <span className="chip gemini">Gemini</span>}
-      {r && r.editable === false && <span className="chip grey">Read-only</span>}
+      {r && r.editable === false && <span className="chip grey">{t("Read-only")}</span>}
       {r && r.trigger && r.trigger !== "always_on" && <span className="chip grey">{r.trigger}</span>}
     </>
   );
@@ -75,9 +76,9 @@ function Strip() {
       {days.map((d) => {
         const on = inRange(d.day), a = d.day === S.range![0], b = d.day === S.range![1];
         const dt = keyDate(d.day);
-        const wd = dt.getUTCDate() === 1 ? MON[dt.getUTCMonth()] : WD[dt.getUTCDay()];
+        const wd = date(dt, { timeZone: "UTC", ...(dt.getUTCDate() === 1 ? { month: "short" } : { weekday: "narrow" }) });
         return (
-          <div key={d.day} className={`tday${on ? " on" : ""}${a || b ? " end" : ""}`} data-day={d.day} role="button" aria-label={`${dayName(d.day)}, ${d.added} new, ${d.changed} changed`}>
+          <div key={d.day} className={`tday${on ? " on" : ""}${a || b ? " end" : ""}`} data-day={d.day} role="button" aria-label={`${dayName(d.day)}, ${t("{n} new", { n: d.added })}, ${t("{n} changed", { n: d.changed })}`}>
             <span className="wd">{wd}</span>
             <span className="num">{on && span && <span className={`cap${a ? " f" : ""}${b ? " l" : ""}`} />}<b>{dt.getUTCDate()}</b></span>
             <span className="act">{d.added + d.changed ? <>{bar(d.added, "n")}{bar(d.changed, "c")}</> : <i className="z" />}</span>
@@ -96,11 +97,11 @@ export function TimelineCard() {
       <div className="tl-head">
         <div className="tl-l">
           <div className="tl-title">{rangeName(S.range!)}</div>
-          <div className="tl-sub num"><span className="add">{n} new</span>, <span className="chg">{c} changed</span>, {delta < 0 ? "−" : "+"}{kfmt(Math.abs(delta))} tokens</div>
+          <div className="tl-sub num"><span className="add">{t("{n} new", { n })}</span>, <span className="chg">{t("{n} changed", { n: c })}</span>, {t("{n} tokens", { n: (delta < 0 ? "−" : "+") + kfmt(Math.abs(delta)) })}</div>
         </div>
         <div className="tl-r">
-          <div className="tl-size num">{kfmt(tokensOf(libraryBytes()))} <small>tokens</small></div>
-          <div className="tl-sub num">{S.files!.length} files</div>
+          <div className="tl-size num">{kfmt(tokensOf(libraryBytes()))} <small>{t("tokens")}</small></div>
+          <div className="tl-sub num">{t("{n} files", { n: S.files!.length })}</div>
         </div>
       </div>
       <Strip />
@@ -147,9 +148,9 @@ function NewRule() {
         onInput={(e) => { nr.name = e.currentTarget.value; }}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) createRule(); }} />
       <div className="newrule-bar">
-        <div className="newrule-eng">{seg("all", "All")}{seg("gemini", "Gemini")}{seg("claude", "Claude")}{seg("codex", "Codex")}</div>
-        <button className="pbtn small primary" data-act="create-rule" onClick={() => createRule()}>Create</button>
-        <button className="pbtn small" data-act="cancel-new-rule" onClick={() => { S.newRule = null; render(); }}>Cancel</button>
+        <div className="newrule-eng">{seg("all", t("All"))}{seg("gemini", "Gemini")}{seg("claude", "Claude")}{seg("codex", "Codex")}</div>
+        <button className="pbtn small primary" data-act="create-rule" onClick={() => createRule()}>{t("Create")}</button>
+        <button className="pbtn small" data-act="cancel-new-rule" onClick={() => { S.newRule = null; render(); }}>{t("Cancel")}</button>
       </div>
     </div>
   );
@@ -163,7 +164,7 @@ function TreeRows() {
   const total = { n: all.filter(isNew).length, c: all.length - all.filter(isNew).length };
   const sz = S.narrow ? 18 : 15;
   const out: ReactNode[] = [];
-  if (!q) out.push(<Row key="r:changes" act="pick" v={CHANGES} icon={<span className="ti"><Ic name="clock" size={sz} color="var(--blue)" sw={1.8} /></span>} name="Changes" right={<Badge c={total} />} />);
+  if (!q) out.push(<Row key="r:changes" act="pick" v={CHANGES} icon={<span className="ti"><Ic name="clock" size={sz} color="var(--blue)" sw={1.8} /></span>} name={t("Changes")} right={<Badge c={total} />} />);
   const matchedRules = S.rules.filter((r) => {
     const it = S.instr[r.key] || ({} as Any);
     const text = it.draft ?? it.text ?? "";
@@ -172,8 +173,8 @@ function TreeRows() {
   });
   if (!q || matchedRules.length || S.newRule || S.instrError) {
     out.push(
-      <div key="h:rules" className="tree-sec"><span>Rules</span>
-        <button className="tree-add" data-act="new-rule" aria-label="New Rule" onClick={() => {
+      <div key="h:rules" className="tree-sec"><span>{t("Rules")}</span>
+        <button className="tree-add" data-act="new-rule" aria-label={t("New Rule")} onClick={() => {
           S.newRule = S.newRule || { name: "", engines: ["claude", "codex", "gemini"] };
           render();
           document.querySelector<HTMLInputElement>("#newrule")?.focus();
@@ -206,7 +207,7 @@ function TreeRows() {
     if (!folders.has(k)) folders.set(k, []);
     folders.get(k)!.push(f);
   }
-  if (top.length || folders.size) out.push(<div key="h:memory" className="tree-sec"><span>Memory</span></div>);
+  if (top.length || folders.size) out.push(<div key="h:memory" className="tree-sec"><span>{t("Memory")}</span></div>);
   for (const f of top) out.push(fileRow(f, false));
   for (const [k, list] of [...folders.entries()].sort()) {
     const open = !!q || S.open.has(k) || list.some((f) => f.missing);
@@ -216,7 +217,7 @@ function TreeRows() {
     out.push(<Row key={`d:${k}`} act="folder" v={k} icon={<FolderIcon />} name={prettyName(k)} right={right} twisty={open} />);
     if (open) for (const f of list) out.push(fileRow(f, true));
   }
-  return out.length ? <>{out}</> : <div className="empty" style={{ padding: "40px 0" }}>No Files</div>;
+  return out.length ? <>{out}</> : <div className="empty" style={{ padding: "40px 0" }}>{t("No Files")}</div>;
 }
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -239,14 +240,14 @@ export function SearchField({ placeholder }: { placeholder: string }) {
 function Tree() {
   return (
     <>
-      {S.searching && <SearchField placeholder={`Search ${S.files!.length} files`} />}
+      {S.searching && <SearchField placeholder={t("Search {n} files", { n: S.files!.length })} />}
       {S.newFile != null && (
         <div className="newrow">
           <input id="newfile" placeholder="topics/name.md" defaultValue={S.newFile} autoCapitalize="off" autoComplete="off" spellCheck={false}
             onInput={(e) => { S.newFile = e.currentTarget.value; }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) createFile(e.currentTarget.value); }} />
-          <button className="pbtn small primary" data-act="create-file" onClick={() => createFile(S.newFile || "")}>Create</button>
-          <button className="pbtn small" data-act="cancel-new" onClick={() => { S.newFile = null; render(); }}>Cancel</button>
+          <button className="pbtn small primary" data-act="create-file" onClick={() => createFile(S.newFile || "")}>{t("Create")}</button>
+          <button className="pbtn small" data-act="cancel-new" onClick={() => { S.newFile = null; render(); }}>{t("Cancel")}</button>
         </div>
       )}
       <div className="tree grp"><TreeRows /></div>
@@ -255,8 +256,8 @@ function Tree() {
 }
 
 export function MemoryList() {
-  if (!S.tl || !S.files) return S.memError ? <Empty title="Wiki Unavailable" sub={S.memError} /> : <Loading />;
-  if (S.narrow) return <div className="list-inner"><TimelineCard /><div className="group-h">Files</div><Tree /></div>;
+  if (!S.tl || !S.files) return S.memError ? <Empty title={t("Wiki Unavailable")} sub={S.memError} /> : <Loading />;
+  if (S.narrow) return <div className="list-inner"><TimelineCard /><div className="group-h">{t("Files")}</div><Tree /></div>;
   return <div className="list-inner tree-card"><Tree /></div>;
 }
 
@@ -289,12 +290,12 @@ const DTag = ({ cls, verb, k }: { cls: string; verb: string; k: string }) => <sp
 function ItemRow({ it }: { it: Any }) {
   const row = (cls: string, body: ReactNode, tag: ReactNode) => <div className={`ent ${cls}`}><span className="t sel-text">{body}</span>{tag}</div>;
   switch (it.kind) {
-    case "new": return row("new", it.text, <DTag cls="add" verb="Added" k={it.day} />);
-    case "edit": return row("chg", <WordDiff a={it.old || ""} b={it.text} />, <DTag cls="chg" verb="Changed" k={it.day} />);
-    case "gone": return it.text === "File deleted" ? row("chg", "File deleted", <DTag cls="chg" verb="" k={it.day} />) : row("chg", <del>{it.text}</del>, <DTag cls="chg" verb="Removed" k={it.day} />);
-    case "file": return row("new", it.text || "New file", <DTag cls="add" verb="Created" k={it.day} />);
-    case "rewrite": return row("chg", `Rewritten, ${it.add} entries in, ${it.rem} out`, <DTag cls="chg" verb="" k={it.day} />);
-    default: return row("chg", <>{it.text} <span className="dim">({it.files} files)</span></>, <DTag cls="chg" verb="" k={it.day} />);
+    case "new": return row("new", it.text, <DTag cls="add" verb={t("Added")} k={it.day} />);
+    case "edit": return row("chg", <WordDiff a={it.old || ""} b={it.text} />, <DTag cls="chg" verb={t("Changed")} k={it.day} />);
+    case "gone": return it.text === "File deleted" ? row("chg", t("File deleted"), <DTag cls="chg" verb="" k={it.day} />) : row("chg", <del>{it.text}</del>, <DTag cls="chg" verb={t("Removed")} k={it.day} />);
+    case "file": return row("new", it.text || t("New file"), <DTag cls="add" verb={t("Created")} k={it.day} />);
+    case "rewrite": return row("chg", t("Rewritten, {added} entries in, {removed} out", { added: it.add, removed: it.rem }), <DTag cls="chg" verb="" k={it.day} />);
+    default: return row("chg", <>{it.text} <span className="dim">({t("{n} files", { n: it.files })})</span></>, <DTag cls="chg" verb="" k={it.day} />);
   }
 }
 function Changes() {
@@ -305,15 +306,15 @@ function Changes() {
   const files = [...groups.keys()].filter(Boolean).length;
   return (
     <div className="scroll"><div className="pane-body">
-      <div className="c-head"><div className="c-title">{rangeName(S.range!)}</div><div className="c-sub num">{n} new, {c} changed in {files} {files === 1 ? "file" : "files"}</div></div>
+      <div className="c-head"><div className="c-title">{rangeName(S.range!)}</div><div className="c-sub num">{t(files === 1 ? "{n} new, {c} changed in {files} file" : "{n} new, {c} changed in {files} files", { n, c, files })}</div></div>
       {groups.size ? [...groups.entries()].map(([p, list]) => (
         <Fragment key={p || ""}>
-          {!p ? <div className="sec-h">Whole library</div> : fileAt(p)
+          {!p ? <div className="sec-h">{t("Whole library")}</div> : fileAt(p)
             ? <button className="sec-h file" data-act="pick" data-v={p} onClick={() => pick(p)}><DocIcon /><span>{prettyName(p)}</span><span className="dim">{p.includes("/") ? prettyName(p.split("/")[0]) : ""}</span></button>
             : <div className="sec-h"><DocIcon /><span>{prettyName(p)}</span></div>}
           <div className="box ents">{list.map((it, i) => <ItemRow key={i} it={it} />)}</div>
         </Fragment>
-      )) : <div className="empty" style={{ padding: "60px 0" }}>No Changes</div>}
+      )) : <div className="empty" style={{ padding: "60px 0" }}>{t("No Changes")}</div>}
     </div></div>
   );
 }
@@ -338,7 +339,7 @@ function LinksBar({ text }: { text: string }) {
   const links = outgoingLinks(text);
   if (!links.length) return null;
   return (
-    <div className="md-links"><span className="lbl">Links</span>
+    <div className="md-links"><span className="lbl">{t("Links")}</span>
       {links.map((slug) => {
         const target = resolveSlug(slug);
         return target
@@ -356,21 +357,21 @@ function FileFoot({ path }: { path: string }) {
     if (d.text == null) return null;
     return (
       <>
-        <span className="err">Deleted elsewhere</span>
-        <button className="pbtn small" data-act="file-copy-draft" onClick={() => post({ op: "copy", text: d.text || "" })}>Copy</button>
-        <button className="pbtn small" data-act="file-revert" onClick={() => revertFileDraft(path)}>Discard</button>
+        <span className="err">{t("Deleted elsewhere")}</span>
+        <button className="pbtn small" data-act="file-copy-draft" onClick={() => post({ op: "copy", text: d.text || "" })}>{t("Copy")}</button>
+        <button className="pbtn small" data-act="file-revert" onClick={() => revertFileDraft(path)}>{t("Discard")}</button>
       </>
     );
   }
   const st = d.state;
-  if (st === "editing") return <>Edited</>;
-  if (st === "saving") return <>Saving…</>;
-  if (st.startsWith("error:")) return <><span className="err">{st.slice(6)}</span><button className="pbtn small" data-act="file-revert" onClick={() => revertFileDraft(path)}>Revert</button></>;
-  return <><Check />{st === "saved" ? "Saved" : "Loaded"} {kfmt(tokensOf(utf8(d.text ?? f.content)))} tokens</>;
+  if (st === "editing") return <>{t("Edited")}</>;
+  if (st === "saving") return <>{t("Saving…")}</>;
+  if (st.startsWith("error:")) return <><span className="err">{st.slice(6)}</span><button className="pbtn small" data-act="file-revert" onClick={() => revertFileDraft(path)}>{t("Revert")}</button></>;
+  return <><Check />{st === "saved" ? t("Saved") : t("Loaded")} {t("{n} tokens", { n: kfmt(tokensOf(utf8(d.text ?? f.content))) })}</>;
 }
 const MoreButton = ({ act, onMore }: { act: string; onMore: (el: Element) => void }) => (
   <div className="c-top"><div className="c-btns">
-    <button className="rbtn" aria-label="More" title="More" data-act={act} onClick={(e) => onMore(e.currentTarget)}><Ic name="more" size={16} /></button>
+    <button className="rbtn" aria-label={t("More")} title={t("More")} data-act={act} onClick={(e) => onMore(e.currentTarget)}><Ic name="more" size={16} /></button>
   </div></div>
 );
 function FileDetail() {
@@ -378,7 +379,7 @@ function FileDetail() {
   const f = fileAt(path);
   const d = fileDraft(path);
   if (!f) {
-    if (d.text == null) return <Empty title="File Deleted" />;
+    if (d.text == null) return <Empty title={t("File Deleted")} />;
     return (
       <>
         <div className="c-head instr-head"><div className="c-title">{prettyName(path)}</div></div>
@@ -394,9 +395,9 @@ function FileDetail() {
   const text = d.text ?? f.content;
   const backlinks = backlinksOf(f.path);
   const more = (el: Element) => menu(el, [
-    { label: "Copy Path", icon: "copy", run: () => post({ op: "copy", text: f.path }) },
+    { label: t("Copy Path"), icon: "copy", run: () => post({ op: "copy", text: f.path }) },
     "-",
-    { label: "Delete File…", icon: "trash", danger: true, run: () => confirmDlg(`Delete ${f.path}?`, "", "Delete File", true, () => { writeFile(f.path, null, f.sha); S.pick = null; popDetail(); render(); }) },
+    { label: t("Delete File…"), icon: "trash", danger: true, run: () => confirmDlg(t("Delete {name}?", { name: f.path }), "", t("Delete File"), true, () => { writeFile(f.path, null, f.sha); S.pick = null; popDetail(); render(); }) },
   ]);
   return (
     <>
@@ -406,7 +407,7 @@ function FileDetail() {
       <div id="mdlinks-slot"><LinksBar text={text} /></div>
       <div className="pane-foot"><span className="mono">{f.path}</span>
         <span className="foot-r">
-          {backlinks.length > 0 && <button className="wchip back num" data-act="backlinks" onClick={(e) => menu(e.currentTarget, backlinks.map((b) => ({ label: prettyName(b.path), icon: "doc", run: () => pick(b.path) })))}>{backlinks.length} {backlinks.length === 1 ? "backlink" : "backlinks"}</button>}
+          {backlinks.length > 0 && <button className="wchip back num" data-act="backlinks" onClick={(e) => menu(e.currentTarget, backlinks.map((b) => ({ label: prettyName(b.path), icon: "doc", run: () => pick(b.path) })))}>{t(backlinks.length === 1 ? "{n} backlink" : "{n} backlinks", { n: backlinks.length })}</button>}
           <span id="filesavestate" className="num"><FileFoot path={f.path} /></span>
         </span>
       </div>
@@ -419,26 +420,26 @@ function InstrFoot({ k }: { k: string }) {
   const x = S.instr[k];
   if (!x) return null;
   const bytes = utf8(x.draft ?? x.text);
-  const sizeText = x.max ? `${kfmt(tokensOf(bytes))} tokens, ${(bytes / 1000).toFixed(1)} / ${Math.round(x.max / 1000)} KB` : `${kfmt(tokensOf(bytes))} tokens`;
-  if (x.editable === false) return <>Read-only, {sizeText}</>;
+  const sizeText = t("{n} tokens", { n: kfmt(tokensOf(bytes)) }) + (x.max ? `, ${(bytes / 1000).toFixed(1)} / ${Math.round(x.max / 1000)} KB` : "");
+  if (x.editable === false) return <>{t("Read-only")}, {sizeText}</>;
   const st = x.state;
-  if (st === "editing") return <>Edited</>;
-  if (st === "saving") return <>Saving…</>;
-  if (st.startsWith("error:")) return <><span className="err">{st.slice(6)}</span><button className="pbtn small" data-act="instr-revert" onClick={() => revertInstr(k)}>Revert</button></>;
-  return <><Check />{st === "saved" ? "Saved" : "Loaded"} {sizeText}</>;
+  if (st === "editing") return <>{t("Edited")}</>;
+  if (st === "saving") return <>{t("Saving…")}</>;
+  if (st.startsWith("error:")) return <><span className="err">{st.slice(6)}</span><button className="pbtn small" data-act="instr-revert" onClick={() => revertInstr(k)}>{t("Revert")}</button></>;
+  return <><Check />{st === "saved" ? t("Saved") : t("Loaded")} {sizeText}</>;
 }
 function InstrDetail({ k }: { k: string }) {
   const meta = ruleOf(k)!, x = S.instr[k];
   if (!meta || !x) return <Loading />;
   const more = (el: Element) => menu(el, [
-    { label: "Copy Path", icon: "copy", run: () => post({ op: "copy", text: meta.path }) },
-    ...(meta.deletable ? ["-" as const, { label: "Delete Rule…", icon: "trash", danger: true, run: () => confirmDlg(`Delete ${meta.title}?`, meta.path, "Delete Rule", true, () => deleteRuleItem(meta.key)) }] : []),
+    { label: t("Copy Path"), icon: "copy", run: () => post({ op: "copy", text: meta.path }) },
+    ...(meta.deletable ? ["-" as const, { label: t("Delete Rule…"), icon: "trash", danger: true, run: () => confirmDlg(t("Delete {name}?", { name: meta.title }), meta.path, t("Delete Rule"), true, () => deleteRuleItem(meta.key)) }] : []),
   ]);
   return (
     <>
       <MoreButton act="rule-more" onMore={more} />
       <div className="c-head instr-head"><div className="c-title">{meta.title}</div><div className="rule-meta"><div className="chips"><EngineChips r={meta} /></div></div></div>
-      {x.error ? <Empty title="Rules Unavailable" sub={x.error} /> : (
+      {x.error ? <Empty title={t("Rules Unavailable")} sub={x.error} /> : (
         <>
           <Editor key={`instr:${k}:${x.editable === false}`} spec={{ kind: "instr", key: k, id: "instrtext", label: meta.title, text: x.draft ?? x.text, readOnly: x.editable === false }} />
           <div className="pane-foot"><span className="mono">{meta.path}</span><span id="savestate" className="num"><InstrFoot k={k} /></span></div>

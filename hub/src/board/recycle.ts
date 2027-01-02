@@ -227,7 +227,7 @@ export function planManualRecycle(
   if (!a || !a.session_id) {
     throw new ManualRecycleError(
       404,
-      say("当前对话未接入看板或尚无活跃会话，无法回收上下文", "conversation is not an active board agent"),
+      say("conversation is not an active board agent"),
     );
   }
   const name = String(a.name);
@@ -236,49 +236,37 @@ export function planManualRecycle(
   if (opts.requester && opts.requester === name) {
     throw new ManualRecycleError(
       409,
-      say(
-        "不能在当前回合中自行回收自己，请由其他 Agent 或用户触发",
-        `cannot recycle yourself (${name}); ask a peer or ${person.Name} once idle`,
-      ),
+      say("cannot recycle yourself ({name}); ask a peer or {Name} once idle", { name, Name: person.Name }),
     );
   }
   if (a.working) {
     throw new ManualRecycleError(
       409,
-      say(
-        "该 Agent 正在执行当前回合，请先停止或等待完成后再回收上下文",
-        `${name} is in a turn; stop it or wait for it to finish before recycling`,
-      ),
+      say("{name} is in a turn; stop it or wait for it to finish before recycling", { name }),
     );
   }
   if (b.userRecycling.has(name)) {
     throw new ManualRecycleError(
       409,
-      say("该 Agent 正在回收上下文，请稍候", `${name} is already recycling`),
+      say("{name} is already recycling", { name }),
     );
   }
   if (Number(a.local_busy) || String(a.turn_outcome || "") === "held") {
     throw new ManualRecycleError(
       409,
-      say(
-        "该 Agent 有正在运行的后台任务、子代理或未回复提问，暂不能回收上下文",
-        `${name} has running background tasks, subagents, or a pending question`,
-      ),
+      say("{name} has running background tasks, subagents, or a pending question", { name }),
     );
   }
   if (!b.link.connected(String(a.machine))) {
     throw new ManualRecycleError(
       503,
-      say("机器离线，暂无法回收上下文", `machine ${a.machine} is offline`),
+      say("machine {machine} is offline", { machine: a.machine }),
     );
   }
   if (!b.machineSupportsRecycle(String(a.machine), 2)) {
     throw new ManualRecycleError(
       400,
-      say(
-        "当前节点 Runner 版本不支持手动回收，请先升级 Runner",
-        `machine ${a.machine} runner does not support manual recycle (requires recycle >= 2)`,
-      ),
+      say("machine {machine} runner does not support manual recycle (requires recycle >= 2)", { machine: a.machine }),
     );
   }
   const ctxK = Math.round(Number(a.context_used) / 1000);

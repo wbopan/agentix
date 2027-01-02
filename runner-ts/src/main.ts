@@ -4,6 +4,7 @@
 import { basename } from "node:path";
 import { acctCli } from "./cli/acct";
 import { discover } from "./engines/login";
+import { systemLang } from "./env/lang";
 import { HOME } from "./env/paths";
 import { installEnvProxyFetch } from "./env/proxy";
 import { installHome, personOf } from "./home/home";
@@ -41,6 +42,10 @@ async function main(): Promise<void> {
   const cmd = args[0];
   if (cmd === "engines") {
     console.log(JSON.stringify(await discover(args.includes("--login"))));
+    return;
+  }
+  if (cmd === "lang") {
+    console.log(systemLang());
     return;
   }
   if (cmd === "sandbox") {

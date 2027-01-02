@@ -397,7 +397,7 @@ struct TraceItemReader: View {
     private func metadataRow(_ key: String, _ value: String) -> some View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(key).font(.ui(size: 12)).foregroundStyle(Color.ink2).fixedSize()
+                Text(key.localized).font(.ui(size: 12)).foregroundStyle(Color.ink2).fixedSize()
                 Spacer(minLength: 0)
                 Text(verbatim: value)
                     .font(.system(size: 11.5, design: .monospaced))
@@ -411,7 +411,7 @@ struct TraceItemReader: View {
     private var modeToggle: some View {
         Picker("View", selection: $mode) {
             ForEach(ViewMode.allCases) { option in
-                Text(option.rawValue).tag(option)
+                Text(option.rawValue.localized).tag(option)
             }
         }
         .labelsHidden()

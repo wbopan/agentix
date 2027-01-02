@@ -29,14 +29,14 @@ struct FeedbackPill: View {
                 .font(.system(size: ui(13), weight: .medium))
                 .foregroundStyle(Color.ink2)
                 .fixedSize()
-            Text(title)
+            Text(title.localized)
                 .font(.ui(size: 13.5, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(titleLines)
                 .fixedSize(horizontal: false, vertical: true)
             if let actionTitle {
                 Button(action: action) {
-                    Text(actionTitle)
+                    Text(actionTitle.localized)
                         .font(.ui(size: 13.5, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
                         .padding(.horizontal, 4)

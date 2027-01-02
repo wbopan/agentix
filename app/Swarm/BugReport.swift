@@ -664,7 +664,7 @@ private final class BugNoteNSTextView: NSTextView {
     }
 
     let placeholderField: NSTextField = {
-        let f = PassThroughLabel(labelWithString: "What happened")
+        let f = PassThroughLabel(labelWithString: "What happened".localized)
         f.textColor = .placeholderTextColor
         f.isEditable = false
         f.isSelectable = false
@@ -841,7 +841,7 @@ private struct BugNoteField: NSViewRepresentable {
             guard let draft, draft.note != committed else { return }
             draft.note = committed
         }
-        tv.setAccessibilityLabel("What happened")
+        tv.setAccessibilityLabel("What happened".localized)
         tv.setProgrammaticText(draft.note)
         scroll.documentView = tv
         return scroll
@@ -864,7 +864,7 @@ private final class BugNoteTextView: UITextView {
     var onSubmit: (() -> Void)?
     let placeholderLabel: UILabel = {
         let l = UILabel()
-        l.text = "What happened"
+        l.text = "What happened".localized
         l.textColor = .placeholderText
         l.isUserInteractionEnabled = false
         l.translatesAutoresizingMaskIntoConstraints = false
@@ -981,7 +981,7 @@ private struct BugNoteField: UIViewRepresentable {
         tv.text = draft.note
         tv.onSubmit = onSubmit
         tv.updatePlaceholder()
-        tv.accessibilityLabel = "What happened"
+        tv.accessibilityLabel = "What happened".localized
         return tv
     }
 
@@ -1062,7 +1062,7 @@ struct BugReportSheet: View {
 
                         ModalGlassIconButton(
                             symbol: recording ? "stop.fill" : "mic",
-                            label: recording ? "Stop Recording" : "Voice Note",
+                            label: recording ? "Stop Recording".localized : "Voice Note".localized,
                             activeTint: recording ? Color.red : nil
                         ) {
                             recording ? stopVoice() : startVoice()

@@ -11,6 +11,7 @@ import { anchorAbove, CHAT_MOTION_SPEED, keptAtTop, motionMs, skipLeaving, type 
 import type { createSendTracker } from "./phases";
 import type { ScrollController } from "./scroll";
 import { renderTranscriptBlock, type BlockRenderEnv, type createUserClampController } from "./TranscriptBlocks";
+import { lang } from "../shared/i18n";
 import { TranscriptPortalHost } from "./TranscriptPortals";
 import type {
   AnsweredQuestionState, AppState, BlockEntry, BoardPost, CardReceipt, ChatBlock, ChatItem,
@@ -541,7 +542,6 @@ export function createReconciler(deps: ReconcilerDeps) {
       let lastTs = 0;
       let prevVisibleType = "";
       const sigDeps = {
-        lang: appState.lang,
         readOnly: appState.readOnly,
         quickRepliesDisabled: appState.quickRepliesDisabled,
         fillReply: appState.fillReply,
@@ -560,7 +560,7 @@ export function createReconciler(deps: ReconcilerDeps) {
           prevVisibleType = block.type;
         }
         const ctx: RenderCtx = { isLast: i === blocks.length - 1, since, afterSource };
-        const sig = blockSignature(block, ctx, sigDeps);
+        const sig = `${lang()}|${blockSignature(block, ctx, sigDeps)}`;
         keepIds.add(block.id);
 
         const key = blockKey(block);

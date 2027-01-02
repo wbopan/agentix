@@ -2,6 +2,7 @@
 // what it shows, and what it reads from the hub. Drawn by AgentDetail.tsx.
 import { apiCamel } from "./hub";
 import { changed, S, type DetailState, type ShellItem, type ShellSessionInfo } from "./store";
+import { t } from "../shared/i18n";
 
 const fresh = (): DetailState => ({
   open: false, sessionId: "", tab: "status", info: null, expandedId: "", showAllSubs: false,
@@ -176,9 +177,9 @@ export function clockOf(ts: number): string {
 }
 export function relCountdown(ts: number): string {
   const mins = Math.round((ts - Date.now() / 1000) / 60);
-  if (mins <= 0) return "due now";
-  if (mins < 60) return `in ${mins}m`;
+  if (mins <= 0) return t("due now");
+  if (mins < 60) return t("in {m}m", { m: mins });
   const h = Math.floor(mins / 60), m = mins % 60;
-  if (h < 18) return m ? `in ${h}h ${m}m` : `in ${h}h`;
-  return "tomorrow";
+  if (h < 18) return m ? t("in {h}h {m}m", { h, m }) : t("in {h}h", { h });
+  return t("tomorrow");
 }

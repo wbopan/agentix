@@ -39,10 +39,10 @@ Web     http://127.0.0.1:41100/?token=<token>
 MCP     http://127.0.0.1:41100/mcp/<token>
 ```
 
-You can also pass your identity up front, or set your name and reply language in either client during first-run setup:
+Agents reply in your system's language when it is [one Agentix speaks](configuration.md#language). You can also pass your identity up front, or set your name and language in either client during first-run setup:
 
 ```bash
-./agentix up --user ada --name Ada --pronoun she --lang en
+./agentix up --user ada --name Ada --pronoun she --lang ja
 ```
 
 `up` remembers these flags for future restarts. Run `./agentix status --show-token` to view the sign-in link again, and `./agentix down` to stop everything.

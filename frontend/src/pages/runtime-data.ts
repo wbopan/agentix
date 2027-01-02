@@ -3,6 +3,7 @@
 import { api, get, type HttpError } from "../shared/page-bridge";
 import { render, S, type Any } from "./state";
 import { confirmDlg, toast } from "./ui";
+import { t } from "../shared/i18n";
 
 // ---- Plugins ----------------------------------------------------------------------------------
 // Every change patches only what it touched, never a whole reload: the page lagged while each toggle
@@ -150,14 +151,14 @@ function repoFromInput(text: string) {
 export async function addRepo(text: string) {
   const r = repoFromInput(text);
   if (!r) return;
-  if (repoOf(r.name)) { toast(`${r.name} is already listed`); return; }
+  if (repoOf(r.name)) { toast(t("{name} is already listed", { name: r.name })); return; }
   S.adding = null;
   await saveEnv((b) => { b.repos = [...(b.repos || []), r]; });
 }
 export function removeRepo(name: string) {
   const r = repoOf(name);
   if (!r) return;
-  confirmDlg(`Remove ${name}?`, `${repoPath(r)} stays on the machine.`, "Remove", true, () => {
+  confirmDlg(t("Remove {name}?", { name }), t("{path} stays on the machine.", { path: repoPath(r) }), t("Remove"), true, () => {
     saveEnv((b) => { b.repos = (b.repos || []).filter((x: Any) => repoName(x) !== name); });
   });
 }

@@ -535,7 +535,7 @@ struct InstructionsSection: View {
                     }
                 }
             } header: {
-                Text(title)
+                Text(title.localized)
             } footer: {
                 if let footnote { SettingsFootnote(footnote) }
             }

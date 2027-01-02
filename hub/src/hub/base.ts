@@ -5,7 +5,7 @@ import type { Hub } from "./hub";
 
 export const json = (body: unknown, status = 200) => Response.json(body, { status });
 /** The answer when no machine that could answer is connected. */
-export const offline = () => json({ error: say("机器离线", "machine offline") }, 503);
+export const offline = () => json({ error: say("machine offline") }, 503);
 
 /** A JSON object from an answer (or a request): `null` when the body is not JSON or not an object. */
 export async function objectOf(body: Request | Response): Promise<Row | null> {

@@ -1,6 +1,7 @@
 // The hub, as the shell reads it: /v1 and /api over this site, signed in by its cookie.
 import { camel } from "../shared/hub-data";
 import { withRequestTimeout } from "../chat/local-request";
+import { t } from "../shared/i18n";
 
 export interface HttpError extends Error { status?: number }
 
@@ -12,7 +13,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   };
   // Timing out a write would leave the sender unsure whether it arrived.
   const { r, text } = method === "GET" ? await withRequestTimeout(20_000, request) : await request();
-  if (r.status === 401) { location.reload(); throw new Error("Signed out"); }
+  if (r.status === 401) { location.reload(); throw new Error(t("Signed out")); }
   let data: unknown = null;
   try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
   if (!r.ok) {

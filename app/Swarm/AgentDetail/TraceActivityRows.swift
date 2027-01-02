@@ -52,7 +52,7 @@ struct TraceProseRow: View {
                     if thought {
                         Text("Thought").font(.ui(size: 11.5)).foregroundStyle(.secondary)
                     } else if peer {
-                        Text(step.sender.map { "@" + $0 } ?? (step.source == "timer" ? "Scheduled" : "Wake"))
+                        Text(step.sender.map { "@" + $0 } ?? (step.source == "timer" ? "Scheduled".localized : "Wake".localized))
                             .font(.ui(size: 12, weight: .medium)).foregroundStyle(Color.ink2)
                     }
                     let body = step.userMessageText ?? (peer ? StepText.inbox(step.body) : step.body)

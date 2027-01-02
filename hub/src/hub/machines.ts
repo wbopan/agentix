@@ -165,7 +165,7 @@ export async function report(h: Hub, request: Request, url: URL, copied: () => R
     `Report: ${machine}:${saved.path}/ (read timeline.txt first, then screenshot.jpg; report.json has everything)`,
   ];
   // Addressed to bug-watch so a report wakes it at once (a channel wait alone missed #43–#45).
-  h.board.post("agentix", "app-bugs", `App bug: ${note.split("\n")[0].slice(0, 40) || say("没有备注", "no note")}`, lines.join("\n"), ["bug-watch"]);
+  h.board.post("agentix", "app-bugs", `App bug: ${note.split("\n")[0].slice(0, 40) || say("no note")}`, lines.join("\n"), ["bug-watch"]);
   return json(saved);
 }
 

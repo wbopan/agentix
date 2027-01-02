@@ -649,7 +649,7 @@ private final class AnnotatablePDFView: PDFView {
         let menu = super.menu(for: event) ?? NSMenu()
         guard let text = currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty else { return menu }
-        let quote = MenuAction.item("Quote", symbol: "arrowshape.turn.up.left") { [weak self] in
+        let quote = MenuAction.item("Quote".localized, symbol: "arrowshape.turn.up.left") { [weak self] in
             self?.onQuoteMenu?()
         }
         menu.insertItem(.separator(), at: 0)
@@ -661,7 +661,7 @@ private final class AnnotatablePDFView: PDFView {
         super.buildMenu(with: builder)
         guard builder.system == .context else { return }
         let quote = UICommand(
-            title: "Quote",
+            title: "Quote".localized,
             image: UIImage(systemName: "arrowshape.turn.up.left"),
             action: #selector(handleQuoteCommand)
         )

@@ -6,6 +6,7 @@ import { annotationTargetPreview, singleLine, splitLeadingAnnotations } from "./
 import { pendingContentKey, pendingKind, splitLeadingQuote } from "./format";
 import { motionMs } from "./motion";
 import type { ChatItem, MediaAttachment } from "./types";
+import { t } from "../shared/i18n";
 
 export interface PendingTrayHelpers {
   latestReply: number;
@@ -78,7 +79,7 @@ function PendingCard({ entry, helpers, armed, act }: {
     <div ref={ref} className={`pending-card glass is-${kind}`} data-pending-id={item.id} data-pending-state={kind}>
       <div className="pending-surface">
         <div className="pending-main">
-          {kind === "queued" ? <span className="pending-badge">Queued</span> : null}
+          {kind === "queued" ? <span className="pending-badge">{t("Queued")}</span> : null}
           <div className="pending-content">
             {pendingQuotePreview ? (
               <div className="pending-quote">
@@ -92,8 +93,8 @@ function PendingCard({ entry, helpers, armed, act }: {
                 {shown.map((m, idx) => {
                   const thumb = helpers.resolveMediaUrl(m.thumbUrl || m.url || "");
                   return (
-                    <button key={idx} className="pending-media-tile" type="button" data-media-idx={idx} aria-label={m.name || "Image"}>
-                      <img src={thumb} alt={m.name || "Image"} loading="lazy" />
+                    <button key={idx} className="pending-media-tile" type="button" data-media-idx={idx} aria-label={m.name || t("Image")}>
+                      <img src={thumb} alt={m.name || t("Image")} loading="lazy" />
                     </button>
                   );
                 })}
@@ -117,23 +118,23 @@ function PendingCard({ entry, helpers, armed, act }: {
         </div>
         {kind === "failed" ? (
           <>
-            {newer && <span className="draft-meta" role="status">New replies arrived after this message.</span>}
+            {newer && <span className="draft-meta" role="status">{t("New replies arrived after this message.")}</span>}
             <div className="pending-failed-bar">
               <span className="pending-failed-label">
                 <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: helpers.sym("error", 14) }} />
-                <span>Not sent</span>
+                <span>{t("Not sent")}</span>
               </span>
-              {helpers.edit && <button type="button" className="pending-edit" onClick={() => act("edit")}>Edit</button>}
+              {helpers.edit && <button type="button" className="pending-edit" onClick={() => act("edit")}>{t("Edit")}</button>}
               <div className="pending-failed-actions">
-                <span data-reserve={newer ? "Send anyway" : "Retry"}>
+                <span data-reserve={newer ? t("Send anyway") : t("Retry")}>
                   <button className="pending-retry" type="button" data-retry={newer && armed !== "retry" ? undefined : item.id}
-                    onClick={() => act("retry")}>{armed === "retry" ? "Send anyway" : "Retry"}</button>
+                    onClick={() => act("retry")}>{armed === "retry" ? t("Send anyway") : t("Retry")}</button>
                 </span>
-                <span data-reserve="Delete">
+                <span data-reserve={t("Delete")}>
                   <button className={armed === "discard" ? "pending-discard armed" : "pending-discard"} type="button"
                     data-discard={item.id} data-armed={armed === "discard" ? "1" : undefined}
-                    aria-label={armed === "discard" ? "Confirm delete" : "Delete"} onClick={() => act("discard")}>
-                    {armed === "discard" ? "Delete" : <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: helpers.sym("close", 15) }} />}
+                    aria-label={armed === "discard" ? t("Confirm delete") : t("Delete")} onClick={() => act("discard")}>
+                    {armed === "discard" ? t("Delete") : <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: helpers.sym("close", 15) }} />}
                   </button>
                 </span>
               </div>
