@@ -7,3 +7,4 @@
 - For lazy MCP tools, use the registered server name including any plugin prefix. Check local schemas under `~/.gemini/antigravity-cli/mcp/<server>/<tool>.json` before guessing `call_mcp_tool` parameters.
 - Each `run_command` starts a fresh shell. Combine dependent commands or use `git -C`. Set `NotificationTimeoutSeconds` for long commands and avoid sleep polling.
 - Expand `~` to an absolute path for file tools. Use plain `write_file` without `ArtifactMetadata` for standalone demos in `~/artifacts/<id>/`. Keep engine scratch space for drafts.
+- Keep structured cards and optional tool fields terse: never fill optional parameters just because they exist. On `request_decision`, keep each option to a short label and at most one brief consequence line (omit when obvious), skip `context`/`see_more` when the question stands alone, and state each fact once.
