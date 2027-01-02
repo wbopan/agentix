@@ -333,7 +333,8 @@ final class ComposerUITests: XCTestCase {
         func mark(_ name: String) { FileManager.default.createFile(atPath: "/tmp/composer-rec-\(name)", contents: Data()) }
         let app = XCUIApplication()
         app.launchArguments = ["-base", env["SIM_BASE_URL"] ?? "http://127.0.0.1:41180", "-token", "mock",
-                               "-appearance", env["SIM_APPEARANCE"] ?? "light", "-paneTabs", "", "-noNotifyPrompt", "YES"]
+                               "-appearance", env["SIM_APPEARANCE"] ?? "light", "-paneTabs", "",
+                               "-noNotifyPrompt", "YES", "-hubScope", UUID().uuidString]
         app.launch()
         let voice = app.buttons["Voice input"].firstMatch
         XCTAssertTrue(voice.waitForExistence(timeout: 25), "the composer did not load")
@@ -360,6 +361,9 @@ final class ComposerUITests: XCTestCase {
         wait(0.6)
         dictate("Stop recording")
         capture("voice-stopped")
+        let transcript = app.textViews["composer-input"].firstMatch.value as? String
+        XCTAssertTrue(transcript?.contains("Please compare the two builds") == true,
+                      "Stopping must keep a transcript from the captured audio")
         XCTAssertFalse(app.keyboards.firstMatch.exists, "the stop button raised the keyboard")
         // With a draft, hands-free dictation is in the + menu.
         app.buttons["Add photos or files"].firstMatch.tap()

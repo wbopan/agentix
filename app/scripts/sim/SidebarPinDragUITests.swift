@@ -161,8 +161,7 @@ final class SidebarPinDragUITests: XCTestCase {
         }
         XCTAssertTrue(progress.waitForExistence(timeout: 5) && progress.isHittable)
         if pad {
-            // Keep the full sequence on the hardware key path. Two characters
-            // distinguish a real Select All from a plain Backspace.
+            // A single Backspace cannot clear two characters without Select All.
             let input = app.textViews["composer-input"].firstMatch
             XCTAssertTrue(input.waitForExistence(timeout: 5) && input.isHittable)
             XCTAssertEqual(input.value as? String ?? "", "")
@@ -173,9 +172,12 @@ final class SidebarPinDragUITests: XCTestCase {
             app.typeKey("y", modifierFlags: [])
             XCTAssertEqual((input.value as? String)?.lowercased(), "xy")
             app.typeKey("a", modifierFlags: .command)
-            app.typeKey(.delete, modifierFlags: [])
+            // Send the editing key through the active keyboard. A separate
+            // hardware Delete event can be dropped while the selection changes.
+            app.typeText(XCUIKeyboardKey.delete.rawValue)
+            XCTAssertTrue(input.exists)
             XCTAssertEqual(input.value as? String ?? "", "")
-            app.typeKey("a", modifierFlags: [.command, .shift])
+            app.typeKey("A", modifierFlags: [.command, .shift])
         } else {
             // The live capsule opens Steps. The agent menu is now on the
             // native title, outside the transcript and its scrolling content.

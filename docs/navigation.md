@@ -96,6 +96,12 @@ input method cancellation, draft recovery and attachment handling. See the
 inline reply tests.
 
 The [simulator instructions](../app/README.md) cover the default UI suite.
-Two additional probes, `testDraftRecoveryAndExpansion` and
-`testNavigationLinksAndFind`, exercise the composer across a restart, check
+Voice tests use the simulator's microphone. The local speech fixture returns
+a transcript only after it receives audio, so an empty recording fails the test.
+
+`testDraftRecoveryAndExpansion` and
+`testNavigationLinksAndFind` exercise the composer across a restart, check
 that Find stays below the system bars, and open chat and settings links.
+With a renderer that supports Search Earlier, `testFindEarlierAndLinkToOldReply`
+checks that the first reply starts outside the initial page, can be found
+after loading earlier messages, and opens directly from a cold launch.

@@ -303,14 +303,17 @@ app/scripts/stage_sim.sh
         {"id": "c2-1", "ord": 2, "kind": "agent", "text": "Wide Markdown tables stay scrollable horizontally with the first column pinned.", "ts": now - 2350},
     ]
 
+    # Even the 80-item initial window must leave the first reply on an older
+    # page. One older page also reaches it from a cold 20-item window.
     long_items = []
-    for i in range(28):
+    for i in range(44):
+        turn_time = now - 6920 + i * 120
         long_items.append({
             "id": f"lg-u-{i}",
             "ord": i * 2 + 1,
             "kind": "user",
             "text": f"Turn {i + 1}: checking scroll stability after switching chats and dictating into the composer.",
-            "ts": now - 5000 + i * 120,
+            "ts": turn_time,
         })
         long_items.append({
             "id": f"lg-a-{i}",
@@ -321,7 +324,7 @@ app/scripts/stage_sim.sh
                 f"transitions. Adding enough text here so the transcript spans several full screens and scrolls "
                 f"well past y = 2000 when resting at the bottom."
             ),
-            "ts": now - 4980 + i * 120,
+            "ts": turn_time + 20,
         })
 
     sessions = {
@@ -749,9 +752,12 @@ class MockHandler(BaseHTTPRequestHandler):
                 kind, flags = data[1] >> 4, data[1] & 0x0F
                 if kind != 0b0010:
                     continue  # the first request
-                packets += 1
+                # An empty end marker can arrive even when the microphone
+                # never started. Require actual PCM before returning any text.
+                if len(data) > 8:
+                    packets += 1
                 if flags & 0b0010:
-                    result(MOCK_VOICE_TEXT, True)
+                    result(MOCK_VOICE_TEXT if packets else "", True)
                     return
                 result(" ".join(words[:min(len(words), packets * 2)]), False)
         except (ValueError, BrokenPipeError, ConnectionResetError, OSError):
