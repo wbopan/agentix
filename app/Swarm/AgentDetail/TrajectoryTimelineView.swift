@@ -348,7 +348,7 @@ struct TrajectoryTimelineView: View {
                     .overlay(alignment: .top) {
                         if snap.points.isEmpty && (infoLoadFailed || info != nil) {
                             let caption: LocalizedStringKey = snap.activity.unit == .loadedSteps
-                                ? "Showing loaded steps only".localized : "No context samples".localized
+                                ? "Showing loaded steps only" : "No context samples"
                             Text(caption)
                                 .font(.caption).foregroundStyle(Color.ink2)
                                 .padding(.top, CGFloat(metrics.contextTop + 8))
