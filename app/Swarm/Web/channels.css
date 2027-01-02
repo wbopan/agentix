@@ -203,9 +203,6 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: def
 .sw:checked { background: #34c759; }
 .sw:checked::after { transform: translateX(14px); }
 
-@supports (corner-shape: squircle) {
-  .card, .ch, .post, .post .post-cite, .bd pre, #gcard, .seg { corner-shape: squircle; }
-}
 @supports (-apple-visual-effect: -apple-system-glass-material) {
   #zoom, #gset, #grange, #gcard {
     background: transparent;

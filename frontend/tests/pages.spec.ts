@@ -207,32 +207,34 @@ async function runRuntimeTest(browser, baseUrl) {
     await page.waitForSelector(".ustack");
     assert((await page.$$(".atiles .atile")).length === 2, `${vp.name}: one tile per account`);
     const cornerCheck = await page.evaluate(() => {
-      const supportsSquircle = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("corner-shape", "squircle");
       const atile = document.querySelector(".atile");
       const ecard = document.querySelector(".ecard");
       const atileCS = atile ? getComputedStyle(atile) : null;
       const ecardCS = ecard ? getComputedStyle(ecard) : null;
       return {
-        supportsSquircle,
         atileCorner: atileCS ? atileCS.getPropertyValue("corner-shape").trim() : null,
         ecardCorner: ecardCS ? ecardCS.getPropertyValue("corner-shape").trim() : null,
+        atileRadius: atileCS ? atileCS.borderTopLeftRadius : null,
+        ecardRadius: ecardCS ? ecardCS.borderTopLeftRadius : null,
         atileMask: atileCS ? atileCS.getPropertyValue("-webkit-mask-box-image").trim() : null,
         ecardMask: ecardCS ? ecardCS.getPropertyValue("-webkit-mask-box-image").trim() : null,
       };
     });
-    if (cornerCheck.supportsSquircle) {
-      assert(
-        /squircle|superellipse\(2\)/.test(cornerCheck.atileCorner || "") &&
-          /squircle|superellipse\(2\)/.test(cornerCheck.ecardCorner || ""),
-        `${vp.name}: .atile and .ecard must use native corner-shape squircle: ${JSON.stringify(cornerCheck)}`
-      );
-    } else {
-      assert(
-        cornerCheck.atileMask && cornerCheck.atileMask !== "none" &&
-          cornerCheck.ecardMask && cornerCheck.ecardMask !== "none",
-        `${vp.name}: .atile and .ecard must fall back to corners.js mask: ${JSON.stringify(cornerCheck)}`
-      );
-    }
+    assert(
+      !/squircle|superellipse\(2\)/.test(cornerCheck.atileCorner || "") &&
+        !/squircle|superellipse\(2\)/.test(cornerCheck.ecardCorner || ""),
+      `${vp.name}: .atile and .ecard must never use CSS corner-shape squircle: ${JSON.stringify(cornerCheck)}`
+    );
+    assert(
+      cornerCheck.atileMask && /data:image\/svg\+xml/.test(cornerCheck.atileMask) &&
+        cornerCheck.ecardMask && /data:image\/svg\+xml/.test(cornerCheck.ecardMask),
+      `${vp.name}: .atile and .ecard must apply corners.js UIKit SVG masks: ${JSON.stringify(cornerCheck)}`
+    );
+    const expectedTileRadius = vp.name === "mac" ? "12px" : "24px";
+    assert(
+      cornerCheck.atileRadius === expectedTileRadius && cornerCheck.ecardRadius === expectedTileRadius,
+      `${vp.name}: .atile and .ecard radius must be ${expectedTileRadius}: ${JSON.stringify(cornerCheck)}`
+    );
     const low = await page.$eval(".atile .av", (el) => el.textContent);
     assert(low === "26%left", `${vp.name}: an account's tile leads with its lowest limit: ${low}`);
     const rowSel = vp.name === "mac" ? ".utab tbody tr" : ".ulist .uq.agent";
@@ -443,6 +445,12 @@ async function runMemoryPageTest(browser, baseUrl) {
       sub: document.querySelector(".tl-sub").textContent,
       border: cs("#detail").borderLeftWidth,
       radii: [cs("#list").borderTopLeftRadius, cs("#detail").borderTopLeftRadius, cs("#top .mcard").borderTopLeftRadius],
+      macTokens: Object.fromEntries(
+        ["card", "bubble", "media", "menu", "block", "tile", "row", "small", "mark"].map((k) => [
+          k,
+          getComputedStyle(document.documentElement).getPropertyValue(`--r-${k}`).trim(),
+        ])
+      ),
       rows: [...document.querySelectorAll(".frow .n")].slice(0, 9).map((n) => n.textContent),
       rowBox: [document.querySelector(".frow").getBoundingClientRect().height, getComputedStyle(document.querySelector(".frow")).columnGap],
       text: document.body.innerText,
@@ -456,7 +464,21 @@ async function runMemoryPageTest(browser, baseUrl) {
   assert(wide.top === 4, `the day strip shows every day: ${wide.top}`);
   assert(wide.title === "Today" && /^1 new, 0 changed/.test(wide.sub), `the strip starts on today: ${wide.title} ${wide.sub}`);
   assert(wide.border === "0px", `no line between the tree and the content: ${wide.border}`);
-  assert(wide.radii.every((r) => r === "18px"), `the three areas are macOS cards: ${wide.radii}`);
+  assert(wide.radii.every((r) => r === "24px"), `the three areas are unified 24px cards: ${wide.radii}`);
+  assert(
+    JSON.stringify(wide.macTokens) === JSON.stringify({
+      card: "24px",
+      bubble: "22px",
+      media: "18px",
+      menu: "16px",
+      block: "14px",
+      tile: "12px",
+      row: "10px",
+      small: "8px",
+      mark: "5px",
+    }),
+    `macOS corner tokens stay unified with iOS: ${JSON.stringify(wide.macTokens)}`
+  );
   assert(wide.rowBox[0] === 28 && wide.rowBox[1] === "6px", `tree rows keep their own style (no class shared with Tools): ${wide.rowBox}`);
   assert(JSON.stringify(wide.rows) === JSON.stringify(["Changes", "AGENTS.md", "PRINCIPLES.md", ".gemini/AGENTS.md", "guide.md", "CLAUDE.md", "Preferences", "Areas", "Swarm"]), `tree order: ${wide.rows}`);
   assert(!/[·|｜]/.test(wide.text), "no middle dot or bar between values");

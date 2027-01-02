@@ -1,6 +1,7 @@
-// Continuous (squircle) corners, the curve UIKit draws for rounded rects.
-// macOS 27.4+ WebKit renders native `corner-shape: squircle` directly (keeping outer box-shadows
-// unclipped), while older WebKit and iOS 27.0 beta still need the 9-slice SVG fallback:
+// Continuous (squircle) corners, the curve UIKit draws for rounded rects (K = 1.52866, 45° depth
+// 0.2950r matching circular 0.2929r). Do NOT delegate to CSS `corner-shape: squircle`: CSS
+// `superellipse(2)` stays inside the r×r box with 45° depth 0.1591r (53.9% of UIKit), making
+// bubbles and cards look boxy and nearly half as round. Always bake the 9-slice UIKit SVG images:
 //   --sq-<r>[-t|-b]               a -webkit-mask-box-image value: the element clipped to the shape
 //   --sqb-<color>-<r>[-t|-b][-w<n>]  a border-image value: the outline drawn along the curve,
 //                                 in var(--<color>), var(--hairline) wide (or n px)
@@ -8,9 +9,6 @@
 // corners.css names the variables it uses; this script scans the style sheets for them and
 // defines each on :root, again when the theme changes (outline colors are baked into the SVG).
 (() => {
-  if (typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("corner-shape", "squircle")) {
-    return;
-  }
   const K = 1.52866;
   // One corner from the incoming edge to the outgoing edge, as (along, across) multiples of r.
   const P = [[1.52866, 0], [1.08849, 0], [0.86840, 0.02253], [0.66993, 0.06549], [0.37282, 0.16858],

@@ -31,14 +31,14 @@ between the two files.
 
 | Role | Web | Native | Value |
 | --- | --- | --- | --- |
-| Card spanning a column (live area, checklist, question card, Overview cards, sheets) | `--r-card` | `Corner.card` | 24 (iOS) / 18 (Mac) |
-| Blue bubble, agent gray bubble, queued message, send-flight pill | `--r-bubble` | `Corner.bubble` | 22 (iOS) / 16 (Mac) |
-| Photo grid in a bubble | `--r-media` | | 18 (iOS) / 12 (Mac) |
+| Card spanning a column (live area, checklist, question card, Overview cards, sheets) | `--r-card` | `Corner.card` | 24 |
+| Blue bubble, agent gray bubble, queued message, send-flight pill | `--r-bubble` | `Corner.bubble` | 22 |
+| Photo grid in a bubble | `--r-media` | | 18 |
 | Floating menu / its rows | `--r-menu` / `--r-menu-item` | | 16 / 11 |
-| Block in a reply (code, table, image, embed, artifact card, attachment) | `--r-block` | `Corner.block` | 14 (iOS) / 12 (Mac) |
-| Control or thumbnail inside a card, 12 in from its edge | `--r-tile` | `Corner.tile` | 12 (iOS) / 10 (Mac) |
-| List row, small field | `--r-row` | `Corner.row` | 10 (iOS) / 8 (Mac) |
-| Recessed well / Overview group container | | `Corner.well` | 22 (iOS) / 8 (Mac) |
+| Block in a reply (code, table, image, embed, artifact card, attachment) | `--r-block` | `Corner.block` | 14 |
+| Control or thumbnail inside a card, 12 in from its edge | `--r-tile` | `Corner.tile` | 12 |
+| List row, small field | `--r-row` | `Corner.row` | 10 |
+| Recessed well / Overview group container | | `Corner.well` | 22 |
 | Small button in a block, file link | `--r-small` | | 8 |
 | Inline mark (inline code, tiny icon) | `--r-mark` | `Corner.mark` | 5 |
 | Pill, chip, capsule button | `--r-capsule` (or `999px`) | `Capsule` | |
@@ -61,16 +61,23 @@ between the two files.
 | Page transition, new content in (ease-out) | `--t-arrive` | `Motion.arrive` (`arriveTime`) | 0.2 s |
 | Wait before a placeholder (spinner) shows | `--t-wait` | `Motion.wait` | 1 s |
 
-- **Concentric corners.** A shape inset by d inside another takes the outer radius minus d
- (iOS: card 24, 12 in, tile 12; bubble 22, 4 in, media 18; Mac: card 18, tile 10; bubble 16, 4 in,
- media 12; menu 16, 5 in, item 11). The iPhone
+- **Concentric, unified corners (non-negotiable).** Corner radii are a fixed, non-negotiable part
+ of the design system and must stay unified across iOS, iPadOS, and macOS (never shrunk or split
+ for macOS; guarded by `design-lint.js`). A shape inset by d inside another takes the outer radius
+ minus d (card 24, 12 in, tile 12; bubble 22, 4 in, media 18; menu 16, 5 in, item 11). The iPhone
  composer resting at the bottom is concentric with the screen corners (`Corner.screen`,
- `--screen-radius`). Softer radii stay on iOS/iPadOS while macOS uses tighter Xcode-aligned radii
- across cards, bubbles, blocks, tiles, rows, and recessed wells (`Corner.well`).
-- **Continuous corners.** Native shapes use `.rect(cornerRadius:)` (continuous). Web rectangles use
- native `corner-shape: squircle` on macOS 27.4+ WebKit (keeping outer shadows intact on cards and
- floating menus) and fall back to the 9-slice SVG UIKit curve in `Web/corners.css` + `corners.js`
- on iOS 27.0 beta and browsers: when an element's radius changes, keep its `--sq-<r>` fallback in sync.
+ `--screen-radius`). Softer radii across cards, bubbles, blocks, tiles, rows, and Overview group
+ wells (`Corner.well`) were adopted 2026-12-18 following the Claude Duet study and restored
+ uniformly on macOS on 2027-01-02.
+- **Continuous corners.** Native shapes use `.rect(cornerRadius:)` (continuous). Web rectangles
+ always use the UIKit `K = 1.52866` 9-slice SVG curve in `Web/corners.css` + `corners.js` (45°
+ corner depth `0.2950r`, matching circular `0.2929r`); never use CSS `corner-shape: squircle`
+ (`superellipse(2)` stays inside the `r×r` corner box with 45° depth `0.1591r`, cutting perceived
+ roundness nearly in half; blocked by `design-lint.js`). Keep each `--sq-<r>` mask equal to the
+ element's `border-radius`. Capsules, circles, glass, and shadowed cards/menus (`.question-card`,
+ `.icard`, `.uic-card`, `.widget-vis`, `.live-card`, `.pending-card`, `.msg-context-menu`) stay
+ unmasked with full standard `border-radius` so outer shadows are never clipped and corners never
+ shrink.
 - **Colors** are the system's: `Color(.systemBackground)` and friends in `Theme.swift`, paired with
  native WebKit `-apple-system-*` semantic colors (`@supports (color: -apple-system-label)`) and
  explicit light/dark/Mac elevation fallbacks in `app.css` (plus `prefers-contrast: more` and
@@ -146,7 +153,7 @@ Use these; do not draw another version. Names are where the one implementation l
     children), `1 pt` vertical row inset (`2 pt` inter-row gap), `20 pt` / `18 pt` badges (`14 pt`
     medium SF Symbols for fixed pages), `13 pt` row labels, `11 pt` semibold search section headers,
     `8 pt` leading/gap/trailing pill padding, `28 pt` child leading indent (`lead + icon`), `24 pt`
-    fold hit width, continuous `RoundedRectangle` (`Corner.row`, `8 pt`) neutral gray selection
+    fold hit width, continuous `RoundedRectangle` (`Corner.row`, `10 pt`) neutral gray selection
     highlights (`systemFill` active, `tertiarySystemFill` when the window is inactive) keeping
     primary text and full-color jewel badges, and `12 pt` bottom foot inset.
   - **iOS / iPadOS (touch-friendly sidebar & drawer ergonomics):** `46 pt` top-level rows and `44 pt`
@@ -387,8 +394,8 @@ Use these; do not draw another version. Names are where the one implementation l
 - the user's message: the soft mist-blue `.user-text` bubble (`--user-bg` / `--user-ink`, Option A,
  the user 2026-12-06; never raw `--accent`), Markdown rendered as typed
  (`SwarmMarkdown.renderSource`, markers kept and dimmed), a reply's `> ` quote too (no quote
- box). Wrapped in `.user-bubble` → `.user-card` (which holds `--sq-20` continuous corners on iOS and
- `--sq-16` on Mac) so an
+ box). Wrapped in `.user-bubble` → `.user-card` (which holds `--r-bubble` / `--sq-22` continuous
+ corners on both iOS and Mac) so an
  iOS 26 Messages-style bottom-right tail (`.user-tail`, dropping ~6.5 pt tucked strictly inside
  the right margin with 0 px right overhang) sits outside the squircle mask without clipping on
  iOS/iPadOS; shown
