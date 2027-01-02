@@ -407,7 +407,7 @@ class WikiSelfFilterTest(unittest.TestCase):
             h0 = _init_wiki_repo(wiki)
             delivered = []
 
-            def fake_scan(state, now, quiet):
+            def fake_scan(state, now, quiet, preview):
                 self.assertEqual(quiet, QUIET)
                 if not state.get("pending"):
                     state["pending"] = {"alpha": {"count": SIZE, "last": now}}

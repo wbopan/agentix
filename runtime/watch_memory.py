@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -59,7 +60,7 @@ def messages(sid, since):
         before = next_page
 
 
-def scan(state, now, quiet=QUIET):
+def scan(state, now, quiet=QUIET, preview=False):
     try:
         directory = json.loads(BOARD.read_text())
     except FileNotFoundError:
@@ -69,6 +70,20 @@ def scan(state, now, quiet=QUIET):
     names = directory["agents"]
     if TARGET not in directory.get("names", names.values()):
         return False
+    # The directory also retains archived sessions. A legacy service uses
+    # the same Hub eligibility check as a managed scan before writing state.
+    if not preview:
+        listing = board("agents")
+        if listing.get("_meta", {}).get("agentix/memory", {}).get("available") is not True:
+            return False
+    # Resolve a lost receipt before merging newer messages into this batch.
+    # The Hub returns the original receipt when the post already committed.
+    if not preview and "sending" in state:
+        sending = state["sending"]
+        if submit(sending["data"]):
+            finish(state, sending, now)
+        else:
+            del state["sending"]
     # Overlap scans for late transcript writes and multiple messages in one second.
     since = state.get("through", now - quiet) - 2 * INTERVAL
     seen = {k: t for k, t in state.get("seen", {}).items() if t >= since}
@@ -316,13 +331,20 @@ def deliver(data):
     record = listing.get("_meta", {}).get("agentix/agents", {}).get(TARGET)
     if record is None:
         raise RuntimeError("cannot confirm maintainer status")
-    # "ready" is an unread reply. Kill clears the Dream timer, so require a self-wake.
-    if record.get("status") not in ("idle", "ready") or record.get("self_wake") is not True:
+    # Kill clears both self-posts and the recurring Dream.
+    dream = listing["_meta"].get("agentix/memory", {}).get("dream_routine") is True
+    if record.get("status") not in ("idle", "ready") or not (record.get("self_wake") is True or dream):
         return False
     # The user can turn updates off while a scan or status lookup is in flight.
     if not watcher_policy()[0]:
         return False
+    return submit(data)
+
+
+def submit(data):
     receipt = board("post", **data)["text"]
+    if receipt == "Memory batch deferred.":
+        return False
     if not receipt.startswith(f"Posted {TARGET}#") or not any(
             f"@{TARGET} {status}" in receipt for status in ("was idle", "is working", "is offline")):
         raise RuntimeError("no delivery receipt for memory batch")
@@ -358,6 +380,15 @@ def watcher_policy():
     return enabled, size, quiet
 
 
+def finish(state, sending, now):
+    del state["sending"]
+    state.update(pending={}, wiki=sending["wiki"], posted=now)
+    if sending["head"]:
+        state["wiki_head"] = sending["head"]
+    else:
+        state.pop("wiki_head", None)
+
+
 def tick(preview=False):
     enabled, size, quiet = watcher_policy()
     if not enabled:
@@ -367,7 +398,7 @@ def tick(preview=False):
     path = STATE / "watch.json"
     state = json.loads(path.read_text()) if path.exists() else {}
     now = int(time.time())
-    if not scan(state, now, quiet):
+    if not scan(state, now, quiet, preview):
         if preview:
             print(json.dumps({"due": False, "unavailable": True}))
         return False
@@ -386,13 +417,15 @@ def tick(preview=False):
         current_head = wiki_head()
         current = snapshot()
         changes = wiki_changes(state["wiki"], current, state.get("wiki_head"), current_head)
-        if deliver(payload(pending, state["wiki"], current, changes=changes)):
-            state.update(pending={}, wiki=current, posted=now)
-            if current_head:
-                state["wiki_head"] = current_head
-            else:
-                state.pop("wiki_head", None)
-            save_json_atomic(path, state)
+        data = payload(pending, state["wiki"], current, changes=changes)
+        data["memory_batch_id"] = secrets.token_hex(16)
+        sending = state["sending"] = {"data": data, "wiki": current, "head": current_head}
+        save_json_atomic(path, state)
+        if deliver(data):
+            finish(state, sending, now)
+        else:
+            del state["sending"]
+        save_json_atomic(path, state)
     return True
 
 

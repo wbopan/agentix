@@ -117,10 +117,10 @@ final class SettingsData {
     }
     var memoryWatcherStatus: String {
         switch memoryWatcherState {
-        case "unavailable": return "Start @memory-maintainer to enable automatic updates."
+        case "unavailable": return "No scans are running. This preference applies when @memory-maintainer is available."
         case "disabled": return "Conversation scans are off."
         case "starting": return "Starting conversation scans."
-        case "waiting": return "Scanning. Delivery waits for the maintainer to schedule its next Dream."
+        case "waiting": return "Scanning. Ask @memory-maintainer to schedule its Daily Dream routine to receive batches."
         case "legacy": return "Another watcher holds the lock. The Hub is on standby."
         case "error": return "The last scan failed. The Hub will retry."
         case "active": return "The Hub scans for new messages every minute."
@@ -225,18 +225,17 @@ final class SettingsData {
         }
     }
 
-    // A PUT can return before the first scan finishes. Refresh only the status
-    // for the same server and revision, leaving optimistic edits alone.
+    // Availability can change without a policy revision, for example when
+    // the maintainer schedules its first Dream while this pane is visible.
     func refreshWatcherStatus(_ api: API) async {
-        guard memoryWatcherState == "starting" else { return }
-        for delay in [1, 3, 10, 60] {
+        while !Task.isCancelled, api.scope == scope, api.scope == API.serverScope, memoryWatcherState != nil {
             do {
-                try await Task.sleep(for: .seconds(delay))
+                try await Task.sleep(for: .seconds(memoryWatcherState == "starting" ? 1 : 15))
                 let snapshot = try await api.policies()
-                guard !Task.isCancelled, api.scope == scope, api.scope == API.serverScope,
-                      snapshot.version == policiesVersion, !isFlushingPolicies else { return }
-                memoryWatcherState = snapshot.memoryWatcherState
-                if memoryWatcherState != "starting" { return }
+                guard !Task.isCancelled, api.scope == scope, api.scope == API.serverScope else { return }
+                if snapshot.version == policiesVersion && !isFlushingPolicies {
+                    memoryWatcherState = snapshot.memoryWatcherState
+                }
             } catch { return }
         }
     }

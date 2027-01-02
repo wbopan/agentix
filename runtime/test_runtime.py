@@ -642,9 +642,34 @@ class RuntimeTest(unittest.TestCase):
             self.cli("agentix-board", "--session", "test", "update", "--json",
                      json.dumps({"agent": "memory-maintainer", **changes}))
 
+        # Delay the second half of the watcher CLI exchange until after a
+        # policy or archive change. The Hub must decline without reopening.
+        def delayed_post():
+            return self.cli("agentix-board", "--session", "watch-memory", "post", "--json",
+                            json.dumps({"channel": "memory-maintainer", "to": ["memory-maintainer"],
+                                        "title": "Memory catch-up for 10 messages in 1 threads", "text": "Catch up"}))
+
+        def routine(**args):
+            return json.loads(self.cli("agentix-board", "--session", "maintainer-session", "routines",
+                                       "--json", json.dumps(args)))
+
+        routine(action="create", title="Daily Dream", text="Unrelated", cron="0 4 * * *", timezone="UTC")
+        self.assertEqual(api(policies)["memoryWatcherState"], "waiting")
+        dream = routine(action="create", text="Daily Dream", cron="0 4 * * *", timezone="UTC")
+        with self.subTest("default Dream"):
+            self.assertEqual(api(policies)["memoryWatcherState"], "active")
+        routine(action="pause", id=dream["id"])
+        self.assertEqual(api(policies)["memoryWatcherState"], "waiting")
+        with self.subTest("paused Dream"):
+            self.assertEqual(delayed_post().strip(), "Memory batch deferred.")
         update_maintainer(name="Wiki (daily): ready, wakes itself at 2099-01-01 08:00", archived=True)
         self.assertEqual(api(policies)["memoryWatcherState"], "unavailable")
-        self.assertEqual(self.cli("python3", "runtime/watch_memory.py", "--once"), "")
+        before = state.stat().st_ino
+        self.assertEqual(self.cli("python3", "runtime/watch_memory.py", "--once"), "skipped\n")
+        with self.subTest("archived scan"):
+            self.assertEqual(state.stat().st_ino, before)
+        with self.subTest("archived post"):
+            self.assertEqual(delayed_post().strip(), "Memory batch deferred.")
         self.assertEqual(json.loads(state.read_text())["pending"]["sample"]["count"], 10)
         with closing(sqlite3.connect(self.home / ".agentix/hub/hub.db")) as db:
             self.assertTrue(db.execute("SELECT archived_at FROM agents WHERE name='memory-maintainer'").fetchone()[0])
@@ -660,6 +685,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertIn("- @memory-maintainer (Wiki (daily): Review): ready, wakes itself at ", listing)
         self.assertEqual(api(policies)["memoryWatcherState"], "active")
         self.assertEqual(api(policies, {"body": {"memoryWatcherEnabled": False}})["memoryWatcherState"], "disabled")
+        self.assertEqual(delayed_post().strip(), "Memory batch deferred.")
         self.cli("python3", "runtime/watch_memory.py", "--once")
         self.assertEqual(json.loads(state.read_text())["pending"]["sample"]["count"], 10)
         with (state.parent / "watch.lock").open("a") as held:
@@ -668,6 +694,10 @@ class RuntimeTest(unittest.TestCase):
             self.wait(keep, lambda: api(policies)["memoryWatcherState"] == "legacy")
             self.assertEqual(json.loads(state.read_text())["pending"]["sample"]["count"], 10)
         api(policies, {"body": {"memoryWatcherEnabled": False}})
+        # Exercise the default Dream routine as the sole readiness signal.
+        update_maintainer(archived=True)
+        update_maintainer(archived=False)
+        routine(action="create", text="Daily Dream", cron="0 4 * * *", timezone="UTC")
         api(policies, {"body": {"memoryWatcherEnabled": True}})
         self.wait(keep, lambda: not json.loads(state.read_text())["pending"])
         self.assertEqual(json.loads(state.read_text())["pending"], {})
@@ -690,6 +720,24 @@ class RuntimeTest(unittest.TestCase):
         self.stop(keep)
         with self.assertRaises(OSError):
             online()
+
+        # Restore the exact pending request at the crash boundary: SQLite committed
+        # its receipt, but Python did not yet checkpoint it. Restart the real Hub.
+        with closing(sqlite3.connect(self.home / ".agentix/hub/hub.db")) as db:
+            [(batch_id,)] = db.execute("SELECT id FROM memory_receipts").fetchall()
+            title, text = db.execute("SELECT title,text FROM posts WHERE title LIKE 'Memory catch-up%'").fetchone()
+        saved = json.loads(state.read_text())
+        saved["sending"] = {"data": {"memory_batch_id": batch_id, "channel": "memory-maintainer",
+                                     "to": ["memory-maintainer"], "title": title, "text": text},
+                            "wiki": saved["wiki"], "head": saved.get("wiki_head")}
+        saved["pending"] = {"sample": {"count": 10, "last": int(time.time())}}
+        state.write_text(json.dumps(saved))
+        restarted = self.start("runtime/keep.sh", "local")
+        self.wait(restarted, lambda: not json.loads(state.read_text())["pending"])
+        self.assertNotIn("sending", json.loads(state.read_text()))
+        with closing(sqlite3.connect(self.home / ".agentix/hub/hub.db")) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM posts WHERE title LIKE 'Memory catch-up%'").fetchone()[0], 1)
+        self.stop(restarted)
 
 
 if __name__ == "__main__":

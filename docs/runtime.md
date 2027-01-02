@@ -230,9 +230,11 @@ Keep missing outcomes separate from recorded misses. A refused or failed steer p
   It sends counts, last activity and uncommitted or external Wiki changes (skipping the maintainer's own commits)
   after ten messages or twelve quiet minutes.
   It waits for a scheduled wake and an `idle` or `ready` maintainer. An unread reply
-  (`ready`) does not block catch-up. The maintainer must schedule a post to itself for its next Dream.
-  The watcher keeps pending work until the board confirms
-  delivery. Inspect `~/.local/state/memory-maintainer/watch.json` or run
+  (`ready`) does not block catch-up. The maintainer's enabled recurring routine with the exact
+  message `Daily Dream` and a future run qualifies, as does an existing scheduled post to itself.
+  Labels, peer reminders and unrelated routines do not qualify.
+  The Hub checks eligibility again when accepting a batch. It stores the receipt with the post
+  so a restart after delivery can recover the same receipt without waking the agent twice. Inspect `~/.local/state/memory-maintainer/watch.json` or run
   `python3 runtime/watch_memory.py --preview` without writing state or posting.
 - Preview idle worktrees with `python3 runtime/wt_cleanup.py --dry-run --json`. Omitting
   `--dry-run` removes clean, pushed worktrees idle for at least seven days. Dirty or unpushed

@@ -269,7 +269,6 @@ struct MemoryRulesPane: View {
         let p = data.policies
         let d = data.policiesDefaults
         let enabled = p.effectiveMemoryWatcherEnabled(defaults: d)
-        let watcherOn = data.memoryWatcherAvailable && enabled
         let msgs = p.effectiveMemoryWatcherMessages(defaults: d)
         let quiet = p.effectiveMemoryWatcherQuietMinutes(defaults: d)
 
@@ -284,11 +283,10 @@ struct MemoryRulesPane: View {
         Section {
             SettingsPolicyToggleRow(
                 title: "Update from conversations",
-                value: watcherOn,
+                value: enabled,
                 isModified: p.memoryWatcherEnabled != nil
                     && enabled != (d?.memoryWatcherEnabled ?? SettingsDefaults.memoryWatcherEnabled),
                 editable: data.policiesBackendAvailable,
-                disabled: !data.memoryWatcherAvailable,
                 onChange: { val in data.savePolicy(model) { $0.memoryWatcherEnabled = val } },
                 onReset: { data.savePolicy(model) { $0.memoryWatcherEnabled = nil } }
             )
@@ -300,7 +298,7 @@ struct MemoryRulesPane: View {
                 isModified: p.memoryBatchSize != nil
                     && msgs != (d?.memoryBatchSize ?? SettingsDefaults.memoryWatcherMessages),
                 editable: data.policiesBackendAvailable,
-                disabled: !watcherOn,
+                disabled: !enabled,
                 onChange: { val in data.savePolicy(model) { $0.memoryBatchSize = val } },
                 onReset: { data.savePolicy(model) { $0.memoryBatchSize = nil } }
             )
@@ -312,7 +310,7 @@ struct MemoryRulesPane: View {
                 isModified: p.memoryQuietMinutes != nil
                     && quiet != (d?.memoryQuietMinutes ?? SettingsDefaults.memoryWatcherQuietMinutes),
                 editable: data.policiesBackendAvailable,
-                disabled: !watcherOn,
+                disabled: !enabled,
                 onChange: { val in data.savePolicy(model) { $0.memoryQuietMinutes = val } },
                 onReset: { data.savePolicy(model) { $0.memoryQuietMinutes = nil } }
             )

@@ -1,6 +1,7 @@
 import { execFile, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import type { Hub } from "./hub";
+import type { Row, ToolResult } from "./board/base";
 
 const target = "memory-maintainer";
 
@@ -21,10 +22,47 @@ export class MemoryWatcher {
       ? agent.session_id as string | undefined : undefined;
   }
 
+  // Kill/archival clears scheduled posts and disables routines. Only the
+  // maintainer's own recurring Dream counts, never a label or a peer timer.
+  get dreamRoutine() {
+    return !!this.hub.board.one(`SELECT 1 FROM routines WHERE agent=? AND enabled=1
+      AND cron IS NOT NULL AND text='Daily Dream' AND next_run_at>?`, target, this.hub.board.now());
+  }
+
+  private armed() {
+    return this.dreamRoutine || !!this.hub.board.upcomingWakes().get(target)?.selfPost;
+  }
+
+  get available() {
+    return !!this.maintainer() && this.hub.board.policies.memoryWatcherEnabled;
+  }
+
+  // No await between eligibility and the write. A scan may have started before
+  // a policy change, archive or kill. A lost reply must not cause another wake.
+  post(me: Row, args: Row, status?: string): ToolResult {
+    const board = this.hub.board;
+    const id = args.memory_batch_id;
+    const deferred = { text: "Memory batch deferred.", isError: false };
+    if (id !== undefined && (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id))) return deferred;
+    if (args.channel !== target || !Array.isArray(args.to) || args.to.length !== 1 ||
+        args.to[0] !== target || args.at) return deferred;
+    return board.atomic(() => {
+      if (id) {
+        const saved = board.one("SELECT receipt FROM memory_receipts WHERE id=?", id);
+        if (saved) return { text: String(saved.receipt), isError: false };
+      }
+      if (!this.available || !this.armed() || board.agent(target)?.working ||
+          (status !== "idle" && status !== "ready")) return deferred;
+      const result = board.call(me, "post", args);
+      if (id && !result.isError) board.sql.exec("INSERT INTO memory_receipts(id, receipt) VALUES (?, ?)", id, result.text);
+      return result;
+    });
+  }
+
   get state() {
     if (!this.maintainer()) return "unavailable";
     if (!this.hub.board.policies.memoryWatcherEnabled) return "disabled";
-    if (this.result === "active" && !this.hub.board.upcomingWakes().get(target)?.selfPost) return "waiting";
+    if (this.result === "active" && !this.armed()) return "waiting";
     return this.result;
   }
 

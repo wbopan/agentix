@@ -150,7 +150,7 @@ also serves the maintenance scripts. Existing deadlines and active turns keep th
   `memoryWatcherEnabled` is the saved preference (default on). GET and PUT on `/v1/configs/policies`
   return a separate read-only `memoryWatcherState` outside `body`. It is `unavailable` without a local
   memory maintainer, `disabled` when switched off, `starting` until the first scan, `waiting` when
-  scanning without a scheduled self-wake, or `active` when ready to deliver. `legacy` indicates another
+  scanning without a Daily Dream routine or self-post, or `active` when scheduled. `legacy` indicates another
   scanner held the lock and `error` a failed scan. Both retry on the next tick.
   An explicit `worktreeDays` applies to both cleanup jobs. Omitting it preserves the
   original 7-day standalone and 14-day sandbox defaults. Explicit CLI arguments take

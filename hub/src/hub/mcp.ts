@@ -82,6 +82,13 @@ export async function plugin(h: Hub, request: Request): Promise<Response> {
       }
       const name = call.data.name;
       const callArgs = call.data.arguments ?? {};
+      const watching = me.session_id === "watch-memory";
+      if (watching && name === "post") {
+        const statuses = await agentStatuses(h, me);
+        const result = h.memoryWatcher?.post(me, callArgs, statuses.get("memory-maintainer"));
+        return reply({ content: [{ type: "text", text: result?.text ?? "Memory batch deferred." }],
+          isError: result?.isError ?? false });
+      }
       if (name === "agents") callArgs.statuses = await agentStatuses(h, me);
       if (name === "search_wiki") {
         try {
@@ -103,6 +110,11 @@ export async function plugin(h: Hub, request: Request): Promise<Response> {
             : await callTool(h.board, me, name, callArgs, request.signal);
       const payload: Record<string, unknown> = { content: [{ type: "text", text: result.text }], isError: result.isError };
       if ("_meta" in result && result._meta && !result.isError) payload._meta = result._meta;
+      if (watching && name === "agents" && !result.isError) {
+        payload._meta = { ...(isRecord(payload._meta) ? payload._meta : {}), "agentix/memory": {
+          available: h.memoryWatcher?.available ?? false, dream_routine: h.memoryWatcher?.dreamRoutine ?? false,
+        } };
+      }
       return reply(payload);
     }
   }
