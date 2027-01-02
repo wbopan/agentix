@@ -1,86 +1,43 @@
-/* Continuous corners: every rounded rectangle uses the UIKit superellipse curve instead of a
-   circular arc.
-   - macOS 27.4+ WebKit supports native `corner-shape: squircle`, which preserves outer box-shadows
-     and unlocks continuous corners on cards and floating menus too.
-   - Older WebKit and iOS 27.0 beta fall back to `corners.js` 9-slice SVG masks/borders
-     (`--sq-<r>` via `-webkit-mask-box-image`, `--sqb-<color>-<r>` via `border-image`), omitting
-     glass elements (the system material draws its own corners) and cards with drop shadows. */
+/* Continuous corners: every rounded rectangle uses the UIKit superellipse curve (K = 1.52866,
+   45° corner depth 0.2950r matching circular 0.2929r) via corners.js 9-slice SVG masks/borders
+   instead of CSS `corner-shape: squircle` (which is superellipse(2) locked inside an r×r box with
+   45° depth 0.1591r — only 53.9% of UIKit's visual roundness, making bubbles and cards look boxy).
+   corners.js defines --sq-<r> (mask) and --sqb-<color>-<r> (border-image).
+   Keep each <r> equal to the element's border-radius. Left out on purpose: capsules and circles
+   (999px, 50%), radii under 8px, glass elements (the system material draws its own corners), and
+   elevated cards/menus with drop shadows (.question-card, .icard, .uic-card, .widget-vis,
+   .live-card, .pending-card, .msg-context-menu), which keep full unmasked border-radius so outer
+   shadows are never clipped and roundness is never shrunk. */
 
-@supports (corner-shape: squircle) {
-  .user-card,
-  .transcript-blocks .agent-body,
-  .user-media-grid,
-  .user-media-grid.count-1 .user-media-tile,
-  .user-file-chip,
-  .md img,
-  .transcript-blocks .md .md-img-frame,
-  .agent-embed,
-  .artifact-image,
-  .md-code,
-  .md-table-wrap,
-  .md-mermaid,
-  .agent-embed-error,
-  .md-carousel,
-  .artifact-card,
-  .bpanel,
-  .md-alert,
-  .question-card,
-  .question-opt,
-  .question-other,
-  .question-btn,
-  .icard,
-  .icard-callout,
-  .icard-btn,
-  .icard-receipt,
-  .uic-card,
-  .widget-vis,
-  .checklist,
-  .live-card,
-  .pending-card,
-  .pending-quote,
-  .pending-media-tile,
-  .pending-media-more,
-  .pending-file-chip,
-  .msg-context-menu,
-  .pop-item,
-  .drop-ring,
-  .fv-toc-card,
-  .fv-inspector {
-    corner-shape: squircle;
-  }
+/* Chat: your messages */
+.user-card { -webkit-mask-box-image: var(--sq-22); }
+.transcript-blocks .agent-body { -webkit-mask-box-image: var(--sq-22); }
+.user-media-grid, .user-media-grid.count-1 .user-media-tile { -webkit-mask-box-image: var(--sq-18); }
+.user-file-chip { -webkit-mask-box-image: var(--sq-12); }
+
+/* Chat: replies */
+.md img, .transcript-blocks .md .md-img-frame, .agent-embed, .artifact-image { -webkit-mask-box-image: var(--sq-14); }
+.md-code, .md-table-wrap, .md-mermaid, .agent-embed-error {
+  -webkit-mask-box-image: var(--sq-14);
+  border-image: var(--sqb-line-14);
 }
+.md-carousel, .artifact-card { -webkit-mask-box-image: var(--sq-14); border-image: var(--sqb-line-14); }
+.bpanel { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-line-24); }
+.md-alert { -webkit-mask-box-image: var(--sq-12); }
 
-@supports not (corner-shape: squircle) {
-  /* Chat: your messages */
-  .user-card { -webkit-mask-box-image: var(--sq-22); }
-  .transcript-blocks .agent-body { -webkit-mask-box-image: var(--sq-22); }
-  .user-media-grid, .user-media-grid.count-1 .user-media-tile { -webkit-mask-box-image: var(--sq-18); }
-  .user-file-chip { -webkit-mask-box-image: var(--sq-12); }
+/* Questions (.question-card and interactive .icard keep their elevation drop shadows unmasked, like floating menus) */
+.question-opt { -webkit-mask-box-image: var(--sq-12); }
+.question-opt[aria-pressed="true"] { border-image: var(--sqb-accent-12); }
+.question-other { -webkit-mask-box-image: var(--sq-12); border-image: var(--sqb-line-12); }
+.question-other:focus { border-image: var(--sqb-accent-12); }
+.question-btn { -webkit-mask-box-image: var(--sq-12); }
 
-  /* Chat: replies */
-  .md img, .transcript-blocks .md .md-img-frame, .agent-embed, .artifact-image { -webkit-mask-box-image: var(--sq-14); }
-  .md-code, .md-table-wrap, .md-mermaid, .agent-embed-error {
-    -webkit-mask-box-image: var(--sq-14);
-    border-image: var(--sqb-line-14);
-  }
-  .md-carousel, .artifact-card { -webkit-mask-box-image: var(--sq-14); border-image: var(--sqb-line-14); }
-  .bpanel { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-line-24); }
-  .md-alert { -webkit-mask-box-image: var(--sq-12); }
+/* Progress: the checklist and the live card use continuous 24px hairline corners */
+.checklist { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-line-24); }
+.checklist.joined { -webkit-mask-box-image: var(--sq-24-t); border-image: var(--sqb-line-24-t); }
 
-  /* Questions (.question-card and interactive .icard keep their elevation drop shadows unmasked, like floating menus) */
-  .question-opt { -webkit-mask-box-image: var(--sq-12); }
-  .question-opt[aria-pressed="true"] { border-image: var(--sqb-accent-12); }
-  .question-other { -webkit-mask-box-image: var(--sq-12); border-image: var(--sqb-line-12); }
-  .question-other:focus { border-image: var(--sqb-accent-12); }
-  .question-btn { -webkit-mask-box-image: var(--sq-12); }
-
-  /* Progress: the checklist and the live card use continuous 24px hairline corners */
-  .checklist { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-line-24); }
-  .checklist.joined { -webkit-mask-box-image: var(--sq-24-t); border-image: var(--sqb-line-24-t); }
-
-  /* Composer: queued messages, attachments, menus' rows, the drop target */
-  .pending-quote { -webkit-mask-box-image: var(--sq-11); }
-  .pending-media-tile, .pending-media-more, .pending-file-chip { -webkit-mask-box-image: var(--sq-10); }
-  .pop-item { -webkit-mask-box-image: var(--sq-11); }
-  .drop-ring { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-accent-24-w2); }
-}
+/* Composer: queued messages, attachments, menus' rows, the drop target */
+.pending-quote { -webkit-mask-box-image: var(--sq-11); }
+.pending-media-tile, .pending-media-more, .pending-file-chip { -webkit-mask-box-image: var(--sq-10); }
+.pop-item { -webkit-mask-box-image: var(--sq-11); }
+.drop-ring { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-accent-24-w2); }

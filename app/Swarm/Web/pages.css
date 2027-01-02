@@ -662,39 +662,18 @@ body.narrow .chev-pad { width: 13px; flex: none; }
   }
 }
 
-/* Continuous corners: native `corner-shape: squircle` on macOS 27.4+, SVG mask fallback elsewhere. */
-@supports (corner-shape: squircle) {
-  .search,
-  .newrow input,
-  .frow,
-  .ent,
-  .box,
-  .menu,
-  .confirm .dlg,
-  .mcard,
-  .tcard,
-  .ecard,
-  .atile,
-  body.mem:not(.narrow) .col-list,
-  body.mem:not(.narrow) .col-detail,
-  body.tools:not(.narrow) .col-detail,
-  body.narrow .grp,
-  body.narrow .mdedit {
-    corner-shape: squircle;
-  }
-}
-
-@supports not (corner-shape: squircle) {
-  .search, .newrow input, .frow, .ent { -webkit-mask-box-image: var(--sq-8); }
-  .tcard, .ecard, .atile { -webkit-mask-box-image: var(--sq-10); }
-  body.tools:not(.narrow) .col-detail,
-  body.mem:not(.narrow) .col-list,
-  body.mem:not(.narrow) .col-detail,
-  .mcard { -webkit-mask-box-image: var(--sq-22); }
-  .box { box-shadow: none; border: 0 solid; -webkit-mask-box-image: var(--sq-10); border-image: var(--sqb-ring-line-10); }
-  body.narrow .grp, body.narrow .mcard, body.tools.narrow .tcard, body.narrow .ecard, body.narrow .atile { -webkit-mask-box-image: var(--sq-22); }
-  body.narrow .ent { -webkit-mask-box-image: var(--sq-10); }
-  body.narrow .frow { -webkit-mask-box-image: none; }
-  body.narrow .search { -webkit-mask-box-image: var(--sq-10); }
-  body.narrow .box { -webkit-mask-box-image: var(--sq-22); border-image: none; }
-}
+/* Continuous corners (corners.js UIKit K=1.52866 9-slice SVG masks; do not use CSS
+   `corner-shape: squircle` which halves visual roundness at 0.1591r vs UIKit 0.2950r).
+   Keep each <r> equal to the element's border-radius token. */
+.search, .newrow input, .frow, .ent { -webkit-mask-box-image: var(--sq-10); }
+.tcard, .ecard, .atile { -webkit-mask-box-image: var(--sq-12); }
+body.tools:not(.narrow) .col-detail,
+body.mem:not(.narrow) .col-list,
+body.mem:not(.narrow) .col-detail,
+.mcard { -webkit-mask-box-image: var(--sq-24); }
+.box { box-shadow: none; border: 0 solid; -webkit-mask-box-image: var(--sq-12); border-image: var(--sqb-ring-line-12); }
+body.narrow .grp, body.narrow .mcard, body.tools.narrow .tcard, body.narrow .ecard, body.narrow .atile { -webkit-mask-box-image: var(--sq-24); }
+body.narrow .ent { -webkit-mask-box-image: var(--sq-12); }
+body.narrow .frow { -webkit-mask-box-image: none; }
+body.narrow .search { -webkit-mask-box-image: var(--sq-12); }
+body.narrow .box { -webkit-mask-box-image: var(--sq-24); border-image: none; }

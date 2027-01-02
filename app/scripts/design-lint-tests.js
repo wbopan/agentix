@@ -370,6 +370,14 @@ const cases = [
     expectCount: 0,
   },
   {
+    name: "blocks CSS corner-shape: squircle in Web style sheets while allowing explanatory comments",
+    files: {
+      "ios/Swarm/Web/corners.css": "/* Never use corner-shape: squircle */\n@supports (corner-shape: squircle) {\n  .user-card { corner-shape: squircle; }\n}\n",
+    },
+    expectCount: 2,
+    expect: /CSS corner-shape: squircle halves visual corner roundness/,
+  },
+  {
     name: "blocks Mac-only corner radius overrides in tokens.css and #if splits in Theme.swift Corner",
     files: {
       "ios/Swarm/Web/tokens.css": ":root {\n  --r-card: 24px; --r-bubble: 22px; --r-block: 14px; --r-tile: 12px; --r-row: 10px; --r-mark: 5px;\n  --t-quick: .15s; --t-standard: .2s; --t-slow: .3s; --t-leave: .15s; --t-arrive: .2s; --t-wait: 1s;\n  --pad-x: 16px; --edge-swipe: 56px;\n}\nhtml[data-platform=\"mac\"] {\n  --r-card: 18px;\n}\n",

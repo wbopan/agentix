@@ -69,10 +69,15 @@ between the two files.
  `--screen-radius`). Softer radii across cards, bubbles, blocks, tiles, rows, and Overview group
  wells (`Corner.well`) were adopted 2026-12-18 following the Claude Duet study and restored
  uniformly on macOS on 2027-01-02.
-- **Continuous corners.** Native shapes use `.rect(cornerRadius:)` (continuous). Web rectangles use
- native `corner-shape: squircle` on macOS 27.4+ WebKit (keeping outer shadows intact on cards and
- floating menus) and fall back to the 9-slice SVG UIKit curve in `Web/corners.css` + `corners.js`
- on iOS 27.0 beta and browsers: when an element's radius changes, keep its `--sq-<r>` fallback in sync.
+- **Continuous corners.** Native shapes use `.rect(cornerRadius:)` (continuous). Web rectangles
+ always use the UIKit `K = 1.52866` 9-slice SVG curve in `Web/corners.css` + `corners.js` (45°
+ corner depth `0.2950r`, matching circular `0.2929r`); never use CSS `corner-shape: squircle`
+ (`superellipse(2)` stays inside the `r×r` corner box with 45° depth `0.1591r`, cutting perceived
+ roundness nearly in half; blocked by `design-lint.js`). Keep each `--sq-<r>` mask equal to the
+ element's `border-radius`. Capsules, circles, glass, and shadowed cards/menus (`.question-card`,
+ `.icard`, `.uic-card`, `.widget-vis`, `.live-card`, `.pending-card`, `.msg-context-menu`) stay
+ unmasked with full standard `border-radius` so outer shadows are never clipped and corners never
+ shrink.
 - **Colors** are the system's: `Color(.systemBackground)` and friends in `Theme.swift`, paired with
  native WebKit `-apple-system-*` semantic colors (`@supports (color: -apple-system-label)`) and
  explicit light/dark/Mac elevation fallbacks in `app.css` (plus `prefers-contrast: more` and

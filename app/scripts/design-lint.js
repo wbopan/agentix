@@ -178,6 +178,7 @@ const swiftFiles = fs.existsSync(root)
 for (const name of cssFiles.filter((f) => f !== "tokens.css")) {
   const file = path.join(web, name);
   const text = fs.readFileSync(file, "utf8");
+  const cssCodeLines = text.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, "")).split("\n");
   text.split("\n").forEach((line, i) => {
     if (line.includes("design-lint: allow")) return;
     for (const m of line.matchAll(/border(?:-(?:top|bottom)-(?:left|right))?-radius:\s*([^;}]+)/g)) {
@@ -189,6 +190,8 @@ for (const name of cssFiles.filter((f) => f !== "tokens.css")) {
       });
       if (bad.length) report(file, i + 1, line, `radius ${bad.join(" ")}: use a --r-* token from tokens.css`);
     }
+    if (/corner-shape\s*:\s*(?:squircle|superellipse\()/.test(cssCodeLines[i] || ""))
+      report(file, i + 1, line, "CSS corner-shape: squircle halves visual corner roundness (0.1591r vs UIKit 0.2950r); use corners.js UIKit masks or standard border-radius (DESIGN.md)");
     if (/border-(?:left|right|inline-start|inline-end)\s*:\s*(?:var\(--hairline[^)]*\)|0?\.5px|1px)\s+solid/.test(line))
       report(file, i + 1, line, "a vertical divider between areas: make the area a card (DESIGN.md \"Dividers\"), or run the line the window's full height and mark it `design-lint: allow (full height)`");
     const t = /(transition|animation)[a-z-]*:\s*([^;}]+)/.exec(line);
