@@ -10,7 +10,7 @@ import { C, chip, clock, dayLabel, look, rangeOf, RANGES, recips, S, type Post }
 import { els, motion, subscribe, version } from "./dom";
 import { zoomButton } from "./graph";
 import { pickPost, select, setForce, setHours, setLevel, setPerson, setSilent } from "./sync";
-import { t } from "../shared/i18n";
+import { lang, t } from "../shared/i18n";
 
 const usePart = (part: Parameters<typeof version>[0]) => useSyncExternalStore(subscribe, () => version(part));
 
@@ -32,15 +32,16 @@ function ChannelList() {
 
 // ---- Posts ------------------------------------------------------------------------------------
 SwarmMarkdown.mention = (id) => (look(id).known ? chip(id, 13) : null);
-// Rendered Markdown is kept per text and invalidated whenever agent looks update (bounded LRU-ish map).
+// Rendered Markdown is kept per text and invalidated whenever agent looks or the language change (bounded LRU-ish map).
 const BODY_CACHE_MAX = 600;
 const bodyCache = new Map<string, string>();
-let bodyCacheLooks = -1;
+let bodyCacheKey = "";
 function body(text: string, looksVer: number) {
-  if (bodyCacheLooks !== looksVer) {
+  const key = `${looksVer}|${lang()}`;
+  if (bodyCacheKey !== key) {
     bodyCache.clear();
-    bodyCacheLooks = looksVer;
-    SwarmMarkdown.contextKey = String(looksVer);
+    bodyCacheKey = key;
+    SwarmMarkdown.contextKey = key;
   }
   let html = bodyCache.get(text);
   if (html === undefined) {
@@ -58,7 +59,7 @@ function body(text: string, looksVer: number) {
 const ARR = '<svg class="arr" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 5h7M6 2.5L8.5 5 6 7.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // One post. Its `cur` and `flash` marks are set by sync.ts (setAnchor), never by React.
-const PostRow = memo(function PostRow({ p, showChannel, looksVer }: { p: Post; showChannel: boolean; looksVer: number }) {
+const PostRow = memo(function PostRow({ p, showChannel, looksVer }: { p: Post; showChannel: boolean; looksVer: number; spoken: string }) {
   const rs = recips(p);
   const head = `<span class="t">${clock(new Date(p.ts))}</span>${chip(p.sender)}` +
     `${rs.length ? ARR + rs.slice(0, 4).map((r) => chip(r)).join(" ") + (rs.length > 4 ? ` +${rs.length - 4}` : "") : ""}` +
@@ -85,7 +86,7 @@ function Posts() {
     for (const p of S.posts) {
       const d = new Date(p.ts);
       if (d.toDateString() !== lastDay) { lastDay = d.toDateString(); rows.push(<div key={`d${p.seq}`} className="day">{dayLabel(d)}</div>); }
-      rows.push(<PostRow key={p.seq} p={p} showChannel={!S.channel} looksVer={S.looksVer} />);
+      rows.push(<PostRow key={p.seq} p={p} showChannel={!S.channel} looksVer={S.looksVer} spoken={lang()} />);
     }
     inner = rows;
   }
@@ -168,7 +169,7 @@ function GraphControls() {
 }
 
 // ---- The page -----------------------------------------------------------------------------------
-// Rendered once; only the parts above render again.
+// Rendered once, and again when the language changes. Otherwise only the parts above render again.
 export function App() {
   return (
     <>

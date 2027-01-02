@@ -248,6 +248,20 @@ it("updates rendered home rules on onboarding and subsequent launches without re
   expect(text).toContain("Write to Bea in English");
 });
 
+it("switches installed guides and role skills to a language chosen during setup", () => {
+  const home = makeTemp();
+  installHome(home, personOf("user", "the user", "they", "en"));
+  savePerson({ user: "user", name: "the user", pronoun: "they", lang: "zh-Hant", langAuto: true }, home);
+  const files = ["AGENTS.md", ".codex/CODEX.md", ".gemini/AGENTS.md", ".local/share/agentix/skills/worker/SKILL.md", ".claude/skills/orchestrate/SKILL.md"];
+  const skill = join(home, files[3]);
+  writeFileSync(skill, readFileSync(skill, "utf8") + "\nAnswer notes in Traditional Chinese.\n");
+  savePerson({ user: "user", name: "the user", pronoun: "they", lang: "de" }, home);
+  for (const file of files) expect(readFileSync(join(home, file), "utf8"), file).toContain("in German");
+  const text = readFileSync(skill, "utf8");
+  expect(text).toContain("Answer notes in Traditional Chinese.");
+  expect(text.match(/Traditional Chinese/g)).toHaveLength(1);
+});
+
 it("preserves a guide line manually restored to the default wording", () => {
   const home = makeTemp();
   installHome(home, personOf("user", "the user", "they", "en"));

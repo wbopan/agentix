@@ -257,11 +257,12 @@ export function installHost() {
   };
 }
 
-/** First-run setup named a language: the shell and the transcript switch to it at once. */
+/** First-run setup named a language: the shell and every open page switch to it at once, keeping what they show. */
 export function applyLanguage(tag: unknown) {
   setLang(tag);
   changed();
   reinitChat();
+  for (const f of S.frames.values()) if (f.ready) f.win?.Page?.setLang(lang());
 }
 
 // The chat page learns the window's size class again when it changes.

@@ -23,6 +23,7 @@ export interface PageGlobal {
   reply(id: number, status: number, text: string): void;
   init(o: Record<string, unknown>): void;
   setTheme(theme: string): void;
+  setLang(tag: string): void;
   setWindowActive?(active: boolean): void;
   setTop?(px: number): void;
   select?(channel: string): void;

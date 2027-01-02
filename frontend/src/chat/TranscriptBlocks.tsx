@@ -10,7 +10,7 @@ import { DecisionStack } from "./DecisionStack";
 import { AnsweredCard, ArtifactCard, AttachedOutputs, InteractiveCard, QuickReplies, type CardRenderCtx } from "./Cards";
 import { WidgetBlock, type WidgetRenderCtx } from "./WidgetCard";
 import {
-  boardBody, boardWho, failureLabel, formatClock, formatHoverTimestamp, formatNote, 
+  boardBody, boardWho, failureLabel, formatClock, formatHoverTimestamp, formatNote,
   splitLeadingQuote, timeSepLabel,
 } from "./format";
 import { statusGlyph } from "./phases";

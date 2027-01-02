@@ -40,6 +40,10 @@ window.Page = {
     if (o.top != null) document.documentElement.style.setProperty("--top", `${o.top}px`);
     start(loadAll);
   },
+  setLang(tag: string) {
+    setLang(tag);
+    flushSync(() => root.render(<App />));
+  },
   setTheme: applyTheme,
   setWindowActive(active: boolean) {
     document.documentElement.classList.toggle("window-blurred", !active);

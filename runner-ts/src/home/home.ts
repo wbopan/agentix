@@ -271,9 +271,11 @@ export function setupWiki(
 
 const identityFile = (home: string) => join(home, ".config", "agentix", "person");
 
-// A generated guide can also contain handwritten rules. Only replace whole lines
+const renderedSkills = (home: string) => join(home, ".local", "share", "agentix", "skills");
+
+// A generated guide or skill can also contain handwritten rules. Only replace whole lines
 // matching a known rendering, never arbitrary occurrences of a name or pronoun.
-function refreshGuides(home: string, templates: string, next: Partial<Person>): void {
+function refreshRendered(home: string, root: string, next: Partial<Person>): void {
   const saved = readObject(identityFile(home));
   const previous = personOf(
     typeof saved.user === "string" ? saved.user : undefined,
@@ -281,12 +283,16 @@ function refreshGuides(home: string, templates: string, next: Partial<Person>): 
     saved.pronoun === "he" || saved.pronoun === "she" ? saved.pronoun : "they",
     typeof saved.lang === "string" ? saved.lang : "en",
   );
-  for (const name of [...Object.keys(GUIDES), RULES]) {
-    const file = join(home, name);
+  const skills = renderedSkills(home);
+  const files = [...Object.keys(GUIDES), RULES].map((name) => [join(root, "home", name), join(home, name)]);
+  for (const name of existsSync(skills) ? readdirSync(skills) : []) {
+    files.push([join(root, "skills", name, "SKILL.md"), join(skills, name, "SKILL.md")]);
+  }
+  for (const [template, file] of files) {
     const stat = lstatSync(file, { throwIfNoEntry: false });
-    if (!stat?.isFile() || !existsSync(join(templates, name))) continue;
+    if (!stat?.isFile() || !existsSync(template)) continue;
     const replacements = new Map<string, string>();
-    for (const line of readFileSync(join(templates, name), "utf8").split("\n")) {
+    for (const line of readFileSync(template, "utf8").split("\n")) {
       if (!line.includes("{{")) continue;
       replacements.set(render(line, previous), render(line, next));
     }
@@ -297,7 +303,7 @@ function refreshGuides(home: string, templates: string, next: Partial<Person>): 
 }
 
 export function savePerson(identity: { user: string; name: string; pronoun: Pronoun; lang: string; langAuto?: boolean }, home = HOME): void {
-  refreshGuides(home, join(repoRoot(), "home"), personOf(identity.user, identity.name, identity.pronoun, identity.lang));
+  refreshRendered(home, repoRoot(), personOf(identity.user, identity.name, identity.pronoun, identity.lang));
   const { langAuto = false, ...saved } = identity;
   writeAtomic(identityFile(home), JSON.stringify({ ...readObject(identityFile(home)), ...saved, lang_auto: langAuto }) + "\n", 0o600);
 }
@@ -313,7 +319,7 @@ export function installHome(
   const root = opts.repoDir ?? repoRoot();
   const templates = join(root, "home");
   const skillsRoot = join(root, "skills");
-  refreshGuides(home, templates, person);
+  refreshRendered(home, root, person);
 
   for (const [name, mounts] of Object.entries(GUIDES)) {
     const own = join(home, name);
@@ -327,7 +333,7 @@ export function installHome(
     for (const mount of mounts) linkIfAbsent(join(home, mount), own, notes);
   }
 
-  const rendered = join(home, ".local", "share", "agentix", "skills");
+  const rendered = renderedSkills(home);
   if (existsSync(skillsRoot)) {
     const skillNames = readdirSync(skillsRoot).sort();
     for (const skillName of skillNames) {

@@ -163,6 +163,7 @@ window.addEventListener("resize", measure);
       });
     }
   },
+  setLang(tag: string) { setLang(tag); render(); },
   setTheme: applyTheme,
   setWindowActive(active: boolean) {
     document.documentElement.classList.toggle("window-blurred", !active);

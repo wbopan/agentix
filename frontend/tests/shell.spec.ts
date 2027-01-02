@@ -1603,3 +1603,33 @@ test("the client follows the browser's language unless the person chose one", as
   expect(await open("ja", true)).toEqual({ signInButton: "Se connecter", lang: "fr", placeholder: "Posez votre question" });
   expect(await open("ja", false)).toEqual({ signInButton: "サインイン", lang: "ja", placeholder: "何でも聞いてください" });
 });
+
+test("a language chosen during setup reaches the pages already open and keeps what they show", async ({ browser }) => {
+  const board = await startHub({ id: "user", name: "the user", lang: "zh-Hant", langAuto: true });
+  const context = await browser.newContext({ locale: "fr-FR" });
+  const page = await context.newPage();
+  try {
+    await page.goto(board.url + "/?token=" + encodeURIComponent(board.token));
+    const channels = page.frameLocator('#frames iframe[src="/app/channels.html"]');
+    const wiki = page.frameLocator('#frames iframe[src="/app/pages.html"]');
+    await page.click('a[href="#/channels"]');
+    await expect(channels.locator("#chans")).toHaveAttribute("aria-label", "Canaux");
+    await channels.locator("#gset").click();
+    await expect(channels.locator("#gcard")).toBeVisible();
+    await page.click('a[href="#/wiki"]');
+    await expect(wiki.locator("html")).toHaveAttribute("lang", "fr");
+    await wiki.locator("body").evaluate(() => { (window as any).kept = true; });
+    await page.evaluate(() => { location.hash = "#/chat/home-everything"; });
+    const setup = page.locator("section.setup");
+    await setup.locator('select[name="lang"]').selectOption("de");
+    await setup.getByRole("button", { name: "Passer" }).click();
+    await expect(setup).toHaveCount(0);
+    for (const root of [page.locator("html"), chatFrame(page).locator("html"), channels.locator("html"), wiki.locator("html")]) {
+      await expect(root).toHaveAttribute("lang", "de");
+    }
+    await page.click('a[href="#/channels"]');
+    await expect(channels.locator("#chans")).toHaveAttribute("aria-label", "Kanäle");
+    await expect(channels.locator("#gcard")).toBeVisible();
+    expect(await wiki.locator("body").evaluate(() => (window as any).kept)).toBe(true);
+  } finally { await context.close(); await board.close(); }
+});
