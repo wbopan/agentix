@@ -14,6 +14,7 @@ import { openAgentDetail } from "./detail";
 import { homeShortcut, openFind, pageOf, PAGES } from "./host";
 import { lookOf, stateOf } from "./looks";
 import { changed, chatCovered, getDraft, removePendingAnnotation, routeChat, S, setDraft, touch, updatePendingAnnotationNote, useShell } from "./store";
+import { t } from "../shared/i18n";
 
 const Icon = ({ children }: { children: ReactNode }) => <svg viewBox="0 0 24 24" aria-hidden="true">{children}</svg>;
 const Mark = ({ html, className }: { html: string; className: string }) => <span className={className} dangerouslySetInnerHTML={{ __html: html }} />;
@@ -26,7 +27,7 @@ function AgentRow({ conv, child }: { conv: string; child: boolean }) {
     <a className={`row agent${child ? " child" : ""}${on ? " on" : ""}`} href={`#/chat/${encodeURIComponent(conv)}`}>
       <Mark className="row-mark" html={Badge.svg(lookOf(conv), 26)} />
       <span className="row-text">
-        <span className="row-title">{plain(s.title) || S.agents[conv] || "Untitled"}</span>
+        <span className="row-title">{plain(s.title) || S.agents[conv] || t("Untitled")}</span>
         <span className="row-sub">{plain(s.preview)}</span>
       </span>
     </a>
@@ -74,7 +75,7 @@ function Agents() {
 function Side() {
   const r = S.route.name;
   return (
-    <aside id="side" aria-label="Navigation">
+    <aside id="side" aria-label={t("Navigation")}>
       <div className="brand">
         <span className="brand-name">Agentix</span>
 
@@ -83,13 +84,13 @@ function Side() {
         {S.homeID && <AgentRow conv={S.homeID} child={false} />}
         <a className={`row${r === "channels" ? " on" : ""}`} href="#/channels" data-route="channels">
           <span className="row-sym"><Icon><path d="M9 3 7 21M17 3l-2 18M4 8.5h17M3 15.5h17" /></Icon></span>
-          <span className="row-text"><span className="row-title">Channels</span></span>
+          <span className="row-text"><span className="row-title">{t("Channels")}</span></span>
         </a>
         <a className={`row${r === "wiki" ? " on" : ""}`} href="#/wiki" data-route="wiki">
           <span className="row-sym"><Icon><path d="M5 4.5h9.5a2 2 0 0 1 2 2v13H7a2 2 0 0 1-2-2Z" /><path d="M5 17.5a2 2 0 0 1 2-2h9.5" /></Icon></span>
-          <span className="row-text"><span className="row-title">Wiki</span></span>
+          <span className="row-text"><span className="row-title">{t("Wiki")}</span></span>
         </a>
-        <div className="side-head">Agents</div>
+        <div className="side-head">{t("Agents")}</div>
         <Agents />
       </nav>
     </aside>
@@ -105,20 +106,20 @@ function Bar() {
   if (r.name === "chat") {
     const s = S.sessions.get(r.id) || (S.chat && S.chat.id === r.id ? S.chat.state : null);
     mark = Badge.svg(lookOf(r.id), 28);
-    title = plain(s && s.title) || "Conversation";
+    title = plain(s && s.title) || t("Conversation");
     sub = (s && s.cwd) || "";
-  } else title = r.name === "channels" ? "Channels" : r.name === "wiki" ? "Wiki" : S.note || "Waiting for Everything";
+  } else title = r.name === "channels" ? t("Channels") : r.name === "wiki" ? t("Wiki") : S.note || t("Waiting for Everything");
   useEffect(() => { document.title = `${title} - Agentix`; });
   const chat = routeChat();
   const working = !!(chat && chat.state.working);
   const readOnly = !!(chat && (chat.state.canSend === false || chat.state.subagent));
   return (
     <header id="bar">
-      <button className="icon-btn" id="menu" type="button" aria-label="Show navigation" onClick={() => { S.drawer = true; changed(); }}>
+      <button className="icon-btn" id="menu" type="button" aria-label={t("Show navigation")} onClick={() => { S.drawer = true; changed(); }}>
         <Icon><path d="M4 7h16M4 12h16M4 17h16" /></Icon>
       </button>
       <span id="bar-mark" role={r.name === "chat" ? "button" : undefined} tabIndex={r.name === "chat" ? 0 : undefined}
-        aria-label={r.name === "chat" ? "Open agent details" : undefined}
+        aria-label={r.name === "chat" ? t("Open agent details") : undefined}
         style={r.name === "chat" ? { cursor: "pointer" } : undefined}
         onClick={r.name === "chat" ? () => { void openAgentDetail(r.id, "status"); } : undefined}
         onKeyDown={r.name === "chat" ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void openAgentDetail(r.id, "status"); } } : undefined}
@@ -129,11 +130,11 @@ function Bar() {
         onKeyDown={r.name === "chat" ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void openAgentDetail(r.id, "status"); } } : undefined}>
         <span id="bar-title">{title}</span><span id="bar-sub">{sub.replace(/^\/(?:home|Users)\/[^/]+/, "~")}</span>
       </span>
-      {chat?.loaded && <button className="icon-btn" id="find" type="button" aria-label="Find in conversation"
-        title="Find in conversation" aria-expanded={!!S.find} onClick={openFind}>
+      {chat?.loaded && <button className="icon-btn" id="find" type="button" aria-label={t("Find in conversation")}
+        title={t("Find in conversation")} aria-expanded={!!S.find} onClick={openFind}>
         <Icon><circle cx="10" cy="10" r="6.5" /><path d="m15 15 5.5 5.5" /></Icon>
       </button>}
-      <button className="icon-btn" id="recycle" type="button" aria-label="Recycle context" title="Recycle context"
+      <button className="icon-btn" id="recycle" type="button" aria-label={t("Recycle context")} title={t("Recycle context")}
         hidden={!(r.name === "chat" && isBoardAgent(r.id) && !S.archivedSessions.has(r.id) && !readOnly)} disabled={S.sending || working} onClick={() => recycle()}>
         <Icon><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></Icon>
       </button>
@@ -166,20 +167,20 @@ function FindBar() {
       api.findStep(e.shiftKey ? -1 : 1);
     }
   }}>
-    <input ref={field} id="find-text" type="text" placeholder="Find in conversation" aria-label="Find in conversation"
+    <input ref={field} id="find-text" type="text" placeholder={t("Find in conversation")} aria-label={t("Find in conversation")}
       value={find.query} onChange={e => { find.query = e.target.value; changed(); }} />
-    <span role="status">{find.query && (find.total ? `${find.index} / ${find.total}${find.hasOlder ? "+" : ""}` : "No matches")}</span>
+    <span role="status">{find.query && (find.total ? `${find.index} / ${find.total}${find.hasOlder ? "+" : ""}` : t("No matches"))}</span>
     {find.hasOlder && find.query && <button type="button" className="find-earlier" disabled={!!chat?.loadingOlder} onClick={() => {
       api.searchEarlier();
       field.current?.focus({ preventScroll: true });
-    }}>{chat?.loadingOlder ? "Searching…" : chat?.olderFailed ? "Retry search" : "Search earlier"}</button>}
-    <button type="button" className="icon-btn" aria-label="Previous match" disabled={!find.total} onClick={() => api.findStep(-1)}>
+    }}>{chat?.loadingOlder ? t("Searching…") : chat?.olderFailed ? t("Retry search") : t("Search earlier")}</button>}
+    <button type="button" className="icon-btn" aria-label={t("Previous match")} disabled={!find.total} onClick={() => api.findStep(-1)}>
       <Icon><path d="m6 15 6-6 6 6" /></Icon>
     </button>
-    <button type="button" className="icon-btn" aria-label="Next match" disabled={!find.total} onClick={() => api.findStep(1)}>
+    <button type="button" className="icon-btn" aria-label={t("Next match")} disabled={!find.total} onClick={() => api.findStep(1)}>
       <Icon><path d="m6 9 6 6 6-6" /></Icon>
     </button>
-    <button type="button" className="icon-btn" aria-label="Close find" onClick={close}>
+    <button type="button" className="icon-btn" aria-label={t("Close find")} onClick={close}>
       <Icon><path d="m6 6 12 12M6 18 18 6" /></Icon>
     </button>
   </div>;
@@ -195,7 +196,7 @@ function Frames() {
           ref={(el) => { f.el = el; }} />
       ))}
       {S.route.name === "chat" && S.below && <button type="button" className="icon-btn chat-tail"
-        aria-label="Jump to latest" data-badge={S.below.badge} onClick={() => toChat({ type: "command", name: "scrollToBottom" })}>
+        aria-label={t("Jump to latest")} data-badge={S.below.badge} onClick={() => toChat({ type: "command", name: "scrollToBottom" })}>
         <Icon><path d="M12 4v16m-7-7 7 7 7-7" /></Icon>
         {S.below.badge && <span>{S.below.badge === "unread" && S.below.count > 1 ? S.below.count : ""}</span>}
       </button>}
@@ -334,18 +335,18 @@ function Composer() {
   return (
     <form id="composer" hidden={r.name !== "chat"} autoComplete="off" onSubmit={(e: FormEvent) => { e.preventDefault(); void submit(false); }}>
       {inspected ? (
-        <div className="composer-ann-inspector" role="dialog" aria-label="Annotation details">
+        <div className="composer-ann-inspector" role="dialog" aria-label={t("Annotation details")}>
           <div className="composer-ann-insp-head">
-            <span>{inspected.source.label || "Annotation"}</span>
-            <button type="button" className="composer-quote-clear" aria-label="Close" onClick={() => setInspectId(null)}>×</button>
+            <span>{inspected.source.label || t("Annotation")}</span>
+            <button type="button" className="composer-quote-clear" aria-label={t("Close")} onClick={() => setInspectId(null)}>×</button>
           </div>
           {inspected.excerpt ? <div className="composer-ann-insp-excerpt">{inspected.excerpt}</div> : null}
           <input
             type="text"
             className="composer-ann-insp-input"
             value={inspectNote}
-            placeholder="Reply"
-            aria-label="Edit annotation note"
+            placeholder={t("Reply")}
+            aria-label={t("Edit annotation note")}
             onChange={(e) => setInspectNote(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -361,10 +362,10 @@ function Composer() {
           />
           <div className="composer-ann-insp-actions">
             <button type="button" className="composer-ann-insp-btn danger" onClick={() => { removePendingAnnotation(inspected.id, r); setInspectId(null); }}>
-              Remove
+              {t("Remove")}
             </button>
             <button type="button" className="composer-ann-insp-btn primary" onClick={() => { updatePendingAnnotationNote(inspected.id, inspectNote, r); setInspectId(null); }}>
-              Save
+              {t("Save")}
             </button>
           </div>
         </div>
@@ -372,7 +373,7 @@ function Composer() {
       <div className="composer-box">
         <div className="composer-field">
           {annotations.length ? (
-            <div className="composer-ann-shelf" role="list" aria-label="Annotations">
+            <div className="composer-ann-shelf" role="list" aria-label={t("Annotations")}>
               {annotations.map((ann) => (
                 <div
                   key={ann.id}
@@ -398,21 +399,21 @@ function Composer() {
                   <button
                     className="composer-quote-clear"
                     type="button"
-                    aria-label="Remove quote"
+                    aria-label={t("Remove quote")}
                     onClick={(e) => { e.stopPropagation(); removePendingAnnotation(ann.id, r); }}
                   >×</button>
                 </div>
               ))}
             </div>
           ) : null}
-          <textarea id="draft" ref={area} rows={1} aria-label="Message" value={draft} disabled={readOnly}
-            placeholder={readOnly ? "This conversation takes no messages" : "Ask anything"}
+          <textarea id="draft" ref={area} rows={1} aria-label={t("Message")} value={draft} disabled={readOnly}
+            placeholder={readOnly ? t("This conversation takes no messages") : t("Ask anything")}
             onChange={(e) => { recall(null); setDraft({ text: e.target.value }, r); }} onKeyDown={keyDown} />
         </div>
         <div className="composer-row">
           <label className="model-pick" hidden={!groups.length}>
             <span id="model-name">{label}</span>
-            <select id="model" aria-label="Model" value={value} onChange={(e) => pick(e.target.value)}>
+            <select id="model" aria-label={t("Model")} value={value} onChange={(e) => pick(e.target.value)}>
               {groups.map((g, i) => {
                 const options = g.items.map((o) => <option key={o.value} value={o.value}>{o.label}</option>);
                 return g.group ? <optgroup key={g.group} label={g.group}>{options}</optgroup> : <Fragment key={i}>{options}</Fragment>;
@@ -422,18 +423,18 @@ function Composer() {
           <span className="composer-note" id="composer-note" role="status">{S.note}</span>
           {S.canContinue && !working && !readOnly && !canSend &&
             <button className="continue-btn" type="button" disabled={S.sending}
-              onClick={() => toChat({ type: "command", name: "continueTurn" })}>Continue</button>}
+              onClick={() => toChat({ type: "command", name: "continueTurn" })}>{t("Continue")}</button>}
           {(clipped || expanded) && <button type="button" className="icon-btn" aria-controls="draft" aria-expanded={expanded}
-            aria-label={expanded ? "Collapse message" : "Expand message"} onClick={() => {
+            aria-label={expanded ? t("Collapse message") : t("Expand message")} onClick={() => {
               expand(!expanded);
               area.current?.focus({ preventScroll: true });
             }}>
             <Icon><path d={expanded ? "M5 13h6v6M19 11h-6V5M11 13l-7 7m9-9 7-7" : "M9 20H4v-5M15 4h5v5M4 20l6-6m4-4 6-6"} /></Icon>
           </button>}
-          <button className="round-btn" id="stop" type="button" aria-label="Stop" hidden={!working} onClick={() => toChat({ type: "command", name: "stop" })}>
+          <button className="round-btn" id="stop" type="button" aria-label={t("Stop")} hidden={!working} onClick={() => toChat({ type: "command", name: "stop" })}>
             <Icon><rect x="7" y="7" width="10" height="10" rx="2" /></Icon>
           </button>
-          <button className="round-btn send" id="send" type="submit" aria-label="Send" disabled={S.sending || !canSend || readOnly}>
+          <button className="round-btn send" id="send" type="submit" aria-label={t("Send")} disabled={S.sending || !canSend || readOnly}>
             <Icon><path d="M12 19V5M6 11l6-6 6 6" /></Icon>
           </button>
         </div>
@@ -447,7 +448,7 @@ function Lightbox() {
   const close = () => { S.lightbox = ""; changed(); };
   return createPortal(
     <div id="lightbox" role="dialog" aria-modal="true" onClick={(e) => { if (e.target === e.currentTarget) close(); }}>
-      <button type="button" className="lightbox-close" aria-label="Close" onClick={close}>×</button>
+      <button type="button" className="lightbox-close" aria-label={t("Close")} onClick={close}>×</button>
       <img alt="" src={S.lightbox} />
     </div>,
     document.body,

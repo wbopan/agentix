@@ -427,16 +427,16 @@ final class VoiceAudioCapture: @unchecked Sendable {
         lock.unlock()
 
         guard let resolved = CoreAudioInputHAL.resolveCaptureDevice(preferredUID: preferred) else {
-            throw NSError(domain: "SwarmVoice", code: 1, userInfo: [NSLocalizedDescriptionKey: "Microphone unavailable"])
+            throw NSError(domain: "SwarmVoice", code: 1, userInfo: [NSLocalizedDescriptionKey: "Microphone unavailable".localized])
         }
         let deviceID = resolved.deviceID
         guard let asbd = CoreAudioInputHAL.inputStreamFormat(for: deviceID) else {
-            throw NSError(domain: "SwarmVoice", code: 2, userInfo: [NSLocalizedDescriptionKey: "Microphone format unavailable"])
+            throw NSError(domain: "SwarmVoice", code: 2, userInfo: [NSLocalizedDescriptionKey: "Microphone format unavailable".localized])
         }
         let sampleRate = asbd.mSampleRate > 0 ? asbd.mSampleRate : CoreAudioInputHAL.nominalSampleRate(for: deviceID)
         let speechGainEnabled = Prefs.bool(Prefs.voiceSpeechGain, default: SettingsDefaults.voiceSpeechGain)
         guard let resampler = VoicePCMResampler(sourceSampleRate: sampleRate, enableSpeechGain: speechGainEnabled) else {
-            throw NSError(domain: "SwarmVoice", code: 3, userInfo: [NSLocalizedDescriptionKey: "Audio converter unavailable"])
+            throw NSError(domain: "SwarmVoice", code: 3, userInfo: [NSLocalizedDescriptionKey: "Audio converter unavailable".localized])
         }
 
         var ioProcID: AudioDeviceIOProcID?
@@ -449,7 +449,7 @@ final class VoiceAudioCapture: @unchecked Sendable {
             throw NSError(
                 domain: "SwarmVoice",
                 code: Int(createStatus),
-                userInfo: [NSLocalizedDescriptionKey: "Could not open microphone"]
+                userInfo: [NSLocalizedDescriptionKey: "Could not open microphone".localized]
             )
         }
 
@@ -459,7 +459,7 @@ final class VoiceAudioCapture: @unchecked Sendable {
             throw NSError(
                 domain: "SwarmVoice",
                 code: Int(startStatus),
-                userInfo: [NSLocalizedDescriptionKey: "Could not start microphone"]
+                userInfo: [NSLocalizedDescriptionKey: "Could not start microphone".localized]
             )
         }
 
@@ -608,10 +608,10 @@ final class VoiceAudioCapture: @unchecked Sendable {
         let newEngine = AVAudioEngine()
         let inputNode = newEngine.inputNode
         guard let inputFormat = Self.resolveInputFormat(for: inputNode, engine: newEngine) else {
-            throw NSError(domain: "SwarmVoice", code: 1, userInfo: [NSLocalizedDescriptionKey: "Microphone unavailable"])
+            throw NSError(domain: "SwarmVoice", code: 1, userInfo: [NSLocalizedDescriptionKey: "Microphone unavailable".localized])
         }
         guard let resampler = VoicePCMResampler(sourceSampleRate: inputFormat.sampleRate) else {
-            throw NSError(domain: "SwarmVoice", code: 2, userInfo: [NSLocalizedDescriptionKey: "Audio converter unavailable"])
+            throw NSError(domain: "SwarmVoice", code: 2, userInfo: [NSLocalizedDescriptionKey: "Audio converter unavailable".localized])
         }
 
         try inputNode.__installTap(onBus: 0, bufferSize: 2048, format: inputFormat, error: ()) { [weak self] buffer, _ in

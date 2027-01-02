@@ -176,7 +176,7 @@ struct ChatView: View {
     private var offlineNotice: String? {
         guard let state = detail?.state, state.offline == true else { return nil }
         let owner = state.machine ?? model.overviewBySession[sessionID]?.workspace.machine ?? API.machine(of: sessionID)
-        guard let owner, !owner.isEmpty else { return "Machine offline" }
+        guard let owner, !owner.isEmpty else { return "Machine offline".localized }
         let name = nav.machines.first { $0.id == owner && !$0.name.isEmpty }?.name ?? owner
         return "\(name) is offline"
     }

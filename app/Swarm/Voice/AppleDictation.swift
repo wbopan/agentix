@@ -9,9 +9,9 @@ final class AppleDictation {
 
         var errorDescription: String? {
             switch self {
-            case .unsupported: "Dictation is unavailable for this language. Choose another in Voice & Input."
-            case .assets: "Couldn’t install dictation files. Check your connection and free storage, then retry."
-            case .audio: "Couldn’t prepare audio for dictation."
+            case .unsupported: "Dictation is unavailable for this language. Choose another in Voice & Input.".localized
+            case .assets: "Couldn’t install dictation files. Check your connection and free storage, then retry.".localized
+            case .audio: "Couldn’t prepare audio for dictation.".localized
             }
         }
     }

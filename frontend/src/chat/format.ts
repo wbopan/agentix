@@ -1,8 +1,7 @@
 // Pure formatting, StepText, board communication parsing, time/day separators, explicit messaging
 // normalization, and artifact/quote helpers shared across the chat frontend.
 import type { AttachedOutput, BoardPost, ChatItem, MemberLook, RawBoardPost, ToolInfo, WidgetPayload } from "./types";
-
-export type Lang = "en" | "zh";
+import { date, t } from "../shared/i18n";
 
 type StepLike = Partial<ChatItem>;
 
@@ -14,17 +13,15 @@ export interface CardButtonSpec {
   style?: string;
 }
 
-export const L = (lang: Lang, en: string, zh: string) => (lang === "zh" ? zh : en);
-
 // Only summarize explicit failures. A trace can quote unrelated errors deeper in its output.
-export function failureLabel(text: string, lang: Lang): string {
+export function failureLabel(text: string): string {
   const line = text.slice(0, 256).split("\n", 1)[0];
   if (/\b(?:HTTP\s*429|too many requests|rate[ -]limit(?:ed| exceeded)?)\b|请求过于频繁|限流/i.test(line))
-    return L(lang, "Rate limited", "请求受限");
+    return t("Rate limited");
   if (/\b(?:context_length_exceeded|context (?:length|window|limit) (?:exceeded|reached|is full)|exceeds? (?:the )?(?:maximum )?context length)\b|上下文(?:过长|已满)/i.test(line))
-    return L(lang, "Context limit reached", "上下文已满");
+    return t("Context limit reached");
   if (/\b(?:request timed out|deadline exceeded|ETIMEDOUT|gateway timeout)\b|请求超时/i.test(line))
-    return L(lang, "Timed out", "请求超时");
+    return t("Timed out");
   return "";
 }
 
@@ -179,15 +176,12 @@ export function formatSpan(seconds: number): string {
 export function formatNote(text: unknown): string {
   const s = String(text || "");
   const idx = s.indexOf(" timer: Timer has expired");
-  if (idx >= 0) return `Timer "${s.slice(0, idx)}" went off`;
-  if (s.endsWith(" finished")) return `Background task "${s.slice(0, -9)}" finished`;
+  if (idx >= 0) return t("Timer \"{name}\" went off", { name: s.slice(0, idx) });
+  if (s.endsWith(" finished")) return t("Background task \"{name}\" finished", { name: s.slice(0, -9) });
   return s;
 }
 
 export const TIME_SEP_GAP = 15 * 60;
-const WEEKDAYS_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const WEEKDAYS_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-export const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 export function dayStamp(ts: number): number {
   const d = new Date(ts * 1000);
@@ -202,50 +196,46 @@ export function formatClock(ts: unknown): string {
 
 // Resolve undated times on hover, using today's date in the source zone.
 // The browser applies the local daylight-saving offset on the indicated date.
-export function localClock(value: string, hours: number, lang: Lang) {
+export function localClock(value: string, hours: number) {
   const offset = hours * 3_600_000;
   const fixed = value.includes("T");
   const day = fixed ? value.slice(0, 10) : new Date(Date.now() + offset).toISOString().slice(0, 10);
   const local = new Date(Date.parse(day + "T" + value.slice(-5) + "Z") - offset);
   const wall = new Date(local.getTime() - local.getTimezoneOffset() * 60000).toISOString();
   const localDay = wall.slice(0, 10);
-  const shift = fixed || localDay === day ? "" : localDay > day ? L(lang, " next day", " 次日") : L(lang, " previous day", " 前一天");
-  return L(lang, "Local time ", "本地时间 ") + (fixed ? localDay + " " : "") + wall.slice(11, 16) + shift;
+  const time = (fixed ? localDay + " " : "") + wall.slice(11, 16);
+  if (fixed || localDay === day) return t("Local time {time}", { time });
+  return localDay > day ? t("Local time {time} next day", { time }) : t("Local time {time} previous day", { time });
 }
 
-export function dayHeading(ts: unknown, lang: Lang): string {
+export function dayHeading(ts: unknown): string {
   if (typeof ts !== "number" || !ts) return "";
   const d = new Date(ts * 1000);
   const now = new Date();
   const days = Math.round((dayStamp(now.getTime() / 1000) - dayStamp(ts)) / 86400000);
-  if (days === 0) return L(lang, "Today", "今天");
-  if (days === 1) return L(lang, "Yesterday", "昨天");
-  if (days > 1 && days < 7) return lang === "zh" ? WEEKDAYS_ZH[d.getDay()] : WEEKDAYS_EN[d.getDay()];
-  if (lang === "zh") {
-    const md = `${d.getMonth() + 1}月${d.getDate()}日`;
-    return d.getFullYear() === now.getFullYear() ? md : `${d.getFullYear()}年${md}`;
-  }
-  const md = `${MONTHS_EN[d.getMonth()]} ${d.getDate()}`;
-  return d.getFullYear() === now.getFullYear() ? md : `${md}, ${d.getFullYear()}`;
+  if (days === 0) return t("Today");
+  if (days === 1) return t("Yesterday");
+  if (days > 1 && days < 7) return date(d, { weekday: "short" });
+  return date(d, { month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
 }
 
-export function timeSepLabel(ts: unknown, since: unknown, lang: Lang): string {
+export function timeSepLabel(ts: unknown, since: unknown): string {
   if (typeof ts !== "number" || !ts) return "";
   const clock = formatClock(ts);
   const cur = dayStamp(ts);
   if (typeof since === "number" && since > 0) {
-    if (cur !== dayStamp(since)) return `${dayHeading(ts, lang)} ${clock}`.trim();
+    if (cur !== dayStamp(since)) return `${dayHeading(ts)} ${clock}`.trim();
     if (ts - since >= TIME_SEP_GAP) return clock;
     return "";
   }
-  return cur !== dayStamp(Date.now() / 1000) ? `${dayHeading(ts, lang)} ${clock}`.trim() : "";
+  return cur !== dayStamp(Date.now() / 1000) ? `${dayHeading(ts)} ${clock}`.trim() : "";
 }
 
-export function formatHoverTimestamp(ts: unknown, lang: Lang): string {
+export function formatHoverTimestamp(ts: unknown): string {
   if (typeof ts !== "number" || !ts) return "";
   const clock = formatClock(ts);
   if (!clock) return "";
-  const heading = dayHeading(ts, lang);
+  const heading = dayHeading(ts);
   return heading ? `${heading} ${clock}` : clock;
 }
 
@@ -344,7 +334,6 @@ export function findCardButton(
   card: Record<string, unknown> | null | undefined,
   actionId: string,
   cardDesign: Record<string, unknown> | null | undefined,
-  lang: Lang,
 ): CardButtonSpec | null {
   if (!actionId) return null;
   if (card && Array.isArray(card.blocks)) {
@@ -357,8 +346,8 @@ export function findCardButton(
   }
   if (cardDesign && typeof cardDesign === "object") {
     if (actionId === "dismiss") {
-      const dismissLbl = String(cardDesign.dismiss_label || cardDesign.dismissLabel || "").trim() || L(lang, "Later", "稍后再说");
-      return { id: "dismiss", label: dismissLbl, done_label: L(lang, "Deferred", "已暂缓"), style: "default" };
+      const dismissLbl = String(cardDesign.dismiss_label || cardDesign.dismissLabel || "").trim() || t("Later");
+      return { id: "dismiss", label: dismissLbl, done_label: t("Deferred"), style: "default" };
     }
     if (Array.isArray(cardDesign.options)) {
       for (let i = 0; i < cardDesign.options.length; i += 1) {
@@ -367,7 +356,7 @@ export function findCardButton(
         const oid = String(opt.id || opt.button_id || opt.button || opt.value || opt.key || `opt_${i + 1}`).trim();
         if (oid && oid === actionId) {
           const lbl = String(opt.label || opt.title || opt.text || oid).trim();
-          return { id: oid, label: lbl, done_label: L(lang, `Selected ${lbl}`, `已选择 ${lbl}`), style: "primary" };
+          return { id: oid, label: lbl, done_label: t("Selected {label}", { label: lbl }), style: "primary" };
         }
       }
     }
@@ -526,11 +515,11 @@ export function fileOutputSub(ref: unknown): string {
   const base = parts[parts.length - 1] || clean;
   const extM = /\.([A-Za-z0-9]{1,8})$/.exec(base);
   const extMap: Record<string, string> = {
-    md: "Markdown", txt: "Text", pdf: "PDF", json: "JSON", yaml: "YAML", yml: "YAML",
+    md: "Markdown", txt: t("Text"), pdf: "PDF", json: "JSON", yaml: "YAML", yml: "YAML",
     html: "HTML", css: "CSS", js: "JavaScript", ts: "TypeScript", py: "Python", swift: "Swift",
-    csv: "CSV", zip: "Archive", tar: "Archive", gz: "Archive",
+    csv: "CSV", zip: t("Archive file"), tar: t("Archive file"), gz: t("Archive file"),
   };
-  const kindLabel = extM ? (extMap[extM[1].toLowerCase()] || extM[1].toUpperCase()) : "File";
+  const kindLabel = extM ? (extMap[extM[1].toLowerCase()] || extM[1].toUpperCase()) : t("File");
   const dir = parts.length > 2 ? parts.slice(-3, -1).join("/") : (parts.length === 2 ? parts[0] : "");
   return dir ? `${kindLabel} / ${dir}` : kindLabel;
 }
@@ -547,9 +536,9 @@ export function parseCardTimestampMs(obj: Record<string, unknown> | null | undef
   return 0;
 }
 
-export function formatCardCountdown(targetMs: number, lang: Lang): string {
+export function formatCardCountdown(targetMs: number): string {
   const diff = Math.round((targetMs - Date.now()) / 1000);
-  if (diff <= 0) return L(lang, "Expired", "已到期");
+  if (diff <= 0) return t("Expired");
   if (diff < 3600) {
     const m = Math.floor(diff / 60);
     const s = diff % 60;
@@ -557,19 +546,19 @@ export function formatCardCountdown(targetMs: number, lang: Lang): string {
   }
   const h = Math.floor(diff / 3600);
   const m = Math.floor((diff % 3600) / 60);
-  return m ? L(lang, `${h}h ${m}m`, `${h} 小时 ${m} 分`) : L(lang, `${h}h`, `${h} 小时`);
+  return m ? t("{h}h {m}m", { h, m }) : t("{h}h", { h });
 }
 
-export function formatCardRelative(targetMs: number, lang: Lang): string {
+export function formatCardRelative(targetMs: number): string {
   const diff = Math.round((targetMs - Date.now()) / 60000);
-  if (Math.abs(diff) < 1) return L(lang, "Just now", "刚刚");
+  if (Math.abs(diff) < 1) return t("Just now");
   if (diff > 0) {
-    if (diff < 60) return L(lang, `in ${diff}m`, `${diff} 分钟后`);
+    if (diff < 60) return t("in {m}m", { m: diff });
     const h = Math.round(diff / 60);
-    return L(lang, `in ${h}h`, `${h} 小时后`);
+    return t("in {h}h", { h });
   }
   const ago = -diff;
-  if (ago < 60) return L(lang, `${ago}m ago`, `${ago} 分钟前`);
+  if (ago < 60) return t("{m}m ago", { m: ago });
   const h = Math.round(ago / 60);
-  return L(lang, `${h}h ago`, `${h} 小时前`);
+  return t("{h}h ago", { h });
 }

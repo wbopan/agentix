@@ -108,7 +108,7 @@ private struct TraceOutputBlock: View {
         let tail = preferTail != swapped
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
-                Text(label).fontWeight(.medium)
+                Text(label.localized).fontWeight(.medium)
                 if count > 1 { Text("\(count) lines").monospacedDigit() }
                 Spacer(minLength: 0)
                 if long {
@@ -276,7 +276,7 @@ private struct TraceConsoleStream: View {
         VStack(alignment: .leading, spacing: 0) {
             Divider()
             HStack {
-                Text(name).foregroundStyle(Color.ink2)
+                Text(name.localized).foregroundStyle(Color.ink2)
                 Spacer()
                 if long {
                     if !expanded { Button(end ? "Start" : "End") { swapped.toggle() } }

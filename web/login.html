@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{lang}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -37,9 +37,9 @@
 <form method="post" action="/login">
   <img src="/icon.svg" alt="">
   <h1>Agentix</h1>
-  <input name="token" type="password" placeholder="Token" autocomplete="current-password" required autofocus aria-label="Token">
-  <p class="failed" role="alert">That token is not right.</p>
-  <button type="submit">Sign In</button>
+  <input name="token" type="password" placeholder="{{Token}}" autocomplete="current-password" required autofocus aria-label="{{Token}}">
+  <p class="failed" role="alert">{{That token is not right.}}</p>
+  <button type="submit">{{Sign In}}</button>
 </form>
 </body>
 </html>

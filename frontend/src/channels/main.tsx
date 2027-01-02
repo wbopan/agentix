@@ -17,6 +17,7 @@ import { setFlush } from "./dom";
 import { attachGraph, pinchFromApp } from "./graph";
 import { applyTheme, attachSync, select, start } from "./sync";
 import { App } from "./ui";
+import { setLang } from "../shared/i18n";
 
 const root = createRoot(document.getElementById("app")!);
 // The diagram and the graph measure what React just drew: it draws synchronously.
@@ -27,8 +28,9 @@ attachSync();
 
 window.Page = {
   reply,
-  init(o: { platform?: string; theme?: string; top?: number; windowActive?: boolean; launch?: { channel?: string } }) {
+  init(o: { platform?: string; lang?: string; theme?: string; top?: number; windowActive?: boolean; launch?: { channel?: string } }) {
     S.platform = o.platform || "ios";
+    setLang(o.lang);
     S.channel = (o.launch && o.launch.channel) || null;
     document.documentElement.dataset.platform = S.platform;
     applyTheme(o.theme || "light");
@@ -37,6 +39,10 @@ window.Page = {
     }
     if (o.top != null) document.documentElement.style.setProperty("--top", `${o.top}px`);
     start(loadAll);
+  },
+  setLang(tag: string) {
+    setLang(tag);
+    flushSync(() => root.render(<App />));
   },
   setTheme: applyTheme,
   setWindowActive(active: boolean) {

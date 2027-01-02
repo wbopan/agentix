@@ -38,7 +38,7 @@ final class ToastCenter {
         manager?.registerUndo(withTarget: target) { [weak self, id = notice.id] _ in
             MainActor.assumeIsolated { self?.perform(id) }
         }
-        manager?.setActionName(name)
+        manager?.setActionName(name.localized)
     }
 
     func perform(_ id: UUID) {

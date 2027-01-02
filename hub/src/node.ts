@@ -130,7 +130,7 @@ export interface HostOptions {
   data: string;
   token?: string;
   /** The person the board works for: id (what agents write in `from=`), name, pronoun (he, she, they). */
-  person?: { id: string; name: string; pronoun?: string; lang?: string };
+  person?: { id: string; name: string; pronoun?: string; lang?: string; langAuto?: boolean };
   /** The paper's ablation switches, comma-separated (src/ablation.ts). */
   ablate?: string;
   /** The web client's files (scripts/web.mjs); default public/ beside dist/. */
@@ -157,7 +157,7 @@ function assetFrom(root: string) {
 /** Starts swarmd on Node. Returns the server and the token clients must present. */
 export function start(options: HostOptions): { server: http.Server; token: string; hub: Hub; close(signal?: string): Promise<void> } {
   const who = options.person ?? { id: "user", name: "the user", pronoun: "they" };
-  setPerson(who.id, who.name, who.pronoun, who.lang);
+  setPerson(who.id, who.name, who.pronoun, who.lang, who.langAuto);
   setAblation(options.ablate);
   fs.mkdirSync(options.data, { recursive: true });
   const tokenFile = path.join(options.data, "token");
@@ -302,13 +302,13 @@ function arg(name: string, fallback: string): string {
 
 if (typeof require !== "undefined" && require.main === module) {
   if (process.argv.includes("--help") || process.argv.includes("-h")) {
-    console.log("usage: hub-node.cjs [--local [--runner-lock-fd FD]] [--port 41100] [--host 127.0.0.1] [--data ~/.agentix/hub] [--user id] [--name name] [--pronoun he|she|they] [--lang en|zh] [--ablate broadcast,fresh] [--web public-dir]");
+    console.log("usage: hub-node.cjs [--local [--runner-lock-fd FD]] [--port 41100] [--host 127.0.0.1] [--data ~/.agentix/hub] [--user id] [--name name] [--pronoun he|she|they] [--lang code [--lang-auto]] [--ablate broadcast,fresh] [--web public-dir]");
     process.exit(0);
   }
   const data = arg("data", path.join(os.homedir(), ".agentix", "hub"));
   const options = {
     port: Number(arg("port", "41100")), host: arg("host", "127.0.0.1"), data,
-    person: { id: arg("user", "user"), name: arg("name", "the user"), pronoun: arg("pronoun", "they"), lang: arg("lang", "en") },
+    person: { id: arg("user", "user"), name: arg("name", "the user"), pronoun: arg("pronoun", "they"), lang: arg("lang", "en"), langAuto: process.argv.includes("--lang-auto") },
     ablate: arg("ablate", ""),
     web: process.argv.includes("--web") ? arg("web", "") : undefined,
   };

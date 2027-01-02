@@ -9,6 +9,7 @@ import { alertClose, alertOpen, renderCarousel, renderCodeBlock } from "./blocks
 import { fsThumbUrl, linkIconAttr, renderAgentEmbedHtml, renderLinkHtml, safeUrl } from "./links";
 import { mathPlugin } from "./math";
 import { escapeHtml, Lru, settings } from "./settings";
+import { lang } from "../shared/i18n";
 
 // ---- Inline rules -----------------------------------------------------------------------------
 
@@ -310,7 +311,7 @@ const fnId = (fn: object | null) => {
   return id;
 };
 const contextKey = () =>
-  `${settings.sessionId || ""}\u0001${settings.allowDemoEmbed ? 1 : 0}\u0001${settings.contextKey || ""}\u0001${settings.fileBaseDir}\u0001${settings.fileMachine}\u0001${fnId(settings.conversationLink)}:${fnId(settings.mention)}`;
+  `${lang()}\u0001${settings.sessionId || ""}\u0001${settings.allowDemoEmbed ? 1 : 0}\u0001${settings.contextKey || ""}\u0001${settings.fileBaseDir}\u0001${settings.fileMachine}\u0001${fnId(settings.conversationLink)}:${fnId(settings.mention)}`;
 
 const cache = new Lru<string>(256);
 const CACHE_MAX_LEN = 64000;

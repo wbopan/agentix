@@ -488,7 +488,7 @@ struct CommandCenter: View {
 
 #if os(macOS)
     private func footerHint(_ rows: [Row]) -> String {
-        if !bodyQuery.isEmpty && matchedQuery != bodyQuery { return "Searching messages…" }
+        if !bodyQuery.isEmpty && matchedQuery != bodyQuery { return "Searching messages…".localized }
         if rows.indices.contains(picked) {
             switch rows[picked].kind {
             case .agent: return "⌘↩ Open in New Window     ⇥ Actions"
@@ -599,14 +599,14 @@ struct CommandCenter: View {
     private var placeholder: String {
         switch stack.last {
         case .input(_, let placeholder, _, _)?: placeholder
-        case .pick?: "Search"
-        case nil: messagesOnly ? "Search Messages" : "Agents and Commands"
+        case .pick?: "Search".localized
+        case nil: messagesOnly ? "Search Messages".localized : "Agents and Commands".localized
         }
     }
 
     private func title(_ step: CommandStep) -> String {
         switch step {
-        case .pick(let title, _), .input(let title, _, _, _): title
+        case .pick(let title, _), .input(let title, _, _, _): title.localized
         }
     }
 

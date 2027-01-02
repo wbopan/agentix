@@ -47,13 +47,13 @@ struct MediaPreviewSheet: View {
     private var currentImage: PlatformImage? { images[index] }
 
     private var currentTitle: String {
-        guard urls.indices.contains(index) else { return "Image" }
+        guard urls.indices.contains(index) else { return "Image".localized }
         if urls.count > 1 { return "\(index + 1) / \(urls.count)" }
         return suggestedFilename(at: index)
     }
 
     private func suggestedFilename(at i: Int) -> String {
-        guard urls.indices.contains(i) else { return "Image" }
+        guard urls.indices.contains(i) else { return "Image".localized }
         let raw = urls[i]
         let draftName: String? = if raw.hasPrefix("swarm://draft/") {
             ChatMediaCache.shared.draft(String(raw.dropFirst("swarm://draft/".count)))?.name
@@ -615,7 +615,7 @@ struct MediaPreviewPresentation: ViewModifier {
 struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage
     var viewport: ImageViewportTracker? = nil
-    var title: String = "Image"
+    var title: String = "Image".localized
     var onCopy: (() -> Void)? = nil
     var onSelectRegion: (() -> Void)? = nil
 
@@ -750,7 +750,7 @@ struct ZoomableImageView: UIViewRepresentable {
         weak var scrollView: UIScrollView?
         weak var imageView: UIImageView?
         var image: UIImage?
-        var title: String = "Image"
+        var title: String = "Image".localized
         var onCopy: (() -> Void)?
         var onSelectRegion: (() -> Void)?
         var onViewportTransform: (() -> Void)?
@@ -849,7 +849,7 @@ struct ZoomableImageView: UIViewRepresentable {
             guard let image else { return nil }
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 var actions: [UIAction] = [
-                    UIAction(title: "Copy Image", image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIAction(title: "Copy Image".localized, image: UIImage(systemName: "doc.on.doc")) { _ in
                         if let onCopy = self?.onCopy {
                             onCopy()
                         } else {
@@ -859,7 +859,7 @@ struct ZoomableImageView: UIViewRepresentable {
                     },
                 ]
                 if let onSelectRegion = self?.onSelectRegion {
-                    actions.append(UIAction(title: "Select Region", image: UIImage(systemName: "viewfinder")) { _ in
+                    actions.append(UIAction(title: "Select Region".localized, image: UIImage(systemName: "viewfinder")) { _ in
                         onSelectRegion()
                     })
                 }

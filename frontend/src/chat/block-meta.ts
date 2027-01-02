@@ -109,7 +109,6 @@ export function blockSignature(
   block: ChatBlock,
   ctx: RenderCtx,
   deps: {
-    lang: AppState["lang"];
     readOnly?: boolean;
     quickRepliesDisabled?: boolean;
     fillReply?: boolean;
@@ -119,49 +118,48 @@ export function blockSignature(
     relevantMembersKey: (text: string | undefined, requireBacktick: boolean) => string;
   },
 ): string {
-  const { lang, readOnly, openFolds, localCardChoices, membersKey, relevantMembersKey } = deps;
-  const daySep = (ts: unknown, since: unknown) => timeSepLabel(ts, since, lang);
+  const { readOnly, openFolds, localCardChoices, membersKey, relevantMembersKey } = deps;
 
   if (block.type === "user" && block.item) {
     const it = block.item;
-    const sep = daySep(it.ts, ctx.since);
+    const sep = timeSepLabel(it.ts, ctx.since);
     const isRelayed = hasCite(it);
     const clock = isRelayed ? formatClock(it.ts) : "";
-    const hoverTs = formatHoverTimestamp(it.ts, lang);
+    const hoverTs = formatHoverTimestamp(it.ts);
     return `u:${readOnly ? 1 : 0}|${isRelayed ? `${it.sender}|${membersKey()}` : ""}|${sep}|${clock}|${hoverTs}|${openFolds.has(block.id) ? 1 : 0}|${it.cite || ""}|${it.text || ""}|${JSON.stringify(it.media || [])}|${JSON.stringify(it.attachments || [])}`;
   }
   if (block.type === "event") {
-    const sep = block.item ? daySep(block.item.ts, ctx.since) : "";
+    const sep = block.item ? timeSepLabel(block.item.ts, ctx.since) : "";
     return `ev:${sep}|${block.event || ""}|${block.text || ""}|${JSON.stringify(block.meta || null)}`;
   }
   if (block.type === "agent" && block.item) {
-    const day = ctx.afterSource ? "" : daySep(block.item.ts, ctx.since);
-    const hoverTs = formatHoverTimestamp(block.item.ts, lang);
+    const day = ctx.afterSource ? "" : timeSepLabel(block.item.ts, ctx.since);
+    const hoverTs = formatHoverTimestamp(block.item.ts);
     return `a:${readOnly ? 1 : 0}|${day}|${hoverTs}|${block.explicit ? 1 : 0}|${block.item.text || ""}|${relevantMembersKey(block.item.text, true)}`;
   }
   if (block.type === "inbox" && block.item) {
-    return `i:${daySep(block.item.ts, ctx.since)}|${block.item.text || ""}|${block.item.sender || ""}|${openFolds.has(block.id) ? 1 : 0}|${membersKey()}`;
+    return `i:${timeSepLabel(block.item.ts, ctx.since)}|${block.item.text || ""}|${block.item.sender || ""}|${openFolds.has(block.id) ? 1 : 0}|${membersKey()}`;
   }
   if (block.type === "source" && block.item) {
-    return `s:${daySep(block.item.ts, ctx.since)}|${(block.items || []).map((it) => `${it.id}:${it.sender || ""}:${it.source || ""}`).join(";")}|${formatClock(block.item.ts)}|${membersKey()}`;
+    return `s:${timeSepLabel(block.item.ts, ctx.since)}|${(block.items || []).map((it) => `${it.id}:${it.sender || ""}:${it.source || ""}`).join(";")}|${formatClock(block.item.ts)}|${membersKey()}`;
   }
   if (block.type === "ref-source" && block.item) {
-    return `rs:${daySep(block.item.ts, ctx.since)}|${(block.refs || []).join(",")}|${formatClock(block.item.ts)}|${membersKey()}`;
+    return `rs:${timeSepLabel(block.item.ts, ctx.since)}|${(block.refs || []).join(",")}|${formatClock(block.item.ts)}|${membersKey()}`;
   }
   if (block.type === "card") {
     const r = block.receipt;
     const picked = block.msgId ? (localCardChoices.get(block.msgId) || "") : "";
-    const day = !ctx.afterSource && block.item ? daySep(block.item.ts, ctx.since) : "";
+    const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since) : "";
     return `card:${day}|${block.msgId}|${block.decisionIds?.join(",") || ""}|${picked}|${r ? `${r.actionId}:${r.doneLabel || r.label}` : ""}|${JSON.stringify(block.card || {})}|${JSON.stringify(block.cardDesign || {})}|${membersKey()}`;
   }
   if (block.type === "widget") {
     const r = block.receipt;
-    const day = !ctx.afterSource && block.item ? daySep(block.item.ts, ctx.since) : "";
+    const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since) : "";
     const w = block.widget;
     return `widget:${day}|${block.newerMessages ? 1 : 0}|${membersKey()}|${block.msgId || ""}|${w?.type || ""}|${w?.title || ""}|${w?.widget_code || ""}|${block.widgetFallback || ""}|${r ? `${r.actionId}:${r.doneLabel || r.label}` : ""}`;
   }
   if (block.type === "outputs") {
-    const day = !ctx.afterSource && block.item ? daySep(block.item.ts, ctx.since) : "";
+    const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since) : "";
     return `out:${day}|${JSON.stringify(block.outputs || [])}`;
   }
   if (block.type === "quick-replies") {

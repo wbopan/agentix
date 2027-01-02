@@ -472,7 +472,7 @@ struct RuntimeEnvConfig: Sendable {
         guard case .object(let d) = body["drive"] else { return nil }
         let enabled: Bool
         if case .bool(let b) = d["enabled"] { enabled = b } else { enabled = true }
-        let remote = d["remote"]?.stringValue ?? d["name"]?.stringValue ?? "Cloud Drive"
+        let remote = d["remote"]?.stringValue ?? d["name"]?.stringValue ?? "Cloud Drive".localized
         let mount = d["mount"]?.stringValue ?? d["path"]?.stringValue ?? "~/drive"
         return RuntimeEnvDrive(enabled: enabled, remote: remote, mount: mount)
     }
@@ -559,7 +559,7 @@ struct RuntimeEnvSecret: Identifiable, Hashable, Sendable {
     var targetLabel: String {
         if let file, !file.isEmpty { return file }
         if let envName, !envName.isEmpty { return envName }
-        return envAll ? "Environment variables" : ""
+        return envAll ? "Environment variables".localized : ""
     }
 
     var isMonospacedTarget: Bool {
@@ -784,7 +784,7 @@ enum RuntimeFormat {
     static func secretError(_ raw: String?) -> String {
         let t = raw ?? ""
         if t.range(of: "could not find|isn't an item|not found|no item", options: [.regularExpression, .caseInsensitive]) != nil {
-            return "Not in 1Password"
+            return "Not in 1Password".localized
         }
         if t.range(of: "unauthori|forbidden|token", options: [.regularExpression, .caseInsensitive]) != nil
             && t.range(of: "service account|auth", options: [.regularExpression, .caseInsensitive]) != nil {
@@ -831,14 +831,14 @@ enum RuntimeFormat {
 
     static func procKindDisplay(_ kind: String) -> (label: String, color: Color) {
         switch kind {
-        case "runner": return ("Agentix runner", Color(.secondaryLabel))
+        case "runner": return ("Agentix runner".localized, Color(.secondaryLabel))
         case "antigravity": return ("Antigravity", .engineAntigravity)
         case "claude": return ("Claude Code", .engineClaude)
         case "codex": return ("Codex", .engineCodex)
-        case "mcp": return ("Plugin servers", .purple)
-        case "task": return ("Agent commands", .orange)
-        case "service": return ("Services", .indigo)
-        case "drive": return ("Drive", .runtimeDrive)
+        case "mcp": return ("Plugin servers".localized, .purple)
+        case "task": return ("Agent commands".localized, .orange)
+        case "service": return ("Services".localized, .indigo)
+        case "drive": return ("Drive".localized, .runtimeDrive)
         case "other": return ("Other", Color(.tertiaryLabel))
         default: return (kind, Color(.tertiaryLabel))
         }

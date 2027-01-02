@@ -1217,10 +1217,10 @@ html[data-platform="mac"] .user-tail {
 }
 .user-quote-fold.clamp:last-child .user-quote-toggle { margin-bottom: 0; }
 .user-quote-fold.clamp:not(.open) .user-quote-toggle::before {
-  content: "Show Quote";
+  content: var(--say-show-quote, "Show Quote");
 }
 .user-quote-fold.clamp.open .user-quote-toggle::before {
-  content: "Hide Quote";
+  content: var(--say-hide-quote, "Hide Quote");
 }
 .user-quote-toggle svg {
   width: 11px;
@@ -5418,8 +5418,7 @@ html[data-platform="mac"] .live-card.checklist-card { --card-width: min(390px, v
 @starting-style {
   .live-area:not(.no-card) .live-card { opacity: 0; transform: translateY(10px) scale(.95); }
 }
-.live-pane:empty::before { content: "No steps yet"; color: var(--ink2); font-size: var(--live-font); }
-html[data-lang="zh"] .live-pane:empty::before { content: "暂无步骤"; }
+.live-pane:empty::before { content: var(--say-no-steps, "No steps yet"); color: var(--ink2); font-size: var(--live-font); }
 @media (prefers-reduced-motion: reduce) { .live-area .live-card { transition: none; } }
 .live-area.still .live-card, .live-area.still .live-pane { transition: none; }
 .live-card[data-open-reasoning]:not([data-open-reasoning=""]) { cursor: default; }
@@ -6643,12 +6642,9 @@ html[data-platform="mac"] .decision-receipt-body { padding: 9px 11px 10px; gap: 
 .failure-details { flex-shrink: 0; }
 @media (min-width: 520px) {
   [data-block-type="ref-source"] .turn-source-who:only-child { align-items: center; gap: 6px; }
-  [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ring)::after { content: "Working"; color: var(--ink2); }
-  [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ask)::after { content: "Needs input"; color: var(--warn); }
-  [data-block-type="ref-source"] .turn-source-who:only-child:has([data-peer-failed])::after { content: "Failed"; color: var(--danger); }
-  html[data-lang="zh"] [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ring)::after { content: "处理中"; }
-  html[data-lang="zh"] [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ask)::after { content: "等待回复"; }
-  html[data-lang="zh"] [data-block-type="ref-source"] .turn-source-who:only-child:has([data-peer-failed])::after { content: "失败"; }
+  [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ring)::after { content: var(--say-working, "Working"); color: var(--ink2); }
+  [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ask)::after { content: var(--say-needs-input, "Needs input"); color: var(--warn); }
+  [data-block-type="ref-source"] .turn-source-who:only-child:has([data-peer-failed])::after { content: var(--say-failed, "Failed"); color: var(--danger); }
 }
 
 /* Outside the shimmer mask so the clock stays legible. */

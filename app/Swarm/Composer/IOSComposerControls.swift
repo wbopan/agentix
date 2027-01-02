@@ -456,8 +456,8 @@ final class VoiceDraftRow: UIVisualEffectView {
             }
             stack.addArrangedSubview(status)
         }
-        if !busy { stack.addArrangedSubview(button("arrow.clockwise", label: "Transcribe recording", op: "transcribe")) }
-        stack.addArrangedSubview(button("xmark", label: "Discard recording", op: "discard"))
+        if !busy { stack.addArrangedSubview(button("arrow.clockwise", label: "Transcribe recording".localized, op: "transcribe")) }
+        stack.addArrangedSubview(button("xmark", label: "Discard recording".localized, op: "discard"))
         contentView.addSubview(stack)
     }
 

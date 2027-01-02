@@ -3,7 +3,7 @@
 import { esc, sym, toolIconHtml, type AgentHelpers } from "./agents";
 import { hasCite, hiddenRevive } from "./blocks";
 import { capsulePhasePhrase, capsulePhrase, capsuleSummaryPhrase } from "./capsule";
-import { isPendingLook, L as LBase, stepIcon, stepWaits, subagentCall } from "./format";
+import { isPendingLook, stepIcon, stepWaits, subagentCall } from "./format";
 import { motionMs } from "./motion";
 import {
   activeSummaryEntries, LIVE_ROWS, liveRowHtml, liveRowSig, liveRunning,
@@ -14,6 +14,7 @@ import type {
   AppState, BlockEntry, ChatBlock, ChatItem, LiveSummaryEntry, PhaseEntry,
   ProgressRow, SendPhases, ThoughtLineEntry,
 } from "./types";
+import { t } from "../shared/i18n";
 
 const AFTER_TEXT_MS = 3000;
 
@@ -72,8 +73,7 @@ export interface LiveAreaDeps {
 
 export function createLiveArea(deps: LiveAreaDeps) {
   const { appState, agents, reduceMotion, blockNodes, postToSwift } = deps;
-  const L = (en: string, zh: string) => LBase(appState.lang, en, zh);
-  const connText = () => L("Cannot reach model service", "连不上模型服务");
+  const connText = () => t("Cannot reach model service");
   const isHiddenRevive = (t: string | undefined) => hiddenRevive(appState, t);
   const onRetryLoad = () => postToSwift({ action: "retryLoad" });
 
@@ -105,10 +105,10 @@ export function createLiveArea(deps: LiveAreaDeps) {
     const notice = st.summaryPlaying?.text || "";
     let detail = "";
     if (!st.done && !st.rest) {
-      if (notice && /rate[\s-]?limit|\b429\b|throttl|限流/i.test(notice)) detail = L("Rate limit", "限流");
+      if (notice && /rate[\s-]?limit|\b429\b|throttl|限流/i.test(notice)) detail = t("Rate limit");
       else if (!notice && elapsed >= 20000) {
         // A queued prompt is waiting behind a step. It is not a running tool.
-        if (phase?.id === "ph:behind" && !tool) detail = L("Queued", "排队中");
+        if (phase?.id === "ph:behind" && !tool) detail = t("Queued");
         else if (tool || phase?.id === "ph:ttft") detail = phaseSpan(elapsed);
       }
     }
@@ -264,21 +264,21 @@ export function createLiveArea(deps: LiveAreaDeps) {
     const slot = st.el.querySelector<HTMLElement>(".live-capsule-body");
     if (!slot) return;
     let iconHtml = "";
-    let text = L("Working", "处理中");
+    let text = t("Working");
     let isErr = false;
     let isQuiet = false;
     let isRunning = true;
     let elapsed = "";
     if (terminal) {
       iconHtml = sym(terminal.icon || "error", 15);
-      text = capsulePhasePhrase(terminal, appState.lang) + (terminal.id === "ph:error" && terminal.secs ? ` ${terminal.secs}` : "");
+      text = capsulePhasePhrase(terminal) + (terminal.id === "ph:error" && terminal.secs ? ` ${terminal.secs}` : "");
       isErr = Boolean(terminal.error);
       isQuiet = Boolean(terminal.quiet);
       isRunning = terminal.id === "ph:stop" ? Boolean(terminal.running) : false;
       elapsed = terminal.secs || "";
     } else if (st.summaryPlaying) {
       iconHtml = sym("info", 15);
-      text = capsuleSummaryPhrase(st.summaryPlaying.text, appState.lang);
+      text = capsuleSummaryPhrase(st.summaryPlaying.text);
     } else {
       const rawSteps = st.rawSteps || [];
       const latest = rawSteps.length ? rawSteps[rawSteps.length - 1] : null;
@@ -286,14 +286,14 @@ export function createLiveArea(deps: LiveAreaDeps) {
         const t = latest.tool || {};
         const running = t.status === "running" && !stepWaits(latest);
         iconHtml = (subagentCall(latest) && agents.cloneHtml(15)) || toolIconHtml(stepIcon(latest), 15);
-        text = capsulePhrase(latest, running, appState.lang);
+        text = capsulePhrase(latest, running);
       } else if (latest && latest.kind === "thought") {
         iconHtml = sym("lightbulb", 15);
-        text = capsulePhrase(latest, true, appState.lang);
+        text = capsulePhrase(latest, true);
       } else {
         const ph = all[all.length - 1] as PhaseEntry | undefined;
         iconHtml = sym((ph && ph.icon) || "more_horiz", 15);
-        text = waitingLong(ph) ? L("Still working…", "仍在处理…") : capsulePhasePhrase(ph, appState.lang);
+        text = waitingLong(ph) ? t("Still working…") : capsulePhasePhrase(ph);
         isErr = Boolean(ph && ph.error);
         isQuiet = Boolean(ph && ph.quiet);
         isRunning = Boolean(ph && !st.done && !ph.error && !ph.quiet && liveRunning(ph));
@@ -473,7 +473,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
       else delete shell.dataset.inspectSteps;
       if (canInspectSteps) {
         shell.setAttribute("role", "button");
-        shell.setAttribute("aria-label", errorId ? L("Inspect failure", "查看错误详情") : L("Inspect live steps", "查看实时步骤"));
+        shell.setAttribute("aria-label", errorId ? t("Inspect failure") : t("Inspect live steps"));
         shell.tabIndex = 0;
       } else {
         shell.removeAttribute("role");
@@ -703,7 +703,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
         st.waitTimedOut = false;
         const now = Date.now();
         const startedMs = block.start ? block.start * 1000 : 0;
-        const ttftLimit = phaseLimit(appState.lang, "ph:ttft")![0];
+        const ttftLimit = phaseLimit("ph:ttft")![0];
         st.waitStart = startedMs > 0 && now >= startedMs && now - startedMs < ttftLimit ? startedMs : now;
       }
     } else {
@@ -735,7 +735,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
       entries.push({
         kind: "phase", id: "ph:error", icon: lastErr.conn ? "cloud_off" : "error",
         error: !lastErr.conn, quiet: Boolean(lastErr.conn), running: false,
-        act: lastErr.conn ? connText() : lastErr.text || L("Run failed", "执行出错"),
+        act: lastErr.conn ? connText() : lastErr.text || t("Run failed"),
         secs: errs.length > 1 ? `×${errs.length}` : "",
       });
       st.seen.add("ph:error");
@@ -746,7 +746,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
       const failed = block.stop === "failed";
       entries.push({
         kind: "phase", id: "ph:stop", icon: "stop_circle", running: stopping, error: failed,
-        act: failed ? L("Could not stop", "没能停下来") : stopping ? L("Stopping", "正在停下来") : L("Stopped", "已停下"),
+        act: failed ? t("Could not stop") : stopping ? t("Stopping") : t("Stopped"),
         secs: block.stopSecs != null ? phaseSpan(block.stopSecs * 1000) : "",
       });
       st.seen.add("ph:stop");
@@ -755,7 +755,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
       for (const it of entries) if (it.kind === "phase" && it.id !== "ph:stop") (it as PhaseEntry).running = false;
     }
     if (!entries.length && !rest) {
-      entries.push({ kind: "phase", id: "ph:work", icon: "more_horiz", running: true, act: L("Working on your request", "开始处理你的请求"), secs: "" });
+      entries.push({ kind: "phase", id: "ph:work", icon: "more_horiz", running: true, act: t("Working on your request"), secs: "" });
       st.seen.add("ph:work");
     }
     st.items = new Map(entries.map((it) => [it.id, it]));

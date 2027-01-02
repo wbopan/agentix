@@ -306,7 +306,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
       commands = [
         {
           name: "recycle",
-          description: say("回收上下文并开启精简新会话", "Recycle context into a fresh lean session"),
+          description: say("Recycle context into a fresh lean session"),
           hint: "",
         },
         ...commands,

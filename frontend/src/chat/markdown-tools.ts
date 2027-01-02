@@ -1,6 +1,6 @@
 import type { CopyText } from "./clipboard";
-import { L, type Lang } from "./format";
 import type { ScrollController } from "./scroll";
+import { t } from "../shared/i18n";
 
 function button(label: string, run: (btn: HTMLButtonElement) => void) {
   const btn = document.createElement("button");
@@ -36,8 +36,7 @@ export function createMarkdownTools(scroll: ScrollController, copy: CopyText, th
     // The read timer may now resume even if the viewport did not move.
     viewer?.close();
   }
-  function enhance(container: HTMLElement, lang: Lang) {
-    const label = (en: string, zh: string) => L(lang, en, zh);
+  function enhance(container: HTMLElement) {
     for (const wrap of watched) if (!wrap.isConnected) {
       observer.unobserve(wrap);
       watched.delete(wrap);
@@ -50,10 +49,10 @@ export function createMarkdownTools(scroll: ScrollController, copy: CopyText, th
       const header = block.querySelector<HTMLElement>(":scope > .md-code-head");
       const tools = document.createElement("div");
       tools.className = "md-tools";
-      const copyBtn = () => button(label("Copy", "复制"), btn => {
+      const copyBtn = () => button(t("Copy"), btn => {
         copy(table ? tableText(table) : source ?? code?.textContent ?? "", () => {
-          btn.ariaLabel = label("Copied", "已复制");
-          setTimeout(() => { btn.ariaLabel = label("Copy", "复制"); }, 1400);
+          btn.ariaLabel = t("Copied");
+          setTimeout(() => { btn.ariaLabel = t("Copy"); }, 1400);
         });
       });
       if (table) {
@@ -69,12 +68,12 @@ export function createMarkdownTools(scroll: ScrollController, copy: CopyText, th
         header.insertBefore(tools, header.querySelector("[data-copy-code]"));
         const lines = (code.textContent || "").trimEnd().split("\n").length;
         if (lines > 32) {
-          const expand = label(`Show ${lines} lines`, `展开 ${lines} 行`);
+          const expand = t("Show {n} lines", { n: lines });
           const fold = button(expand, btn => {
             const y = scrollY;
             const collapsed = block.classList.toggle("code-folded");
             btn.setAttribute("aria-expanded", String(!collapsed));
-            btn.ariaLabel = collapsed ? expand : label("Collapse", "收起");
+            btn.ariaLabel = collapsed ? expand : t("Collapse");
             // An explicit expansion should not send the reader to the end.
             scroll.jumpTo(y);
           });
@@ -85,10 +84,10 @@ export function createMarkdownTools(scroll: ScrollController, copy: CopyText, th
         }
       } else if (source != null) {
         block.prepend(tools);
-        const toggle = button(label("Show code", "显示源码"), btn => {
+        const toggle = button(t("Show code"), btn => {
           const y = scrollY;
           const show = block.classList.toggle("show-source");
-          btn.ariaLabel = show ? label("Show diagram", "显示图表") : label("Show code", "显示源码");
+          btn.ariaLabel = show ? t("Show diagram") : t("Show code");
           btn.setAttribute("aria-pressed", String(show));
           scroll.jumpTo(y);
           block.dispatchEvent(new Event("toggle"));
@@ -96,14 +95,14 @@ export function createMarkdownTools(scroll: ScrollController, copy: CopyText, th
         toggle.className = "md-source-toggle";
         tools.append(toggle);
       } else continue;
-      const zoom = button(label("Expand", "放大"), trigger => {
+      const zoom = button(t("Expand"), trigger => {
         close();
         const dialog = viewer = document.createElement("dialog");
         dialog.className = "md-viewer md";
-        dialog.setAttribute("aria-label", label("Expanded view", "放大查看"));
+        dialog.setAttribute("aria-label", t("Expanded view"));
         const bar = document.createElement("div");
         bar.className = "md-tools";
-        bar.append(copyBtn(), button(label("Done", "完成"), close));
+        bar.append(copyBtn(), button(t("Done"), close));
         const body = document.createElement("div");
         body.className = "md-viewer-body";
         const content = block.cloneNode(true) as HTMLElement;
@@ -134,7 +133,7 @@ export function createMarkdownTools(scroll: ScrollController, copy: CopyText, th
       });
       if (header) {
         zoom.className = "md-zoom";
-        zoom.title = label("Expand", "放大");
+        zoom.title = t("Expand");
       }
       tools.append(zoom);
       if (!header) tools.append(copyBtn());

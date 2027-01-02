@@ -282,7 +282,7 @@ struct FindBar: View {
                 .frame(width: controlSize, height: controlSize).hitArea(.circle)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .help(title)
+        .accessibilityLabel(title.localized)
+        .help(title.localized)
     }
 }

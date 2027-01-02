@@ -1302,7 +1302,7 @@ struct PageView: View {
 
     @discardableResult
     private func annotateSelection(_ sel: PreviewTextSelection, note: String) -> Bool {
-        let label = tab.address.isEmpty ? (tab.title.isEmpty ? "Webpage" : tab.title) : tab.address
+        let label = tab.address.isEmpty ? (tab.title.isEmpty ? "Webpage".localized : tab.title) : tab.address
         let src = DraftAnnotation.Source(kind: "web", label: label, location: tab.sourceLabel)
         guard let ann = AnnotationCodec.makeText(
             excerpt: sel.text,
@@ -1328,7 +1328,7 @@ struct PageView: View {
             width: viewRect.width / containerSize.width,
             height: viewRect.height / containerSize.height
         )
-        let label = tab.address.isEmpty ? (tab.title.isEmpty ? "Webpage" : tab.title) : tab.address
+        let label = tab.address.isEmpty ? (tab.title.isEmpty ? "Webpage".localized : tab.title) : tab.address
         let location = tab.sourceLabel
         let expectedDraftID = nav.previewTargetDraftID()
         let expectedTabID = tab.id
@@ -1624,7 +1624,7 @@ struct PhoneWebPage: View {
     private func barButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { barIcon(symbol) }
             .buttonStyle(.plain)
-            .accessibilityLabel(label)
+            .accessibilityLabel(label.localized)
     }
 
     private func barIcon(_ symbol: String) -> some View {

@@ -45,7 +45,7 @@ struct MacComposerTextField: NSViewRepresentable {
         tv.textContainer?.containerSize = NSSize(width: contentSize.width, height: CGFloat.greatestFiniteMagnitude)
         tv.textContainer?.widthTracksTextView = true
         tv.textContainer?.lineFragmentPadding = 0
-        tv.setAccessibilityLabel("Message")
+        tv.setAccessibilityLabel("Message".localized)
         tv.setAccessibilityIdentifier("composer-input")
         let voiceActive = state.voicePhase != .idle
         tv.isEditable = !voiceActive

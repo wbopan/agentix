@@ -93,7 +93,7 @@ struct AutomationRefreshStatus: View {
         if let failure = store.failure {
             HStack {
                 VStack(alignment: .leading) {
-                    Text(failure)
+                    Text(failure.localized)
                     if let date = store.fetched {
                         Text("Showing data from \(date.formatted(date: .abbreviated, time: .shortened))")
                     }
@@ -286,7 +286,7 @@ struct RuntimeAutomationsView: View {
     private func group(_ title: String, _ items: [AutomationTrigger]) -> some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink2)
+                Text(title.localized).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink2)
                 LazyVStack(spacing: 0) {
                     ForEach(items) { item in
                         if item.id != items.first?.id { RuntimeHairline() }

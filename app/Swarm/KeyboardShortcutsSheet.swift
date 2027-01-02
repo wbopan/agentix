@@ -21,7 +21,7 @@ struct KeyboardShortcutsSheet: View {
         ]
 #endif
         return (items + [("Reply to a passage", "Select text")]).filter {
-            matches([$0.0, $0.1, "Sidebar & Gestures"])
+            matches([$0.0, $0.1, $0.0.localized, $0.1.localized, "Sidebar & Gestures"])
         }
     }
 
@@ -49,7 +49,7 @@ struct KeyboardShortcutsSheet: View {
                 ForEach(AppCommand.Group.allCases, id: \.rawValue) { group in
                     let commands = shortcuts.filter { $0.group == group }
                     if !commands.isEmpty {
-                        Section(group.rawValue) {
+                        Section(group.rawValue.localized) {
                             ForEach(commands) { command in
                                 LabeledContent(command.title) {
                                     Text(command.glyphs ?? "").font(.body.monospacedDigit())
@@ -61,7 +61,7 @@ struct KeyboardShortcutsSheet: View {
                 if !hints.isEmpty {
                     Section("Sidebar & Gestures") {
                         ForEach(hints, id: \.title) { hint in
-                            LabeledContent(hint.title, value: hint.action)
+                            LabeledContent(hint.title.localized, value: hint.action.localized)
                         }
                     }
                 }

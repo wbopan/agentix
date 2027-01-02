@@ -47,7 +47,7 @@ export const ENGINES = [
   { id: "codex", name: "Codex", model: "gpt", models: [{ id: "gpt", name: "GPT" }] },
 ];
 
-export async function startHub(): Promise<TestHub> {
+export async function startHub(person?: { id: string; name: string; lang?: string; langAuto?: boolean }): Promise<TestHub> {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "agentix-shell-hub-"));
   const seen: Seen[] = [];
   const sessions = new Map<string, Session>();
@@ -129,7 +129,7 @@ export async function startHub(): Promise<TestHub> {
     });
   };
   const { start } = requireHub("./dist/hub-node.cjs") as typeof import("../../../hub/src/node");
-  const host = start({ host: "127.0.0.1", port: 0, data, credentials: {}, local: engine, web: path.join(hubDir, "public") });
+  const host = start({ host: "127.0.0.1", port: 0, data, person, credentials: {}, local: engine, web: path.join(hubDir, "public") });
   await once(host.server, "listening");
   // The embedded runner supplies the initial cursor before any changes.
   engine.callbacks.change({ type: "reset", boot: "test-boot", seq });

@@ -14,6 +14,7 @@ import { getVersion, render, S, subscribe, whileDrawing, type Any } from "./stat
 import { motion } from "./ui";
 import { flushPendingSaves, loadMemory, pick, saveEditorNow, setRange } from "./wiki-data";
 import { MemoryDetail, MemoryList, TimelineCard } from "./Wiki";
+import { setLang } from "../shared/i18n";
 
 const topEl = document.getElementById("top")!;
 const listEl = document.getElementById("list")!;
@@ -130,10 +131,11 @@ window.addEventListener("resize", measure);
 
 (window as Any).Page = {
   reply,
-  init(o: { page?: string; tab?: string; platform?: string; theme?: string; windowActive?: boolean; launch?: Any }) {
+  init(o: { page?: string; tab?: string; platform?: string; lang?: string; theme?: string; windowActive?: boolean; launch?: Any }) {
     S.page = o.page || "memory";
     if (S.page === "plugins" && o.tab && ["plugins", "usage", "processes", "settings"].includes(o.tab)) S.tab = o.tab;
     S.platform = o.platform || "ios";
+    setLang(o.lang);
     S.launch = o.launch || {};
     document.documentElement.dataset.platform = S.platform;
     applyTheme(o.theme);
@@ -161,6 +163,7 @@ window.addEventListener("resize", measure);
       });
     }
   },
+  setLang(tag: string) { setLang(tag); render(); },
   setTheme: applyTheme,
   setWindowActive(active: boolean) {
     document.documentElement.classList.toggle("window-blurred", !active);

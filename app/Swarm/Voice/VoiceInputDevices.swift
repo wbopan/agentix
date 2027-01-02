@@ -33,9 +33,9 @@ final class VoiceInputDeviceManager {
 
     static var defaultOptionTitle: String {
 #if os(macOS)
-        "System Default"
+        "System Default".localized
 #else
-        "Automatic"
+        "Automatic".localized
 #endif
     }
 

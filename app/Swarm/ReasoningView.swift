@@ -93,7 +93,7 @@ struct ReasoningView: View {
         }
         .safeAreaBar(edge: .top, spacing: 0) {
             Picker("View", selection: $tab) {
-                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue.localized).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -336,7 +336,7 @@ struct TurnStatsView: View {
                 Text(value).font(.ui(size: 17, weight: .semibold)).monospacedDigit()
                 if let unit { Text(unit).font(.ui(size: 11)).foregroundStyle(Color.ink2) }
             }
-            Text(label).font(.ui(size: 11)).foregroundStyle(Color.ink2)
+            Text(label.localized).font(.ui(size: 11)).foregroundStyle(Color.ink2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -411,7 +411,7 @@ struct TurnStatsView: View {
                         ForEach(0..<2, id: \.self) { j in
                             if j < pairs[i].count {
                                 HStack {
-                                    Text(pairs[i][j].0).foregroundStyle(Color.ink2)
+                                    Text(pairs[i][j].0.localized).foregroundStyle(Color.ink2)
                                     Spacer(minLength: 4)
                                     Text(pairs[i][j].1).monospacedDigit()
                                 }
@@ -432,7 +432,7 @@ struct TurnStatsView: View {
 
     private func header(_ title: String, trailing: String? = nil) -> some View {
         HStack {
-            Text(title).font(.ui(size: 13, weight: .semibold))
+            Text(title.localized).font(.ui(size: 13, weight: .semibold))
             Spacer()
             if let trailing { Text(trailing).font(.ui(size: 13)).foregroundStyle(Color.ink2).lineLimit(1) }
         }
@@ -445,7 +445,7 @@ struct TurnStatsView: View {
             ForEach(items, id: \.0) { item in
                 HStack(spacing: 4) {
                     RoundedRectangle(cornerRadius: 2).fill(item.1).frame(width: 8, height: 8)
-                    Text(item.0).lineLimit(1)
+                    Text(item.0.localized).lineLimit(1)
                 }
             }
         }

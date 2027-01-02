@@ -4,7 +4,7 @@ import { hasCite, hiddenRevive } from "./block-meta";
 import {
   boardPosts, boardToolName, cardHeaderText, findCardButton, inferArtifactKind,
   isExplicitMessagingTool, isExplicitSilentTool, isExplicitUpdateTool, isExplicitUserMsgTool,
-  isNoReply, L as LBase, normalizeUserMsg, parseCardPress,
+  isNoReply, normalizeUserMsg, parseCardPress,
   SLASH_COMPACT_RE, SLASH_RECYCLE_BARE_RE, stripNoReplyLines,
 } from "./format";
 import { activeSummaryEntries, progressRows } from "./phases";
@@ -12,6 +12,7 @@ import type {
   AppState, BoardPost, CardReceipt, ChatBlock, ChatItem, ProgressRow,
   SendPhases, SilentTurnRef, StopState, SummaryTurnInfo, ToolArtifact,
 } from "./types";
+import { t } from "../shared/i18n";
 
 export { hasCite, hiddenRevive } from "./block-meta";
 
@@ -164,7 +165,6 @@ export function buildBlocks(
   phases: SendPhases | null,
 ): ChatBlock[] {
   const { appState, lastBlocks, localCardReceipts, dismissedQuickReplies } = env;
-  const L = (en: string, zh: string) => LBase(appState.lang, en, zh);
   const isHiddenRevive = (t: string | undefined) => hiddenRevive(appState, t);
   const hiddenAgentInbox = () => !appState.display.showAgentMessages;
 
@@ -356,7 +356,7 @@ export function buildBlocks(
               const committed = cardReceipts.get(cid);
               const local = localCardReceipts.get(cid);
               if (committed) {
-                const matched = findCardButton(card, committed.actionId, cardDesign, appState.lang);
+                const matched = findCardButton(card, committed.actionId, cardDesign);
                 const localMatch = local && local.actionId === committed.actionId ? local : null;
                 receipt = {
                   actionId: committed.actionId,
@@ -475,7 +475,7 @@ export function buildBlocks(
             item,
             items: [item],
             event: "card_action",
-            text: L(`Selected "${pressed.label}"`, `已选择「${pressed.label}」`),
+            text: t("Selected \"{label}\"", { label: pressed.label }),
             meta: {
               card_msg_id: pressed.msgId,
               action_id: pressed.actionId,
@@ -497,7 +497,7 @@ export function buildBlocks(
             item,
             items: [item],
             event: "compacted",
-            text: L("Context compacted", "上下文已压缩"),
+            text: t("Context compacted"),
             meta: { trigger: "manual" },
           });
           break;
@@ -512,7 +512,7 @@ export function buildBlocks(
             item,
             items: [item],
             event: "recycled",
-            text: L("Context recycled", "上下文已回收"),
+            text: t("Context recycled"),
             meta: { trigger: "manual" },
           });
           break;

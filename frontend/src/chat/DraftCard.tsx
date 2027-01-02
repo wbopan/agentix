@@ -2,9 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DraftRequest, DraftView } from "@agentix/protocol";
 import { draftStore } from "./draft-store";
 import { FoldingCard } from "./FoldingCard";
-import { L } from "./format";
 import { localRequest } from "./local-request";
 import type { WidgetRenderCtx } from "./WidgetCard";
+import { t } from "../shared/i18n";
 
 type View = DraftView & {
   canEditSubject?: boolean;
@@ -18,7 +18,7 @@ const request = (input: DraftRequest & { subject?: string }) => localRequest<Vie
 export function DraftCard({ id, ctx, fallback, newer }: {
   ctx: WidgetRenderCtx; id: string; fallback?: string; newer?: boolean;
 }) {
-  const { lang, trackFold } = ctx;
+  const { trackFold } = ctx;
   const store = draftStore<Edit>(ctx.draftScope, ctx.sessionId, "draft", id);
   const [draft, show] = useState<View>();
   const [body, edit] = useState("");
@@ -193,41 +193,41 @@ export function DraftCard({ id, ctx, fallback, newer }: {
         <div>{reply.from}{reply.at && <time>{reply.at}</time>}</div>
         {reply.snippet}
       </blockquote>}
-      {editable ? <input aria-label={L(lang, "Subject", "主题")} value={subject} disabled={busy || scheduled} maxLength={256}
-        placeholder={L(lang, "Subject", "主题")} onChange={e => change(body, e.target.value)} /> : title && <div>{title}</div>}
-      <textarea ref={editor} aria-label={L(lang, "Message", "正文")} rows={scheduled || !open ? 2 : 5} disabled={!open || busy || scheduled}
+      {editable ? <input aria-label={t("Subject")} value={subject} disabled={busy || scheduled} maxLength={256}
+        placeholder={t("Subject")} onChange={e => change(body, e.target.value)} /> : title && <div>{title}</div>}
+      <textarea ref={editor} aria-label={t("Message")} rows={scheduled || !open ? 2 : 5} disabled={!open || busy || scheduled}
         value={preview} onChange={e => change(e.target.value, subject)} />
       {open ? <>
-        {!draft.paste_only && tooLong && <span role="alert">{L(lang, "Maximum 8192 UTF-8 bytes", "正文不能超过 8192 字节")}</span>}
-        {!draft.paste_only && badSubject && <span role="alert">{L(lang, "Enter a valid subject", "请填写有效的主题")}</span>}
-        <div className="draft-meta">{draft.paste_only ? L(lang, "Copy only", "仅供复制") : scheduled ?
-          busy ? L(lang, "Submitting to", "正在提交给") :
-            L(lang, `Submitting in ${seconds}s to`, `${seconds} 秒后提交给`) : L(lang, "Send via", "交给以下助手发送")} {!draft.paste_only && owner}
-          {dirty && <span className="draft-edited">{L(lang, "Edited", "已编辑")}</span>}
+        {!draft.paste_only && tooLong && <span role="alert">{t("Maximum 8192 UTF-8 bytes")}</span>}
+        {!draft.paste_only && badSubject && <span role="alert">{t("Enter a valid subject")}</span>}
+        <div className="draft-meta">{draft.paste_only ? t("Copy only") : scheduled ?
+          busy ? t("Submitting to") :
+            t("Submitting in {seconds}s to", { seconds }) : t("Send via")} {!draft.paste_only && owner}
+          {dirty && <span className="draft-edited">{t("Edited")}</span>}
         </div>
-        {newer && <div className="draft-meta">{L(lang, "Newer messages follow this draft.", "草稿之后有新消息。")}</div>}
-      </> : <span role="status">{draft.status === "cancelled" ? (draft.paste_only ? L(lang, "Closed", "已关闭") : L(lang, "Cancelled", "已取消")) :
-        draft.delivery_status === "sent" ? <>{owner} {L(lang, "reported sending this message", "报告已发送")}</> :
-        draft.delivery_status === "failed" ? <>{owner} {L(lang, "reported a send failure", "报告发送失败")}</> :
-        <>{L(lang, "Submitted to", "已交给")} {owner}</>}</span>}
+        {newer && <div className="draft-meta">{t("Newer messages follow this draft.")}</div>}
+      </> : <span role="status">{draft.status === "cancelled" ? (draft.paste_only ? t("Closed") : t("Cancelled")) :
+        draft.delivery_status === "sent" ? <>{owner} {t("reported sending this message")}</> :
+        draft.delivery_status === "failed" ? <>{owner} {t("reported a send failure")}</> :
+        <>{t("Submitted to")} {owner}</>}</span>}
       <div className="widget-confirm-actions">
         <button className="widget-confirm-btn draft-copy" type="button" onClick={() => {
           ctx.onCopy(title ? title + "\n\n" + preview : preview || "", () => copy(true));
-        }}>{copied ? L(lang, "Copied", "已复制") : L(lang, "Copy", "复制")}</button>
+        }}>{copied ? t("Copied") : t("Copy")}</button>
         {draft.delivery_status === "sending" && !failed &&
-          <button className="widget-confirm-btn" disabled={busy} onClick={() => retry(reload + 1)}>{L(lang, "Check status", "查看状态")}</button>}
+          <button className="widget-confirm-btn" disabled={busy} onClick={() => retry(reload + 1)}>{t("Check status")}</button>}
         {open && (scheduled ? !busy && <>
-          <button type="button" className="widget-confirm-btn" onClick={() => submit("send")}>{L(lang, "Send now", "立即发送")}</button>
-          <button type="button" ref={undoButton} className="widget-confirm-btn primary" onClick={undo}>{L(lang, "Undo", "撤销")}</button>
+          <button type="button" className="widget-confirm-btn" onClick={() => submit("send")}>{t("Send now")}</button>
+          <button type="button" ref={undoButton} className="widget-confirm-btn primary" onClick={undo}>{t("Undo")}</button>
         </> : <>
           <button type="button" className="widget-confirm-btn" disabled={busy || failed} onClick={() => dirty && !armed ? arm(true) : submit("cancel")}>
-            {armed ? L(lang, "Discard edits?", "放弃修改？") : draft.paste_only ? L(lang, "Close", "关闭") : L(lang, "Cancel", "取消")}</button>
-          {!draft.paste_only && <button type="button" data-card-submit="" className="widget-confirm-btn primary" disabled={!canSend} onClick={send}>{L(lang, "Send", "发送")}</button>}
+            {armed ? t("Discard edits?") : draft.paste_only ? t("Close") : t("Cancel")}</button>
+          {!draft.paste_only && <button type="button" data-card-submit="" className="widget-confirm-btn primary" disabled={!canSend} onClick={send}>{t("Send")}</button>}
         </>)}
       </div>
     </> : fallback}
-    {failed && <span role="alert">{L(lang, "Could not confirm draft status.", "未能确认草稿状态。")}
-      <button className="widget-confirm-btn" disabled={busy} onClick={() => retry(reload + 1)}>{L(lang, "Refresh", "刷新")}</button>
+    {failed && <span role="alert">{t("Could not confirm draft status.")}
+      <button className="widget-confirm-btn" disabled={busy} onClick={() => retry(reload + 1)}>{t("Refresh")}</button>
     </span>}
   </FoldingCard>;
 }

@@ -526,7 +526,7 @@ extension AppModel {
     func startArchiveAgent(_ id: String) -> Task<String?, Never> {
         let generation = serverGeneration
         guard id != homeSessionID else {
-            return Task { "Everything cannot be archived." }
+            return Task { "Everything cannot be archived.".localized }
         }
         let runToken = UUID()
         let priorUnarchive = unarchiveTasks[id]?.task
@@ -566,7 +566,7 @@ extension AppModel {
             let res = try await api.kill(id, unpin: true)
             guard generation == serverGeneration else { return nil }
             guard res.ok == true else {
-                throw APIError.status(500, "The agent did not confirm stopping.")
+                throw APIError.status(500, "The agent did not confirm stopping.".localized)
             }
             if res.unpinned != true {
                 try await api.organize(id, ["pin": "none"])

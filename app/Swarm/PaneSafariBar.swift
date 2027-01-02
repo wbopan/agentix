@@ -829,8 +829,8 @@ struct SafariAddressCapsule: View {
         .contentShape(.circle)
         .padHoverHighlight()
         .disabled(!enabled)
-        .help(label)
-        .accessibilityLabel(label)
+        .help(label.localized)
+        .accessibilityLabel(label.localized)
     }
 }
 

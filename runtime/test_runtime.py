@@ -1,8 +1,11 @@
 """Start the actual Hub with the embedded Node runner with no credentials or external engines."""
+import argparse
 from contextlib import closing
 import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -21,6 +24,35 @@ import unittest
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class LanguageTest(unittest.TestCase):
+    """Which language `up` picks, and when it stops following the system."""
+
+    def setUp(self):
+        loader = importlib.machinery.SourceFileLoader("agentix_launcher", str(Path(__file__).parent.parent / "agentix"))
+        self.launcher = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(self.launcher)
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.launcher.PERSON = os.path.join(home.name, "person")
+        self.launcher.system_lang = lambda: "ja"
+
+    def pick(self, lang=None, saved=None):
+        if saved is not None:
+            Path(self.launcher.PERSON).write_text(json.dumps(saved))
+        who = self.launcher.person(argparse.Namespace(user=None, name=None, pronoun=None, lang=lang))
+        return who["lang"], who["lang_auto"]
+
+    def test_detected_until_chosen(self):
+        self.assertEqual(self.pick(), ("ja", True))
+        self.assertEqual(self.pick(saved={"lang": "de", "lang_auto": True}), ("ja", True))
+        self.assertEqual(self.pick("fr"), ("fr", False))
+        self.assertEqual(self.pick(saved={"lang": "fr", "lang_auto": False}), ("fr", False))
+        self.assertEqual(self.pick("auto"), ("ja", True))
+
+    def test_language_saved_before_detection_stays(self):
+        self.assertEqual(self.pick(saved={"lang": "zh"}), ("zh", False))
 
 
 class RuntimeTest(unittest.TestCase):

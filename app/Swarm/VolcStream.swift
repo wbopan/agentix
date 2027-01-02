@@ -13,8 +13,8 @@ struct DirectASRConfig: Sendable {
     static func fetch(api: API?, sessionId: String?, allowContext: Bool) async throws -> Self {
         let runner = UserDefaults.standard.bool(forKey: VoiceProvider.runnerKey)
         let key = runner ? nil : VoiceProvider.key()
-        guard runner || key != nil else { throw VolcStream.Failure("Save a Volcengine API key in Voice & Input.") }
-        guard let api, VoiceProvider.cloud else { throw VolcStream.Failure("Cloud dictation is unavailable.") }
+        guard runner || key != nil else { throw VolcStream.Failure("Save a Volcengine API key in Voice & Input.".localized) }
+        guard let api, VoiceProvider.cloud else { throw VolcStream.Failure("Cloud dictation is unavailable.".localized) }
         let context = allowContext && VoiceProvider.context
         let data = try await api.asrDirect(sessionId: sessionId, device: !runner, context: context)
         guard VoiceProvider.cloud,
@@ -23,11 +23,11 @@ struct DirectASRConfig: Sendable {
               let credential = key ?? (obj["api_key"] as? String), !credential.isEmpty,
               var start = obj["start"] as? [String: Any],
               var request = start["request"] as? [String: Any] else {
-            throw VolcStream.Failure("Invalid cloud dictation configuration.")
+            throw VolcStream.Failure("Invalid cloud dictation configuration.".localized)
         }
         // A device credential must never be sent to a server-selected destination.
         guard runner || url.absoluteString == "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async" else {
-            throw VolcStream.Failure("Unexpected Volcengine address.")
+            throw VolcStream.Failure("Unexpected Volcengine address.".localized)
         }
         // Older runners include a corpus unconditionally.
         if !context || !VoiceProvider.context {

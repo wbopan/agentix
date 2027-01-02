@@ -12,6 +12,7 @@ import {
 } from "./runtime-data";
 import { Empty, Loading } from "./common";
 import { SearchField } from "./Wiki";
+import { date, lang, t } from "../shared/i18n";
 
 // ---- Shared pieces ----------------------------------------------------------------------------
 // A plugin's icon: the bundled one named after its MCP server, else its own from the runner, else blank.
@@ -29,7 +30,7 @@ const SqIcon = ({ name, bg, size }: { name: string; bg: string; size: number }) 
 );
 const rowSize = () => (S.narrow ? 29 : 20);
 const Switch = ({ on, act, v, onToggle }: { on: boolean; act: string; v: string; onToggle: () => void }) => (
-  <span className={`sw${on ? " on" : ""}`} role="switch" aria-checked={on} aria-label="Enabled" data-act={act} data-v={v}
+  <span className={`sw${on ? " on" : ""}`} role="switch" aria-checked={on} aria-label={t("Enabled")} data-act={act} data-v={v}
     onClick={(e) => { e.stopPropagation(); onToggle(); }} />
 );
 function Group({ title, extra, foot, children }: { title: string; extra?: ReactNode; foot?: string; children: ReactNode }) {
@@ -45,7 +46,7 @@ const Bar = ({ frac, color, className = "ebar" }: { frac: number; color?: string
   <span className={className}><i style={{ width: `${frac.toFixed(1)}%`, ...(color ? { background: color } : {}) } as CSSProperties} /></span>
 );
 const DelButton = ({ act, v, label, onClick }: { act: string; v: string; label: string; onClick: () => void }) => (
-  <button className="edel" data-act={act} data-v={v} aria-label={`Remove ${label}`} onClick={onClick}>
+  <button className="edel" data-act={act} data-v={v} aria-label={t("Remove {name}", { name: label })} onClick={onClick}>
     <Ic name="minusc" size={S.narrow ? 22 : 16} color="var(--red-icon)" sw={1.8} />
   </button>
 );
@@ -73,10 +74,10 @@ function Strip({ n, checks, label, mini }: { n: number; checks: (boolean | undef
   );
 }
 function PluginState({ p }: { p: Any }) {
-  if (!p.enabled) return <>Off</>;
-  if (!p.server) return <>Local</>;
+  if (!p.enabled) return <>{t("Off")}</>;
+  if (!p.server) return <>{t("Local")}</>;
   if (S.checking.has(p.name)) return <span className="spinner sm" />;
-  return (p.recent || []).length ? <Strip n={24} checks={(p.recent || []).slice(-24)} label="Checks" mini /> : <>Not checked</>;
+  return (p.recent || []).length ? <Strip n={24} checks={(p.recent || []).slice(-24)} label="Checks" mini /> : <>{t("Not checked")}</>;
 }
 function pluginOrder() {
   const q = S.query.trim().toLowerCase();
@@ -123,7 +124,7 @@ function PluginRowWide({ p }: { p: Any }) {
 }
 function PluginRowNarrow({ p }: { p: Any }) {
   const calls = p.server ? (p.calls || 0) : null;
-  const sub = !p.enabled ? "Off" : calls == null ? "Local" : calls ? `${calls.toLocaleString("en")} ${calls === 1 ? "call" : "calls"}` : "No calls";
+  const sub = !p.enabled ? t("Off") : calls == null ? t("Local") : calls ? t(calls === 1 ? "{n} call" : "{n} calls", { n: calls.toLocaleString(lang()) }) : t("No calls");
   return (
     <div className="erow tap" data-act="plugin" data-v={p.name} onClick={() => openPlugin(p.name)}>
       <AppIcon p={p} size={29} />
@@ -134,14 +135,14 @@ function PluginRowNarrow({ p }: { p: Any }) {
   );
 }
 function Plugins() {
-  if (!S.plugins) return S.plugError ? <Empty title="Plugins Unavailable" sub={S.plugError} /> : <Loading />;
+  if (!S.plugins) return S.plugError ? <Empty title={t("Plugins Unavailable")} sub={S.plugError} /> : <Loading />;
   const order = pluginOrder();
-  const search = S.searching && <SearchField placeholder="Search plugins" />;
-  if (S.narrow) return <div className="elist plugins">{search}<Group title="This Week">{order.map((p) => <PluginRowNarrow key={p.name} p={p} />)}</Group></div>;
+  const search = S.searching && <SearchField placeholder={t("Search plugins")} />;
+  if (S.narrow) return <div className="elist plugins">{search}<Group title={t("This Week")}>{order.map((p) => <PluginRowNarrow key={p.name} p={p} />)}</Group></div>;
   return (
     <div className="elist plugins">{search}<div className="ecard">
       <table className="ptab">
-        <thead><tr><th>Plugin</th><th>Calls this week</th><th>Failed</th><th>Checks</th></tr></thead>
+        <thead><tr><th>{t("Plugin")}</th><th>{t("Calls this week")}</th><th>{t("Failed")}</th><th>{t("Checks")}</th></tr></thead>
         <tbody>{order.map((p) => <PluginRowWide key={p.name} p={p} />)}</tbody>
       </table>
     </div></div>
@@ -156,19 +157,19 @@ function commonPrefix(names: string[]) {
 }
 function ToolsCard({ d }: { d: Any }) {
   const tools: Any[] = d.tools || [];
-  const head = <div className="tcard-h"><b>MCP Tools</b><span>Last 7 days</span></div>;
-  if (!tools.length) return <div className="tcard">{head}<div className="tnote">No tools listed yet</div></div>;
-  const prefix = commonPrefix(tools.map((t) => t.name));
+  const head = <div className="tcard-h"><b>{t("MCP Tools")}</b><span>{t("Last 7 days")}</span></div>;
+  if (!tools.length) return <div className="tcard">{head}<div className="tnote">{t("No tools listed yet")}</div></div>;
+  const prefix = commonPrefix(tools.map((tool) => tool.name));
   if (S.narrow) {
     return (
       <div className="tcard flush">{head}
-        {tools.map((t) => {
-          const ok = t.calls ? Math.round(((t.calls - t.fails) / t.calls) * 100) : null;
-          const sub = t.calls ? `${ok}% OK, p95 ${secs(t.p95)}, ${kfmt(t.tokens)} tokens` : (t.last ? "Not called in 7 days" : "Never called");
+        {tools.map((tool) => {
+          const ok = tool.calls ? Math.round(((tool.calls - tool.fails) / tool.calls) * 100) : null;
+          const sub = tool.calls ? `${ok}% OK, p95 ${secs(tool.p95)}, ${t("{n} tokens", { n: kfmt(tool.tokens) })}` : (tool.last ? t("Not called in 7 days") : t("Never called"));
           return (
-            <div key={t.name} className={`trow${t.calls ? "" : " unused"}`}>
-              <div className="tb"><span className="mono tn">{t.name.slice(prefix.length)}</span><span className="ts num">{sub}</span></div>
-              <span className="tv num">{t.calls || ""}</span>
+            <div key={tool.name} className={`trow${tool.calls ? "" : " unused"}`}>
+              <div className="tb"><span className="mono tn">{tool.name.slice(prefix.length)}</span><span className="ts num">{sub}</span></div>
+              <span className="tv num">{tool.calls || ""}</span>
             </div>
           );
         })}
@@ -178,12 +179,12 @@ function ToolsCard({ d }: { d: Any }) {
   return (
     <div className="tcard">{head}
       <table className="tools">
-        <thead><tr><th>Tool</th><th>Calls</th><th>OK</th><th>p50</th><th>p95</th><th>Tokens</th></tr></thead>
-        <tbody>{tools.map((t) => {
-          const nm = t.name.slice(prefix.length);
-          if (!t.calls) return <tr key={t.name} className="unused"><td>{nm}</td><td colSpan={5}>{t.last ? "Not called in 7 days" : "Never called"}</td></tr>;
-          const ok = Math.round(((t.calls - t.fails) / t.calls) * 100);
-          return <tr key={t.name}><td>{nm}</td><td>{t.calls}</td><td>{ok + "%"}</td><td>{secs(t.p50)}</td><td>{secs(t.p95)}</td><td>{kfmt(t.tokens)}</td></tr>;
+        <thead><tr><th>{t("Tool")}</th><th>{t("Calls")}</th><th>{t("OK")}</th><th>p50</th><th>p95</th><th>{t("Tokens")}</th></tr></thead>
+        <tbody>{tools.map((tool) => {
+          const nm = tool.name.slice(prefix.length);
+          if (!tool.calls) return <tr key={tool.name} className="unused"><td>{nm}</td><td colSpan={5}>{tool.last ? t("Not called in 7 days") : t("Never called")}</td></tr>;
+          const ok = Math.round(((tool.calls - tool.fails) / tool.calls) * 100);
+          return <tr key={tool.name}><td>{nm}</td><td>{tool.calls}</td><td>{ok + "%"}</td><td>{secs(tool.p50)}</td><td>{secs(tool.p95)}</td><td>{kfmt(tool.tokens)}</td></tr>;
         })}</tbody>
       </table>
     </div>
@@ -191,11 +192,11 @@ function ToolsCard({ d }: { d: Any }) {
 }
 function StatusCard({ p, d }: { p: Any; d: Any }) {
   if (!p.server || !p.checkable) {
-    return <div className="tcard"><div className="st-l1"><span className="dot quiet" /><b>Local</b></div><div className="st-text">Runs on the Mac as a command; checks call remote servers only.</div></div>;
+    return <div className="tcard"><div className="st-l1"><span className="dot quiet" /><b>{t("Local")}</b></div><div className="st-text">{t("Runs on the Mac as a command; checks call remote servers only.")}</div></div>;
   }
   const ck = d.check;
   const running = S.checking.has(p.name);
-  const word = !p.enabled ? "Off" : !ck ? "Not Checked" : ck.ok ? "Working" : errorShort(ck.error);
+  const word = !p.enabled ? t("Off") : !ck ? t("Not Checked") : ck.ok ? t("OK") : errorShort(ck.error);
   const dot = !p.enabled || !ck ? "quiet" : ck.ok ? "ok" : "bad";
   const when = ck ? `${hm(toDate(ck.ts))}${ck.secs != null ? ", " + secs(ck.secs) : ""}` : "";
   // The day's checks: the detail's, or the overview's pass/fail list until the detail arrives.
@@ -204,9 +205,9 @@ function StatusCard({ p, d }: { p: Any; d: Any }) {
   return (
     <div className="tcard">
       <div className="st-l1"><span className={`dot ${dot}`} /><b className={dot === "bad" ? "bad" : ""}>{word}</b><span className="st-when num">{when}</span>
-        <button className="pbtn small" data-act="run-check" disabled={running} onClick={() => runCheck(S.plugin!)}>{running ? <span className="spinner sm" /> : <Ic name="redo" size={11} color="currentColor" sw={2.2} />}Run Check</button>
+        <button className="pbtn small" data-act="run-check" disabled={running} onClick={() => runCheck(S.plugin!)}>{running ? <span className="spinner sm" /> : <Ic name="redo" size={11} color="currentColor" sw={2.2} />}{t("Run Check")}</button>
       </div>
-      <Strip n={48} checks={checks} label="Checks in the last 24 hours" />
+      <Strip n={48} checks={checks} label={t("Checks in the last 24 hours")} />
       {text && <div className="st-text sel-text"><span className="mono">{ck.tool}</span> {text.split("\n").slice(0, 3).join(" ")}</div>}
     </div>
   );
@@ -215,21 +216,21 @@ function ContentsCard({ p }: { p: Any }) {
   const rows: ReactNode[] = [];
   const row = (k: string, v: ReactNode) => rows.push(<div key={k} className="crow"><span className="k">{k}</span><div className="v">{v}</div></div>);
   if (p.server) row("MCP", <span className="nm">{p.server}</span>);
-  if (p.skills && p.skills.length) row("Skills", p.skills.map((s: Any) => <div key={s.name}><div className="nm">{s.name}</div>{s.description && <div className="ds">{s.description}</div>}</div>));
+  if (p.skills && p.skills.length) row(t("Skills"), p.skills.map((s: Any) => <div key={s.name}><div className="nm">{s.name}</div>{s.description && <div className="ds">{s.description}</div>}</div>));
   if (p.clis && p.clis.length) row("CLI", <span className="nm">{p.clis.join(", ")}</span>);
-  if (p.hooks && p.hooks.length) row("Hooks", <span className="nm">{p.hooks.join(", ")}</span>);
-  return rows.length ? <div className="tcard contents"><div className="tcard-h"><b>Contents</b></div>{rows}</div> : null;
+  if (p.hooks && p.hooks.length) row(t("Hooks"), <span className="nm">{p.hooks.join(", ")}</span>);
+  return rows.length ? <div className="tcard contents"><div className="tcard-h"><b>{t("Contents")}</b></div>{rows}</div> : null;
 }
 export function PluginDetail() {
   const p = S.plugin && pluginOf(S.plugin);
-  if (!p) return <Empty title="No Tool Selected" />;
+  if (!p) return <Empty title={t("No Tool Selected")} />;
   const d = Object.assign({}, p, S.details[p.name] || {}, { enabled: p.enabled });
   const loaded = !!S.details[p.name];
   return (
     <div className="scroll"><div className="tdetail">
       <div className="thead"><AppIcon p={p} size={S.narrow ? 56 : 44} /><div className="tb"><div className="tt">{p.display}</div><div className="tsub">{p.name} {p.version}</div></div></div>
       <StatusCard p={p} d={d} />
-      {p.server && (loaded ? <ToolsCard d={d} /> : <div className="tcard"><div className="tcard-h"><b>MCP Tools</b></div><div className="tnote waits"><span className="spinner sm" /></div></div>)}
+      {p.server && (loaded ? <ToolsCard d={d} /> : <div className="tcard"><div className="tcard-h"><b>{t("MCP Tools")}</b></div><div className="tnote waits"><span className="spinner sm" /></div></div>)}
       <ContentsCard p={p} />
     </div></div>
   );
@@ -240,10 +241,10 @@ export function PluginDetail() {
 function EnvLine() {
   const st = S.envStatus, v = S.env ? S.env.version : 0;
   if (st && st.machine) {
-    if ((st.applied_version ?? 0) >= v) return <div className="envline"><span className="dot" />Up to date on {st.machine}</div>;
-    return <div className="envline"><span className="spinner sm" />Applying version {v} on {st.machine}</div>;
+    if ((st.applied_version ?? 0) >= v) return <div className="envline"><span className="dot" />{t("Up to date on {machine}", { machine: st.machine })}</div>;
+    return <div className="envline"><span className="spinner sm" />{t("Applying version {v} on {machine}", { v, machine: st.machine })}</div>;
   }
-  return v ? <div className="envline"><span className="dot quiet" />Version {v}</div> : null;
+  return v ? <div className="envline"><span className="dot quiet" />{t("Version {v}", { v })}</div> : null;
 }
 // git's own words for why a clone failed ("Repository not found"), not the command it ran.
 function cloneError(e: string) {
@@ -256,12 +257,12 @@ function RepoRow({ r }: { r: Any }) {
   const c = cloneOf(r);
   let sub: ReactNode = r.branch || "", trail: ReactNode = null, bar: number | null = null;
   if (c) {
-    if (c.state === "cloning") { sub = c.progress != null ? `Cloning, ${Math.round(c.progress * 100)}%` : "Cloning"; trail = <span className="spinner sm" />; bar = c.progress ?? null; }
+    if (c.state === "cloning") { sub = c.progress != null ? `${t("Cloning")}, ${Math.round(c.progress * 100)}%` : t("Cloning"); trail = <span className="spinner sm" />; bar = c.progress ?? null; }
     else if (c.state === "error") sub = <span className="bad">{cloneError(c.error)}</span>;
-    else if (c.state === "missing") sub = "Not cloned yet";
+    else if (c.state === "missing") sub = t("Not cloned yet");
     else {
       const wt = (c.worktrees || []).length;
-      sub = `${r.branch || c.branch || "main"}${wt ? `, ${wt} ${wt === 1 ? "worktree" : "worktrees"}` : ""}`;
+      sub = `${r.branch || c.branch || "main"}${wt ? `, ${t(wt === 1 ? "{n} worktree" : "{n} worktrees", { n: wt })}` : ""}`;
       trail = c.head ? <span className="mono sha">{String(c.head).slice(0, 7)}</span> : null;
     }
   }
@@ -287,18 +288,18 @@ function ReposGroup() {
     )
     : (
       <div className="erow tap" data-act="add-repo" onClick={() => { S.adding = ""; render(); document.querySelector<HTMLInputElement>("#repoin")?.focus(); }}>
-        <SqIcon name="plus" bg="var(--blue)" size={rowSize()} /><span className="en grow blue">Add Repository</span>
+        <SqIcon name="plus" bg="var(--blue)" size={rowSize()} /><span className="en grow blue">{t("Add Repository")}</span>
       </div>
     );
-  const edit = repos.length > 0 && <button className="link" data-act="repos-edit" onClick={() => { S.reposEdit = !S.reposEdit; render(); }}>{S.reposEdit ? "Done" : "Edit"}</button>;
-  return <Group title="Repositories" extra={edit} foot="Cloned into ~/projects when the environment starts.">{repos.map((r) => <RepoRow key={repoName(r)} r={r} />)}{add}</Group>;
+  const edit = repos.length > 0 && <button className="link" data-act="repos-edit" onClick={() => { S.reposEdit = !S.reposEdit; render(); }}>{S.reposEdit ? t("Done") : t("Edit")}</button>;
+  return <Group title={t("Repositories")} extra={edit} foot={t("Cloned into ~/projects when the environment starts.")}>{repos.map((r) => <RepoRow key={repoName(r)} r={r} />)}{add}</Group>;
 }
 // Settings > Plugins: the switches (the environment's for the plugins it lists, the runner's for the rest).
 function PluginsGroup() {
   if (!S.plugins) return null;
   const list = [...S.plugins].sort((a, b) => a.display.localeCompare(b.display));
   return (
-    <Group title="Plugins"><div className="egrid">
+    <Group title={t("Plugins")}><div className="egrid">
       {list.map((p) => (
         <div key={p.name} className="erow"><AppIcon p={p} size={rowSize()} /><span className="en grow">{p.display}</span>
           <Switch on={p.enabled} act="toggle-tile" v={p.name} onToggle={() => setEnabled(p.name, !p.enabled)} />
@@ -319,7 +320,7 @@ function FieldRow({ k, label, icon, bg }: { k: string; label: string; icon: stri
   if (S.field !== k) {
     return (
       <div className="erow tap" data-act="field" data-v={k} onClick={() => editField(k)}>
-        <SqIcon name={icon} bg={bg} size={rowSize()} /><span className="en grow">{label}</span><span className={`ev${v ? "" : " none"}`}>{v || "Not set"}</span>
+        <SqIcon name={icon} bg={bg} size={rowSize()} /><span className="en grow">{label}</span><span className={`ev${v ? "" : " none"}`}>{v || t("Not set")}</span>
       </div>
     );
   }
@@ -334,15 +335,15 @@ function FieldRow({ k, label, icon, bg }: { k: string; label: string; icon: stri
 }
 // A 1Password read that failed, in a few words: op's message quotes the whole op:// reference.
 function secretError(e: string) {
-  const t = String(e || "");
-  if (/could not find|isn't an item|not found|no item/i.test(t)) return "Not in 1Password";
-  if (/unauthori|forbidden|token/i.test(t) && /service account|auth/i.test(t)) return "1Password refused";
-  const last = t.split(/:\s+/).pop()!.trim();
-  return last ? errorShort(last[0].toUpperCase() + last.slice(1)) : "Failed";
+  const said = String(e || "");
+  if (/could not find|isn't an item|not found|no item/i.test(said)) return t("Not in 1Password");
+  if (/unauthori|forbidden|token/i.test(said) && /service account|auth/i.test(said)) return t("1Password refused");
+  const last = said.split(/:\s+/).pop()!.trim();
+  return last ? errorShort(last[0].toUpperCase() + last.slice(1)) : t("Failed");
 }
 const reported = (key: string): Any => ((S.envStatus && S.envStatus.secrets) || {})[key];
 function SecretRow({ sc, i }: { sc: Any; i: number }) {
-  const to = sc.file ? sc.file : typeof sc.env === "string" ? sc.env : sc.env ? "Environment variables" : "";
+  const to = sc.file ? sc.file : typeof sc.env === "string" ? sc.env : sc.env ? t("Environment variables") : "";
   const got = reported(typeof sc.env === "string" ? sc.env : sc.file || sc.item);
   const bad = got && got.state === "error";
   return (
@@ -375,7 +376,7 @@ function addSecret(input: HTMLInputElement) {
   saveEnv((b) => { b.secrets = [...(b.secrets || []), { item, env: true }]; }).then(() => document.querySelector<HTMLInputElement>("#secretin")?.focus());
 }
 function Settings() {
-  if (!S.env) return S.envError ? <Empty title="Environment Unavailable" sub={S.envError} /> : <Loading />;
+  if (!S.env) return S.envError ? <Empty title={t("Environment Unavailable")} sub={S.envError} /> : <Loading />;
   const b = envBody();
   const rt = Object.assign({ claude_code: "", agy: "", codex: "", node: "" }, b.runtime || {});
   // Exits are 1Password items ("Agentix Egress exit-a"), the first preferred.
@@ -386,40 +387,40 @@ function Settings() {
     S.secretsEdit = !S.secretsEdit;
     render();
     if (S.secretsEdit) document.querySelector<HTMLInputElement>("#secretin")?.focus();
-  }}>{S.secretsEdit ? "Done" : "Edit"}</button>;
-  const when = S.env.updated ? `Version ${S.env.version}, edited ${short(S.env.updated / 1000)}${S.env.by ? ` by ${S.env.by}` : ""}` : "";
+  }}>{S.secretsEdit ? t("Done") : t("Edit")}</button>;
+  const when = S.env.updated ? t(S.env.by ? "Version {v}, edited {when} by {who}" : "Version {v}, edited {when}", { v: S.env.version, when: short(S.env.updated / 1000), who: S.env.by }) : "";
   return (
     <div className="elist settings">
       <EnvLine />
-      <Group title="General">
-        <FieldRow k="machine" label="Machine Name" icon="cpu" bg="#5856d6" />
-        <FieldRow k="timezone" label="Time Zone" icon="clock" bg="#ff9500" />
+      <Group title={t("General")}>
+        <FieldRow k="machine" label={t("Machine Name")} icon="cpu" bg="#5856d6" />
+        <FieldRow k="timezone" label={t("Time Zone")} icon="clock" bg="#ff9500" />
       </Group>
-      {accounts.length > 0 && <Group title="Accounts">{accounts.map((a, i) => <AccountRow key={i} a={a} />)}</Group>}
+      {accounts.length > 0 && <Group title={t("Accounts")}>{accounts.map((a, i) => <AccountRow key={i} a={a} />)}</Group>}
       <ReposGroup />
       <PluginsGroup />
       <Group title="Git">
-        <FieldRow k="git.name" label="Name" icon="person" bg="#34c759" />
-        <FieldRow k="git.email" label="Email" icon="chat" bg="#34c759" />
+        <FieldRow k="git.name" label={t("Name")} icon="person" bg="#34c759" />
+        <FieldRow k="git.email" label={t("Email")} icon="chat" bg="#34c759" />
       </Group>
-      <Group title="Runtime">{Object.keys(rt).map((k) => <FieldRow key={k} k={`runtime.${k}`} label={RUNTIME[k] || k} icon="box" bg="#8e8e93" />)}</Group>
-      <Group title="Network">
+      <Group title={t("Runtime")}>{Object.keys(rt).map((k) => <FieldRow key={k} k={`runtime.${k}`} label={RUNTIME[k] || k} icon="box" bg="#8e8e93" />)}</Group>
+      <Group title={t("Network")}>
         {outs.length ? outs.map((name, i) => {
           const e = S.envStatus && S.envStatus.egress && S.envStatus.egress[name];
           const active = e ? !!e.active : i === 0;
           return (
             <div key={name} className="erow"><SqIcon name="globe" bg="var(--blue)" size={rowSize()} />
-              <div className="eb"><span className="en">{name}</span><span className="es">{active ? "In use" : "Standby"}</span></div>
+              <div className="eb"><span className="en">{name}</span><span className="es">{active ? t("In use") : t("Standby")}</span></div>
               {e && e.ms != null && <span className="ev num">{Math.round(e.ms)} ms</span>}
             </div>
           );
-        }) : <div className="erow"><span className="ev none">Direct</span></div>}
+        }) : <div className="erow"><span className="ev none">{t("Direct")}</span></div>}
       </Group>
-      <Group title="Secrets" extra={edit} foot="Read from 1Password when the environment starts.">
-        {secrets.length ? secrets.map((sc, i) => <SecretRow key={i} sc={sc} i={i} />) : !S.secretsEdit && <div className="erow"><span className="ev none">None</span></div>}
+      <Group title={t("Secrets")} extra={edit} foot={t("Read from 1Password when the environment starts.")}>
+        {secrets.length ? secrets.map((sc, i) => <SecretRow key={i} sc={sc} i={i} />) : !S.secretsEdit && <div className="erow"><span className="ev none">{t("None")}</span></div>}
         {S.secretsEdit && (
           <div className="erow"><SqIcon name="plus" bg="var(--blue)" size={rowSize()} />
-            <input id="secretin" className="ein" placeholder="1Password item" autoComplete="off" autoCapitalize="off" spellCheck={false}
+            <input id="secretin" className="ein" placeholder={t("1Password item")} autoComplete="off" autoCapitalize="off" spellCheck={false}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && e.currentTarget.value.trim()) { e.preventDefault(); addSecret(e.currentTarget); } }} />
           </div>
         )}
@@ -435,22 +436,25 @@ function Settings() {
 // An agent's share is what its model calls would cost on the metered API, so a long conversation's cache
 // reads do not outweigh everything else and the three engines add up.
 const ENGINES: Record<string, [string, string]> = { claude: ["Claude", "#d97757"], codex: ["Codex", "#10a37f"], antigravity: ["Antigravity", "var(--blue)"] };
-const engineOf = (e: string): [string, string] => ENGINES[e] || [e || "Other", "var(--ink4)"];
+const engineOf = (e: string): [string, string] => ENGINES[e] || [e || t("Other"), "var(--ink4)"];
 const quotaTint = (r: number) => (r < 0.15 ? "var(--red-icon)" : r < 0.4 ? "var(--orange)" : "var(--blue)");
-const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const resetWords = (t: Any) => { if (!t) return ""; const d = toDate(t); return `Resets ${daysAgo(d) === 0 ? "today" : WEEKDAY[d.getDay()]} ${hm(d)}`; };
+const resetWords = (at: Any) => {
+  if (!at) return "";
+  const d = toDate(at);
+  return daysAgo(d) === 0 ? t("Resets today {time}", { time: hm(d) }) : t("Resets {day} {time}", { day: date(d, { weekday: "short" }), time: hm(d) });
+};
 const AGENT_ROWS = 12;
 // One tile per account: the limit with the least left, large, and the others in a line under it.
 function AccountTile({ a }: { a: Any }) {
   const lims: Any[] = (a.limits || []).filter((l: Any) => l.key && !l.disabled);
-  if (a.error || !lims.length) return <div className="atile"><div className="an"><span className="en">{a.name}</span></div><div className="ae">{a.error || "No limits"}</div></div>;
+  if (a.error || !lims.length) return <div className="atile"><div className="an"><span className="en">{a.name}</span></div><div className="ae">{a.error || t("No limits")}</div></div>;
   const low = lims.reduce((m, l) => (l.remaining < m.remaining ? l : m));
   const left = Math.max(0, Math.min(1, low.remaining));
   const others = lims.filter((l) => l !== low).map((l) => `${l.title} ${share(Math.max(0, l.remaining))}`).join(", ");
   return (
     <div className={`atile${a.stale ? " stale" : ""}`}>
       <div className="an"><span className="en">{a.name}</span><span className="al">{low.title}</span></div>
-      <div className="av">{share(left)}<small>left</small></div>
+      <div className="av">{share(left)}<small>{t("left")}</small></div>
       <Bar frac={left * 100} color={quotaTint(left)} />
       <div className="as">{resetWords(low.reset) || a.plan || ""}</div>
       {others && <div className="as">{others}</div>}
@@ -460,9 +464,9 @@ function AccountTile({ a }: { a: Any }) {
 function UsageAccounts() {
   const u = S.usage;
   const body = u
-    ? ((u.accounts || []).length ? u.accounts.map((a: Any, i: number) => <AccountTile key={i} a={a} />) : <div className="atile"><div className="ae">No accounts</div></div>)
+    ? ((u.accounts || []).length ? u.accounts.map((a: Any, i: number) => <AccountTile key={i} a={a} />) : <div className="atile"><div className="ae">{t("No accounts")}</div></div>)
     : <div className="atile">{S.usageError ? <div className="ae">{S.usageError}</div> : <span className="spinner sm" />}</div>;
-  return <div className="egroup"><div className="ehead"><span>Accounts</span></div><div className="atiles">{body}</div></div>;
+  return <div className="egroup"><div className="ehead"><span>{t("Accounts")}</span></div><div className="atiles">{body}</div></div>;
 }
 function AgentPlugins({ a }: { a: Any }) {
   const pl: Any[] = (a.plugins || []).slice(0, 3);
@@ -481,12 +485,12 @@ function UsageAgents() {
   const seg = (d: number, label: string) => (
     <button className={`seg${S.usageDays === d ? " on" : ""}`} data-act="usage-days" data-v={d} onClick={() => { S.usageDays = d; render(); loadUsage(); }}>{label}</button>
   );
-  const head = <div className="ehead"><span>Agents</span><span className="useg">{seg(1, "Today")}{seg(7, "7 Days")}</span></div>;
+  const head = <div className="ehead"><span>{t("Agents")}</span><span className="useg">{seg(1, t("Today"))}{seg(7, t("7 Days"))}</span></div>;
   const u = S.agentUse[S.usageDays];
   if (!u) return <div className="egroup">{head}<div className="ecard"><div className="erow">{S.agentUseError ? <span className="ev bad">{S.agentUseError}</span> : <span className="spinner sm" />}</div></div></div>;
   const list: Any[] = (u.agents || []).filter((a: Any) => a.cost > 0).sort((a: Any, b: Any) => b.cost - a.cost);
-  const total = list.reduce((t, a) => t + a.cost, 0);
-  if (!total) return <div className="egroup">{head}<div className="ecard"><div className="erow"><span className="ev none">No usage</span></div></div></div>;
+  const total = list.reduce((sum, a) => sum + a.cost, 0);
+  if (!total) return <div className="egroup">{head}<div className="ecard"><div className="erow"><span className="ev none">{t("No usage")}</span></div></div></div>;
   const byEngine: Record<string, number> = {};
   for (const a of list) byEngine[a.engine] = (byEngine[a.engine] || 0) + a.cost;
   const split = <Split parts={Object.entries(byEngine).sort((a, b) => b[1] - a[1]).map(([e, c]) => ({ key: e, size: c, color: engineOf(e)[1], label: `${engineOf(e)[0]} ${share(c / total)}` }))} />;
@@ -494,8 +498,8 @@ function UsageAgents() {
   const top = S.agentsAll ? list : list.slice(0, AGENT_ROWS), rest = S.agentsAll ? [] : list.slice(AGENT_ROWS);
   const max = top[0].cost;
   const bar = (a: Any) => <Bar frac={Math.max(1, a.cost / max * 100)} color={engineOf(a.engine)[1]} />;
-  const restCost = rest.reduce((t, a) => t + a.cost, 0);
-  const restLabel = `${rest.length} other ${rest.length === 1 ? "agent" : "agents"}`;
+  const restCost = rest.reduce((sum, a) => sum + a.cost, 0);
+  const restLabel = t(rest.length === 1 ? "{n} other agent" : "{n} other agents", { n: rest.length });
   const showAll = () => { S.agentsAll = true; render(); };
   if (S.narrow) {
     return (
@@ -507,13 +511,13 @@ function UsageAgents() {
   }
   return (
     <div className="egroup">{head}{split}<div className="ecard"><table className="ptab utab">
-      <thead><tr><th>Agent</th><th>Share</th><th>Plugin calls</th></tr></thead>
+      <thead><tr><th>{t("Agent")}</th><th>{t("Share")}</th><th>{t("Plugin calls")}</th></tr></thead>
       <tbody>
         {top.map((a) => (
           <tr key={a.id}>
             <td><span className="pcell"><i className="edot" style={{ background: engineOf(a.engine)[1] }} /><span className="pn">{a.name || a.id}</span></span></td>
             <td className="ushare">{bar(a)}<span className="fpct">{share(a.cost / total)}</span></td>
-            <td><AgentPlugins a={a} /><span className="pcalls">{a.calls ? a.calls.toLocaleString("en") : ""}</span></td>
+            <td><AgentPlugins a={a} /><span className="pcalls">{a.calls ? a.calls.toLocaleString(lang()) : ""}</span></td>
           </tr>
         ))}
         {rest.length > 0 && <tr className="rest" data-act="usage-all" onClick={showAll}><td>{restLabel}</td><td className="ushare"><span className="ebar gap" /><span className="fpct">{share(restCost / total)}</span></td><td /></tr>}
@@ -532,9 +536,9 @@ const PROC_KINDS: Record<string, [string, string]> = {
   codex: ["Codex", "#10a37f"], mcp: ["Plugin servers", "var(--purple)"], task: ["Agent commands", "var(--orange)"],
   service: ["Services", "var(--green)"], drive: ["Drive", "#5ac8fa"], other: ["Other", "var(--ink4)"],
 };
-const procKind = (k: string): [string, string] => PROC_KINDS[k] || [k, "var(--ink4)"];
+const procKind = (k: string): [string, string] => (PROC_KINDS[k] ? [t(PROC_KINDS[k][0]), PROC_KINDS[k][1]] : [k, "var(--ink4)"]);
 const gb = (b: number) => (b >= 100 * (1 << 30) ? `${Math.round(b / (1 << 30))} GB` : b >= 1 << 30 ? `${(b / (1 << 30)).toFixed(1)} GB` : `${Math.max(0, Math.round(b / (1 << 20)))} MB`);
-const ago = (s: number) => (s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : s < 86400 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} d`);
+const ago = (s: number) => (s < 3600 ? t("{m} min", { m: Math.max(1, Math.round(s / 60)) }) : s < 86400 ? t("{h} h", { h: Math.round(s / 3600) }) : t("{d} d", { d: Math.round(s / 86400) }));
 function MachineTile({ name, used, of, frac, sub }: { name: string; used: string; of: string; frac: number | null; sub?: string }) {
   return (
     <div className="atile">
@@ -548,7 +552,7 @@ function MachineTile({ name, used, of, frac, sub }: { name: string; used: string
 // "12.3 GB" of "31 GB" as the tile's big figure and its small rest.
 function SizeTile({ name, used, total }: { name: string; used: number; total: number }) {
   const [n, unit] = gb(used).split(" ");
-  return <MachineTile name={name} used={n} of={` ${unit} of ${gb(total)}`} frac={total ? used / total : null} />;
+  return <MachineTile name={name} used={n} of={" " + t("{unit} of {total}", { unit, total: gb(total) })} frac={total ? used / total : null} />;
 }
 const ProcItems = ({ g }: { g: Any }) => (
   <div className="pitems">
@@ -570,9 +574,9 @@ function toggleProcGroup(kind: string) {
   if (panel) motion()?.reveal(panel, 0, { duration: 220 });
 }
 function Processes() {
-  if (!S.procs) return S.procsError ? <Empty title="Processes Unavailable" sub={S.procsError} /> : <Loading />;
+  if (!S.procs) return S.procsError ? <Empty title={t("Processes Unavailable")} sub={S.procsError} /> : <Loading />;
   const ms: Any[] = S.procs.machines || [];
-  if (!ms.length) return <Empty title="No Machines" />;
+  if (!ms.length) return <Empty title={t("No Machines")} />;
   const m = ms.find((x) => x.machine === S.procMachine) || ms[0];
   const pick = ms.length > 1 && (
     <span className="useg">{ms.map((x) => <button key={x.machine} className={`seg${x === m ? " on" : ""}`} data-act="proc-machine" data-v={x.machine} onClick={() => { S.procMachine = x.machine; render(); }}>{x.machine}</button>)}</span>
@@ -597,7 +601,7 @@ function Processes() {
     )
     : (
       <div className="ecard"><table className="ptab utab">
-        <thead><tr><th>Kind</th><th>Memory</th><th>CPU</th><th>Processes</th></tr></thead>
+        <thead><tr><th>{t("Kind")}</th><th>{t("Memory")}</th><th>CPU</th><th>{t("Processes")}</th></tr></thead>
         <tbody>{groups.map((g) => {
           const open = S.procOpen.has(g.kind);
           return (
@@ -616,13 +620,13 @@ function Processes() {
   return (
     <div className="elist usage">
       <div className="egroup"><div className="ehead"><span>{m.machine}</span>{pick}</div><div className="atiles">
-        <SizeTile name="Memory" used={used} total={mem.total || 0} />
-        {mem.swap_total ? <SizeTile name="Swap" used={swapUsed} total={mem.swap_total} /> : null}
-        <MachineTile name="Load" used={load.toFixed(1)} of={` on ${m.cpus} cores`} frac={m.cpus ? load / m.cpus : null}
-          sub={m.load && !S.narrow ? `${m.load[1].toFixed(1)} over 5 min, ${m.load[2].toFixed(1)} over 15` : ""} />
-        {m.disk ? <SizeTile name="Disk" used={m.disk.used} total={m.disk.total} /> : null}
+        <SizeTile name={t("Memory")} used={used} total={mem.total || 0} />
+        {mem.swap_total ? <SizeTile name={t("Swap")} used={swapUsed} total={mem.swap_total} /> : null}
+        <MachineTile name={t("Load")} used={load.toFixed(1)} of={" " + t("on {n} cores", { n: m.cpus })} frac={m.cpus ? load / m.cpus : null}
+          sub={m.load && !S.narrow ? t("{five} over 5 min, {fifteen} over 15", { five: m.load[1].toFixed(1), fifteen: m.load[2].toFixed(1) }) : ""} />
+        {m.disk ? <SizeTile name={t("Disk")} used={m.disk.used} total={m.disk.total} /> : null}
       </div></div>
-      <div className="egroup"><div className="ehead"><span>Memory by Kind</span></div>
+      <div className="egroup"><div className="ehead"><span>{t("Memory by Kind")}</span></div>
         <Split parts={groups.map((g) => ({ key: g.kind, size: g.rss, color: procKind(g.kind)[1], label: `${procKind(g.kind)[0]} ${gb(g.rss)}` }))} />
         {list}
       </div>

@@ -91,7 +91,7 @@ struct TracePanel<Content: View>: View {
         .safeAreaBar(edge: .top, spacing: 0) {
             if compact {
                 ModalInspectorHeader {
-                    Text(title)
+                    Text(title.localized)
                         .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
                 } trailing: {
                     ModalGlassCloseButton(action: close)

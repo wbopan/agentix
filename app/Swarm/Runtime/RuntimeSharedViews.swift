@@ -24,7 +24,7 @@ struct RuntimeGroupCard<Extra: View, Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text(title)
+                Text(title.localized)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.ink2)
                 Spacer(minLength: 8)
@@ -97,7 +97,7 @@ struct RuntimeMetricTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(name)
+                Text(name.localized)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -121,7 +121,7 @@ struct RuntimeMetricTile: View {
             }
 
             if let subtitle, !subtitle.isEmpty {
-                Text(subtitle)
+                Text(subtitle.localized)
                     .font(.caption)
                     .foregroundStyle(Color.ink2)
                     .lineLimit(1)
@@ -264,11 +264,11 @@ struct RuntimeEmptyState: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            Text(title)
+            Text(title.localized)
                 .font(.headline)
                 .foregroundStyle(.primary)
             if let subtitle, !subtitle.isEmpty {
-                Text(subtitle)
+                Text(subtitle.localized)
                     .font(.subheadline)
                     .foregroundStyle(Color.ink2)
                     .multilineTextAlignment(.center)

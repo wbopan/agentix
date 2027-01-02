@@ -19,22 +19,22 @@ enum ConnectionFailure {
 enum UserFacingError {
     static func describe(_ error: Error) -> String {
         switch ConnectionFailure(error) {
-        case .offline: return "You’re offline. Check your connection."
-        case .authentication: return "Check your Hub credentials in Settings."
+        case .offline: return "You’re offline. Check your connection.".localized
+        case .authentication: return "Check your Hub credentials in Settings.".localized
         case nil: break
         }
         if let network = error as? URLError {
             switch network.code {
-            case .timedOut: return "The Hub took too long to respond."
+            case .timedOut: return "The Hub took too long to respond.".localized
             case .cannotConnectToHost, .cannotFindHost, .networkConnectionLost:
-                return "Couldn’t reach the Hub. Check the address or try again."
+                return "Couldn’t reach the Hub. Check the address or try again.".localized
             default: break
             }
         }
         if case APIError.status(let code, _) = error {
             switch code {
-            case 409: return "Updated elsewhere. Check the latest version."
-            case 502, 503, 504: return "Hub temporarily unavailable. Try again later."
+            case 409: return "Updated elsewhere. Check the latest version.".localized
+            case 502, 503, 504: return "Hub temporarily unavailable. Try again later.".localized
             default: break
             }
         }
@@ -45,7 +45,7 @@ enum UserFacingError {
 extension AppModel {
     var otherRouteTitle: String? {
         guard !endpoints.alternate.isEmpty else { return nil }
-        return endpoints.route == .primary ? "Alternate" : "Primary"
+        return endpoints.route == .primary ? "Alternate".localized : "Primary".localized
     }
 
     func switchRoute() {
@@ -82,7 +82,7 @@ struct ConnectionMenu: View {
                 Label("Connection Options", systemImage: "icloud.slash")
                     .labelStyle(.iconOnly)
             }
-            .help(model.connectionNotice.isEmpty ? "Connection Options" : model.connectionNotice)
+            .help((model.connectionNotice.isEmpty ? "Connection Options" : model.connectionNotice).localized)
         }
     }
 }

@@ -18,11 +18,14 @@ public struct OnboardingPerson: Codable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let lang: String
+    /// The Hub detected `lang` from its system and nobody chose it, so the app's own language fits better.
+    public let langAuto: Bool?
 
-    public init(id: String, name: String, lang: String) {
+    public init(id: String, name: String, lang: String, langAuto: Bool? = nil) {
         self.id = id
         self.name = name
         self.lang = lang
+        self.langAuto = langAuto
     }
 }
 
