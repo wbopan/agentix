@@ -122,7 +122,7 @@ final class InspectorTests: XCTestCase {
         var full = preview
         full.tool?.args = #"{"command":"swift test"}"#
         full.tool?.output = #"{"stdout":"","stderr":"failed test","exit_code":2}"#
-        let index = TraceFailureIndex()
+        let index = TraceDetailIndex()
         let original = [Item(id: "s1", ord: 4, kind: "user", ts: 120), preview]
         XCTAssertFalse(TraceFilter.isError(preview))
         index.record(full, for: preview, session: "one", generation: 1)
@@ -133,6 +133,8 @@ final class InspectorTests: XCTestCase {
         let last = try XCTUnwrap(TraceLayout.latestStep(in: items))
         XCTAssertTrue(TraceFilter.errors.matches(last, query: "Exit 2"))
         XCTAssertTrue(TraceFilter.commands.matches(last, query: "failed test"))
+        XCTAssertTrue(index.matches(last, filter: .errors, query: "swift test", session: "one", generation: 1))
+        XCTAssertFalse(index.matches(last, filter: .edits, query: "swift test", session: "one", generation: 1))
         XCTAssertEqual(TraceWireProperties.failureDetail(for: last).message, "failed test")
         XCTAssertEqual(TraceActivity.target(in: items, range: 120..<180, near: 120, errorsOnly: true)?.id, "s2")
         let activity = TraceActivity(start: 120, seconds: 60, spend: [0], calls: [1],
@@ -156,7 +158,7 @@ final class InspectorTests: XCTestCase {
     @MainActor
     func testMismatchedAndUnfinishedDetailsCannotChangeAPreview() throws {
         let preview = Item(id: "s", ord: 4, kind: "tool", ts: 100, tool: ToolInfo(name: "Bash", status: "done"))
-        let index = TraceFailureIndex()
+        let index = TraceDetailIndex()
         var full = preview
         full.tool?.exit = 1
         let changes: [(inout Item) -> Void] = [
@@ -175,6 +177,64 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(item.tool?.exit, 1)
         XCTAssertLessThanOrEqual(item.body.count, 240)
         XCTAssertNil(item.tool?.output)
+    }
+
+    @MainActor
+    func testSearchUsesVisibleThoughtsEditLinesAndDiagnosticsAfterLoading() {
+        let index = TraceDetailIndex()
+        let thought = Item(id: "t", ord: 1, kind: "thought", text: "Start…", ts: 10)
+        let edit = Item(id: "e", ord: 2, kind: "tool", ts: 11, tool: ToolInfo(name: "Edit", status: "done"))
+        let failure = Item(id: "f", ord: 3, kind: "tool", ts: 12, tool: ToolInfo(name: "Bash", status: "failed"))
+        let rows = [thought, edit, failure]
+        func matches(_ text: String, _ filter: TraceFilter = .all) -> [String] {
+            rows.filter { index.matches($0, filter: filter, query: text, session: "one", generation: 1) }.map(\.id)
+        }
+        var full = thought
+        full.text = "Start" + String(repeating: ".", count: 800) + "Final decision"
+        for term in ["final decision", "replacement", "module missing"] { XCTAssertTrue(matches(term).isEmpty) }
+        index.record(full, for: thought, session: "one", generation: 1)
+        full = edit
+        full.tool?.args = #"{"file_path":"Sources/Test.swift","old_string":"let x = 0","new_string":"let x = \"replacement\""}"#
+        index.record(full, for: edit, session: "one", generation: 1)
+        full = failure
+        full.tool?.command = "swift build"
+        full.tool?.output = "Building\nsource.swift:2: error: module missing\nHidden tail"
+        index.record(full, for: failure, session: "one", generation: 1)
+        XCTAssertEqual(matches("final DECISION"), ["t"])
+        XCTAssertEqual(matches(#"+ let x = "replacement""#, .edits), ["e"])
+        XCTAssertEqual(matches("- let x = 0"), ["e"])
+        XCTAssertEqual(matches("Sources/Test.swift"), ["e"])
+        XCTAssertEqual(matches("module missing", .errors), ["f"])
+        XCTAssertEqual(matches("swift build", .commands), ["f"])
+        XCTAssertTrue(matches("replacement", .commands).isEmpty)
+        XCTAssertTrue(matches("Hidden tail").isEmpty)
+        XCTAssertEqual(index.applying(to: rows, session: "one", generation: 1), rows)
+    }
+
+    @MainActor
+    func testSearchRejectsReplacedOrUnfinishedStepsAndDifferentConnections() {
+        let index = TraceDetailIndex()
+        let row = Item(id: "t", ord: 1, kind: "thought", text: "Start…", ts: 10)
+        var full = row
+        full.text = "Start\nDetail"
+        func hit(_ item: Item, session: String = "one", generation: Int = 1) -> Bool {
+            index.matches(item, filter: .all, query: "Detail", session: session, generation: generation)
+        }
+        full.live = true
+        index.record(full, for: row, session: "one", generation: 1)
+        XCTAssertFalse(hit(row))
+        full.live = false
+        index.record(full, for: row, session: "one", generation: 1)
+        XCTAssertTrue(hit(row))
+        XCTAssertFalse(hit(row, session: "two"))
+        XCTAssertFalse(hit(row, generation: 2))
+        var replaced = row
+        replaced.text = "Revised…"
+        XCTAssertFalse(hit(replaced))
+        full.text = "Start\nUpdated"
+        index.record(full, for: row, session: "one", generation: 1)
+        XCTAssertFalse(hit(row))
+        XCTAssertTrue(index.matches(row, filter: .all, query: "Updated", session: "one", generation: 1))
     }
 
     func testTimelineTargetsOnlyLoadedStepsInTheSelectedSlot() {
@@ -215,7 +275,10 @@ final class InspectorTests: XCTestCase {
         let remote = tool("mcp__nodehub__node_exec", #"{"command":"build","node_id":"test"}"#, output: payload)
         guard case .command(let literal) = TraceContentPresentation.overview(for: local),
               case .command(let parsed) = TraceContentPresentation.overview(for: remote) else { return XCTFail() }
-        XCTAssertEqual(literal.stdout, payload)
+        XCTAssertEqual(literal.combined, payload)
+        XCTAssertNil(literal.stdout)
+        XCTAssertNil(literal.stderr)
+        XCTAssertNil(parsed.combined)
         XCTAssertNil(literal.exit)
         XCTAssertEqual(parsed.stderr, "b")
         XCTAssertEqual(parsed.stdout, "a")
@@ -235,6 +298,44 @@ final class InspectorTests: XCTestCase {
         XCTAssertFalse(TraceFilter.errors.matches(tool("mcp__other__node_exec", output: payload)))
         XCTAssertTrue(TraceFilter.commands.matches(local, query: "RESULT.json"))
         XCTAssertFalse(TraceFilter.edits.matches(remote))
+    }
+
+    func testCombinedOutputHasOnlyATotalSizeAndSkipsEmptyDirectories() {
+        let message = "error: résumé\n"
+        var shell = tool("Bash", #"{"command":"make","cwd":" "}"#, output: message)
+        shell.tool?.cwd = ""
+        guard case .command(let combined) = TraceContentPresentation.overview(for: shell) else { return XCTFail() }
+        XCTAssertEqual(combined.combined, message)
+        XCTAssertNil(combined.stdout)
+        XCTAssertNil(combined.stderr)
+        XCTAssertEqual(combined.outputSize, "16 B")
+        XCTAssertNil(combined.directory)
+        XCTAssertEqual(TraceContentPresentation.firstNonblank(combined.directory, shell.tool?.cwd, "/work"), "/work")
+        XCTAssertNil(TraceContentPresentation.firstNonblank(nil, "", "  \n"))
+        shell.tool?.cwd = "/work space"
+        guard case .command(let fallback) = TraceContentPresentation.overview(for: shell) else { return XCTFail() }
+        XCTAssertEqual(fallback.directory, "/work space")
+    }
+
+    func testOnlyReportedStreamsHaveLabelsAndSizes() {
+        let command = #"{"command":"build","workdir":" ","cwd":"/src","node_id":" "}"#
+        let remote = tool("node_exec", command, output: #"{"stderr":"error","exit_code":1}"#)
+        guard case .command(let parsed) = TraceContentPresentation.overview(for: remote) else { return XCTFail() }
+        XCTAssertEqual(parsed.stderr, "error")
+        XCTAssertNil(parsed.stdout)
+        XCTAssertNil(parsed.combined)
+        XCTAssertEqual(parsed.directory, "/src")
+        XCTAssertNil(parsed.node)
+        XCTAssertEqual(parsed.outputSize, "5 B stderr")
+        XCTAssertTrue(TraceFilter.errors.matches(remote))
+        let explicit = tool("node_exec", command, output: #"{"stdout":"abc","stderr":""}"#)
+        guard case .command(let both) = TraceContentPresentation.overview(for: explicit) else { return XCTFail() }
+        XCTAssertEqual(both.outputSize, "0 B stderr, 3 B stdout")
+        let opaque = tool("node_exec", command, output: #"{"message":"unknown"}"#)
+        guard case .command(let unparsed) = TraceContentPresentation.overview(for: opaque) else { return XCTFail() }
+        XCTAssertEqual(unparsed.combined, opaque.tool?.output)
+        XCTAssertNil(unparsed.stdout)
+        XCTAssertNil(unparsed.stderr)
     }
 
     func testFailurePreviewFallsBackWithoutDiscardingOutput() {
@@ -498,7 +599,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(command.directory, "/work path")
         XCTAssertEqual(command.exit, 2)
         XCTAssertEqual(command.stdout, "ready")
-        XCTAssertEqual(TraceContentPresentation.diagnostic(command.stderr), "file.swift:4: error: failed")
+        XCTAssertEqual(command.stderr.map(TraceContentPresentation.diagnostic), "file.swift:4: error: failed")
         XCTAssertEqual(TraceContentPresentation.diagnostic("\n  \n first\nsecond"), "first")
         XCTAssertEqual(step.tool?.output, output)
     }

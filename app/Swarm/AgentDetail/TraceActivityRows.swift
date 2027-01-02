@@ -5,6 +5,7 @@ import SwiftUI
 /// Fetch only rows that need those fields as they enter the lazy stack.
 private struct TracePreview<Content: View>: View {
     @Environment(AppModel.self) private var model
+    @Environment(TraceDetailIndex.self) private var traceIndex
     let session: String
     let item: Item
     let needsDetail: Bool
@@ -23,10 +24,14 @@ private struct TracePreview<Content: View>: View {
         content(result.flatMap { $0.0 == key ? $0.1 : nil } ?? item)
             .task(id: key) {
                 guard needsDetail, item.local == nil, item.live != true, item.tool?.running != true,
-                      result?.0 != key else { return }
+                      result?.0 != key,
+                      let preview = model.details[session]?.items.last(where: { $0.id == item.id }),
+                      TraceContentPresentation.matchesPreview(preview, full: item) else { return }
                 guard let full = try? await model.api.item(session, item.id),
                       !Task.isCancelled, model.serverGeneration == key.generation,
-                      TraceContentPresentation.matchesPreview(item, full: full) else { return }
+                      model.details[session]?.items.last(where: { $0.id == item.id }) == preview,
+                      TraceContentPresentation.matchesPreview(preview, full: full) else { return }
+                traceIndex.record(full, for: preview, session: session, generation: key.generation)
                 result = (key, full)
             }
     }

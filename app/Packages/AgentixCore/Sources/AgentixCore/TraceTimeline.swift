@@ -257,10 +257,10 @@ public enum TraceLayout {
     }
 }
 
-/// History omits output and exit codes. Keep only the extra failure information
-/// discovered in the step reader, scoped to the lifetime of the inspector.
+/// History omits output and shortens thoughts. Keep the extra text shown in the
+/// activity stream for this inspection, without retaining every tool result.
 @MainActor @Observable
-public final class TraceFailureIndex {
+public final class TraceDetailIndex {
     private struct Key: Hashable {
         let generation: Int
         let session: String
@@ -271,23 +271,49 @@ public final class TraceFailureIndex {
         let preview: Item
         let exit: Int
         let message: String
+
+        var presented: Item {
+            var item = preview
+            item.tool?.exit = exit
+            if item.body.isEmpty { item.text = message }
+            return item
+        }
     }
 
     private var failures: [Key: Failure] = [:]
+    // Separate storage so loading a thought doesn't rebuild the turn layout.
+    private var search: [Key: (preview: Item, text: String)] = [:]
 
     public init() {}
 
     public func record(_ full: Item, for preview: Item, session: String, generation: Int) {
-        guard preview.kind == "tool", preview.local == nil, preview.live != true,
-              let tool = preview.tool, !tool.running, tool.output == nil, tool.exit == nil,
+        guard preview.isStep, preview.local == nil, preview.tool?.running != true,
               TraceContentPresentation.matchesPreview(preview, full: full) else { return }
         let key = Key(generation: generation, session: session, step: preview.id)
+        let text = TraceContentPresentation.activityText(for: full)
+        if search[key]?.preview != preview || search[key]?.text != text {
+            search[key] = (preview, text)
+        }
+        guard let tool = preview.tool, tool.output == nil, tool.exit == nil else { return }
         let detail = TraceWireProperties.failureDetail(for: full)
         guard let exit = detail.exit, exit != 0 else {
             if failures[key] != nil { failures[key] = nil }
             return
         }
-        failures[key] = Failure(preview: preview, exit: exit, message: String(TraceContentPresentation.diagnostic(detail.message).prefix(240)))
+        let message = String(TraceContentPresentation.diagnostic(detail.message).prefix(240))
+        if failures[key]?.preview != preview || failures[key]?.exit != exit || failures[key]?.message != message {
+            failures[key] = Failure(preview: preview, exit: exit, message: message)
+        }
+    }
+
+    public func matches(_ item: Item, filter: TraceFilter, query: String, session: String, generation: Int) -> Bool {
+        if filter.matches(item, query: query) { return true }
+        guard !query.isEmpty, item.isStep, filter.matches(item) else { return false }
+        let key = Key(generation: generation, session: session, step: item.id)
+        guard let entry = search[key],
+              entry.preview == item || (failures[key]?.preview == entry.preview && failures[key]?.presented == item)
+        else { return false }
+        return entry.text.localizedCaseInsensitiveContains(query)
     }
 
     /// Use a presentation copy. The session cache and the raw step stay unchanged.
@@ -297,8 +323,7 @@ public final class TraceFailureIndex {
         for (i, item) in items.enumerated() where item.kind == "tool" {
             let key = Key(generation: generation, session: session, step: item.id)
             guard let failure = failures[key], failure.preview == item else { continue }
-            result[i].tool?.exit = failure.exit
-            if item.body.isEmpty { result[i].text = failure.message }
+            result[i] = failure.presented
         }
         return result
     }

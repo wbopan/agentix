@@ -48,7 +48,7 @@ extension StepText {
 
 struct TraceItemReader: View {
     @Environment(AppModel.self) private var model
-    @Environment(TraceFailureIndex.self) private var failures: TraceFailureIndex?
+    @Environment(TraceDetailIndex.self) private var traceIndex
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let item: Item
@@ -84,9 +84,10 @@ struct TraceItemReader: View {
         let status: String?
         let live: Bool
         let hasDuration: Bool
+        let savedPreview: Item?
     }
 
-    @State private var fullItem: (source: Source, value: Item)?
+    @State private var fullItem: (request: Request, value: Item)?
     @State private var requestID: UUID?
     @State private var incomplete = false
     @State private var retry = 0
@@ -105,7 +106,8 @@ struct TraceItemReader: View {
 
     private var activeItem: Item {
         let live = liveItem
-        guard fullItem?.source == source, let full = fullItem?.value, full.id == live.id else { return live }
+        guard let fullItem, fullItem.request == fetchKey else { return live }
+        let full = fullItem.value
         // While live-streaming or running, prefer live status/output and only borrow richer args.
         if live.live == true || live.tool?.running == true {
             if var mergedTool = live.tool, mergedTool.args == nil, let fullArgs = full.tool?.args {
@@ -114,10 +116,6 @@ struct TraceItemReader: View {
                 merged.tool = mergedTool
                 return merged
             }
-            return live
-        }
-        // Once completed, ignore any stale running/live snapshot fetched before completion.
-        if full.live == true || full.tool?.running == true {
             return live
         }
         return full
@@ -131,8 +129,22 @@ struct TraceItemReader: View {
 
     private var fetchKey: Request {
         let live = liveItem
+        // A settled record can be replaced under the same ID. During streaming,
+        // only restart the fetch on a status change, not on every output token.
+        let saved = live.live != true && live.tool?.running != true
         return Request(source: source, retry: retry, status: live.tool?.status,
-                       live: live.live == true, hasDuration: live.tool?.secs != nil)
+                       live: live.live == true, hasDuration: live.tool?.secs != nil,
+                       savedPreview: saved ? live : nil)
+    }
+
+    private var canShowRaw: Bool {
+        let step = liveItem
+        return step.local != nil || !step.isStep || fullItem?.request == fetchKey
+    }
+
+    private func workingDirectory(_ current: Item) -> String? {
+        TraceContentPresentation.firstNonblank(current.tool?.cwd, model.details[sessionID]?.state.cwd,
+                                               model.summary(sessionID)?.cwd)
     }
 
     private var displayTitle: String { TraceWireProperties.displayName(for: activeItem) }
@@ -164,7 +176,7 @@ struct TraceItemReader: View {
             }
 
             ScrollView {
-                if mode == .raw {
+                if mode == .raw && canShowRaw {
                     Text(verbatim: prepared.raw)
                         .font(.system(size: 11.7, design: .monospaced))
                         .foregroundStyle(Color.primary)
@@ -177,7 +189,7 @@ struct TraceItemReader: View {
                 } else if let presentation = prepared.overview {
                     TraceOverviewContent(
                         item: current, content: presentation, openFile: openFile,
-                        directory: current.tool?.cwd ?? model.details[sessionID]?.state.cwd ?? model.summary(sessionID)?.cwd
+                        directory: workingDirectory(current)
                     )
                         .padding(.horizontal, embedded ? 18 : 16)
                         .padding(.vertical, 14)
@@ -261,7 +273,6 @@ struct TraceItemReader: View {
         .onChange(of: current, initial: true) { _, _ in cached = prepared }
         .onChange(of: source) { _, _ in
             mode = .formatted
-            fullItem = nil
             incomplete = false
             copied = false
             showMoreFields = false
@@ -273,18 +284,23 @@ struct TraceItemReader: View {
             let token = UUID()
             requestID = token
             incomplete = false
+            if !canShowRaw {
+                mode = .formatted
+                copied = false
+            }
             guard step.local == nil else { return }
             do {
                 let loaded = try await model.api.item(sessionID, step.id)
                 guard !Task.isCancelled, token == requestID, request == fetchKey else { return }
                 guard request.source.matches(loaded) else { throw CocoaError(.coderInvalidValue) }
-                fullItem = (request.source, loaded)
-                failures?.record(loaded, for: step, session: sessionID, generation: request.source.generation)
+                if let preview = request.savedPreview, !TraceContentPresentation.matchesPreview(preview, full: loaded) {
+                    throw CocoaError(.coderInvalidValue)
+                }
+                fullItem = (request, loaded)
+                traceIndex.record(loaded, for: step, session: sessionID, generation: request.source.generation)
             } catch {
                 guard !Task.isCancelled, token == requestID, request == fetchKey else { return }
-                // Only tools and saved thoughts are shortened by the transcript endpoint.
-                incomplete = (step.kind == "thought" && step.live != true)
-                    || (step.kind == "tool" && step.tool?.args == nil && step.tool?.output == nil)
+                incomplete = !canShowRaw
             }
         }
     }
@@ -354,7 +370,7 @@ struct TraceItemReader: View {
             if case .command(let command) = overview { return command }
             return nil
         }()
-        let directory = command?.directory ?? current.tool?.cwd ?? detail?.state.cwd ?? model.summary(sessionID)?.cwd
+        let directory = command?.directory ?? workingDirectory(current)
         let node = command?.node ?? API.machine(of: sessionID)
         return VStack(alignment: .leading, spacing: 0) {
             if let directory { metadataRow("Working directory", directory) }
@@ -362,8 +378,7 @@ struct TraceItemReader: View {
             if let owner, let index = owner.steps.firstIndex(where: { $0.id == current.id }) {
                 metadataRow("Step", "Turn \(owner.number), \(index + 1) of \(owner.steps.count)")
             }
-            if let command, current.tool?.output != nil {
-                let sizes = "\(command.stderr.utf8.count) B stderr, \(command.stdout.utf8.count) B stdout"
+            if let sizes = command?.outputSize {
                 metadataRow("Output size", sizes)
             } else if let output = current.tool?.output {
                 metadataRow("Output size", "\(output.utf8.count) B")
@@ -427,10 +442,12 @@ struct TraceItemReader: View {
         .labelsHidden()
         .pickerStyle(.segmented)
         .fixedSize()
+        .disabled(!canShowRaw)
     }
 
     private func copyButton(_ current: Item) -> some View {
         Button {
+            guard canShowRaw, current == activeItem else { return }
             let prepared = cached.flatMap { $0.item == current ? $0 : nil } ?? PreparedTraceItem(current)
             Pasteboard.string = prepared.raw
             Haptics.copied()
@@ -448,6 +465,7 @@ struct TraceItemReader: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .disabled(!canShowRaw)
         .accessibilityLabel("Copy step as JSON")
         .help("Copy step as JSON")
     }

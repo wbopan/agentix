@@ -227,11 +227,14 @@ private struct TraceConsole: View {
             .contextMenu {
                 Button("Copy Command") { Pasteboard.string = command.source; Haptics.copied() }
             }
-            if !command.stdout.isEmpty {
-                TraceConsoleStream(text: command.stdout, name: "stdout", tail: failed)
+            if let combined = command.combined, !combined.isEmpty {
+                TraceConsoleStream(text: combined, name: "Output", tail: failed)
             }
-            if !command.stderr.isEmpty {
-                TraceConsoleStream(text: command.stderr, name: "stderr", tail: failed)
+            if let stdout = command.stdout, !stdout.isEmpty {
+                TraceConsoleStream(text: stdout, name: "stdout", tail: failed)
+            }
+            if let stderr = command.stderr, !stderr.isEmpty {
+                TraceConsoleStream(text: stderr, name: "stderr", tail: failed)
             }
             if command.exit != nil || failed || duration != nil {
                 Divider()

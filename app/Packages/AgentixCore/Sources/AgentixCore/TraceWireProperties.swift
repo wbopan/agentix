@@ -137,9 +137,9 @@ public enum TraceWireProperties {
     }
 
     /// Only the remote execution tool defines this response envelope. A local command
-    /// printing JSON with the same keys is literal stdout.
+    /// printing JSON with the same keys is literal combined output.
     struct RemoteOutput: Decodable {
-        let stdout: String
+        let stdout: String?
         let stderr: String?
         let exit: Int?
         enum CodingKeys: String, CodingKey { case stdout, stderr, exit = "exit_code" }
@@ -154,16 +154,18 @@ public enum TraceWireProperties {
                   args["ToolName"] == .string("node_exec"), args["ServerName"] == .string("nodehub") else { return nil }
         default: return nil
         }
-        return try? JSONDecoder().decode(RemoteOutput.self, from: Data(output.utf8))
+        guard let result = try? JSONDecoder().decode(RemoteOutput.self, from: Data(output.utf8)),
+              result.stdout != nil || result.stderr != nil else { return nil }
+        return result
     }
 
     /// Prefer a diagnostic over progress output in the one-line error row.
-    /// The reader still has both unmodified streams.
+    /// The reader still has the unmodified output.
     public static func failureDetail(for item: Item) -> (message: String, exit: Int?) {
         let tool = item.tool
         let remote = remoteOutput(for: item)
         let exit = remote?.exit ?? tool?.exit
-        let sources = [item.body, remote?.stderr, remote?.stdout ?? tool?.output, tool?.summary, tool?.command]
+        let sources = [item.body, remote?.stderr, remote == nil ? tool?.output : remote?.stdout, tool?.summary, tool?.command]
         for case let message? in sources where message.contains(where: { !$0.isWhitespace }) {
             return (message, exit)
         }

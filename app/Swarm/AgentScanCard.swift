@@ -33,7 +33,7 @@ struct AgentCardSheet: View {
     let scheduleAfterDismiss: (@escaping @MainActor () -> Void) -> Void
 
     @State private var selectedDetent: PresentationDetent = .large
-    @State private var failures = TraceFailureIndex()
+    @State private var traceIndex = TraceDetailIndex()
 
     private var isWideDesktop: Bool {
 #if os(macOS)
@@ -48,7 +48,7 @@ struct AgentCardSheet: View {
         model.agentState(id) ?? model.peer(for: id).map { model.agentState($0) } ?? .idle
     }
     private var liveItems: [Item] {
-        failures.applying(to: model.details[id]?.items ?? [], session: id, generation: model.serverGeneration)
+        traceIndex.applying(to: model.details[id]?.items ?? [], session: id, generation: model.serverGeneration)
     }
     init(
         id: String,
@@ -71,7 +71,7 @@ struct AgentCardSheet: View {
         .onChange(of: model.serverGeneration) { _, _ in dismiss() }
         .environment(model)
         .environment(nav)
-        .environment(failures)
+        .environment(traceIndex)
         .modifier(AgentDetailSheetSizing(isWideDesktop: isWideDesktop, selectedDetent: $selectedDetent))
     }
 

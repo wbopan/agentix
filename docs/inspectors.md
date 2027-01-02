@@ -24,7 +24,9 @@ or searches to expand it in place. Edits show a short preview of the requested c
 to return to all steps.
 
 Use **More** to search, filter by tool type or jump between turns. Press ⌘F to search
-loaded steps directly. During a run, **Jump to Live** returns to the latest activity
+loaded steps directly. Search includes thoughts, edit previews and failure summaries
+as they load. It doesn't fetch unopened results or older turns.
+During a run, **Jump to Live** returns to the latest activity
 and **Stop** asks for confirmation. The bell opens background tasks, check-ins,
 subscriptions and automations. On narrow screens without active triggers, choose
 **Triggers** from the menu.
@@ -38,12 +40,15 @@ turns if the interval predates the visible history.
 Select a step to open the inspector on the right or push a detail page on a phone.
 The sidebar button closes the inspector. **Formatted** shows the message, console,
 edit or structured fields. Select a file link to open its current source. A whole-file
-write shows the requested content when the previous version is unknown. Some commands
+write shows the requested content when the previous version is unknown. The console
+labels stdout and stderr when the runner reports them separately. For combined output,
+it shows **Output** and the total byte count. Some commands
 report an exit code only in the full result. Opening one adds any failure to the error
 count and timeline for this inspection.
 
 **Raw** shows the full step loaded by the app, including timestamps, arguments and
 original output strings. The copy button copies the step as JSON in either view.
+Raw and copy stay disabled while the app loads a thought or tool result.
 If the app cannot load the full step, choose **Retry**.
 
 ## Runtime

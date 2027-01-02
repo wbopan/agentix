@@ -302,8 +302,17 @@ extension TraceContentPresentation {
             return fields.isEmpty ? nil : fields.joined(separator: "  ")
         }
         public let exit: Int?
-        public let stdout: String
-        public let stderr: String
+        /// A transcript with combined output gives no evidence about either stream.
+        public let combined: String?
+        public let stdout: String?
+        public let stderr: String?
+
+        public var outputSize: String? {
+            if let combined { return "\(combined.utf8.count) B" }
+            let sizes = [stderr.map { "\($0.utf8.count) B stderr" }, stdout.map { "\($0.utf8.count) B stdout" }]
+                .compactMap { $0 }
+            return sizes.isEmpty ? nil : sizes.joined(separator: ", ")
+        }
     }
 
     public struct Edit: Sendable {
@@ -488,6 +497,37 @@ extension TraceContentPresentation {
         return selected.map { String($0.prefix(480)).trimmingCharacters(in: .whitespaces) } ?? ""
     }
 
+    public static func firstNonblank(_ candidates: String?...) -> String? {
+        candidates.compactMap { $0 }.first { !$0.allSatisfy(\.isWhitespace) }
+    }
+
+    /// Mirror the visible row, including unescaped literals from the requested edit.
+    /// Don't copy large results or file writes into the search index.
+    static func activityText(for item: Item) -> String {
+        if item.kind == "thought" { return item.body }
+        var fields: [String] = []
+        if TraceFilter.isError(item) {
+            fields.append(diagnostic(TraceWireProperties.failureDetail(for: item).message))
+        }
+        switch overview(for: item) {
+        case .command(let command):
+            fields.append(command.source)
+        case .edit(let edit):
+            if let path = edit.path { fields.append(path) }
+            for line in edit.preview {
+                switch line {
+                case .addition(let value): fields.append("+ " + value)
+                case .removal(let value): fields.append("- " + value)
+                default: break
+                }
+            }
+        case .write(let path, _):
+            fields.append(path)
+        default: break
+        }
+        return fields.joined(separator: "\n")
+    }
+
     /// Responses for a previous session or a replaced item cannot decorate a new row.
     public static func matchesPreview(_ preview: Item, full: Item) -> Bool {
         preview.id == full.id && preview.ord == full.ord && preview.ts == full.ts &&
@@ -532,12 +572,12 @@ extension TraceContentPresentation {
                 ?? strings("command").joined(separator: " ")
             guard !command.isEmpty else { return nil }
             let remote = TraceWireProperties.remoteOutput(for: item)
-            let output = remote?.stdout ?? tool.output ?? ""
-            let stderr = remote?.stderr ?? ""
             let exit = remote?.exit ?? tool.exit
-            let directory = string("workdir", "cwd", "Cwd", "working_directory") ?? tool.cwd
-            return .command(Command(source: command, node: string("node_id"), directory: directory,
-                                    exit: exit, stdout: output, stderr: stderr))
+            let directory = firstNonblank(string("workdir"), string("cwd"), string("Cwd"),
+                                          string("working_directory"), tool.cwd)
+            return .command(Command(source: command, node: firstNonblank(string("node_id")), directory: directory,
+                                    exit: exit, combined: remote == nil ? tool.output : nil,
+                                    stdout: remote?.stdout, stderr: remote?.stderr))
         case .edits:
             let path = string("file_path", "Path", "path", "TargetFile")
             if key == "write_file" || key == "write", let path, let content = string("Content", "content") {

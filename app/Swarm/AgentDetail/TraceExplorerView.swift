@@ -23,7 +23,7 @@ struct TraceJump: Identifiable {
 
 struct TraceExplorerView: View {
     @Environment(AppModel.self) private var model
-    @Environment(TraceFailureIndex.self) private var failures: TraceFailureIndex?
+    @Environment(TraceDetailIndex.self) private var traceIndex
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let id: String
@@ -65,7 +65,7 @@ struct TraceExplorerView: View {
 
     private var refreshedLayout: TraceLayoutResult {
         let raw = detail?.items ?? []
-        let items = failures?.applying(to: raw, session: id, generation: model.serverGeneration) ?? raw
+        let items = traceIndex.applying(to: raw, session: id, generation: model.serverGeneration)
         return TraceLayout.build(from: items, working: working)
     }
 
@@ -74,10 +74,14 @@ struct TraceExplorerView: View {
         return !turn.steps.contains { $0.kind == "tool" && $0.tool?.running == true && !StepText.waits($0) }
     }
 
+    private func matches(_ item: Item) -> Bool {
+        traceIndex.matches(item, filter: filter, query: query, session: id, generation: model.serverGeneration)
+    }
+
     var body: some View {
         let built = layout
-        let visibleItems = filtering ? built.visibleItems.filter { filter.matches($0, query: query) } : built.visibleItems
-        let pendingItems = filtering ? built.pendingItems.filter { filter.matches($0, query: query) } : built.pendingItems
+        let visibleItems = filtering ? built.visibleItems.filter { matches($0) } : built.visibleItems
+        let pendingItems = filtering ? built.pendingItems.filter { matches($0) } : built.pendingItems
         let matchIDs = Set(visibleItems.map(\.id))
         let turns = filtering ? built.turns.filter { turn in turn.steps.contains { matchIDs.contains($0.id) } } : built.turns
         let traceItems = built.traceItems
