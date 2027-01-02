@@ -45,6 +45,7 @@ export interface StartRunnerOptions {
   skipLock?: boolean;
   runnerLockFd?: number;
   disableBackground?: boolean;
+  deferAgyWarmup?: boolean;
   machine?: string;
   sandbox?: Backend;
   onHostReplaced?: (engine: EngineProcess) => void;
@@ -134,7 +135,7 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
     log("sandbox:", backend);
     settleQueuedMessages();
     if (!opts.disableBackground) {
-      if (agyBinary()) {
+      if (!opts.deferAgyWarmup && agyBinary()) {
         try { store.pools.getAgy(HOME); } catch (e) { log("agy warm failed", e); }
         warmAgyUsage();
       }

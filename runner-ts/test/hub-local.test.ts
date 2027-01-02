@@ -6,7 +6,7 @@ import { waitForSessionDirectory } from "../src/local";
 import { Store } from "../src/store/index";
 import { dist, port, setup, wait } from "./cli-fixture";
 
-async function launch() {
+async function launch({ signedOutCodex = false, cold = false } = {}) {
   const f = setup();
   const accounts = (slots: string[]) => writeFileSync(join(f.state, "accounts.json"),
     JSON.stringify({ accounts: slots.map((slot, i) => ({
@@ -14,7 +14,15 @@ async function launch() {
       auth: { kind: "claude-oauth-dir", dir: join(f.home, slot) },
     })) }));
   accounts(["claude-code"]);
-  writeFileSync(join(f.state, "claude-models.json"), JSON.stringify({ models: [{ id: "m1", name: "Test" }], default: "m1" }));
+  f.installClaude();
+  if (signedOutCodex) {
+    const bin = join(f.state, "codex-acp/node_modules/.bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "codex-acp"), "", { mode: 0o755 });
+    writeFileSync(join(bin, "codex"), "#!/bin/sh\necho 'Not logged in' >&2\n", { mode: 0o755 });
+    writeFileSync(join(f.state, "codex-models.json"), JSON.stringify({ models: [{ id: "cached" }] }));
+  }
+  if (!cold) writeFileSync(join(f.state, "claude-models.json"), JSON.stringify({ models: [{ id: "m1", name: "Test" }], default: "m1" }));
   writeFileSync(join(f.home, ".config/agentix/machine"), "m1");
   mkdirSync(join(f.home, "runner-ts"));
   symlinkSync(dist, join(f.home, "runner-ts/dist"));
@@ -102,4 +110,22 @@ it("allows a slow initial scan but times out at 15 minutes", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("keeps signed-out accounts in settings without advertising cached or curated models", async () => {
+  const f = await launch({ signedOutCodex: true });
+  const meta = await (await f.api("/v1/meta")).json() as Record<string, unknown>;
+  const unavailable = expect.objectContaining({ id: "codex", models: [], model: null });
+  expect(meta.codexEngines).toEqual([unavailable]);
+  expect(meta.engines).toContainEqual(unavailable);
+  expect(meta.codexModels).toEqual([]);
+  expect(meta.claudeEngines).toMatchObject([{ id: "claude-code", models: [{ id: "m1" }] }]);
+  expect(await (await f.api("/v1/onboarding")).json()).toMatchObject({ engines: [{ id: "claude-code" }] });
+});
+
+it("offers a verified login in the model picker before the first model cache", async () => {
+  const f = await launch({ cold: true });
+  const meta = await (await f.api("/v1/meta")).json();
+  const claude = expect.objectContaining({ id: "claude-code", models: expect.arrayContaining([{ id: "opus" }]) });
+  expect(meta).toMatchObject({ claudeEngines: [claude], engines: expect.arrayContaining([claude]) });
 });

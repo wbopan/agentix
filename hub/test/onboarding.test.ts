@@ -259,3 +259,24 @@ it("returns 409 without mutating person when no engine is live, and 400 on inval
   const offlineStatus = (await (await fetch(offlineHub.base + "/v1/onboarding", { headers })).json()) as Record<string, unknown>;
   expect(offlineStatus).toMatchObject({ machine: null, engines: [] });
 }, 15000);
+
+it("rejects an unavailable choice and reports session startup errors before a retry", async () => {
+  const engine = new TestEngine("local", { engines: {
+    "claude-code": { default: "opus", models: ["opus"] },
+    codex: { default: "gpt", models: ["gpt"] },
+  } });
+  const { base } = await testHub({ APP_KEY: "app" }, engine);
+  const start = (id: string) => fetch(base + "/v1/onboarding/start", {
+    method: "POST", headers, body: JSON.stringify({ engine: id, name: "Ada" }),
+  });
+  expect((await start("unknown")).status).toBe(409);
+  expect(engine.turns).toHaveLength(0);
+  expect((await start("codex")).status).toBe(200);
+  await vi.waitFor(() => expect(engine.turns[0]?.engine).toBe("codex"));
+  engine.receive({ type: "turn_end", agent: "setup", turn: 1, stop: "error", error: "Provider refused startup" });
+  expect(await (await fetch(base + "/v1/onboarding", { headers })).json()).toMatchObject({
+    setup_status: "failed", setup_error: expect.stringContaining("Provider refused startup"),
+  });
+  expect((await start("claude-code")).status).toBe(200);
+  await vi.waitFor(() => expect(engine.turns[1]?.engine).toBe("claude-code"));
+});

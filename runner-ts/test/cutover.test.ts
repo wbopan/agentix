@@ -141,6 +141,7 @@ it("binds direct sessions once on first MCP use and delivers a spawned peer's re
   // Keep the reviewer active through the parent’s own_end quiet window.
   const { e } = await f.engine({ FAKE_SLOW_MS: "9000", FAKE_READ_FILE: join(wiki, "topics/guide.md") });
   e.detach();
+  f.installClaude();
   writeFileSync(join(f.state, "claude-models.json"), JSON.stringify({ models: [{ id: "m1", name: "Test" }], default: "m1" }));
   const local = async () => {
     mkdirSync(join(f.home, "runner-ts"));

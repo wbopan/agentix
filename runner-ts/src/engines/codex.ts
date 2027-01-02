@@ -1,9 +1,10 @@
 // Codex, through codex-acp (bundling @openai/codex). One engine process per account; an account is a CODEX_HOME. A
 // gateway-token account gets a fresh ChatGPT token from the deployment's LLM gateway instead of signing in itself.
 
+import { cliBinary } from "./discovery";
 import { policies } from "../policies";
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { EngineSpec } from "../acp/engine";
 import { readJson, readText, writeAtomic } from "../env/fsx";
 import { boardMcpUrl, marketplace } from "../env/identity";
@@ -49,22 +50,14 @@ export const codexSocket = (id?: string | null) => {
 };
 
 const executable = (p: string) => { try { accessSync(p, constants.X_OK); return statSync(p).isFile(); } catch { return false; } };
-const onPath = (name: string) => (process.env.PATH || "").split(":").map((d) => join(d, name)).find(executable) || "";
+const onPath = (name: string) => (process.env.PATH || "").split(":").filter(isAbsolute).map((d) => join(d, name)).find(executable) || "";
 
 export function codexAcpBin(): string {
   const local = join(STATE, "codex-acp", "node_modules", ".bin", "codex-acp");
   return [local, onPath("codex-acp")].find((c) => c && executable(c)) || local;
 }
-/** The newest installed @openai/codex CLI, so codex-acp runs it instead of its older bundled copy. Never the PATH
- * guard shim. */
-export function codexCliBin(): string {
-  for (const c of [join(STATE, "codex-acp", "node_modules", ".bin", "codex"), join(HOME, ".local", "bin", "codex"), onPath("codex")]) {
-    if (!c || !executable(c)) continue;
-    const real = realpathSync(c);
-    if (!real.includes("/shims/")) return real;
-  }
-  return "";
-}
+export const codexCliBin = () => cliBinary("codex");
+export const CODEX_LOGIN = { forced_login_method: "chatgpt", cli_auth_credentials_store: "file" } as const;
 
 // Gateway tokens -----------------------------------------------------------------------------------------------------
 
@@ -82,6 +75,11 @@ function tokenExpiry(authPath: string): number {
 const localAccessToken = (authPath: string) => String(readJson<{ tokens?: { access_token?: string } }>(authPath, {})?.tokens?.access_token || "").trim();
 const llmKey = () => String(readJson<{ api_key?: string }>(join(STATE, "llm.json"), {})?.api_key || "").trim();
 const gatewayUrl = (acc: Account) => acc.auth.gateway_url || overlay.codexGatewayUrl || "";
+
+// Discovery must not fetch or write credentials. The host refreshes them at launch.
+export function codexGatewayConfigured(acc: Account): boolean {
+  return !!(acc.auth.dir && gatewayUrl(acc).trim() && llmKey());
+}
 
 /** Makes sure a gateway-token account has a fresh auth.json (refresh_token ""). True when one is there. */
 export async function syncGatewayToken(acc: Account | null, force = false): Promise<boolean> {
@@ -159,7 +157,7 @@ export async function codexEnv(id?: string | null): Promise<NodeJS.ProcessEnv> {
   const cli = codexCliBin();
   if (cli) env.CODEX_PATH = cli;
   env.CODEX_CONFIG = JSON.stringify({
-    forced_login_method: "chatgpt", cli_auth_credentials_store: "file", "tools.update_plan.enabled": true,
+    ...CODEX_LOGIN, "tools.update_plan.enabled": true,
     project_doc_max_bytes: policies.codexProjectDocBytes,
     model_auto_compact_token_limit: policies.codexCompactTokens,
   });

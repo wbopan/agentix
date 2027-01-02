@@ -1,6 +1,7 @@
 // Central single-threaded Store holding sessions, board state, engine pools, notifications, artifacts, and persistence.
 // Port of runner/runner.py Store, minus Python threading locks and sync/async splits.
 
+import type { Engines } from "@agentix/protocol";
 import { policies } from "../policies";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -923,6 +924,8 @@ export class Store {
   emitSubagents(quiet = false): void { emitStoreSubagents(this, quiet); }
 
   // ---- Engines meta -----------------------------------------------------------------------
+
+  offered?: Engines;
 
   claudeEnginesMeta(): EngineMetaEntry[] { return buildClaudeEnginesMeta(this); }
   agyEnginesMeta(): EngineMetaEntry[] { return buildAgyEnginesMeta(this); }

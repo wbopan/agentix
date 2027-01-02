@@ -18,6 +18,7 @@
 //   new connection.
 // - Notifications while nobody is connected are dropped: the runner reads transcripts from the engine's files.
 
+import { cliBinary } from "../engines/discovery";
 import { policies } from "../policies";
 import { spawn, ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, statSync, unlinkSync } from "node:fs";
@@ -42,7 +43,7 @@ export interface HostOptions {
 }
 
 export function agyCommand(home = homedir()): string[] {
-  const args = [join(home, ".local", "bin", "agy"), "acp"];
+  const args = [cliBinary("agy", home) || join(home, ".local", "bin", "agy"), "acp"];
   if (!policies.agyReviewPermissions) args.push("--dangerously-skip-permissions");
   return args;
 }

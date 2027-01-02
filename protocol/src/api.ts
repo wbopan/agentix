@@ -101,7 +101,8 @@ export type SyncPush = z.infer<typeof SyncPush>;
 
 /** `POST /v1/onboarding/start`: save essentials and launch or skip the first-run Setup Agent. */
 export const OnboardingStart = z.strictObject({
-  name: z.string().trim().max(80).nullish(),
+  engine: z.string().trim().min(1).nullish(),
+  name: z.string().trim().max(80).regex(/^[^\r\n\0]*$/).nullish(),
   lang: z.enum(["en", "zh"]).nullish(),
   goals: z.array(z.enum(["repos", "memory", "remote", "sandbox"])).max(8).nullish(),
   skip: z.boolean().nullish(),

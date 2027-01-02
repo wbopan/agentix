@@ -24,7 +24,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeAtomic } from "../env/fsx";
+import { readObject, writeAtomic } from "../env/fsx";
 import { marketplace } from "../env/identity";
 import { HOME } from "../env/paths";
 import { overlay } from "../overlay";
@@ -268,6 +268,38 @@ export function setupWiki(
   });
 }
 
+const identityFile = (home: string) => join(home, ".config", "agentix", "person");
+
+// A generated guide can also contain handwritten rules. Only replace whole lines
+// matching a known rendering, never arbitrary occurrences of a name or pronoun.
+function refreshGuides(home: string, templates: string, next: Partial<Person>): void {
+  const saved = readObject(identityFile(home));
+  const previous = personOf(
+    typeof saved.user === "string" ? saved.user : undefined,
+    typeof saved.name === "string" ? saved.name : undefined,
+    saved.pronoun === "he" || saved.pronoun === "she" ? saved.pronoun : "they",
+    saved.lang === "zh" ? "zh" : "en",
+  );
+  for (const name of [...Object.keys(GUIDES), RULES]) {
+    const file = join(home, name);
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || !existsSync(join(templates, name))) continue;
+    const replacements = new Map<string, string>();
+    for (const line of readFileSync(join(templates, name), "utf8").split("\n")) {
+      if (!line.includes("{{")) continue;
+      replacements.set(render(line, previous), render(line, next));
+    }
+    const text = readFileSync(file, "utf8");
+    const updated = text.replace(/[^\r\n]+/g, line => replacements.get(line) ?? line);
+    if (text !== updated) writeAtomic(file, updated, stat.mode & 0o777);
+  }
+}
+
+export function savePerson(identity: { user: string; name: string; pronoun: Pronoun; lang: string }, home = HOME): void {
+  refreshGuides(home, join(repoRoot(), "home"), personOf(identity.user, identity.name, identity.pronoun, identity.lang));
+  writeAtomic(identityFile(home), JSON.stringify({ ...readObject(identityFile(home)), ...identity }) + "\n", 0o600);
+}
+
 export function installHome(
   home = HOME,
   person: Partial<Person> = personOf(),
@@ -279,6 +311,7 @@ export function installHome(
   const root = opts.repoDir ?? repoRoot();
   const templates = join(root, "home");
   const skillsRoot = join(root, "skills");
+  refreshGuides(home, templates, person);
 
   for (const [name, mounts] of Object.entries(GUIDES)) {
     const own = join(home, name);

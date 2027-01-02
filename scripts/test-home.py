@@ -61,6 +61,7 @@ def check(home):
                 raise AssertionError("Incompatible runtime accepted")
             assert check_owner() == first and get("")["boot"] == sessions["boot"]
         launch("up", "--port", port)
+        assert (home / ".config/agentix/person").stat().st_mode & 0o777 == 0o600
         assert check_owner() != first
         assert get("")["boot"] == sessions["boot"]
         assert get("/" + row["id"])["session"]["can_send"]

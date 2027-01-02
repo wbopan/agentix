@@ -3,6 +3,7 @@
 // only those; an engine with no account gets its plain login. Each account has an engine family, a slot (the engine id
 // the board and the app use: antigravity, antigravity-2, claude-code, claude-kimi, codex ...) and how it signs in.
 
+import { cliBinary } from "./discovery";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { expandHome, HOME, STATE } from "../env/paths";
@@ -161,6 +162,8 @@ const sig = (p: string) => {
   } catch { return "-"; }
 };
 
+const codexInstalled = !!cliBinary("codex");
+
 export function accountsSignature(o: AccountFiles = {}): string {
   const state = o.state ?? STATE, home = o.home ?? HOME;
   return [
@@ -170,17 +173,17 @@ export function accountsSignature(o: AccountFiles = {}): string {
     sig(join(state, "agy-accounts.json")),
     sig(join(state, "claude-accounts.json")),
     sig(join(state, "codex-accounts.json")),
-    existsSync(join(home, ".codex", "auth.json")),
+    existsSync(join(home, ".codex", "auth.json")) || (home === HOME && codexInstalled),
   ].join("|");
 }
 
-/** Every account, the engines' plain logins added where an engine has none (Codex only once signed in). */
+/** Every account, the engines' plain logins added where an engine has none (login is verified separately). */
 export function loadAccounts(o: AccountFiles = {}): Account[] {
   const state = o.state ?? STATE, home = o.home ?? HOME;
   const unified = join(state, "accounts.json");
   const legacy: [Family, string][] = [["antigravity", join(state, "agy-accounts.json")], ["claude-code", join(state, "claude-accounts.json")], ["codex", join(state, "codex-accounts.json")]];
-  const codexSignedIn = existsSync(join(home, ".codex", "auth.json"));
-  const key = [state, home, sig(unified), ...legacy.map(([, p]) => sig(p)), codexSignedIn].join("|");
+  const codexPresent = existsSync(join(home, ".codex", "auth.json")) || (home === HOME && codexInstalled);
+  const key = [state, home, sig(unified), ...legacy.map(([, p]) => sig(p)), codexPresent].join("|");
   if (cache?.key === key) return cache.accounts.map((a) => ({ ...a, auth: { ...a.auth } }));
   const used = new Set<string>();
   const out: Account[] = [];
@@ -210,7 +213,7 @@ export function loadAccounts(o: AccountFiles = {}): Account[] {
   const present = new Set(out.map((a) => a.engine));
   if (!present.has("antigravity")) out.push(structuredClone(DEFAULTS.antigravity));
   if (!present.has("claude-code")) out.push(structuredClone(DEFAULTS["claude-code"]));
-  if (!present.has("codex") && codexSignedIn) out.push(structuredClone(DEFAULTS.codex));
+  if (!present.has("codex") && codexPresent) out.push(structuredClone(DEFAULTS.codex));
   for (const eng of ["antigravity", "claude-code", "codex"] as Family[]) {
     const list = out.filter((a) => a.engine === eng);
     if (list.length && !list.some((a) => a.default)) list[0].default = true;

@@ -2,6 +2,7 @@
 // the account's own login). One engine process per account. A gateway account runs another provider's model through
 // an Anthropic Messages endpoint: no Claude login, its key from ~/.env, and a config dir of its own.
 
+import { cliBinary } from "./discovery";
 import { policies } from "../policies";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync } from "node:fs";
@@ -45,12 +46,7 @@ export function claudeGateway(acc: Account | null | undefined) {
 export const claudeFamily = (acc: Account) => (claudeGateway(acc) ? acc.slot : "claude-code");
 
 export function claudeExecutable(): string {
-  const native = join(HOME, ".local", "bin", "claude");
-  if (existsSync(native)) return native;
-  for (const dir of (process.env.PATH || "").split(":")) {
-    if (dir && existsSync(join(dir, "claude"))) return join(dir, "claude");
-  }
-  return native;
+  return cliBinary("claude") || join(HOME, ".local", "bin", "claude");
 }
 
 export const claudeAcpCommand = () => [nodeBinary(), join(STATE, "claude-acp", "node_modules", "@agentclientprotocol", "claude-agent-acp", "dist", "index.js")];
@@ -153,8 +149,7 @@ function gatewayMcpServers(): Record<string, unknown>[] {
 }
 export const accountMcpServers = (id?: string | null) => [...claudeMcpServers(), ...(claudeGateway(claudeAccount(id)) ? gatewayMcpServers() : [])];
 
-export function claudeEnv(id?: string | null): NodeJS.ProcessEnv {
-  const acc = claudeAccount(id);
+function claudeBaseEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...scrubEngineEnv(baseEnv()), ...loadDotenv() };
   for (const name of ROUTE_VARS) delete env[name];
   // Runner-owned settings win over ~/.env.
@@ -163,6 +158,26 @@ export function claudeEnv(id?: string | null): NodeJS.ProcessEnv {
   });
   delete env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
   delete env.CLAUDE_CODE_OAUTH_TOKEN;
+  return env;
+}
+
+export function claudeGatewayConfigured(acc: Account): boolean {
+  const key = claudeGateway(acc)?.key_env;
+  return !!(key && claudeBaseEnv()[key]?.trim());
+}
+
+export function claudeLoginEnv(acc: Account): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  if (acc.auth.dir) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = acc.auth.dir;
+  if (acc.auth.token_file) {
+    try { const t = readFileSync(acc.auth.token_file, "utf8").trim(); if (t) env.CLAUDE_CODE_OAUTH_TOKEN = t; } catch { /* no token yet */ }
+  }
+  return env;
+}
+
+export function claudeEnv(id?: string | null): NodeJS.ProcessEnv {
+  const acc = claudeAccount(id);
+  const env = claudeBaseEnv();
   const gw = claudeGateway(acc);
   if (gw) {
     const key = gw.key_env ? env[gw.key_env] : "";
@@ -179,11 +194,7 @@ export function claudeEnv(id?: string | null): NodeJS.ProcessEnv {
     env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(gw.context);
     return env;
   }
-  if (acc.auth.dir) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = acc.auth.dir;
-  if (acc.auth.token_file) {
-    try { const t = readFileSync(acc.auth.token_file, "utf8").trim(); if (t) env.CLAUDE_CODE_OAUTH_TOKEN = t; } catch { /* no token yet */ }
-  }
-  return env;
+  return Object.assign(env, claudeLoginEnv(acc));
 }
 
 /** macOS Keychain service Claude Code uses for a CLAUDE_SECURESTORAGE_CONFIG_DIR. */

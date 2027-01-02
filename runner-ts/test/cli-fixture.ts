@@ -1,7 +1,7 @@
 // Real CLI processes, isolated homes and ephemeral loopback ports. Only the ACP provider is a fixture.
 import { fork, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { type Server as TcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -37,6 +37,18 @@ export function setup() {
   const config = join(home, ".config/agentix");
   const log = join(home, "calls");
   for (const dir of [state, config]) mkdirSync(dir, { recursive: true });
+  // Cached catalogs alone no longer make a new local engine usable.
+  function installClaude() {
+    const bin = join(home, ".local/bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "claude"), `#!/bin/sh
+[ "$*" = "auth status --json" ] || exit 1
+echo '{"loggedIn":true}'
+`, { mode: 0o755 });
+    const adapter = join(state, "claude-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist");
+    mkdirSync(adapter, { recursive: true });
+    symlinkSync(resolve(__dirname, "fixtures/fake-acp.mjs"), join(adapter, "index.js"));
+  }
   const socketPath = join(socketRoot(state), "claude-acp.sock");
   onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const env = { HOME: home, PATH: process.env.PATH, AGENTIX_SANDBOX: "direct", FAKE_LOG: log, FAKE_RECORD_DONE: "1" };
@@ -130,5 +142,5 @@ export function setup() {
     writeFileSync(join(state, kind + ".json"), JSON.stringify({ [sessionId]: { cwd: home, created: Date.now() / 1000 } }));
     return { e, sessionId };
   }
-  return { home, state, socketPath, launch, local, embedded, runner, engine, log, output: () => output };
+  return { home, state, installClaude, socketPath, launch, local, embedded, runner, engine, log, output: () => output };
 }

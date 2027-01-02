@@ -57,9 +57,9 @@ git clone https://github.com/wbopan/agentix && cd agentix
 ./agentix up
 ```
 
-Open the `Web` address printed by `up`, or open the [native Mac, iPhone and iPad app](docs/native-app.md) for the
-guided welcome flow and Setup Agent. In the browser, Agentix opens **Everything**, a permanent conversation at the
-top of the sidebar. Ask a question or give it a task, and run `./agentix down` to stop everything. See the
+Open the `Web` address printed by `up` or the [native Mac, iPhone and iPad app](docs/native-app.md).
+On first use, launch the Setup Agent or start chatting in **Everything**, the permanent conversation at the
+top of the sidebar. Run `./agentix down` to stop everything. See the
 [2-minute getting started guide](docs/getting-started.md) for repositories, phone access, and MCP clients.
 
 **2. Let your AI agent set it up.** Paste this into Claude Code, Codex, Antigravity or Cursor:

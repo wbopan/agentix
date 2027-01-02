@@ -33,7 +33,7 @@ Before changing anything or asking questions, run a single read-only shell check
 3. Installed coding engines and sign-in state (at least one is required):
    - Claude Code: `~/.local/bin/claude` or `which claude`
    - Codex: `which codex` and whether `~/.codex/auth.json` exists
-   - Antigravity: `~/.local/bin/agy`
+   - Antigravity: `~/.local/bin/agy` or `which agy`
 4. Optional tools if present: `tailscale`, `cloudflared`, `xcodegen` / `xcodebuild` (macOS only)
 5. Existing state: whether `~/agentix` (or the current repo) already exists, whether `~/.agentix/hub/hub.db` or `~/.config/agentix/hub` exists, and which git repositories already exist in `~/projects`.
 

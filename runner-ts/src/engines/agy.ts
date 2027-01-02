@@ -3,9 +3,10 @@
 // entry of the shim is a symlink to the real home except the login and the per-process scratch, so conversations,
 // plugins, skills and rules stay shared and a conversation can move between accounts in place.
 
+import { cliBinary } from "./discovery";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { boardMcpUrl, marketplace } from "../env/identity";
 import { sleep } from "../env/log";
 import { AGY_CLI, HOME, socketRoot } from "../env/paths";
@@ -15,7 +16,7 @@ import { Account, accountOrDefault, accountsFor, findAccount, loadDotenv, scrubE
 import { baseEnv } from "./common";
 
 export const AGY_DEFAULT = "antigravity";
-export const agyBin = () => join(HOME, ".local", "bin", "agy");
+export const agyBin = () => cliBinary("agy") || join(HOME, ".local", "bin", "agy");
 
 /** (mtime, size) of the agy binary on disk: a host started from an older one is restarted once idle. */
 export function agyBinary(): [number, number] | null {
@@ -145,6 +146,7 @@ export function agySpec(folder: string, account: string | null | undefined, o: S
     kind: "agy", cwd: folder, account: slot, socketPath,
     spawnHost: () => {
       const env = (o.sandboxEnv ?? ((_k, e) => e))("agy", agyEnv(slot, { ...baseEnv(), ...loadDotenv() }));
+      env.PATH = `${dirname(agyBin())}:${env.PATH}`;
       const cwd = existsSync(folder) ? folder : HOME;
       return { argv: [...hostCommand(), folder, socketPath], env, cwd };
     },

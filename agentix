@@ -165,21 +165,18 @@ def build_runner():
         run(["npm", "run", "build"], cwd=RUNNER_DIR)
 
 
-def claude_binary():
-    native = os.path.join(HOME, ".local", "bin", "claude")
-    return native if os.path.exists(native) else shutil.which("claude") or ""
-
-
-def engines():
-    """The engines installed here, each with whether its ACP adapter is ready."""
+def engines(login=False):
+    """Use the local runtime's executable search and account-specific login checks."""
+    if not os.path.exists(RUNNER):
+        return {}
+    cmd = ["node", RUNNER, "engines"] + (["--login"] if login else [])
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+    if result.returncode:
+        fail("Engine discovery failed. Run ./agentix up to rebuild the runtime.")
     found = {}
-    if claude_binary():
-        found["claude"] = os.path.exists(os.path.join(STATE, "claude-acp", "node_modules", "@agentclientprotocol",
-                                                      "claude-agent-acp", "dist", "index.js"))
-    if shutil.which("codex") or os.path.exists(os.path.join(STATE, "codex-acp", "node_modules", ".bin", "codex")):
-        found["codex"] = os.path.exists(os.path.join(STATE, "codex-acp", "node_modules", ".bin", "codex-acp"))
-    if os.path.exists(os.path.join(HOME, ".local", "bin", "agy")):
-        found["agy"] = True  # Antigravity speaks ACP itself
+    for item in json.loads(result.stdout):
+        key = item["command"]
+        found[key] = found.get(key, False) or item["ready" if login else "adapter"]
     return found
 
 
@@ -427,7 +424,6 @@ def person(args):
     except ValueError:
         saved = {}
     who = {k: getattr(args, k) if getattr(args, k) is not None else saved.get(k, v) for k, v in PERSON_DEFAULTS.items()}
-    write(PERSON, json.dumps(who))
     return who
 
 
@@ -724,6 +720,7 @@ def up(args):
     box = sandbox_choice(args)
     install_adapters()
     install_home(who, off)
+    write(PERSON, json.dumps(who), 0o600)
     hub, token = identity(args.port, args.host)
     if (args.host not in LOOPBACK or args.expose) and len(token) < 24:
         fail("the token in %s is too short to expose beyond this machine; remove it and run up again"
@@ -817,11 +814,10 @@ def status(args, show_token=False):
     say("Hub     %s (%s)" % (hub or "-", state))
     say("Machine %s" % (read(os.path.join(CONFIG, "machine")) or "-"))
     say("Sandbox %s" % (read(os.path.join(CONFIG, "sandbox")) or "direct"))
-    found = engines()
+    found = engines(login=True)
     names = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
-    notes = {e: "" if ok else " (adapter missing)" for e, ok in found.items()}
-    if "codex" in found and not os.path.exists(os.path.join(HOME, ".codex", "auth.json")):
-        notes["codex"] = " (not signed in: run codex login)"
+    login = {"claude": "claude auth login", "codex": "codex login", "agy": "agy login"}
+    notes = {e: "" if ok else " (not ready: check %s and rerun ./agentix up)" % login[e] for e, ok in found.items()}
     say("Engines %s" % (", ".join(names[e] + notes[e] for e in found)
                         or "none found: install Claude Code, Codex or Antigravity, then run ./agentix up again"))
     if hub and token:
