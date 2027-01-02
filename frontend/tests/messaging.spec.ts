@@ -335,9 +335,12 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   // - New-protocol user_message with NO referenced_agent_ids draws ZERO .turn-source arcs even after
   //   timer/task/System/inbox wakes or >5-min gaps.
   // - Legacy pre-cutover history (wake + plain agent reply) keeps its old .turn-source alarm arc.
-  await page.evaluate(({ look, members, nowSec }) => {
+  // Measure adjacent bubbles on the same day. A midnight crossing adds
+  // a date heading between them, which we check separately below.
+  const showArcs = (hour: number) => page.evaluate(({ look, members, hour }) => {
+    const nowSec = new Date(2025, 0, 15, hour, 3).getTime() / 1000;
     window.SwarmChat.receive({
-      type: "setSession", sessionId: "exp-arcs", state: "idle", working: false, hasOlder: false, look, members,
+      type: "setSession", sessionId: "exp-arcs-" + hour, state: "idle", working: false, hasOlder: false, look, members,
       items: [
         // Legacy pre-cutover timer wake -> keeps old alarm arc
         { id: "leg-w", ord: 1, kind: "wake", source: "timer", ts: nowSec - 1200, text: "" },
@@ -362,7 +365,8 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
         } },
       ],
     });
-  }, { look, members, nowSec });
+  }, { look, members, hour });
+  await showArcs(12);
   await flush();
   const arcAudit = await page.evaluate(() => {
     const els = [...document.querySelectorAll(".agent-body")];
@@ -382,6 +386,12 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     arcAudit.refArcs === 1 && JSON.stringify(arcAudit.refNames) === JSON.stringify(["发版官"]) &&
     arcAudit.separateGap >= 7.5 && arcAudit.separateGap <= 8.5,
     `strict referenced_agent_ids arc / separate-bubble gap failed: ${JSON.stringify(arcAudit)}`);
+  const dateHeading = page.locator('[data-block-id="exp-m2:b0"] .time-sep');
+  await expect(dateHeading).toHaveCount(0);
+  await showArcs(0);
+  await flush();
+  await expect(dateHeading).toBeVisible();
+  await expect(page.locator(".turn-source")).toHaveCount(2);
 
   // Standalone Markdown table / code-block bubbles in multi-bubble explicit messages must
   // fill the full reading column on both iPhone (390px) and Mac (900px) instead of collapsing under
