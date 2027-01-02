@@ -975,6 +975,10 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       message_id: "msg_3",
       owner: "self-agent",
       question: "Still need to run audio check?",
+      card_design: { layout: "decision", options: [
+        { id: "run", label: "Run check", line: "Re-runs audio suite", pro: "Confirms mic path", con: "Adds 2 min" },
+        { id: "skip", label: "Skip check", warn: "Leaves voice untested" },
+      ] },
       status: "withdrawn",
     };
     const revisedCard = {
@@ -1043,6 +1047,15 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await withdrawn.getByRole("button", { name: "Answer anyway" }).click();
     await expect(withdrawn).not.toHaveClass(/is-settled/);
     await expect(withdrawn.locator(".icard-radio")).toHaveCount(2);
+    // Open option pro/con notes stay quiet plain text (no loud green/red pill fill); warn keeps subtle amber tint.
+    const openNoteStyles = await withdrawn.evaluate(el => ({
+      proBg: getComputedStyle(el.querySelector(".icard-note-tag.kind-pro")!).backgroundColor,
+      conBg: getComputedStyle(el.querySelector(".icard-note-tag.kind-con")!).backgroundColor,
+      warnBg: getComputedStyle(el.querySelector(".icard-note-tag.kind-warn")!).backgroundColor,
+    }));
+    expect(openNoteStyles.proBg).toBe("rgba(0, 0, 0, 0)");
+    expect(openNoteStyles.conBg).toBe("rgba(0, 0, 0, 0)");
+    expect(openNoteStyles.warnBg).not.toBe("rgba(0, 0, 0, 0)");
 
     // 4. Revised card: muted pill, no leaked msg_99 ID.
     const revised = cards.nth(3);
