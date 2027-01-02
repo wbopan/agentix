@@ -3,7 +3,7 @@
 import { closeFields, projectionField, decisionFields, widgetFields } from "./card-schemas";
 import { LastMessage, MAX_READ_LIMIT } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "./badges";
-import { person, say } from "./text";
+import { person } from "./text";
 
 export function instructions(a: { name: string } | null): string {
   const { id, name: P, him } = person;
@@ -123,7 +123,7 @@ export function tools(autoAttach = true) {
     `Post coordination, decisions, results, or user requests to a channel. Addressees in \`to\` and matching subscribers wake. With auto-attach enabled, immediate posts to peers cite ${P}'s triggering direct or cited message. Include key refs or paths because idle recipients may start in a recycled session. Returns the post number and each addressee's delivery status.`,
     {
       channel: str("The channel to post in, which must exist: normally the one the post you are answering came from, or one you spawned an agent into."),
-      title: str(`One line ${P} reads in the app in place of the text, in ${his} language (${say("登录超时的根因已找到", "Found the cause of the login timeout")}). Name the matter in plain words, then the result or what is needed, so it is clear without having followed the work. Not who it is for. Keep PR numbers, commits, test counts, internal labels and raw metrics in the text. For scheduled wakes (\`at\`), state only what to check or wait for without repeating timestamps or a "scheduled wake" prefix, since the UI already displays the time.`),
+      title: str(`One line ${P} reads in the app in place of the text, in ${his} language (Found the cause of the login timeout). Name the matter in plain words, then the result or what is needed, so it is clear without having followed the work. Not who it is for. Keep PR numbers, commits, test counts, internal labels and raw metrics in the text. For scheduled wakes (\`at\`), state only what to check or wait for without repeating timestamps or a "scheduled wake" prefix, since the UI already displays the time.`),
       text: str("The message, in Markdown (may be empty with an automatic or explicit citation). Cite posts as #seq, or channel#seq for a post in another channel. Writing @id refers to an agent and wakes nobody."),
       to: { type: "array", items: { type: "string" }, description: "The agents this post is for, by id (a name or conversation id also works): each gets a turn with it, so name only who has to act next. Citations require a peer recipient. Omit for a broadcast without citations." },
       auto_attach: autoAttachProp,
@@ -200,8 +200,8 @@ export function tools(autoAttach = true) {
     "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. With auto-attach enabled it receives " + P + "'s triggering direct or cited message. Set `auto_attach: false` for blind reviews. Returns the requested id, where it runs, and its brief's channel#seq. `agents` lists backend-maintained engine defaults, models, and repos.",
     {
       id: str("Use a free id of 1–24 lowercase letters or digits with single hyphens between words. Reserved or taken ids are rejected. Reuse an existing agent with post or choose another id. Name it for its job (parser, verifier), not agent-1."),
-      name: str(`Short display name in ${P}'s language (Parser, ${say("登录排查", "Login check")}).`),
-      brief_title: str(`One line on what it is doing, in ${P}'s language (${say("排查登录超时的根因", "Finding why logins time out")}).`),
+      name: str(`Short display name in ${P}'s language (Parser, Login check).`),
+      brief_title: str(`One line on what it is doing, in ${P}'s language (Finding why logins time out).`),
       channel: str("Where the brief is posted and the work discussed: a new name for new work (login-timeout; lowercase letters, digits, hyphens), or the channel of work under way. An existing channel you have never read is refused once so you read it first."),
       auto_attach: autoAttachProp,
       context_message_ids: contextIdsProp,

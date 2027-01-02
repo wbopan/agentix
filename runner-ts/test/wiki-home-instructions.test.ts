@@ -155,10 +155,19 @@ describe("wiki & home bootstrap", () => {
     expect(geminiText).not.toContain("Conversation style");
     expect(geminiText).not.toContain("Write to Ada in English");
     expect(geminiText).toContain("Always write short step titles in English");
+    expect(geminiText).toContain("Keep file links selective");
+    expect(geminiText).toContain("<appDataDir>/mcp/<server>/<tool>.json");
+    const claude = join(fakeHome, ".claude", "CLAUDE.md");
+    const claudeText = readFileSync(claude, "utf8");
+    expect(claudeText).toContain("# Claude Code on Agentix");
+    expect(claudeText).toContain("select:TodoWrite");
+    expect(claudeText).toContain("Always write short step titles in English");
     writeFileSync(gemini, "Local instructions");
+    writeFileSync(claude, "Local Claude instructions");
     writeFileSync(join(root, "SPEC.md"), "Custom format");
     installHome(fakeHome);
     expect(readFileSync(gemini, "utf8")).toBe("Local instructions");
+    expect(readFileSync(claude, "utf8")).toBe("Local Claude instructions");
     expect(readFileSync(join(root, "SPEC.md"), "utf8")).toBe("Custom format");
   });
 
@@ -181,6 +190,14 @@ describe("wiki & home bootstrap", () => {
       const codex = readFileSync(join(fakeHome, ".codex", "CODEX.md"), "utf8");
       expect(codex).toContain(`Reply to Ada in ${expectedLanguage}`);
       expect(codex).toContain(`always write step titles in ${expectedLanguage}`);
+      expect(codex).toContain("mcp__codex_apps__*");
+      expect(codex).toContain("collaboration.spawn_agent");
+      expect(codex).toContain("attached_outputs");
+      expect(codex).toContain("post_widget");
+      expect(codex).toContain("like a friend in chat");
+      const claude = readFileSync(join(fakeHome, ".claude", "CLAUDE.md"), "utf8");
+      expect(claude).toContain("# Claude Code on Agentix");
+      expect(claude).toContain(`Always write short step titles in ${expectedLanguage}`);
     }
   });
 });
@@ -220,8 +237,10 @@ it("updates rendered home rules on onboarding and subsequent launches without re
   expect(readFileSync(path, "utf8")).toContain("Write to Ada in Chinese");
   expect(JSON.parse(readFileSync(join(home, ".config/agentix/person"), "utf8"))).toMatchObject({ name: "Ada", lang: "zh" });
   installHome(home, personOf("user", "Bea", "they", "en"));
-  for (const guide of ["AGENTS.md", "PRINCIPLES.md", "MEMORY-RULES.md"]) {
-    expect(readFileSync(join(home, guide), "utf8")).toContain("Bea");
+  for (const guide of ["AGENTS.md", "PRINCIPLES.md", "MEMORY-RULES.md", ".claude/CLAUDE.md", ".codex/CODEX.md", ".gemini/AGENTS.md"]) {
+    const content = readFileSync(join(home, guide), "utf8");
+    if (guide === ".claude/CLAUDE.md") expect(content).toContain("Always write short step titles in English");
+    else expect(content).toContain("Bea");
   }
   const text = readFileSync(path, "utf8");
   expect(text).toContain("# Private notes for the user");
