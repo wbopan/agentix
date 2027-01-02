@@ -32,6 +32,7 @@ import { type Person, type Pronoun, render } from "../text/render";
 import { RESIDENT, residentFiles, residentText, WikiError } from "./wiki";
 
 const GUIDES: Record<string, readonly string[]> = {
+  ".claude/CLAUDE.md": [],
   ".codex/CODEX.md": [],
   ".gemini/AGENTS.md": [],
   "AGENTS.md": [".claude/rules/agentix.md", ".codex/AGENTS.md", ".gemini/config/rules/agentix.md"],
