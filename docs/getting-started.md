@@ -65,6 +65,9 @@ Agentix spawns a dedicated **Setup Agent** conversation in your workspace and op
 - **Shared memory**: initializes `~/personal-wiki/profile.md` and starts a background `@memory-maintainer` agent.
 - **Optional remote access & sandbox**: guides you through [phone access](remote-access.md) and [sandboxing](sandboxing.md).
 
+Once setup is done, it offers a few things to try on your own work: a small job split across several agents, a watch that
+messages you when something changes, and a question in **Everything** that uses what it just learned about you. Skip any of them.
+
 You can reopen this assistant anytime from **Settings → Network & Services → Run Setup Assistant…**.
 
 ### Web client
