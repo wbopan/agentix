@@ -8,6 +8,7 @@ import { annotationPillLabel, annotationTargetPreview, composeAnnotations, singl
 import { userHistory } from "../chat/format";
 import { plain } from "../shared/hub-data";
 import { AgentDetail } from "./AgentDetail";
+import { Onboarding } from "./Onboarding";
 import { recycle, send, setModel, toChat } from "./chat";
 import { openAgentDetail } from "./detail";
 import { homeShortcut, openFind, pageOf, PAGES } from "./host";
@@ -464,6 +465,7 @@ export function App() {
       <div id="scrim" hidden={!S.drawer} onClick={() => { S.drawer = false; changed(); }} />
       <main id="main">
         <Bar />
+        {S.route.name === "chat" && S.route.id === S.homeID && <Onboarding />}
         {S.find && <FindBar />}
         <Frames />
         <Composer />

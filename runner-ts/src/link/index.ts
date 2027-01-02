@@ -109,8 +109,10 @@ export class Link {
     this.localReceive?.(msg);
   }
 
+  readySlots?: Set<string>;
+
   engines(): Record<string, EngineInfo> {
-    return buildOfferedEngines(this.store.allEnginesMeta());
+    return buildOfferedEngines(this.store.allEnginesMeta().filter(e => !this.readySlots || this.readySlots.has(e.id)));
   }
 
   refreshEngines(): void {
@@ -561,6 +563,7 @@ export class Link {
         const cwd = resolveTurnCwd(m.cwd, m.repo);
         given = true;
         const made = await this.store.newSession({
+          cancelled: () => turn.cancelled,
           text: sendText,
           cwd,
           model: m.model,

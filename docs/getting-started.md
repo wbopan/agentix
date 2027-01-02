@@ -18,7 +18,9 @@ This guide takes you from zero to a running single-host Agentix swarm in about t
 - At least one coding engine installed and signed in:
   - [Claude Code](https://github.com/anthropics/claude-code): install `claude` and sign in
   - [Codex](https://github.com/openai/codex): install `codex` and run `codex login`
-  - Antigravity: `agy` CLI installed in `~/.local/bin`
+  - Antigravity: install `agy` and run `agy login`
+
+Install the CLI on your `PATH` or in `~/.local/bin`. Agentix checks the CLI login when it starts. No separate API key is required. After signing in, rerun `./agentix up` and reload the browser.
 
 ## 2. Start the single-host Hub
 
@@ -37,7 +39,7 @@ Web     http://127.0.0.1:41100/?token=<token>
 MCP     http://127.0.0.1:41100/mcp/<token>
 ```
 
-You can also pass your identity up front, or set it inside the native app during first-run setup:
+You can also pass your identity up front, or set your name and reply language in either client during first-run setup:
 
 ```bash
 ./agentix up --user ada --name Ada --pronoun she --lang en
@@ -55,7 +57,7 @@ Build and open the [native app](native-app.md). On first launch, Agentix opens a
 
 1. **Welcome** — Overview of your multi-engine swarm.
 2. **Connect Your Hub** — On macOS, Agentix detects a local Hub running on the same machine automatically (one-click connect in local builds, or pick `~/.agentix/hub/token` / paste the `Web` link in sandboxed builds). For a remote Mac, Linux server, or iPhone, paste the `Phone` HTTPS link from `./agentix status --show-token` (when `--expose` is enabled) or your reachable Hub URL and token—the address and token are extracted automatically.
-3. **Personalize & Launch** — Set your name, reply language, and the items you want configured, then click **Launch Setup Agent**. Changes made here apply immediately to the running Hub and Setup Agent (the Setup Agent can also persist them to `~/.config/agentix/person`, or pass `--name` / `--lang` to `./agentix up`).
+3. **Personalize & Launch** — Set your name, reply language, and the items you want configured, then click **Launch Setup Agent**. Both clients save your name and language in `~/.config/agentix/person`. Setup and subsequent launches update matching generated lines in your home instructions and leave edited lines alone.
 
 Agentix spawns a dedicated **Setup Agent** conversation in your workspace and opens it immediately. It walks you through the remaining setup interactively and archives itself when finished:
 
@@ -67,7 +69,7 @@ You can reopen this assistant anytime from **Settings → Network & Services →
 
 ### Web client
 
-Open the `Web` address printed by `./agentix up` in any browser. It opens **Everything**, the permanent conversation at the top of the sidebar. Give it a task right away, or ask it to finish setting up your repositories and memory:
+Open the `Web` address printed by `./agentix up` in any browser. It opens **Everything**, the permanent conversation at the top of the sidebar. On a new Hub, choose a signed-in engine, enter your name and reply language, and select **Launch Setup Agent**. If startup fails, choose another engine and try again. Select **Skip** to save your preferences and give Everything a task directly:
 
 > Clone `https://github.com/you/tool` into `~/projects/tool`, register it, and start a memory-maintainer agent.
 

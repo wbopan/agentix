@@ -49,6 +49,7 @@ type SetupStatus = "none" | "pending" | "ready" | "failed";
 function inspectSetupAgent(h: Hub, setupName: string | undefined): {
   row: ReturnType<Hub["board"]["agent"]>;
   status: SetupStatus;
+  error?: string;
   bound: boolean;
   active: boolean;
 } {
@@ -64,10 +65,18 @@ function inspectSetupAgent(h: Hub, setupName: string | undefined): {
   if (archived) {
     return { row, status: "none", bound: false, active: false };
   }
-  if (row.working && String(row.turn_outcome ?? "") !== "failed") {
-    return { row, status: "pending", bound: false, active: true };
+  let error: string;
+  if (row.working && row.turn_outcome !== "failed" && !row.retries) {
+    const failure = h.local?.startupFailure?.(row.engine, Number(row.created));
+    if (!failure && h.board.now() - Number(row.created) < 60_000) {
+      return { row, status: "pending", bound: false, active: true };
+    }
+    error = failure ? `${row.engine} failed to start: ${failure}` : "Setup did not connect within 60 seconds.";
+  } else {
+    const last = h.board.one("SELECT text FROM steps WHERE agent = ? AND role = 'system' ORDER BY step DESC LIMIT 1", row.name);
+    error = String(last?.text || "Setup ended before a session opened.");
   }
-  return { row, status: "failed", bound: false, active: true };
+  return { row, status: "failed", bound: false, active: true, error };
 }
 
 function trackedAgents(stored: OnboardingState | undefined): string[] {
@@ -131,6 +140,7 @@ export function getOnboarding(h: Hub): Response {
     completed,
     needs_onboarding: needsOnboarding,
     setup_status: setupStatus,
+    setup_error: skipped ? null : setup.error ?? null,
     person: { id: person.id, name: person.name, lang: person.lang },
     machine,
     engines,
@@ -144,7 +154,7 @@ export function getOnboarding(h: Hub): Response {
 function buildSetupKickoff(displayName: string, lang: string, goals: string[]): string {
   const langLabel = lang === "zh" ? "Chinese (zh)" : "English (en)";
   const identityNote = displayName && displayName !== "the user"
-    ? `Address the user as "${displayName}" and reply in ${langLabel}. If ~/.config/agentix/person still holds defaults, offer to update it so future restarts keep this name and language.`
+    ? `Address the user as "${displayName}" and reply in ${langLabel}.`
     : `Reply in ${langLabel}.`;
   const goalsSection = goals.length
     ? [
@@ -172,6 +182,7 @@ export async function startOnboarding(h: Hub, request: Request): Promise<Respons
   if (!h.appState.homeAgent()) h.ensureHome();
   const body = await bodyOf(request, wire.OnboardingStart);
 
+  if (!body.skip) await h.local?.refreshLogins?.();
   const hasName = Boolean(body.name?.trim());
   const hasLang = body.lang === "en" || body.lang === "zh";
   const nextName = body.name?.trim() || person.name;
@@ -182,10 +193,15 @@ export async function startOnboarding(h: Hub, request: Request): Promise<Respons
   const homeSession = home?.session_id ? String(home.session_id) : null;
   const stored = h.appState.onboarding();
 
+  function saveIdentity() {
+    if (nextName === person.name && nextLang === person.lang) return;
+    const pronoun = currentPronoun();
+    h.local?.savePerson?.({ user: person.id, name: nextName, pronoun, lang: nextLang });
+    setPerson(person.id, nextName, pronoun, nextLang);
+  }
+
   if (body.skip) {
-    if (nextName !== person.name || nextLang !== person.lang) {
-      setPerson(person.id, nextName, currentPronoun(), nextLang);
-    }
+    saveIdentity();
     const existing = inspectSetupAgent(h, stored?.setup_agent);
     if (existing.row && !existing.bound && !existing.row.archived_at) {
       h.board.archive(existing.row);
@@ -239,16 +255,15 @@ export async function startOnboarding(h: Hub, request: Request): Promise<Respons
     }, 409);
   }
 
+  const primary = body.engine ? engines.find(e => e.id === body.engine) : engines[0];
+  if (!primary) return json({ error: "The selected engine is unavailable. Check its login and run ./agentix up." }, 409);
+  saveIdentity();
+
   // Clean up a previously failed unbound attempt so retries recover cleanly.
   if (existing.row && existing.status === "failed") {
     h.board.archive(existing.row);
   }
 
-  if (nextName !== person.name || nextLang !== person.lang) {
-    setPerson(person.id, nextName, currentPronoun(), nextLang);
-  }
-
-  const primary = engines[0];
   const agentId = uniqueName("setup", (candidate) => Boolean(h.board.agent(candidate)));
   const channel = uniqueName("onboarding", (candidate) => Boolean(h.board.head(candidate)));
   const agent = h.board.create(

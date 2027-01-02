@@ -4,6 +4,9 @@ import type { Hello, HubMessage, RunnerMessage } from "./runner";
 export interface LocalEngine {
   machine: string;
   hello: Hello;
+  refreshLogins?(): Promise<void>;
+  startupFailure?(engine: string, since: number): string | undefined;
+  savePerson?(identity: { user: string; name: string; pronoun: "he" | "she" | "they"; lang: "en" | "zh" }): void;
   searchWiki?(query: string, limit: number, session: string, claude: boolean): Promise<{ path: string; snippet: string }[]>;
   hasTranscript(id: string): boolean;
   searchVersions(): Iterable<[string, string]>;

@@ -11,7 +11,7 @@ import {
   WikiConflict,
   wikiRoot,
 } from "../src/home/wiki";
-import { installHome, personOf, setupWiki } from "../src/home/home";
+import { installHome, personOf, savePerson, setupWiki } from "../src/home/home";
 import { codexSystemPrompt } from "../src/engines/codex";
 import {
   defaultInstructionPaths,
@@ -208,4 +208,23 @@ describe("standing instructions scanner & CRUD", () => {
     expect(deleted.deleted).toBe("rule:testing.md");
     expect(existsSync(join(cfg.rulesDir, "testing.md"))).toBe(false);
   });
+});
+
+it("updates rendered home rules on onboarding and subsequent launches without replacing custom lines", () => {
+  const home = makeTemp();
+  installHome(home, personOf("user", "the user", "they", "en"));
+  const path = join(home, "AGENTS.md");
+  const edited = readFileSync(path, "utf8").replace("# Agentix", "# Private notes for the user");
+  writeFileSync(path, edited + "\nKeep the user's English notes intact.\n");
+  savePerson({ user: "user", name: "Ada", pronoun: "they", lang: "zh" }, home);
+  expect(readFileSync(path, "utf8")).toContain("Write to Ada in Chinese");
+  expect(JSON.parse(readFileSync(join(home, ".config/agentix/person"), "utf8"))).toMatchObject({ name: "Ada", lang: "zh" });
+  installHome(home, personOf("user", "Bea", "they", "en"));
+  for (const guide of ["AGENTS.md", "PRINCIPLES.md", "MEMORY-RULES.md"]) {
+    expect(readFileSync(join(home, guide), "utf8")).toContain("Bea");
+  }
+  const text = readFileSync(path, "utf8");
+  expect(text).toContain("# Private notes for the user");
+  expect(text).toContain("Keep the user's English notes intact.");
+  expect(text).toContain("Write to Bea in English");
 });

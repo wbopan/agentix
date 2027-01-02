@@ -14,6 +14,7 @@ async function launch() {
       auth: { kind: "claude-oauth-dir", dir: join(f.home, slot) },
     })) }));
   accounts(["claude-code"]);
+  f.installClaude();
   writeFileSync(join(f.state, "claude-models.json"), JSON.stringify({ models: [{ id: "m1", name: "Test" }], default: "m1" }));
   writeFileSync(join(f.home, ".config/agentix/machine"), "m1");
   mkdirSync(join(f.home, "runner-ts"));

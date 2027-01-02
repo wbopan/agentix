@@ -121,6 +121,7 @@ export class EngineProcess {
   /** Legacy hosts (without inherited_prompt_done): sessionId -> local prompt completion metadata. */
   legacyPromptChecks = new Map<string, LegacyPromptCheck>();
   readonly ready = new Gate();
+  startupFailure?: { at: number; message: string };
   generation = 0;
   caps: Record<string, unknown> = {};
   /** Whether agy can append to the system prompt (`_meta.antigravity.systemPrompt.append`). */
@@ -198,6 +199,7 @@ export class EngineProcess {
         const prior = this.refreshing ? { host: this.hostPid, pid: this.pid, sessions: Object.keys(this.activePrompts) } : null;
         this.refreshing = null;
         const conn = await this.connect(prior !== null);
+        this.startupFailure = undefined;
         connected = true;
         if (prior && prior.host === this.hostPid && prior.pid === this.pid && this.hello?.active_prompts) {
           for (const sid of prior.sessions) {
@@ -213,6 +215,7 @@ export class EngineProcess {
       } catch (e) {
         connectFailed = true;
         if (!this.handingOff()) {
+          this.startupFailure = { at: Date.now(), message: e instanceof Error ? e.message : String(e) };
           log(`${this.kind} acp failed`, e);
           this.listener.telemetry?.("agy_exit", { error: String((e as Error)?.stack ?? e).slice(-500) });
         }

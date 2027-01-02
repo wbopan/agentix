@@ -97,7 +97,7 @@ it("isolates unavailable runtime probes and rejects a reset without a guard stat
 it("offers the configured Claude model before the first catalog arrives", () => {
   applyPolicies({ claudeDefaultModel: "opus@high" });
   mkdirSync(join(HOME, ".local/bin"), { recursive: true });
-  writeFileSync(join(HOME, ".local/bin/claude"), "", { flag: "wx" });
+  writeFileSync(join(HOME, ".local/bin/claude"), "", { flag: "wx", mode: 0o755 });
   const store = new Store();
   try {
     const offered = buildOfferedEngines([{

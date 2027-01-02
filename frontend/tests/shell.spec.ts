@@ -1549,3 +1549,21 @@ test("an in-flight read receipt cannot clear a newer manual mark", async ({ page
   await page.waitForTimeout(900);
   expect(hub.seen.filter(r => r.path === path && r.method === "POST")).toHaveLength(1);
 });
+
+test("first-run setup opens the chosen engine and stays dismissed on return", async ({ page }) => {
+  const fresh = await startHub();
+  try {
+    await page.goto(fresh.url + "/?token=" + encodeURIComponent(fresh.token));
+    const setup = page.getByRole("region", { name: "First run" });
+    await setup.getByLabel("Name").fill("Ada");
+    await setup.getByLabel("Replies").selectOption("zh");
+    await setup.getByLabel("Engine").selectOption("codex");
+    await setup.getByRole("button", { name: "Launch Setup Agent" }).click();
+    await expect(page).toHaveURL(/#\/chat\/conv-\d+$/);
+    expect(fresh.sessions.get(page.url().split("#/chat/")[1])?.engine).toBe("codex");
+    const response = page.waitForResponse(r => r.url().endsWith("/v1/onboarding"));
+    await page.goto(fresh.url + "/#/chat/home-everything");
+    expect(await (await response).json()).toMatchObject({ completed: true, person: { name: "Ada", lang: "zh" } });
+    await expect(setup).toHaveCount(0);
+  } finally { await fresh.close(); }
+});

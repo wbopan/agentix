@@ -52,6 +52,7 @@ import {
 } from "./turns";
 
 export interface NewSessionOpts {
+  cancelled?: () => boolean;
   text: string;
   cwd?: string | null;
   model?: string | null;
@@ -93,6 +94,7 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
       { cwd: realCwd, mcpServers: accountMcpServers(aid), configOptions: claudeConfigOptions(want), _meta: claudeSessionMeta(want, gateway?.context) },
       { timeoutMs: 120_000 },
     )) || {};
+    if (opts.cancelled?.()) throw new Error("Session creation cancelled");
     const sid = String(result.sessionId);
     store.markBoard(sid, opts.agent);
     if (store.boardExplicitDefault) store.markExplicit(sid, true);
@@ -137,6 +139,7 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     const sp = codexSystemPrompt(codexWiki ?? {}, HOME);
     if (sp) params.systemPrompt = sp;
     const result = (await acp.call("session/new", params, { timeoutMs: 120_000 })) || {};
+    if (opts.cancelled?.()) throw new Error("Session creation cancelled");
     const sid = String(result.sessionId);
     if (codexWiki) {
       try { pinSessionResident(STATE, sid, "codex", codexWiki); } catch (e) { log("wiki snapshot pin failed", sid, e); }
@@ -192,6 +195,7 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     }
   }
   if (lastErr) throw lastErr;
+  if (opts.cancelled?.()) throw new Error("Session creation cancelled");
   const sid = String(result.sessionId);
   store.setAgyAccount(sid, aid);
   const acp = store.pools.getAgy(realCwd, { account: aid });

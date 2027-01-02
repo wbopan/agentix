@@ -503,3 +503,14 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
 .ad-step-pre.ad-step-prose { font-family: inherit; font-size: 13px; line-height: 1.55; max-height: none; }
 .ad-step-pre.ad-step-prose:not(.ad-pane-pre) { overflow-y: visible; }
 .ad-empty { text-align: center; padding: 36px 0; color: var(--ink2); font-size: 13px; }
+
+.setup { margin: 8px 16px; padding: 16px; background: var(--side); border-radius: 16px; max-height: 45%; overflow: auto; }
+.setup p { margin: 4px 0 12px; color: var(--ink2); }
+.setup [role=alert] { color: var(--danger); overflow-wrap: anywhere; }
+.setup form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.setup label { display: grid; gap: 4px; font-size: 13px; min-width: 0; }
+.setup input, .setup select, .setup button { height: 36px; min-width: 0; max-width: 100%; padding: 0 10px; border: 0; border-radius: 9px; background: var(--paper); color: var(--ink); font-size: 15px; }
+.setup input { width: 145px; }
+.setup button { background: transparent; color: var(--accent); cursor: pointer; }
+.setup button[type=submit] { background: var(--accent); color: white; }
+.setup button:disabled { opacity: .55; cursor: default; }

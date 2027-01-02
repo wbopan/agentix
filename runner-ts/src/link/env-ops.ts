@@ -1,6 +1,7 @@
 // Environment reconciliation, bootstrap script resolution, step text formatting, and fallback engine catalog for Link.
 // Extracted from link/index.ts to keep modules cohesive and under 1,000 LOC.
 
+import { cliBinary } from "../engines/discovery";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
@@ -136,11 +137,9 @@ export function postEngineFor(eng: string): string | null {
 
 export function buildOfferedEngines(unified: EngineMetaEntry[]): Record<string, EngineInfo> {
   const found: Record<string, EngineInfo> = {};
-  const hasAgy = existsSync(join(HOME, ".local", "bin", "agy"));
-  const hasClaude = existsSync(join(HOME, ".local", "bin", "claude"));
-  const hasCodex =
-    existsSync(join(HOME, ".local", "share", "agentix", "codex-acp", "node_modules", ".bin", "codex-acp")) ||
-    existsSync(join(HOME, ".local", "bin", "codex"));
+  const hasAgy = !!cliBinary("agy");
+  const hasClaude = !!cliBinary("claude");
+  const hasCodex = !!cliBinary("codex");
 
   const extra = (eng: EngineMetaEntry): Record<string, unknown> => {
     const ex: Record<string, unknown> = {};

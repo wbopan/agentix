@@ -2,8 +2,15 @@
 // ACP launchers and the independent headless CLI resolve the same installation.
 import { Readable } from "node:stream";
 import { type LocalEngine, type RunnerMessage } from "@agentix/protocol";
+import { agyPoolKey } from "./acp/pool";
+import { accountsSignature } from "./engines/accounts";
+import { agyAccount } from "./engines/agy";
+import { warmAgyUsage } from "./usage/probes";
+import { DEFAULT_WORKSPACE, HOME } from "./env/paths";
+import { discover } from "./engines/login";
 import { machineName } from "./env/identity";
 import { log } from "./env/log";
+import { savePerson } from "./home/home";
 import { searchWiki } from "./home/wiki-search";
 import { Link } from "./link/index";
 import { startRunner } from "./runner";
@@ -67,7 +74,7 @@ export async function open(runnerLockFd?: number): Promise<LocalEngine> {
   if (process.env.AGENTIX_STATE === "r2" || process.env.RUNNER_NO_AGY) {
     throw new Error("Local Hub requires writable local state without remote sync");
   }
-  const runtime = await startRunner({ machine, runnerLockFd });
+  const runtime = await startRunner({ machine, runnerLockFd, deferAgyWarmup: true });
   const { store, router } = runtime;
   // Discovery also creates directory placeholders for missing files. A successful
   // read (including an empty transcript) or a live turn supersedes imported data.
@@ -87,12 +94,41 @@ export async function open(runnerLockFd?: number): Promise<LocalEngine> {
     await waitForSessionDirectory(store);
     const pending: RunnerMessage[] = [];
     let deliver = (msg: RunnerMessage) => { pending.push(msg); };
+    let signature = "";
+    let checking: Promise<void> | undefined;
+    function checkLogins() {
+      if (!checking) {
+        const current = accountsSignature();
+        checking = discover(true).then(items => {
+          signature = current;
+          link.readySlots = new Set(items.filter(e => e.ready).map(e => e.slot));
+        }).finally(() => { checking = undefined; });
+      }
+      return checking;
+    }
+    await checkLogins();
+    if (link.readySlots?.has(agyAccount().slot)) {
+      guarded("agy warm", () => store.pools.getAgy(HOME));
+      warmAgyUsage();
+    }
     const hello = await link.prepareLocal(msg => deliver(msg));
     return {
       machine,
       hello,
       hasTranscript,
       searchWiki,
+      savePerson,
+      async refreshLogins() {
+        await checkLogins();
+        if (!link.halted) link.refreshEngines();
+      },
+      startupFailure(engine, since) {
+        const { pools } = store;
+        const host = pools.claudeByAccount.get(engine) ?? pools.codexByAccount.get(engine)
+          ?? pools.agyByKey.get(agyPoolKey(DEFAULT_WORKSPACE, engine));
+        const failure = host?.startupFailure;
+        return failure && failure.at >= since ? failure.message : undefined;
+      },
       *searchVersions() {
         for (const [id, s] of store.sessions) {
           if (!hasTranscript(id)) continue;
@@ -136,7 +172,10 @@ export async function open(runnerLockFd?: number): Promise<LocalEngine> {
         link.activateLocal();
         // Account files and learned models can change independently of board activity.
         maintenance = setInterval(() => {
-          guarded("engines", () => link.refreshEngines());
+          if (signature !== accountsSignature()) {
+            void checkLogins().then(() => guarded("engines", () => link.refreshEngines()))
+              .catch(error => log("engine login check failed", error));
+          } else guarded("engines", () => link.refreshEngines());
           if (store.boardSavePending) guarded("board cache", () => store.saveBoardSessions());
           if (store.lookSavePending) guarded("look cache", () => {
             store.saveOrg();
