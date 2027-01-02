@@ -30,6 +30,29 @@ struct SidebarFoldsTests {
         #expect(F.movableRoots([home, worker], homeID: "s") == [worker])
     }
 
+    @Test("Nested pins use the visible root and orphans remain visible until the host returns")
+    func resolveGroups() {
+        func row(_ id: String, _ pin: String) -> SessionSummary {
+            SessionSummary(id: id, title: id, working: false, waitingOnYou: false,
+                           pin: pin, updated: 1, preview: "")
+        }
+        let rows = [row("home", "toplevel"), row("r", "toplevel"), row("c", "root"),
+                    row("nested", "child"), row("loose", "none"), row("orphan", "loose"),
+                    row("lost", "missing"), row("a", "b"), row("b", "a"), row("direct", "home")]
+        let groups = F.groups(rows, homeID: "home", agentIDs: ["r": "root"], sessionsByName: ["child": "c"])
+        #expect(groups.roots.map(\.id) == ["r", "orphan", "lost", "a", "b", "direct"])
+        #expect(groups.hostByChild == ["c": "r", "nested": "r"])
+        #expect(groups.displayOnly == ["nested", "orphan", "lost", "a", "b", "direct"])
+        #expect(groups.movable.map(\.id) == ["r"])
+        #expect(groups.directHosts == ["c": "r"])
+        let restored = F.groups(rows + [row("missing", "toplevel")], homeID: "home",
+                                agentIDs: ["r": "root"], sessionsByName: ["child": "c"])
+        #expect(restored.hostByChild["lost"] == "missing")
+        #expect(restored.directHosts["lost"] == "missing")
+        #expect(!restored.displayOnly.contains("lost"))
+        #expect(!restored.roots.contains { $0.id == "lost" })
+    }
+
     @Test("Default Pin uses the hub's host and rank, including a fractional insertion after a sibling.")
     func defaultPinUsesTheHubSHost() throws {
         let decoder = JSONDecoder()

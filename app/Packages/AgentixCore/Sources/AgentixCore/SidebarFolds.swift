@@ -9,6 +9,50 @@ public enum SidebarFolds {
         sessions.filter { $0.isPinnedTopLevel && $0.isHome != true && $0.id != homeID }
     }
 
+    public struct Groups {
+        public var roots: [SessionSummary]
+        public var hostByChild: [String: String] = [:]
+        /// Visible only. These rows are neither hosts nor siblings in their displayed group.
+        public var displayOnly: Set<String> = []
+
+        public var movable: [SessionSummary] { roots.filter { !displayOnly.contains($0.id) } }
+        public var directHosts: [String: String] { hostByChild.filter { !displayOnly.contains($0.key) } }
+    }
+
+    /// Recover children from a partial or older list. Only actual top-level rows can
+    /// host a group. Keep the original pin intact for the next complete snapshot.
+    public static func groups(
+        _ sessions: [SessionSummary], homeID: String?, agentIDs: [String: String],
+        sessionsByName: [String: String]
+    ) -> Groups {
+        var byID: [String: SessionSummary] = [:]
+        var ids: [String: String] = [:]
+        for row in sessions where row.isPinned && row.id != homeID && row.isHome != true {
+            byID[row.id] = row
+            if let name = agentIDs[row.id], !name.isEmpty { ids[name] = row.id }
+        }
+        var groups = Groups(roots: movableRoots(sessions, homeID: homeID))
+        for row in sessions where byID[row.id] != nil {
+            guard var name = row.pinHostName else { continue }
+            var seen: Set<String> = [row.id]
+            while let parent = byID[ids[name] ?? name] ?? sessionsByName[name].flatMap({ byID[$0] }),
+                  seen.insert(parent.id).inserted {
+                if parent.isPinnedTopLevel {
+                    groups.hostByChild[row.id] = parent.id
+                    break
+                }
+                guard let next = parent.pinHostName else { break }
+                groups.displayOnly.insert(row.id)
+                name = next
+            }
+            if groups.hostByChild[row.id] == nil {
+                groups.displayOnly.insert(row.id)
+                groups.roots.append(row)
+            }
+        }
+        return groups
+    }
+
     /// A default pin is resolved by the hub, including the exact rank between siblings.
     public struct Placement: Decodable, Sendable {
         public let pin: String

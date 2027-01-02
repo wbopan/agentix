@@ -19,6 +19,8 @@ public struct SessionSummary: Codable, Identifiable, Hashable, Sendable {
     public var pinOrder: Double? = nil
     /// Server-synced fold state (meaningful only when `pin == "toplevel"`).
     public var pinFolded: Bool? = nil
+    /// Hub eligibility when the stored host has no visible sidebar row.
+    public var pinHostNotifiable: Bool? = nil
     /// Whether this agent holds active channel subscriptions.
     public var hasSubs: Bool? = nil
     /// Earliest upcoming scheduled wake-up (unix seconds), if any.

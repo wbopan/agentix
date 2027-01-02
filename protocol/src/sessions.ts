@@ -25,6 +25,8 @@ export const SessionSummary = z.looseObject({
   shape: z.string().nullable(),
   color: z.string().nullable(),
   pin: PinTarget,
+  /** Notification eligibility when the real parent is unavailable in the sidebar. */
+  pin_host_notifiable: z.boolean().optional(),
   pin_order: z.number(),
   pin_folded: z.boolean(),
   has_subs: z.boolean(),

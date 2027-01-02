@@ -366,10 +366,11 @@ export class Board {
     const allAgents = this.all("SELECT name, machine, session_id, display_name, brief_title, pin, pin_folded, working, messaging_active, archived_at FROM agents WHERE session_id IS NOT NULL");
     // Also fetch any host without a session_id so child notify checks work accurately.
     const topFold = new Map<string, boolean>();
-    for (const r of this.all("SELECT name, pin, pin_folded FROM agents WHERE pin = 'toplevel'")) {
+    for (const r of this.all("SELECT name, pin, pin_folded FROM agents WHERE pin = 'toplevel' AND archived_at = 0")) {
       topFold.set(String(r.name), Boolean(r.pin_folded));
     }
     const isNotifiable = (a: Row): boolean => {
+      if (a.archived_at) return false;
       if (a.pin === "toplevel") return true;
       if (a.pin && a.pin !== "none") {
         const hostFolded = topFold.get(String(a.pin));

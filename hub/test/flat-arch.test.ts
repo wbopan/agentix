@@ -98,8 +98,108 @@ describe("App default pin", () => {
       const list: any = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
       return list.pins.toplevel.map((h: any) => [h.session, ...h.children.map((c: any) => c.session)]);
     };
-    return { board, add, organize, tree };
+    return { hub, board, add, organize, tree };
   }
+
+  it("keeps a temporary sidebar row out of top-level operations and respects its real host's fold", async () => {
+    const { hub, board, add, organize, tree } = setup();
+    add("root");
+    await organize("root", { pin: "toplevel" });
+    const starting = board.adopt("cloud", {}).name;
+    board.setPin(starting, "toplevel");
+    board.setPinFolded(starting, true);
+    const temp = add("temp");
+    await organize("temp", { pin: starting });
+    expect((await tree()).flat()).toContain("temp");
+    const list = await (await hub.fetch(new Request("https://hub.test/v1/sessions"))).json();
+    expect(list.sessions).toContainEqual(expect.objectContaining({ id: "temp", pin: starting, pin_host_notifiable: false }));
+    expect(board.notifiable(board.agent(temp))).toBe(false);
+    expect(() => board.setPin(board.bySession("root")!.name, temp)).toThrow(/not pinned at top level/);
+    const reorder = await hub.fetch(new Request("https://hub.test/v1/pins/reorder", {
+      method: "POST", body: JSON.stringify({ host: "toplevel", order: ["temp", "root"] }),
+    }));
+    expect(reorder.status).toBe(400);
+    expect(board.agent(temp)!.pin).toBe(starting);
+    board.setPinFolded(starting, false);
+    const expanded = await (await hub.fetch(new Request("https://hub.test/v1/sessions"))).json();
+    expect(expanded.sessions).toContainEqual(expect.objectContaining({ id: "temp", pin: starting, pin_host_notifiable: true }));
+  });
+
+  it("does not use an archived host with a stale pin", async () => {
+    const { board, add, organize, tree } = setup();
+    const old = add("old");
+    await organize("old", { pin: "toplevel" });
+    board.sql.exec("UPDATE agents SET archived_at = 1 WHERE name = ?", old);
+    const target = add("target", old);
+    expect(() => board.setPin(target, old)).toThrow(/not pinned at top level/);
+    await organize("target");
+    expect(board.agent(target)!.pin).toBe("toplevel");
+    expect(await tree()).toEqual([["target"]]);
+  });
+
+  it("reopens a stale archived pin through the default Pin action and resolves its creator again", async () => {
+    const { hub, board, add, organize, tree } = setup();
+    const root = add("root");
+    const stale = add("stale");
+    const child = add("child", root);
+    for (const id of ["root", "stale", "child"]) await organize(id, { pin: "toplevel" });
+    board.sql.exec("UPDATE agents SET archived_at = 1 WHERE name IN (?, ?)", stale, child);
+    expect(await tree()).toEqual([["root"]]);
+    await organize("stale");
+    await organize("child");
+    expect(board.agent(stale)).toMatchObject({ archived_at: 0, pin: "toplevel" });
+    expect(board.agent(child)).toMatchObject({ archived_at: 0, pin: root });
+    expect(await tree()).toEqual([["stale"], ["root", "child"]]);
+    const list = await (await hub.fetch(new Request("https://hub.test/v1/sessions"))).json();
+    expect(list.archived_sessions).toEqual([]);
+  });
+
+  it("keeps pins visible when a stored host is a child, unpinned, missing or still starting", async () => {
+    const { hub, board, add, organize, tree } = setup();
+    const root = add("root");
+    const child = add("child");
+    const loose = add("loose");
+    const starting = board.adopt("cloud", {}).name;
+    await organize("root", { pin: "toplevel" });
+    await organize("child", { pin: root });
+    board.setPin(starting, "toplevel");
+    for (const [id, host] of [["nested", child], ["orphan", loose], ["lost", "missing"], ["pending", starting]]) {
+      const name = add(id);
+      board.sql.exec("UPDATE agents SET pin = ? WHERE name = ?", host, name);
+    }
+    const response = await hub.fetch(new Request("https://hub.test/v1/sessions"));
+    const list = await response.json();
+    const pins = Object.fromEntries(list.sessions.map((s: {id: string; pin: string}) => [s.id, s.pin]));
+    expect(pins).toMatchObject({ child: root, nested: child, orphan: loose, lost: "missing", pending: starting });
+    for (const id of ["nested", "lost", "orphan"]) {
+      expect(list.sessions).toContainEqual(expect.objectContaining({ id, pin_host_notifiable: false }));
+    }
+    const groups = await tree();
+    expect(groups.flat().sort()).toEqual(["child", "lost", "nested", "orphan", "pending", "root"]);
+    expect(groups.find((group: string[]) => group[0] === "root").slice(1).sort()).toEqual(["child", "nested"]);
+    expect(board.bySession("pending")!.pin).toBe(starting);
+  });
+
+  it("rejects explicit HTTP and MCP moves under non-root agents without changing the pin", async () => {
+    const { hub, board, add, organize } = setup();
+    const root = add("root");
+    const child = add("child");
+    const loose = add("loose");
+    const target = add("target");
+    await organize("root", { pin: "toplevel" });
+    await organize("child", { pin: root });
+    for (const host of [child, loose]) {
+      const res = await hub.fetch(new Request("https://hub.test/v1/sessions/target/organize", {
+        method: "POST", body: JSON.stringify({ pin: host }),
+      }));
+      expect(res.status).toBe(400);
+      expect(await res.text()).toContain("not pinned at top level");
+      const result = board.call(board.agent(root)!, "update", { agent: target, pin: host });
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("not pinned at top level");
+      expect(board.agent(target)!.pin).toBe("none");
+    }
+  });
 
   it("uses the creator group without moving existing pins or building a third level", async () => {
     const { board, add, organize, tree } = setup();

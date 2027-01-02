@@ -1335,8 +1335,8 @@ extension Nav {
     /// The sidebar's pure 2-level pin tree order as `ThreadsView` draws it: each top-level pinned
     /// agent followed by its pinned children (skipped when `skipFolded` and the host is folded).
     func order(_ model: AppModel, skipFolded: Bool = true) -> [String] {
-        [model.homeSessionID].compactMap { $0 } + model.topLevelPins.flatMap { host in
-            let kids = model.pinnedChildren(of: host.id).map(\.id)
+        [model.homeSessionID].compactMap { $0 } + model.sidebarRoots.flatMap { host in
+            let kids = (model.sidebarChildren[host.id] ?? []).map(\.id)
             let expanded = !skipFolded || SidebarFolds.isExpanded(folded: model.isFolded(host.id), searching: false)
             return [host.id] + SidebarFolds.shownChildren(kids, expanded: expanded)
         }
