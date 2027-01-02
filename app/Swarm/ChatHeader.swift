@@ -32,7 +32,7 @@ struct ChatHeaderMoreButton: View {
 
     var body: some View {
         Menu {
-            AgentMenu(id: sessionID)
+            AgentMenu(id: sessionID, inChat: true)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: iconSize, weight: .semibold))
@@ -126,9 +126,9 @@ struct ChatHeader: View {
 #if os(iOS)
                 button
                     .contentShape(.contextMenuPreview, Capsule())
-                    .contextMenu { AgentMenu(id: conversationID) }
+                    .contextMenu { AgentMenu(id: conversationID, inChat: true) }
 #else
-                button.contextMenu { AgentMenu(id: conversationID) }
+                button.contextMenu { AgentMenu(id: conversationID, inChat: true) }
 #endif
             } else {
                 button

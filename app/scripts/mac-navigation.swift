@@ -24,6 +24,7 @@ struct NavigationCheck {
         pinMoves()
         channelNumbers()
         defaultHome()
+        agentMenus()
         try await occludedChats()
         try await windows(dir)
         try await documents()
@@ -70,6 +71,33 @@ struct NavigationCheck {
         initial.restoreDefaultHome(model)
         precondition(initial.current == "first" && model.hasUnread("first"))
         print("Default Home preserves pending links and manual unread markers")
+    }
+
+    static func agentMenus() {
+        let model = AppModel(), nav = Nav()
+        model.boardIDs = ["child": "editor"]
+        model.sessions = [
+            SessionSummary(id: "child", title: "Notes", working: false, waitingOnYou: false,
+                           pin: "parent", updated: 1, preview: "")
+        ]
+        nav.appModel = model
+        nav.open("child")
+        nav.keys.openWindow = { _ in }
+        model.observeManualUnread("child", true, seq: 1)
+        let row = AgentMenu.items(id: "child", model: model, nav: nav)
+        precondition(row.navigation.map(\.title) == ["Open in New Window", "Mark as Read"])
+        precondition(row.pins.map(\.title) == ["Unpin", "Move to Top Level"])
+        precondition(row.identity.map(\.title) == ["Rename", "Change Avatar"])
+        precondition(row.copy.map(\.title) == ["Copy Link", "Copy ID"])
+        precondition(row.lifecycle.map(\.title) == [Cmd.recycle.title, Cmd.archive.title])
+        precondition(row.lifecycle.map(\.destructive) == [false, true])
+        let header = AgentMenu.items(id: "child", model: model, nav: nav, inChat: true)
+        precondition(header.navigation.map(\.title) == row.navigation.map(\.title) + ["Find in Chat"])
+        model.archivedSessions.insert("child")
+        let archived = AgentMenu.items(id: "child", model: model, nav: nav)
+        precondition(archived.navigation.map(\.title) == ["Open in New Window"])
+        precondition(archived.lifecycle.map(\.title) == ["Unarchive"])
+        print("Chat, child pin and archived menus keep context-specific actions in separate sections")
     }
 
     static func channelNumbers() {
@@ -492,6 +520,49 @@ struct NavigationCheck {
         return window
     }
 
+    static func selectionMenu(_ host: ChatWebHost) async throws {
+        let web = host.webView
+        let selected = try await web.evaluateJavaScript("""
+            (() => {
+                const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                while (walker.nextNode()) {
+                    const node = walker.currentNode;
+                    const i = node.data.indexOf('Result: navigationfixture');
+                    if (i < 0) continue;
+                    const range = new Range();
+                    range.setStart(node, i);
+                    range.setEnd(node, i + 6);
+                    const selection = getSelection();
+                    selection.removeAllRanges();
+                    selection.addRange(range);
+                    node.parentElement.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}));
+                    return selection.toString();
+                }
+                return '';
+            })()
+            """)
+        precondition(selected as? String == "Result")
+        try await waitUntil("No selection actions from WebKit") { web.canReplySelection }
+        let event = NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
+                                       timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: web.window!.windowNumber, context: nil, eventNumber: 1,
+                                       clickCount: 1, pressure: 1)!
+        let menu = NSMenu()
+        let copy = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "")
+        let lookup = NSMenuItem(title: "Look Up", action: nil, keyEquivalent: "")
+        menu.addItem(copy)
+        menu.addItem(lookup)
+        web.willOpenMenu(menu, with: event)
+        precondition(menu.items.suffix(2).elementsEqual([copy, lookup]))
+        precondition(menu.items.filter { $0.title == "Reply" }.count == 1)
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: "Reply"))
+        let editor = host.composer!
+        try await waitUntil("Menu reply did not reach the editor") { editor.state.annotations.count == 1 }
+        precondition(editor.state.annotations[0].excerpt == "Result")
+        editor.clearDraft()
+        print("Selected text reached the editor through the WebKit and AppKit Reply menu")
+    }
+
     static func transcriptActions(_ host: ChatWebHost) async throws {
         let supportsLanding = try await host.webView.evaluateJavaScript(
             "typeof window.SwarmChat?.scrollToItem === 'function'")
@@ -675,6 +746,7 @@ struct NavigationCheck {
         precondition(!host.finder.visible && host.finder.query.isEmpty)
         precondition(host.effectiveTopInset == restingInset)
         print("Bundled WebKit transcript, missing and present Find matches passed")
+        try await selectionMenu(host)
         try await transcriptActions(host)
 
         let sibling = two.rootHost.composer!
@@ -706,8 +778,11 @@ struct NavigationCheck {
         recover("Separate copy", in: "second")
         let copies = model.drafts.recoverable("second")
         precondition(copies.map(\.text) == ["Separate copy"])
+        let review = "Review Unconfirmed Messages…"
+        precondition(AgentMenu.items(id: "second", model: model, nav: one).navigation.contains { $0.title == review })
         precondition(sibling.text == "Window edit" && host.composer!.text == "Lock screen reply\nAnother answer")
         model.drafts.resolve(copies[0].id)
+        precondition(!AgentMenu.items(id: "second", model: model, nav: one).navigation.contains { $0.title == review })
         sibling.configure(sibling.config, draft: host.composer!.text)
         model.drafts.publish("", for: "second")
         precondition(sibling.text.isEmpty && host.composer!.text.isEmpty)

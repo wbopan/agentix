@@ -6,6 +6,21 @@ import AppKit
 import UIKit
 #endif
 
+extension PinSurface {
+    var canMove: Bool {
+        tree.adjacentMove(id, by: -1) != nil || tree.adjacentMove(id, by: 1) != nil
+    }
+
+    @MainActor @ViewBuilder var moveButtons: some View {
+        if let up = tree.adjacentMove(id, by: -1) {
+            Button("Move Up", systemImage: "arrow.up") { commit(up) }
+        }
+        if let down = tree.adjacentMove(id, by: 1) {
+            Button("Move Down", systemImage: "arrow.down") { commit(down) }
+        }
+    }
+}
+
 extension SidebarFolds.Tree {
     private func siblings(_ host: String?) -> [String] {
         host.map { children[$0] ?? [] } ?? top

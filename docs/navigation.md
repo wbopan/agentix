@@ -27,15 +27,19 @@ window opened with ⌘Return. In a long conversation, choose **Keep Searching**
 to load another batch of earlier messages.
 If an older transcript renderer cannot jump to that ID, the app offers text matches.
 
-Use **Find in Chat** in the conversation menu or ⇧⌘F to search the active
-transcript, text document or PDF. On a PDF, select **Find in File** from
+Use **Find in Chat** in the chat header or ⇧⌘F to search the active
+transcript. On an iPhone, hold the chat title to open the menu.
+The shortcut also works in text documents and PDFs. On a PDF, select **Find in File** from
 the title menu. The current match is highlighted separately from any passage
 selected for a reply. ⌘E starts with the selection. ⌘G and
 ⇧⌘G move between matches. When the transcript supports it, **Search Earlier**
 extends the search beyond the loaded messages. Press ⌘/ for the shortcut list
 or open **Settings → Voice & Input → Keyboard Shortcuts**.
 
-Use **Copy Link** to link to an agent by name. The app accepts
+The agent menu groups opening and read status first, pinning and editing
+in the middle, and archive actions last. Choose **Copy → Copy Link** for
+an agent or **Copy → Copy ID** for a mention. Chats without a board ID
+show **Copy Link** directly. The app accepts
 `agentix://agent/example`, `agentix://chat/session?msg=message`,
 `agentix://wiki/topics/notes.md`, `agentix://channels/design#23` and
 `agentix://settings/network`. A channel link uses the post number within that
@@ -49,8 +53,9 @@ primary and alternate Hub addresses. Links stay within the current account.
 On Hubs with manual read markers, swipe a pinned chat or use its menu to
 mark it read or unread. ⇧⌘U toggles the current chat. ⌥⌘U jumps to the next
 unread chat in the visible pin order. ⌥⌘J jumps to a pending question, checking
-visible pins and then peers of the current chat. Use **Move Pin** on a sidebar row
-to reorder it without dragging. Undo is available for sibling moves and for
+visible pins and then peers of the current chat. To change the order without
+dragging, open a sidebar row’s **Move Pin** menu on Mac or **Reorder** on iPhone
+and iPad and choose **Move Up** or **Move Down**. Undo is available for sibling moves and for
 moving a single chat between groups. With the Mac pin list focused, ↑ and ↓
 visit visible chats. Use ← and → to collapse or expand a group, go to its
 parent or enter the first child. ⌥↑ and ⌥↓ move a pin among its siblings.

@@ -544,13 +544,9 @@ private struct PinRowChrome: ViewModifier {
 #endif
         }
         .contextMenu {
-            if !editing { AgentMenu(id: surface.id) }
-            if !editing, !searching, surface.tree.adjacentMove(surface.id, by: -1) != nil
-                || surface.tree.adjacentMove(surface.id, by: 1) != nil {
-                Menu("Move Pin", systemImage: "arrow.up.arrow.down") { moveButtons }
-            }
+            if !editing { AgentMenu(id: surface.id, pinRow: searching ? nil : surface) }
         }
-        .accessibilityActions { if !searching { moveButtons } }
+        .accessibilityActions { if !searching { surface.moveButtons } }
 #if os(macOS)
         .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
             guard !searching else { return .ignored }
@@ -586,15 +582,6 @@ private struct PinRowChrome: ViewModifier {
                 default: EmptyView()
                 }
             }
-        }
-    }
-
-    @ViewBuilder private var moveButtons: some View {
-        if let up = surface.tree.adjacentMove(surface.id, by: -1) {
-            Button("Move Up", systemImage: "arrow.up") { surface.commit(up) }
-        }
-        if let down = surface.tree.adjacentMove(surface.id, by: 1) {
-            Button("Move Down", systemImage: "arrow.down") { surface.commit(down) }
         }
     }
 
