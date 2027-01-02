@@ -124,6 +124,7 @@ public enum TraceWireProperties {
     }
 
     public static func stripMcpPrefix(_ raw: String) -> String {
+        guard raw.hasPrefix("mcp_") else { return raw }
         if let range = raw.range(of: #"^mcp__.+?__"#, options: .regularExpression) {
             let trimmed = String(raw[range.upperBound...])
             if !trimmed.isEmpty { return trimmed }
@@ -133,6 +134,47 @@ public enum TraceWireProperties {
             if !trimmed.isEmpty { return trimmed }
         }
         return raw
+    }
+
+    /// Slim previews have a tool name but may not have arguments yet.
+    static func isRemoteExecution(_ key: String) -> Bool {
+        key == "run_remote" || (key.hasSuffix("_exec") && key != "container_exec")
+    }
+
+    /// A local command printing JSON with these keys is literal combined output.
+    struct RemoteOutput: Decodable {
+        let stdout: String?
+        let stderr: String?
+        let exit: Int?
+        enum CodingKeys: String, CodingKey { case stdout, stderr, exit = "exit_code" }
+    }
+
+    static func remoteOutput(for item: Item) -> RemoteOutput? {
+        guard let tool = item.tool, let name = tool.name, let output = tool.output, !output.isEmpty,
+              isRemoteExecution(displayName(for: item).lowercased()) else { return nil }
+        // MCP servers can reuse the same tool name for unrelated operations. Require
+        // the command request as well. Older direct results can omit the input.
+        let args = unwrappedArguments(decodeJSONObject(tool.args) ?? [:], for: tool)
+        let directResult = !name.hasPrefix("mcp_") && name != "call_mcp_tool" && args.isEmpty
+        if !directResult && tool.command?.isEmpty != false {
+            guard case .string(let command)? = args["command"], !command.isEmpty else { return nil }
+        }
+        guard let result = try? JSONDecoder().decode(RemoteOutput.self, from: Data(output.utf8)),
+              result.stdout != nil || result.stderr != nil else { return nil }
+        return result
+    }
+
+    /// Prefer a diagnostic over progress output in the one-line error row.
+    /// The reader still has the unmodified output.
+    public static func failureDetail(for item: Item) -> (message: String, exit: Int?) {
+        let tool = item.tool
+        let remote = remoteOutput(for: item)
+        let exit = remote?.exit ?? tool?.exit
+        let sources = [item.body, remote?.stderr, remote == nil ? tool?.output : remote?.stdout, tool?.summary, tool?.command]
+        for case let message? in sources where message.contains(where: { !$0.isWhitespace }) {
+            return (message, exit)
+        }
+        return ("Run failed", exit)
     }
 
     public static func wireObject(
@@ -169,19 +211,14 @@ public enum TraceWireProperties {
         }
     }
 
-    private static func toolWireObject(for item: Item) -> [String: JSONValue] {
-        guard let t = item.tool else { return ["type": .string("tool_call")] }
-        var obj: [String: JSONValue] = [
-            "type": .string("tool_call"),
-            "name": .string(t.name ?? "tool"),
-            "status": .string(t.status ?? "done"),
-        ]
-
-        // Request arguments: parse the JSON-encoded `t.args` envelope once.
+    /// The overview only needs arguments. Do not parse an unrelated, potentially large
+    /// response until the user opens Fields or Raw.
+    static func toolArguments(for item: Item) -> [String: JSONValue] {
+        guard let t = item.tool else { return [:] }
         if let parsedArgs = decodeJSONObject(t.args), !parsedArgs.isEmpty {
-            obj["arguments"] = .object(parsedArgs)
+            return parsedArgs
         } else if case .object(let msgObj)? = t.msg, !msgObj.isEmpty {
-            obj["arguments"] = .object(msgObj)
+            return msgObj
         } else {
             var fallbackArgs: [String: JSONValue] = [:]
             if let cmd = t.command, !cmd.isEmpty { fallbackArgs["command"] = .string(cmd) }
@@ -191,8 +228,25 @@ public enum TraceWireProperties {
             if let ttl = item.title, !ttl.isEmpty { fallbackArgs["title"] = .string(ttl) }
             if let mem = t.member, !mem.isEmpty { fallbackArgs["id"] = .string(mem) }
             if let rawArgs = t.args, !rawArgs.isEmpty { fallbackArgs["raw"] = .string(rawArgs) }
-            if !fallbackArgs.isEmpty { obj["arguments"] = .object(fallbackArgs) }
+            return fallbackArgs
         }
+    }
+
+    static func unwrappedArguments(_ args: [String: JSONValue], for tool: ToolInfo) -> [String: JSONValue] {
+        if tool.name == "call_mcp_tool", case .object(let nested)? = args["Arguments"] { return nested }
+        return args
+    }
+
+    private static func toolWireObject(for item: Item) -> [String: JSONValue] {
+        guard let t = item.tool else { return ["type": .string("tool_call")] }
+        var obj: [String: JSONValue] = [
+            "type": .string("tool_call"),
+            "name": .string(t.name ?? "tool"),
+            "status": .string(t.status ?? "done"),
+        ]
+
+        let args = toolArguments(for: item)
+        if !args.isEmpty { obj["arguments"] = .object(args) }
 
         // Response payload: keep command/file/error text literal; parse structured tool JSON once.
         let toolKey = stripMcpPrefix(rawToolName(for: item)).lowercased()
@@ -218,10 +272,31 @@ public enum TraceWireProperties {
                 }
             }
         }
+        if t.output?.isEmpty != false, let posts = t.posts, !posts.isEmpty {
+            res["result"] = .array(posts.map { post in
+                var fields: [String: JSONValue] = [:]
+                if let seq = post.seq { fields["seq"] = .int(Int64(seq)) }
+                if let agent = post.agent { fields["agent"] = .string(agent) }
+                if let title = post.title { fields["title"] = .string(title) }
+                if let text = post.text { fields["text"] = .string(text) }
+                if let done = post.done { fields["done"] = .bool(done) }
+                return .object(fields)
+            })
+        }
         if !res.isEmpty { obj["response"] = .object(res) }
         return obj
     }
 
+    /// The field projection can unpack JSON, strip a message prefix and omit metadata.
+    /// Raw must preserve every value in the loaded item, including literal argument strings.
+    public static func itemJSON(for item: Item) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(item) else { return rawJSONString(for: item) }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The normalized request and response used by the Fields view.
     public static func rawJSONString(
         for item: Item,
         stripInbox: (String) -> String = { $0 }

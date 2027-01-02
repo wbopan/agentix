@@ -6,7 +6,7 @@ import AppKit
 import UIKit
 #endif
 
-// MARK: - Mac & Wide iPad Agent Detail Sheet
+// MARK: - Agent Detail
 
 struct UnifiedTraceStudioView: View {
     @Environment(AppModel.self) private var model
@@ -16,6 +16,8 @@ struct UnifiedTraceStudioView: View {
     let id: String
     let look: Look
     let state: AgentState
+    let liveItems: [Item]
+    let wide: Bool
     let dismissAndRun: (@escaping @MainActor () -> Void) -> Void
 
     @State private var info: SessionInfo?
@@ -26,68 +28,54 @@ struct UnifiedTraceStudioView: View {
     @State private var showContextPopover = false
     @State private var showTriggersPopover = false
     @State private var recycling = false
-    @State private var jumpToTimestamp: Double? = nil
-    @State private var liveJumpNonce = 0
+    @State private var jump: TraceJump?
 
     private var facts: AgentFacts { AgentFacts(id: id, model: model) }
-    private var liveItems: [Item] { model.details[id]?.items ?? [] }
-    private var working: Bool { model.details[id]?.state.working ?? false }
-
-    private var activeRunningItem: Item? {
-        TraceLayout.activeRunningItem(
-            in: liveItems,
-            working: working,
-            isWaitingTool: StepText.waits,
-            fallbackToThoughtOrCommentary: true
-        )
+    @State private var automations = AutomationStore()
+    private var signals: AgentDetailSignals {
+        AgentDetailSignals(id: id, model: model, info: info, automations: automations)
     }
 
-    init(
-        id: String,
-        look: Look,
-        state: AgentState,
-        dismissAndRun: @escaping (@escaping @MainActor () -> Void) -> Void
-    ) {
-        self.id = id
-        self.look = look
-        self.state = state
-        self.dismissAndRun = dismissAndRun
-        _info = State(initialValue: AgentCardInfoCache.get(id))
-    }
+    @State private var filter = TraceFilter.all
+    @State private var showControls = false
+    @State private var stop = TraceStop()
 
     var body: some View {
-        VStack(spacing: 0) {
-            studioHeader
-
-            TrajectoryTimelineView(
-                info: info,
-                liveItems: liveItems,
-                compactMode: false,
-                infoLoadFailed: infoLoadFailed,
-                onRetryInfo: {
-                    infoLoadFailed = false
-                    infoReloadNonce += 1
-                },
-                window: $window,
-                selectedSlotIdx: $selectedSlotIdx,
-                onSelectSlotTimestamp: { ts in jumpToTimestamp = ts }
-            )
-            .padding(.horizontal, ui(18))
-            .padding(.top, 2)
-            .padding(.bottom, 8)
-            .background(Color.paper)
-            Rectangle().fill(Color.cardHairline).frame(height: 0.5)
-
-            TraceExplorerView(
-                id: id,
-                splitMode: true,
-                externalScrollTargetTs: jumpToTimestamp,
-                liveJumpNonce: liveJumpNonce
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        let target = stop.target(id, model: model)
+        Group {
+            if wide {
+                studio
+            } else {
+                NavigationStack {
+                    studio
+                        .navigationBarHiddenOnPhone()
+                        .navigationDestination(for: Item.self) { item in
+                            TraceItemReader(item: item, turn: nil, sessionID: id,
+                                            embedded: false, openFile: openFile)
+                                .inlineNavigationTitle()
+#if os(iOS)
+                                .toolbar(.visible, for: .navigationBar)
+#endif
+                        }
+                }
+            }
         }
-        .background(Color.paper)
-        .task(id: "\(id)|\(state.isBusy)|\(infoReloadNonce)") {
+        .confirmationDialog("Stop this turn?", isPresented: Binding(
+            get: { stop.pending != nil }, set: { if !$0 { stop.pending = nil } }
+        ), titleVisibility: .visible, presenting: stop.pending) { request in
+            Button("Stop", role: .destructive) {
+                Task { await stop.stop(request, model: model) }
+            }
+        }
+        .onChange(of: target) { _, _ in stop = TraceStop() }
+        .alert("Couldn’t stop this turn", isPresented: $stop.failed) {
+            Button("OK", role: .cancel) {}
+        }
+        .task(id: "\(id)|\(model.serverGeneration)|\(state.isBusy)") {
+            await automations.load(model, session: id)
+        }
+        .task(id: "\(id)|\(model.serverGeneration)|\(state.isBusy)|\(infoReloadNonce)") {
+            info = AgentCardInfoCache.get(id, generation: model.serverGeneration)
             infoLoadFailed = false
             await loadInfo(
                 id: id,
@@ -98,38 +86,57 @@ struct UnifiedTraceStudioView: View {
                     infoLoadFailed = false
                 },
                 onFailure: {
-                    if info == nil { infoLoadFailed = true }
+                    infoLoadFailed = true
                 }
             )
         }
     }
 
-    private var studioHeader: some View {
+    private var openFile: (String) -> Void {
+        let generation = model.serverGeneration
+        return { path in
+            dismissAndRun {
+                guard generation == model.serverGeneration else { return }
+                nav.openTraceSource(path, session: id)
+            }
+        }
+    }
+
+    private var studio: some View {
+        let layout = TraceLayout.build(from: liveItems, working: model.details[id]?.state.working == true)
+        return VStack(spacing: 0) {
+            studioHeader(errors: layout.errorCount)
+            Divider()
+            TraceExplorerView(id: id, splitMode: wide, jump: jump, openFile: openFile,
+                              filter: $filter, showControls: $showControls, layout: layout)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Color.paper)
+    }
+
+    private func studioHeader(errors: Int) -> some View {
         let agent = facts
         let canEdit = !agent.isSubagent
-        let modelLabel = formattedModelName(info: info, fallback: model.summary(id)?.model)
-        let bgCount = model.details[id]?.state.backgroundTasks?.count ?? 0
-        let wakeCount = info?.triggers?.scheduledWakes.count ?? 0
-        let subCount = info?.triggers?.subscriptions.count ?? 0
-        let triggerCount = bgCount + wakeCount + subCount + (info?.triggers?.activeTriggers ?? 0)
+        let address = agent.boardID(model).map { "@" + $0 }
+        let modelLabel = TraceContentPresentation.firstNonblank(info?.modelName, info?.model, model.summary(id)?.model)
+            .map(TraceContentPresentation.modelTitle)
+        let signals = self.signals
+        let count = signals.badgeCount
 
         return ModalInspectorHeader {
-            HStack(spacing: ui(10)) {
+            HStack(spacing: wide ? 10 : 6) {
                 Button {
-                    guard canEdit else { return }
                     let target = agent.pickerTarget
                     dismissAndRun { nav.keys.picking = target }
                 } label: {
-                    AgentIcon(look: look, size: ui(32), state: state).hitArea(.circle)
+                    AgentIcon(look: look, size: wide ? ui(32) : 28, state: state).hitArea(.circle)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canEdit)
 
-                VStack(alignment: .leading, spacing: 1.5) {
+                VStack(alignment: .leading, spacing: 2) {
                     Button {
-                        guard canEdit else { return }
-                        let targetID = id
-                        dismissAndRun { nav.keys.renaming = targetID }
+                        dismissAndRun { nav.keys.renaming = id }
                     } label: {
                         Text(agent.name)
                             .font(.ui(size: 14.5, weight: .semibold))
@@ -138,139 +145,132 @@ struct UnifiedTraceStudioView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!canEdit)
-
-                    HStack(spacing: 8) {
-                        if let boardID = agent.boardID(model) {
-                            Text("@\(boardID)")
-                        }
+                    let subtitle = [address, modelLabel, state.traceLabel].compactMap { $0 }.joined(separator: "  ")
+                    HStack(spacing: wide ? 9 : 4) {
+                        if let address { Text(verbatim: address).truncationMode(.middle) }
                         if let modelLabel {
-                            Text(modelLabel)
+                            Text(verbatim: wide ? modelLabel : ComposerTextHelpers.shortModelTitle(modelLabel))
                         }
-                        if working {
-                            liveInlineStatus
-                        }
+                        Text(state.traceLabel).layoutPriority(1)
                     }
-                    .font(.ui(size: 11.5))
-                    .foregroundStyle(Color(.tertiaryLabel))
+                    .font(.ui(size: wide ? 11.5 : 11))
+                    .foregroundStyle(Color.ink2)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(subtitle)
+                    .help(subtitle)
                 }
             }
         } trailing: {
-            HStack(spacing: ui(8)) {
+            HStack(spacing: wide ? 8 : 5) {
+                if errors > 0 {
+                    Button {
+                        filter = filter == .errors ? .all : .errors
+                        showControls = false
+                        Haptics.selection()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "exclamationmark.circle").foregroundStyle(Color.red)
+                            if wide { Text("Errors only") }
+                            Text("\(errors)").foregroundStyle(Color.red).monospacedDigit()
+                        }
+                        .font(.ui(size: 12, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .padding(.horizontal, wide ? 10 : 7)
+                        .frame(height: ModalMetrics.buttonSize)
+                        .glassControl(.capsule, tint: filter == .errors ? Color.red.opacity(0.16) : nil)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Errors only, \(errors)")
+                    .accessibilityAddTraits(filter == .errors ? .isSelected : [])
+                    .help(filter == .errors ? "Show all steps" : "Show errors only")
+                }
+
                 ContextRingButton(info: info, infoLoadFailed: infoLoadFailed) {
-                    if showContextPopover {
-                        showContextPopover = false
-                    } else {
-                        showTriggersPopover = false
-                        showContextPopover = true
-                    }
+                    showContextPopover = true
                 }
-                .popover(isPresented: $showContextPopover, arrowEdge: .top) {
-                    ContextUsagePanel(
-                        info: info,
-                        infoLoadFailed: infoLoadFailed,
-                        onRetryInfo: {
-                            infoLoadFailed = false
-                            infoReloadNonce += 1
-                        }
-                    )
-                    .padding(16)
-                    .frame(width: ui(340))
-                    .background(Color.paper)
+                .inspectorPanel(isPresented: $showContextPopover, wide: wide, width: 490, height: 520) {
+                    contextPanel
                 }
 
-                HStack(spacing: 0) {
-                    if triggerCount > 0 {
-                        ModalGlassCluster {
-                            Button {
-                                if showTriggersPopover {
-                                    showTriggersPopover = false
-                                } else {
-                                    showContextPopover = false
-                                    showTriggersPopover = true
-                                }
-                            } label: {
-                                HStack(spacing: 4.5) {
-                                    Image(systemName: "bell")
-                                        .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
-                                    Text("\(triggerCount)")
-                                        .font(.ui(size: ModalMetrics.capsuleFontSize, weight: .medium))
-                                        .monospacedDigit()
-                                }
-                                .foregroundStyle(Color.primary)
-                                .padding(.horizontal, 9)
-                                .frame(height: ModalMetrics.buttonSize - 4)
-                                .hitArea(.capsule)
+                // Keep both hit targets in place while counts arrive independently.
+                ModalGlassCluster {
+                    Button { showTriggersPopover = true } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bell")
+                                .foregroundStyle(signals.hasPausedFailures ? Color.orange : Color.primary)
+                                .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
+                            if wide && count > 0 {
+                                Text("\(count)").font(.ui(size: 12, weight: .medium)).monospacedDigit()
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(triggerCount == 1 ? "1 active trigger" : "\(triggerCount) active triggers")
-
-                            ModalGlassClusterDivider()
-
-                            AgentDetailMoreMenu(
-                                id: id,
-                                state: state,
-                                recycling: $recycling,
-                                clustered: true,
-                                dismissAndRun: dismissAndRun
-                            )
                         }
-                    } else {
-                        AgentDetailMoreMenu(
-                            id: id,
-                            state: state,
-                            recycling: $recycling,
-                            showTriggersAction: {
-                                showContextPopover = false
-                                showTriggersPopover = true
-                            },
-                            triggerCount: 0,
-                            clustered: false,
-                            dismissAndRun: dismissAndRun
-                        )
+                        .foregroundStyle(Color.primary)
+                        .padding(.horizontal, 9)
+                        .frame(height: ModalMetrics.buttonSize - 4)
+                        .hitArea(.capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(count == 0 ? "Triggers" : count == 1 ? "1 trigger" : "\(count) triggers")
+                    ModalGlassClusterDivider()
+                    AgentDetailMoreMenu(
+                        id: id, recycling: $recycling, showControls: $showControls,
+                        stop: stop, state: state, jump: $jump, dismissAndRun: dismissAndRun
+                    )
+                }
+                .inspectorPanel(isPresented: $showTriggersPopover, wide: wide, width: 360, height: 360) {
+                    TracePanel(title: "Triggers", compact: !wide, close: { showTriggersPopover = false }) {
+                        if let next = signals.nextWake {
+                            Label("Next wake \(Date(timeIntervalSince1970: next).formatted(date: .abbreviated, time: .shortened))",
+                                  systemImage: "clock")
+                                .font(.ui(size: 12)).foregroundStyle(Color.ink2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.bottom, 8)
+                        }
+                        TriggersPanel(id: id, info: info, dismissAndRun: { action in
+                            showTriggersPopover = false
+                            dismissAndRun(action)
+                        }, automations: automations, infoLoadFailed: infoLoadFailed)
                     }
                 }
-                .popover(isPresented: $showTriggersPopover, arrowEdge: .top) {
-                    ScrollView {
-                        TriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun)
-                            .padding(16)
-                    }
-                    .frame(width: ui(350), height: ui(320))
-                    .background(Color.paper)
-                    .environment(model)
-                }
-
                 ModalGlassCloseButton { dismiss() }
+            }
+        }
+        .onChange(of: errors) { _, count in
+            if count == 0, filter == .errors { filter = .all }
+        }
+    }
+
+    private var contextPanel: some View {
+        let generation = model.serverGeneration
+        return TracePanel(title: "Context & Usage", compact: !wide, close: { showContextPopover = false }) {
+            VStack(spacing: 16) {
+                TrajectoryTimelineView(
+                    info: info, liveItems: liveItems, compactMode: !wide, infoLoadFailed: infoLoadFailed,
+                    onRetryInfo: retryInfo, window: $window, selectedSlotIdx: $selectedSlotIdx,
+                    onSelect: { target in
+                        jump = target
+                        showContextPopover = false
+                        selectedSlotIdx = nil
+                    }
+                )
+                Divider()
+                ContextUsagePanel(
+                    info: info, infoLoadFailed: infoLoadFailed, onRetryInfo: retryInfo,
+                    onRecycle: !recycling && facts.canRecycle(in: model) ? {
+                        showContextPopover = false
+                        dismissAndRun {
+                            Task { await AgentFacts.recycleIfIdle(id, model: model, generation: generation) }
+                        }
+                    } : nil
+                )
             }
         }
     }
 
-    private var liveInlineStatus: some View {
-        TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
-            let running = activeRunningItem
-            let label: String = {
-                guard let running else { return "Working" }
-                if running.kind == "thought" { return "Thinking" }
-                if running.kind == "commentary" || running.kind == "agent" { return "Responding" }
-                return StepText.line(running, running: true)
-            }()
-            let sec = running?.ts.map { max(0.1, ctx.date.timeIntervalSince1970 - $0) }
-            Button {
-                liveJumpNonce += 1
-            } label: {
-                HStack(spacing: 4) {
-                    Text(label)
-                    if let sec {
-                        Text(StepText.duration(sec))
-                            .monospacedDigit()
-                    }
-                }
-                .font(.ui(size: 11.5, weight: .medium))
-                .foregroundStyle(Color.green)
-                .lineLimit(1)
-            }
-            .buttonStyle(.plain)
-        }
+    private func retryInfo() {
+        infoLoadFailed = false
+        infoReloadNonce += 1
     }
 }
 
@@ -281,11 +281,11 @@ struct AgentDetailMoreMenu: View {
     @Environment(Nav.self) private var nav
 
     let id: String
-    let state: AgentState
     @Binding var recycling: Bool
-    var showTriggersAction: (() -> Void)? = nil
-    var triggerCount: Int = 0
-    var clustered: Bool = false
+    @Binding var showControls: Bool
+    let stop: TraceStop
+    let state: AgentState
+    @Binding var jump: TraceJump?
     var dismissAndRun: ((@escaping @MainActor () -> Void) -> Void)? = nil
 
     private var agent: AgentFacts { AgentFacts(id: id, model: model) }
@@ -293,18 +293,27 @@ struct AgentDetailMoreMenu: View {
     var body: some View {
         let isArchived = model.archivedSessions.contains(id)
         let pinned = !isArchived && agent.pinned
-        let hasBackgroundTasks = !(model.details[id]?.state.backgroundTasks ?? []).isEmpty
-        let canRecycle = agent.boardID(model) != nil && !isArchived && !state.isBusy && !hasBackgroundTasks && !recycling
+        let canRecycle = !recycling && agent.canRecycle(in: model)
+        let generation = model.serverGeneration
 
         Menu {
-            if let showTriggersAction {
-                Button {
-                    showTriggersAction()
-                } label: {
-                    Label(triggerCount > 0 ? "Triggers (\(triggerCount))" : "Triggers", systemImage: "bell")
-                }
-                Divider()
+            Button(showControls ? "Hide Step Controls" : "Search, Filter & Jump", systemImage: "magnifyingglass") {
+                showControls.toggle()
             }
+            if state == .asking || model.details[id]?.state.waitingOnYou == true || model.details[id]?.state.question != nil {
+                Button("Open Chat", systemImage: "bubble.left") { runAfterDismiss { nav.open(id) } }
+            } else if state.isBusy {
+                Button("Jump to Live", systemImage: "arrow.down.to.line") { jump = TraceJump(.live) }
+            }
+            if let target = stop.target(id, model: model) {
+                Button(role: .destructive) {
+                    stop.pending = target
+                } label: {
+                    Label(stop.stopping ? "Stopping…" : "Stop", systemImage: "stop.circle")
+                }
+                .disabled(stop.stopping)
+            }
+            Divider()
 
             if agent.isSubagent {
                 if let parent = agent.parentConversation {
@@ -331,7 +340,8 @@ struct AgentDetailMoreMenu: View {
                         recycling = true
                         Task {
                             defer { recycling = false }
-                            await model.recycle(targetID)
+                            await AgentFacts.recycleIfIdle(targetID, model: model, generation: generation)
+                            guard generation == model.serverGeneration else { return }
                             if let dismissAndRun, model.summary(targetID) == nil || nav.active != targetID {
                                 dismissAndRun {}
                             }
@@ -370,19 +380,11 @@ struct AgentDetailMoreMenu: View {
                 }
             }
         } label: {
-            if clustered {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                    .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
-                    .hitArea(.circle)
-            } else {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                    .frame(width: ModalMetrics.buttonSize, height: ModalMetrics.buttonSize)
-                    .glassControl(.circle)
-            }
+            Image(systemName: "ellipsis")
+                .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
+                .foregroundStyle(Color.primary)
+                .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
+                .hitArea(.circle)
         }
         .agentDetailQuietMenu()
         .accessibilityLabel("More")
@@ -394,6 +396,22 @@ struct AgentDetailMoreMenu: View {
 }
 
 extension View {
+    /// On a phone these panels have no anchor. Present a sheet directly so a late
+    /// percentage can resize the header without retaining old popover bounds.
+    @ViewBuilder
+    fileprivate func inspectorPanel<Panel: View>(
+        isPresented: Binding<Bool>, wide: Bool, width: CGFloat, height: CGFloat,
+        @ViewBuilder panel: @escaping () -> Panel
+    ) -> some View {
+        if wide {
+            fixedSize().popover(isPresented: isPresented, arrowEdge: .top) {
+                panel().frame(width: width, height: height)
+            }
+        } else {
+            fixedSize().sheet(isPresented: isPresented, content: panel)
+        }
+    }
+
     @ViewBuilder
     func agentDetailQuietMenu() -> some View {
 #if os(macOS)

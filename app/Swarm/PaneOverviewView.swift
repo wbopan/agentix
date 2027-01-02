@@ -33,6 +33,11 @@ struct PaneOverviewView: View {
     let onOpenPeer: (String) -> Void
 
     @State private var filter: OverviewFilter = .all
+    @State private var inspecting: AgentCardTarget?
+    @State private var afterInspection: (@MainActor () -> Void)?
+    @State private var hoveringTrack: String?
+    // The desktop toolbar passes its store. A standalone drawer owns its own snapshot.
+    @State var automationStore = AutomationStore()
     @State private var filterSyncNonce = 0
     @State private var showAllIdle = false
     @State private var showArchived = false
@@ -57,14 +62,6 @@ struct PaneOverviewView: View {
 
     private var overview: SessionOverview {
         model.resolvedOverview(for: focusID, now: now)
-    }
-
-    private var availableFilters: [OverviewFilter] {
-        OverviewGrouping.availableFilters(for: overview)
-    }
-
-    private var effectiveFilter: OverviewFilter {
-        availableFilters.contains(currentFilter) ? currentFilter : .all
     }
 
     private var mergedDeliverables: [OverviewDeliverable] {
@@ -103,15 +100,35 @@ struct PaneOverviewView: View {
         return model.look(of: track.name)
     }
 
-    private var hasAnyContent: Bool {
+    private var hasOtherContent: Bool {
         !overview.tracks.isEmpty
             || !overview.connected.isEmpty
             || !mergedDeliverables.isEmpty
             || !overview.references.isEmpty
-            || !overview.scheduled.isEmpty
             || !overview.workspace.isEmpty
             || !openWebTabs.isEmpty
             || !openDesktopMachines.isEmpty
+    }
+
+    private var refreshFailed: Bool { model.overviewRefresh.failedRefreshes.contains(focusID) }
+
+    private var refreshNotice: some View {
+        HStack {
+            if let stamp = model.overviewFetchedAt[focusID] {
+                let date = Date(timeIntervalSince1970: stamp).formatted(date: .abbreviated, time: .shortened)
+                Text("Couldn’t refresh Overview. Last updated \(date).")
+            } else {
+                Text("Couldn’t refresh Overview.")
+            }
+            Spacer(minLength: 6)
+            Button("Retry") {
+                guard !nav.isIgnoringDrawerTap else { return }
+                model.scheduleOverviewRefresh(for: focusID)
+            }
+            .buttonStyle(.borderless)
+            .disabled(model.loadingOverview.contains(focusID))
+        }
+        .font(.caption).foregroundStyle(Color.ink2)
     }
 
     private var filesTabCount: Int {
@@ -120,27 +137,41 @@ struct PaneOverviewView: View {
 
     var body: some View {
         let _ = Perf.count("body.PaneOverviewView")
-        let filters = availableFilters
-        let activeFilter = effectiveFilter
+        let rows = automationStore.schedule(for: overview, in: model)
+        let filters = OverviewGrouping.availableFilters(for: overview, schedule: rows)
+        let activeFilter = filters.contains(currentFilter) ? currentFilter : .all
+        // The refresh tracker is value state. Follow its observable request lifetime even
+        // on a failed request, which deliberately leaves the previous snapshot unchanged.
+        let loading = model.loadingOverview.contains(focusID)
         ScrollView {
-            if hasAnyContent {
+            if !rows.isEmpty || hasOtherContent {
                 LazyVStack(alignment: .leading, spacing: 18) {
                     if showFilterStrip && !filters.isEmpty {
-                        filterStrip(filters: filters, selected: activeFilter)
+                        filterStrip(filters: filters, selected: activeFilter, scheduledCount: rows.count)
                     }
 
+                    if refreshFailed { refreshNotice }
+                    if automationStore.failure != nil && activeFilter == .all {
+                        AutomationRefreshStatus(store: automationStore)
+                    }
                     switch activeFilter {
                     case .all:
                         allContent
                     case .files:
                         filesContent
                     case .scheduled:
-                        scheduledContent
+                        scheduledContent(rows)
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, topPadding)
                 .padding(.bottom, 34)
+            } else if refreshFailed {
+                refreshNotice.padding(.horizontal, 16).padding(.top, topPadding + 16)
+            } else if automationStore.failure != nil {
+                AutomationRefreshStatus(store: automationStore).padding(16)
+            } else if loading || automationStore.busy {
+                NativeSpinner(size: 14).padding(.top, topPadding + 48)
             } else {
                 ContentUnavailableView(
                     "Nothing Attached Yet",
@@ -160,6 +191,7 @@ struct PaneOverviewView: View {
             async let pr: () = model.loadPeers(focusID)
             async let ar: () = model.loadArtifacts(focusID)
             _ = await (ov, pr, ar)
+            await automationStore.load(model)
             now = Date().timeIntervalSince1970
         }
 #if os(macOS)
@@ -168,6 +200,20 @@ struct PaneOverviewView: View {
         .scrollEdgeEffectStyle(topScrollEdgeHard ? .hard : .automatic, for: .top)
 #endif
         .iconPicker($picking)
+        .sheet(item: $inspecting, onDismiss: {
+            let action = afterInspection
+            afterInspection = nil
+            action?()
+        }) { target in
+            AgentCardSheet(id: target.id, initialTab: target.initialTab) { afterInspection = $0 }
+                .modifier(PreviewShortcut(nav: nav))
+                .environment(model)
+                .environment(nav)
+        }
+        .task(id: "\(focusID)|\(model.serverGeneration)") {
+            // A routine or webhook may be the only content attached to this thread.
+            await automationStore.load(model)
+        }
         .onChange(of: focusID) { _, _ in
             setFilter(.all)
             showArchived = false
@@ -175,8 +221,8 @@ struct PaneOverviewView: View {
             showOlderArtifacts = false
             now = Date().timeIntervalSince1970
         }
-        .onChange(of: availableFilters, initial: true) { _, filters in
-            if !filters.isEmpty && !filters.contains(currentFilter) {
+        .onChange(of: filters, initial: true) { _, filters in
+            if currentFilter != .all && !filters.contains(currentFilter) {
                 setFilter(.all)
             }
         }
@@ -192,7 +238,7 @@ struct PaneOverviewView: View {
             if phase == .active { now = Date().timeIntervalSince1970 }
         }
 #endif
-        .task(id: "\(scopeID)|\(current)") {
+        .task(id: "\(scopeID)|\(current)|\(model.serverGeneration)") {
             now = Date().timeIntervalSince1970
             Task { await nav.loadMachines() }
             async let ov: () = model.loadOverview(focusID)
@@ -221,16 +267,7 @@ struct PaneOverviewView: View {
 
     // MARK: - Top Filter Strip (Proposal A: Threads | Files | Scheduled)
 
-    private func filterLabel(for tab: OverviewFilter) -> String {
-        OverviewToolbarLayout.label(
-            for: tab,
-            filesCount: filesTabCount,
-            scheduledCount: overview.scheduled.count,
-            showCounts: true
-        )
-    }
-
-    private func filterStrip(filters: [OverviewFilter], selected: OverviewFilter) -> some View {
+    private func filterStrip(filters: [OverviewFilter], selected: OverviewFilter, scheduledCount: Int) -> some View {
         let selection = Binding<OverviewFilter>(
             get: { selected },
             set: { next in
@@ -248,13 +285,15 @@ struct PaneOverviewView: View {
         )
         return Picker("Filter", selection: selection) {
             ForEach(filters, id: \.self) { tab in
-                Text(filterLabel(for: tab)).tag(tab)
+                Text(OverviewToolbarLayout.label(for: tab, filesCount: filesTabCount,
+                                                 scheduledCount: scheduledCount, showCounts: true)).tag(tab)
             }
         }
 #if os(macOS)
         .pickerStyle(.tabs)
 #else
         .pickerStyle(.segmented)
+        .gesture(OverviewFilterFocus(nav: nav))
 #endif
         .labelsHidden()
         .id(filterSyncNonce)
@@ -274,9 +313,13 @@ struct PaneOverviewView: View {
         if ov.isCoordinator {
             let sections = trackSections
 
+            if !refreshFailed, sections.needsAttention.isEmpty, sections.working.isEmpty, model.overviewFetchedAt[focusID] != nil {
+                Text("All quiet").font(.ui(size: 13)).foregroundStyle(Color.ink2)
+            }
+
             if !sections.needsAttention.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    attentionSectionHeader("Needs Attention", count: sections.needsAttention.count)
+                    sectionHeader("Needs Attention", count: sections.needsAttention.count)
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(sections.needsAttention.enumerated()), id: \.element.id) { idx, track in
                             if idx > 0 { streamDivider }
@@ -397,20 +440,25 @@ struct PaneOverviewView: View {
 
     // MARK: - Scheduled Tab Content
 
-    @ViewBuilder
-    private var scheduledContent: some View {
-        let items = overview.scheduled
-        if items.isEmpty {
-            ContentUnavailableView("No Scheduled Watches", systemImage: "clock")
-                .frame(maxWidth: .infinity)
-                .padding(.top, 36)
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                sectionHeader("Upcoming", count: items.count)
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.rowKey) { idx, item in
-                        if idx > 0 { streamDivider }
-                        scheduledRow(item)
+    private func scheduledContent(_ rows: [OverviewScheduleEntry]) -> some View {
+        let groups = Dictionary(grouping: rows) { $0.section(now: Date(timeIntervalSince1970: now)) }
+        return VStack(alignment: .leading, spacing: 14) {
+            AutomationRefreshStatus(store: automationStore)
+            ForEach(OverviewScheduleEntry.Section.allCases, id: \.self) { section in
+                if let group = groups[section] {
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionHeader(section.rawValue, count: group.count)
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(group.sorted { $0.time < $1.time }) { row in
+                                switch row {
+                                case .watch(let watch): scheduledRow(watch)
+                                case .automation(let trigger):
+                                    AutomationRow(trigger: trigger, store: automationStore, onOpenOwner: onOpenPeer) {
+                                        model.scheduleOverviewRefresh(for: focusID)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -439,7 +487,7 @@ struct PaneOverviewView: View {
             if track.status == .failed {
                 TrackSubtitle(badgeLabel: "Failed", badgeTint: .red, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
             } else if track.status == .needsInput {
-                TrackSubtitle(badgeLabel: "Needs input", badgeTint: Color.orange, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
+                TrackSubtitle(badgeLabel: track.inputLabel, badgeTint: Color.orange, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
             } else {
                 TrackSubtitle(badgeLabel: "Unread", badgeTint: Color.accentColor, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
             }
@@ -462,14 +510,24 @@ struct PaneOverviewView: View {
         let isWaitOnly = bucket == .working && !isLiveWorking && track.hasActiveWait
         let subtitle = trackSubtitle(for: track, bucket: bucket, isLiveWorking: isLiveWorking, isWaitOnly: isWaitOnly)
 
-        return Button {
-            guard !nav.isIgnoringDrawerTap else { return }
-            if let session = track.session { onOpenPeer(session) }
-        } label: {
-            HStack(alignment: .top, spacing: 11) {
+        return HStack(alignment: .top, spacing: 3) {
+            Button {
+                if let session = track.session { inspect(session) }
+            } label: {
                 AgentIcon(look: look, size: 28, state: bucket == .archived ? .idle : model.agentState(peer))
-                    .padding(.top, 1)
+                    .padding(8)
+                    .hitArea(.rect)
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, -8)
+            .padding(.top, 2)
+            .accessibilityLabel("Inspect \(track.label)")
+            .help("Inspect \(track.label)")
 
+            Button {
+                guard !nav.isIgnoringDrawerTap else { return }
+                if let session = track.session { onOpenPeer(session) }
+            } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(track.label)
@@ -485,7 +543,11 @@ struct PaneOverviewView: View {
                                 .background(Color.pillFill, in: Capsule())
                         }
                         Spacer(minLength: 6)
-                        trackRightMeta(track, isWaitOnly: isWaitOnly)
+                        if hoveringTrack == track.id && track.session != nil {
+                            Color.clear.frame(width: track.status == .ready ? 62 : 30, height: 1)
+                        } else {
+                            trackRightMeta(track, isWaitOnly: isWaitOnly)
+                        }
                     }
 
                     if let badgeLabel = subtitle.badgeLabel {
@@ -510,21 +572,77 @@ struct PaneOverviewView: View {
                             .agentSpans()
                     }
                 }
+                .padding(.vertical, 9)
+                .hitArea(.rect)
             }
-            .padding(.vertical, 9)
-            .hitArea(.rect)
+            .buttonStyle(OverviewRowButtonStyle())
         }
-        .buttonStyle(OverviewRowButtonStyle())
         .disabled(track.session == nil)
+#if os(macOS)
+        .overlay(alignment: .topTrailing) {
+            if hoveringTrack == track.id, let session = track.session {
+                HStack(spacing: 4) {
+                    if track.status == .ready {
+                        quickAction("Mark Read", symbol: "checkmark.circle") { model.markRead(session, force: true) }
+                    }
+                    if (bucket == .idle || track.status == .ready) && canArchive(track, session) {
+                        quickAction("Archive", symbol: "archivebox") { nav.archive(session, model: model) }
+                    } else {
+                        quickAction("Inspect", symbol: "list.bullet.indent") { inspect(session) }
+                    }
+                }
+                .padding(.top, 3)
+            }
+        }
+        .onHover { inside in
+            if inside { hoveringTrack = track.id }
+            else if hoveringTrack == track.id { hoveringTrack = nil }
+        }
+#endif
         .contextMenu {
             if let conv = track.session { AgentMenu(id: conv) }
         }
     }
 
+    private func inspect(_ session: String) {
+        guard !nav.isIgnoringDrawerTap else { return }
+        PlatformApp.resignFirstResponder()
+        afterInspection = nil
+        inspecting = AgentCardTarget(id: session, initialTab: .steps)
+    }
+
+#if os(macOS)
+    private func canArchive(_ track: OverviewTrack, _ session: String) -> Bool {
+        !track.subagent && session != model.homeSessionID && !model.archivedSessions.contains(session)
+    }
+
+    private func quickAction(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button {
+            guard !nav.isIgnoringDrawerTap else { return }
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: ui(12), weight: .medium))
+                .foregroundStyle(Color.ink2)
+                .frame(width: 28, height: 28)
+                .background(Color.pillFill, in: .circle)
+                .hitArea(.circle)
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+    }
+#endif
+
     @ViewBuilder
     private func trackRightMeta(_ track: OverviewTrack, isWaitOnly: Bool) -> some View {
         let hasWakeClock = (track.nextWake ?? 0) > 0
         HStack(spacing: 6) {
+            if isWaitOnly && track.waitKind == .ci {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 11)).foregroundStyle(Color.ink2)
+                    .accessibilityLabel("Waiting for CI")
+            }
             if let wake = track.nextWake, wake > 0 {
                 HStack(spacing: 3) {
                     Image(systemName: "clock")
@@ -533,13 +651,13 @@ struct PaneOverviewView: View {
                         .font(.ui(size: 12))
                         .monospacedDigit()
                 }
-                .foregroundStyle(Color(.tertiaryLabel))
+                .foregroundStyle(Color.ink2)
             }
             if !(isWaitOnly && hasWakeClock), let timeText = trackTimestamp(track) {
                 Text(timeText)
                     .font(.ui(size: 12))
                     .monospacedDigit()
-                    .foregroundStyle(Color(.tertiaryLabel))
+                    .foregroundStyle(Color.ink2)
             }
         }
     }
@@ -771,17 +889,23 @@ struct PaneOverviewView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         if item.needsReview == true && !model.archivedSessions.contains(item.session ?? focusID) {
-                            Circle()
-                                .fill(Color.orange)
-                                .frame(width: 6, height: 6)
+                            Text("Review")
+                                .font(.ui(size: 11, weight: .medium))
+                                .foregroundStyle(Color.orange)
+                                .fixedSize()
                         }
                     }
                     if let subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.ui(size: 12.5))
-                            .foregroundStyle(Color.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        HStack(spacing: 4) {
+                            if let sid = item.session, let owner = item.ownerLabel, !owner.isEmpty, subtitle.hasPrefix(owner) {
+                                BadgeMark(look: model.look(of: sid), size: 12)
+                            }
+                            Text(subtitle)
+                                .font(.ui(size: 12.5))
+                                .foregroundStyle(Color.ink2)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
                 }
                 Spacer(minLength: 6)
@@ -879,14 +1003,23 @@ struct PaneOverviewView: View {
                         .lineLimit(1)
                         .agentSpans()
                     HStack(spacing: 8) {
-                        Text(Self.scheduleTimeLabel(watch.at))
-                            .font(.ui(size: 12.5))
-                            .monospacedDigit()
-                            .foregroundStyle(Color.ink2)
-                        Text("in \(until(watch.at))")
-                            .font(.ui(size: 12))
-                            .monospacedDigit()
-                            .foregroundStyle(Color(.tertiaryLabel))
+                        if watch.paused == true {
+                            Text("Paused").font(.ui(size: 12)).foregroundStyle(Color.orange)
+                        } else if let cron = watch.cron {
+                            Text(RoutineScheduleFormat.cadence(cron, zone: watch.timezone))
+                                .font(.ui(size: 12)).foregroundStyle(Color.ink2)
+                        } else if watch.at > 0 {
+                            Text(Self.scheduleTimeLabel(watch.at))
+                                .font(.ui(size: 12.5))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.ink2)
+                            if watch.at > now {
+                                Text("in \(until(watch.at))")
+                                    .font(.ui(size: 12))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color(.tertiaryLabel))
+                            }
+                        }
                         if !watch.agentLabel.isEmpty, watch.agentLabel != watch.title {
                             Text(watch.agentLabel)
                                 .font(.ui(size: 12))
@@ -1033,22 +1166,6 @@ struct PaneOverviewView: View {
 
     // MARK: - Primitives
 
-    private func attentionSectionHeader(_ title: String, count: Int) -> some View {
-        HStack(alignment: .center, spacing: 6) {
-            Circle()
-                .fill(Color.orange)
-                .frame(width: 6, height: 6)
-            Text(title)
-                .font(.ui(size: 13.5, weight: .semibold))
-                .foregroundStyle(Color.orange)
-            Spacer(minLength: 0)
-            Text("\(count)")
-                .font(.ui(size: 12, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(Color(.tertiaryLabel))
-        }
-    }
-
     private func sectionHeader(_ title: String, count: Int? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title)
@@ -1081,6 +1198,46 @@ struct PaneOverviewView: View {
             .padding(.leading, 34)
     }
 }
+
+#if os(iOS)
+/// In split view, resigning the chat during the picker's value change can restore the
+/// previous segment. Release it on touch-down and leave selection entirely to UIKit.
+private struct OverviewFilterFocus: UIGestureRecognizerRepresentable {
+    let nav: Nav
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
+        let tap = UITapGestureRecognizer()
+        context.coordinator.nav = nav
+        tap.delegate = context.coordinator
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesEnded = false
+        return tap
+    }
+
+    func updateUIGestureRecognizer(_ tap: UITapGestureRecognizer, context: Context) {
+        context.coordinator.nav = nav
+    }
+
+    func handleUIGestureRecognizerAction(_ tap: UITapGestureRecognizer, context: Context) {}
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        weak var nav: Nav?
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if let nav, nav.split, !nav.isIgnoringDrawerTap, touch.view is UISegmentedControl,
+               nav.rootHost.webView.containsFirstResponder {
+                nav.rootHost.composer?.blur()
+                dismissKeyboard()
+            }
+            return false
+        }
+    }
+}
+#endif
 
 private struct OverviewWebpageRow: View {
     @Environment(Nav.self) private var nav

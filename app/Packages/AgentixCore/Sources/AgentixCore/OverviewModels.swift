@@ -240,6 +240,15 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         if let created, created > 0 { return created }
         return stableTs
     }
+    public var inputLabel: String {
+        switch statusReason {
+        case .question: "Question"
+        case .card: "Decision"
+        case .approval: "Review"
+        default: "Needs input"
+        }
+    }
+
     public var hasScheduledWatch: Bool { (nextWake ?? 0) > 0 }
     public var hasActiveWait: Bool { hasScheduledWatch || waitKind != nil }
 
@@ -260,33 +269,35 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         return sum
     }
 
+    /// A wake can inherit the thread title. Use the next available description
+    /// instead of repeating that title unless it is the only one we have.
+    private func subtitle(_ candidates: String?...) -> String {
+        let title = label
+        var fallback = ""
+        for case let candidate? in candidates {
+            let text = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            if text != title { return text }
+            fallback = text
+        }
+        return fallback
+    }
+
     /// Single-line subtitle for `Needs Attention` rows (`summary` first, fallback `briefTitle`).
     public var needsAttentionSubtitle: String {
-        for candidate in [summary, briefTitle] {
-            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        return ""
+        subtitle(summary, briefTitle)
     }
 
     /// Single-line subtitle for actively executing `Working` rows (`workingDetail`, then
     /// `waitingDetail` during SSE wake transitions before `/overview` reloads, then `briefTitle`).
     public var workingSubtitle: String {
-        for candidate in [workingDetail, waitingDetail, briefTitle, summary] {
-            let trimmed = (candidate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        return ""
+        subtitle(workingDetail, waitingDetail, briefTitle, summary)
     }
 
     /// Single-line subtitle for idle trigger-waiting rows (`waitingDetail`, then `nextWakeTitle`,
     /// then `briefTitle`, then `summary`).
     public var waitingSubtitle: String {
-        for candidate in [waitingDetail, nextWakeTitle, briefTitle, summary] {
-            let trimmed = (candidate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        return ""
+        subtitle(waitingDetail, nextWakeTitle, briefTitle, summary)
     }
 
     /// Converts to a `PeerAgent` so existing `AppModel.agentState(_:)` and `AppModel.looks(of:)` work uniformly.
@@ -378,8 +389,17 @@ public struct OverviewScheduled: Codable, Identifiable, Hashable, Sendable {
     public var agentColor: String?
     public var selfWake: Bool
 
+    public var routineId: String?
+    public var webhookId: String?
+    public var cron: String?
+    public var timezone: String?
+    public var paused: Bool?
+    public var consecutiveFailures: Int?
+    public var lastStatus: String?
+    public var automationID: String? { routineId ?? webhookId }
+
     /// Unique per-row SwiftUI identity when one scheduled `later` post targets multiple agents.
-    public var rowKey: String { "\(id):\(agent)" }
+    public var rowKey: String { automationID ?? "\(id):\(agent)" }
 
     public init(
         id: Int,
@@ -633,14 +653,40 @@ public enum OverviewGrouping {
         return (recent: recent, older: older)
     }
 
-    /// Top filter strip is omitted for standalone workers (no owned tracks and no scheduled watches).
-    public static func availableFilters(for overview: SessionOverview) -> [OverviewFilter] {
-        guard overview.isCoordinator || !overview.scheduled.isEmpty else { return [] }
-        var out: [OverviewFilter] = [.all, .files]
-        if !overview.scheduled.isEmpty {
-            out.append(.scheduled)
+    /// Older overview snapshots contain only one-off watches. When the automation lists
+    /// are available the picker must use the same scoped rows as the Scheduled tab.
+    public static func availableFilters(
+        for overview: SessionOverview, schedule: [OverviewScheduleEntry]? = nil
+    ) -> [OverviewFilter] {
+        if !(schedule?.isEmpty ?? overview.scheduled.isEmpty) { return [.all, .files, .scheduled] }
+        return overview.isCoordinator ? [.all, .files] : []
+    }
+
+    /// Board-wide lists add paused routines and webhooks to an owner's scheduled work.
+    /// Keep the server's summary when that list is unavailable, but never show both copies.
+    public static func mergedSchedule(
+        overview: SessionOverview,
+        currentAgent: String?,
+        triggers: [AutomationTrigger],
+        archivedSessions: Set<String>
+    ) -> [OverviewScheduleEntry] {
+        let current = overview.agent ?? currentAgent
+        var archived = Set(overview.tracks.filter { track in
+            track.status == .archived || (track.archivedAt ?? 0) > 0 || track.session.map(archivedSessions.contains) == true
+        }.map(\.name))
+        if let current, archivedSessions.contains(overview.session) { archived.insert(current) }
+        for watch in overview.scheduled where watch.agentSession.map(archivedSessions.contains) == true {
+            archived.insert(watch.agent)
         }
-        return out
+        let watches = overview.scheduled.filter {
+            !archived.contains($0.agent)
+        }
+        var owners = Set(overview.tracks.map(\.name) + watches.map(\.agent))
+        if let current { owners.insert(current) }
+        let owned = triggers.filter { owners.contains($0.agent) && !archived.contains($0.agent) }
+        let known = Set(owned.map(\.id))
+        let remaining = watches.filter { $0.automationID.map(known.contains) != true }
+        return remaining.map(OverviewScheduleEntry.watch) + owned.map(OverviewScheduleEntry.automation)
     }
 
     /// Merges server-aggregated deliverables with locally loaded `ArtifactSummary` items using
@@ -888,6 +934,7 @@ public struct OverviewRefreshState: Sendable {
     public private(set) var lastWakeAt: [String: Double] = [:]
     public private(set) var inFlight: Set<String> = []
     public private(set) var pendingRerun: Set<String> = []
+    public private(set) var failedRefreshes: Set<String> = []
 
     public init() {}
 
@@ -909,6 +956,9 @@ public struct OverviewRefreshState: Sendable {
         inFlight.remove(parentID)
         if succeeded {
             snapshotStartedAt[parentID] = max(snapshotStartedAt[parentID] ?? 0, startedAt)
+            failedRefreshes.remove(parentID)
+        } else {
+            failedRefreshes.insert(parentID)
         }
         return pendingRerun.remove(parentID) != nil
     }
@@ -936,6 +986,7 @@ public struct OverviewRefreshState: Sendable {
         lastWakeAt.removeAll()
         inFlight.removeAll()
         pendingRerun.removeAll()
+        failedRefreshes.removeAll()
     }
 }
 
@@ -1184,5 +1235,48 @@ public enum OverviewToolbarLayout {
         }
 
         return Plan(showInToolbar: false, showCounts: true, pickerWidth: 0, trailingWidth: 0)
+    }
+}
+
+public enum OverviewScheduleEntry: Identifiable, Sendable {
+    case watch(OverviewScheduled)
+    case automation(AutomationTrigger)
+
+    public enum Section: String, CaseIterable, Sendable {
+        case paused = "Paused", earlier = "Earlier", today = "Today", tomorrow = "Tomorrow"
+        case later = "Later", routines = "Routines", webhooks = "Webhooks", ended = "Ended"
+    }
+
+    public var id: String {
+        switch self {
+        case .watch(let watch): watch.rowKey
+        case .automation(let item): item.id
+        }
+    }
+
+    public var time: Double {
+        switch self {
+        case .watch(let watch): watch.at
+        case .automation(let item): (item.nextRunAt ?? 0) / 1000
+        }
+    }
+
+    public func section(now: Date, calendar: Calendar = .current) -> Section {
+        switch self {
+        case .watch(let watch):
+            if watch.webhookId != nil { return .webhooks }
+            if watch.paused == true { return .paused }
+        case .automation(let item):
+            if !item.routine { return .webhooks }
+            if item.ended(at: now) { return .ended }
+            if !item.enabled && !item.pending { return .paused }
+        }
+        guard time > 0 else { return .routines }
+        let date = Date(timeIntervalSince1970: time)
+        if calendar.isDate(date, inSameDayAs: now) { return .today }
+        if date < now { return .earlier }
+        if let next = calendar.date(byAdding: .day, value: 1, to: now),
+           calendar.isDate(date, inSameDayAs: next) { return .tomorrow }
+        return .later
     }
 }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Shared visual building blocks for the native Runtime control panel (Usage, Plugins, Processes, Settings).
+/// Shared visual building blocks for the native Runtime control panel (Usage, Automations, Plugins, Processes).
 /// Strictly uses `Theme.swift` tokens (`Corner.*`, `Color.*`, `Motion.*`) and system controls.
 
 struct RuntimeGroupCard<Extra: View, Content: View>: View {
@@ -64,7 +64,7 @@ struct RuntimeProgressBar: View {
                     .fill(Color(.tertiarySystemFill))
                 Capsule()
                     .fill(tint)
-                    .frame(width: clamped > 0 ? max(height, geo.size.width * clamped) : 0)
+                    .frame(width: geo.size.width * clamped)
             }
         }
         .frame(height: height)
@@ -82,6 +82,18 @@ struct RuntimeMetricTile: View {
     var footnote: String? = nil
     var stale: Bool = false
 
+    @ViewBuilder
+    private var value: some View {
+        if !primary.isEmpty {
+            Text(primary)
+                .font(.title2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.primary)
+        }
+        if !secondary.isEmpty {
+            Text(secondary).font(.caption).foregroundStyle(Color.ink2)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -98,16 +110,9 @@ struct RuntimeMetricTile: View {
                 }
             }
 
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(primary)
-                    .font(.title2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.primary)
-                if !secondary.isEmpty {
-                    Text(secondary)
-                        .font(.caption)
-                        .foregroundStyle(Color.ink2)
-                        .lineLimit(1)
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 3) { value }
+                VStack(alignment: .leading, spacing: 2) { value }
             }
 
             if let fraction {
@@ -150,19 +155,17 @@ struct RuntimeSplitSegment: Identifiable {
 struct RuntimeStackedSplitBar: View {
     let parts: [RuntimeSplitSegment]
 
-    private var total: Double {
-        max(0.0001, parts.reduce(0) { $0 + max(0, $1.value) })
-    }
-
     var body: some View {
+        let total = parts.reduce(0) { $0 + max(0, $1.value) }
         VStack(alignment: .leading, spacing: 10) {
             GeometryReader { geo in
+                let width = max(0, geo.size.width - CGFloat(max(0, parts.count - 1) * 2))
                 HStack(spacing: 2) {
                     ForEach(parts) { part in
-                        let ratio = max(0, part.value) / total
+                        let ratio = total > 0 ? max(0, part.value) / total : 0
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
                             .fill(part.color)
-                            .frame(width: max(3, (geo.size.width - CGFloat(max(0, parts.count - 1) * 2)) * ratio))
+                            .frame(width: width * ratio)
                     }
                 }
             }
@@ -285,5 +288,32 @@ struct RuntimeHairline: View {
             .fill(Color.cardHairline)
             .frame(height: 1)
             .padding(.leading, leadingInset)
+    }
+}
+
+struct RuntimeRefreshNotice: View {
+    let date: Date?
+    let error: String?
+    let refresh: @MainActor () async -> Void
+    @State private var refreshing = false
+
+    var body: some View {
+        if let error {
+            HStack {
+                let message = date.map { "\(error). Showing data from \($0.formatted(date: .abbreviated, time: .shortened))" } ?? error
+                Text(message)
+                    .foregroundStyle(date == nil ? Color.red : Color.ink2)
+                Spacer(minLength: 4)
+                Button("Retry") {
+                    refreshing = true
+                    Task {
+                        await refresh()
+                        refreshing = false
+                    }
+                }
+                .disabled(refreshing)
+            }
+            .font(.caption)
+        }
     }
 }

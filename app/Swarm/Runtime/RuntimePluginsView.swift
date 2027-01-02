@@ -1,16 +1,35 @@
 import SwiftUI
 
+private extension RuntimePluginCheck {
+    var resultLabel: String { ok ? "Healthy" : RuntimeFormat.checkFailure(error) }
+}
+
 /// Native Runtime > Plugins view: call-ordered plugin table/list with 7-day sparklines, failure
 /// share, check strip, inline detail expansion (wide), and pushed detail view (compact).
 struct RuntimePluginsView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @Bindable var store: RuntimeStore
-
-    private var compact: Bool { sizeClass == .compact }
+    let compact: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            RuntimeRefreshNotice(date: store.pluginsFetched, error: store.pluginsError) {
+                await store.loadPlugins(api: model.api)
+            }
+            if store.checksTotal > 0 {
+                ProgressView(value: Double(store.checksDone), total: Double(store.checksTotal)) {
+                    Text("Checked \(store.checksDone) of \(store.checksTotal)").font(.caption).monospacedDigit()
+                }
+            }
+            if (store.plugins?.count ?? 0) > 10 || store.onlyActivePlugins {
+                Picker("Plugin activity", selection: $store.onlyActivePlugins) {
+                    Text("All").tag(false)
+                    Text("Used (7 days)").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 240)
+            }
             if store.pluginSearchActive {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
@@ -38,17 +57,13 @@ struct RuntimePluginsView: View {
             }
 
             if store.plugins == nil {
-                if let err = store.pluginsError {
-                    RuntimeEmptyState(title: "Plugins Unavailable", subtitle: err)
-                } else {
-                    RuntimeLoadingState()
-                }
+                if store.pluginsError == nil { RuntimeLoadingState() }
             } else {
                 let list = store.orderedPlugins
                 if list.isEmpty {
-                    RuntimeEmptyState(title: "No Plugins")
+                    RuntimeEmptyState(title: store.plugins?.isEmpty == true ? "No Plugins" : "No Matching Plugins")
                 } else if compact {
-                    RuntimeGroupCard(title: "This Week") {
+                    RuntimeGroupCard(title: "Calls in the Last 7 Days") {
                         ForEach(Array(list.enumerated()), id: \.element.id) { idx, plugin in
                             if idx > 0 { RuntimeHairline(leadingInset: 54) }
                             compactRow(plugin)
@@ -96,17 +111,27 @@ struct RuntimePluginsView: View {
                     size: 29
                 )
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(plugin.display)
-                        .font(.body)
-                        .foregroundStyle(plugin.enabled ? .primary : Color.ink2)
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(Color.ink2)
-                }
-                Spacer(minLength: 8)
-                if let calls, calls > 0 {
-                    failReadout(fails: plugin.fails ?? 0, calls: calls)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(plugin.display)
+                            .font(.body)
+                            .foregroundStyle(plugin.enabled ? .primary : Color.ink2)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let calls, calls > 0, let failures = plugin.fails {
+                            Text("\(RuntimeFormat.share(Double(failures) / Double(calls))) failed")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(failures > 0 ? Color.red : Color.ink2)
+                                .fixedSize()
+                        }
+                    }
+                    HStack(spacing: 9) {
+                        Text(subtitle)
+                        if plugin.enabled && plugin.isServer {
+                            pluginStateBadge(plugin)
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Color.ink2)
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
@@ -124,9 +149,9 @@ struct RuntimePluginsView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Text("Plugin").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Calls this week").frame(width: 150, alignment: .leading)
+                Text("Calls (7 days)").frame(width: 150, alignment: .leading)
                 Text("Failed").frame(width: 100, alignment: .leading)
-                Text("Checks").frame(width: 130, alignment: .trailing)
+                Text("Checks (24h)").frame(width: 130, alignment: .trailing)
             }
             .font(.caption.weight(.medium))
             .foregroundStyle(Color.ink2)
@@ -191,20 +216,9 @@ struct RuntimePluginsView: View {
                 .opacity(plugin.enabled ? 1 : 0.55)
 
                 if open {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if let detail = store.pluginDetails[plugin.name] {
-                            RuntimePluginDetailCards(store: store, plugin: plugin, detail: detail, compact: false)
-                        } else {
-                            HStack {
-                                Spacer()
-                                NativeSpinner(size: 14)
-                                Spacer()
-                            }
-                            .padding(.vertical, 12)
-                        }
-                    }
-                    .padding(14)
-                    .background(Color.bubble)
+                    RuntimePluginDetailCards(store: store, plugin: plugin, compact: false)
+                        .padding(14)
+                        .background(Color.bubble)
                 }
             }
         }
@@ -218,7 +232,7 @@ struct RuntimePluginsView: View {
     private func failReadout(fails: Int, calls: Int) -> some View {
         let rate = Double(fails) / Double(max(1, calls))
         return HStack(spacing: 6) {
-            RuntimeProgressBar(fraction: min(1, rate * 2), tint: rate > 0 ? .red : .secondary, height: 4)
+            RuntimeProgressBar(fraction: rate, tint: rate > 0 ? .red : .secondary, height: 4)
                 .frame(width: 44)
             Text(RuntimeFormat.share(rate))
                 .font(.caption.monospacedDigit())
@@ -230,14 +244,25 @@ struct RuntimePluginsView: View {
     private func pluginStateBadge(_ plugin: RuntimePlugin) -> some View {
         if !plugin.enabled {
             Text("Off").font(.caption).foregroundStyle(Color.ink2)
-        } else if !plugin.isServer {
+        } else if !plugin.isServer || !plugin.isCheckable {
             Text("Local").font(.caption).foregroundStyle(Color.ink2)
         } else if store.checkingPlugins.contains(plugin.name) {
-            NativeSpinner(size: 13)
+            NativeSpinner(size: compact ? 11 : 13).accessibilityLabel("Checking")
         } else if let recent = plugin.recent, !recent.isEmpty {
-            CheckStripView(checks: Array(recent.suffix(24)), slots: 24, mini: true)
+            if compact, let check = plugin.check {
+                Label(check.resultLabel, systemImage: check.ok ? "checkmark.circle" : "exclamationmark.circle")
+                    .labelStyle(.titleAndIcon)
+                    .foregroundStyle(check.ok ? Color.ink2 : Color.red)
+            } else {
+                CheckStripView(checks: Array(recent.suffix(24)), slots: 24, mini: true)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(plugin.check?.resultLabel ?? "Recent checks")
+                    .help(plugin.check?.resultLabel ?? "Recent checks")
+            }
         } else {
-            Text("Not checked").font(.caption).foregroundStyle(Color.ink2)
+            // The latest result can predate the runner's 24-hour check history.
+            Text(plugin.check == nil ? "Not checked" : "No checks in 24h")
+                .font(.caption).foregroundStyle(Color.ink2)
         }
     }
 }
@@ -271,14 +296,7 @@ struct RuntimePluginDetailView: View {
                 }
                 .padding(.horizontal, 4)
 
-                let detail = store.pluginDetails[plugin.name]
-                RuntimePluginDetailCards(
-                    store: store,
-                    plugin: plugin,
-                    detail: detail ?? RuntimePluginDetail(enabled: plugin.enabled, check: plugin.check, checks: nil, tools: nil),
-                    compact: true,
-                    toolsLoading: plugin.isServer && detail == nil
-                )
+                RuntimePluginDetailCards(store: store, plugin: plugin, compact: true)
             }
         } else {
             RuntimeEmptyState(title: "No Tool Selected")
@@ -290,23 +308,26 @@ struct RuntimePluginDetailCards: View {
     @Environment(AppModel.self) private var model
     let store: RuntimeStore
     let plugin: RuntimePlugin
-    let detail: RuntimePluginDetail
     let compact: Bool
-    var toolsLoading: Bool = false
+    private var detail: RuntimePluginDetail? { store.pluginDetails[plugin.name] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            let error = store.pluginDetailErrors[plugin.name]
+            RuntimeRefreshNotice(date: store.pluginDetailsFetched[plugin.name], error: error) {
+                await store.loadPluginDetail(plugin.name, api: model.api)
+            }
             statusCard
             if plugin.isServer {
-                if toolsLoading {
+                if detail != nil {
+                    toolsCard
+                } else if error == nil {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("MCP Tools").font(.subheadline.weight(.semibold))
                         HStack { Spacer(); NativeSpinner(size: 14); Spacer() }.padding(.vertical, 8)
                     }
                     .padding(14)
                     .background(Color.paper, in: .rect(cornerRadius: Corner.tile))
-                } else {
-                    toolsCard
                 }
             }
             contentsCard
@@ -324,34 +345,25 @@ struct RuntimePluginDetailCards: View {
                     .font(.caption)
                     .foregroundStyle(Color.ink2)
             } else {
-                let ck = detail.check ?? plugin.check
+                let newerList = plugin.check?.isNewer(than: detail?.check) == true
+                let ck = newerList ? plugin.check : detail?.check
                 let running = store.checkingPlugins.contains(plugin.name)
-                let word = !plugin.enabled ? "Off" : ck == nil ? "Not Checked" : ck!.ok ? "Working" : RuntimeFormat.errorShort(ck!.error)
-                let dotColor: Color = (!plugin.enabled || ck == nil) ? Color(.tertiaryLabel) : (ck!.ok ? .green : .red)
-                let when: String = {
-                    guard let ck, let ts = ck.ts else { return "" }
-                    let hm = RuntimeFormat.clockHM(ts)
-                    if let s = ck.secs { return "\(hm), \(RuntimeFormat.secs(s))" }
-                    return hm
-                }()
+                let word = plugin.enabled ? ck?.resultLabel ?? "Not checked" : "Off"
+                let failed = plugin.enabled && ck?.ok == false
                 let checks: [Bool?] = {
-                    if let list = detail.checks, !list.isEmpty {
+                    if !newerList, let list = detail?.checks {
                         return Array(list.suffix(48)).map { $0?.ok }
                     }
                     return Array((plugin.recent ?? []).suffix(48))
                 }()
 
                 HStack(spacing: 8) {
-                    Circle().fill(dotColor).frame(width: 8, height: 8)
+                    Image(systemName: failed ? "exclamationmark.circle" : (plugin.enabled && ck?.ok == true ? "checkmark.circle" : "minus.circle"))
+                        .foregroundStyle(failed ? Color.red : Color.ink2)
                     Text(word)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(dotColor == .red ? .red : .primary)
-                    if !when.isEmpty {
-                        Text(when)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(Color.ink2)
-                    }
-                    Spacer()
+                        .foregroundStyle(failed ? Color.red : Color.primary)
+                    Spacer(minLength: 4)
                     Button {
                         Task { await store.runCheck(plugin.name, api: model.api) }
                     } label: {
@@ -368,24 +380,33 @@ struct RuntimePluginDetailCards: View {
                         .background(Color.pillFill, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .disabled(running)
+                    .fixedSize()
+                    .disabled(running || store.checksTotal > 0)
                 }
 
-                CheckStripView(checks: checks, slots: 48, mini: false)
+                if let ts = ck?.ts, ts > 0 {
+                    let duration = ck?.secs.map { ", " + RuntimeFormat.secs($0) } ?? ""
+                    Text("Last checked \(RuntimeFormat.shortDate(ts))\(duration)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Color.ink2)
+                }
+                if !checks.isEmpty {
+                    CheckStripView(checks: checks, slots: 48, mini: false)
+                } else if ck != nil {
+                    Text("No checks in 24h").font(.caption).foregroundStyle(Color.ink2)
+                }
 
                 if let ck {
                     let msg = (ck.ok ? ck.text : ck.error) ?? ""
                     if !msg.isEmpty {
-                        let snippet = msg.split(separator: "\n").prefix(3).joined(separator: " ")
-                        HStack(alignment: .top, spacing: 6) {
-                            if let tool = ck.tool, !tool.isEmpty {
-                                Text(tool).font(.caption.monospaced()).foregroundStyle(Color.ink2)
-                            }
-                            Text(snippet)
-                                .font(.caption)
+                        DisclosureGroup(ck.tool ?? "Check details") {
+                            Text(verbatim: msg)
+                                .font(.caption.monospaced())
                                 .foregroundStyle(Color.ink2)
                                 .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .font(.caption)
                     }
                 }
             }
@@ -400,7 +421,7 @@ struct RuntimePluginDetailCards: View {
     }
 
     private var toolsCard: some View {
-        let tools = detail.tools ?? []
+        let tools = detail?.tools ?? []
         let prefix = RuntimeFormat.commonPrefix(tools.map(\.name))
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -592,7 +613,7 @@ private struct CheckStripView: View {
                 let value: Bool? = i < pad ? nil : checks[i - pad]
                 let color: Color = {
                     guard let value else { return Color(.tertiarySystemFill) }
-                    return value ? .green : .red
+                    return value ? .secondary : .red
                 }()
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(color)

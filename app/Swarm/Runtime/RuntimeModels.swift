@@ -4,14 +4,35 @@ import SwiftUI
 
 // MARK: - Usage (/v1/usage/agents)
 
+struct RuntimeUsageSnapshot: Decodable, Sendable {
+    struct Account: Decodable, Identifiable, Sendable {
+        let account: UsageAccount
+        let updated: Double?
+        var id: String { account.id }
+
+        /// A weekly key can have a real five-hour companion. Omit disabled windows and
+        /// non-key placeholders without a reset or usage, while retaining model-specific limits.
+        var windows: [UsageLimit] {
+            account.limits.filter {
+                $0.disabled != true && ($0.key || ($0.reset ?? 0) > 0 || $0.remaining < 1)
+            }.sorted { lhs, rhs in
+                if lhs.key != rhs.key { return lhs.key }
+                return lhs.remaining < rhs.remaining
+            }
+        }
+
+        private enum CodingKeys: String, CodingKey { case updated }
+        init(from decoder: Decoder) throws {
+            account = try UsageAccount(from: decoder)
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            updated = try c.decodeIfPresent(Double.self, forKey: .updated)
+        }
+    }
+    let accounts: [Account]
+}
+
 struct RuntimeAgentUsageResponse: Decodable, Sendable {
     var agents: [RuntimeAgentUsage]
-
-    private enum CodingKeys: String, CodingKey { case agents }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        agents = (try? c.decodeIfPresent([RuntimeAgentUsage].self, forKey: .agents)) ?? []
-    }
 }
 
 struct RuntimeAgentUsage: Decodable, Identifiable, Sendable {
@@ -36,7 +57,7 @@ struct RuntimeAgentUsage: Decodable, Identifiable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         name = try c.decodeIfPresent(String.self, forKey: .name)
         engine = try c.decodeIfPresent(String.self, forKey: .engine)
-        cost = (try? c.decode(Double.self, forKey: .cost)) ?? 0
+        cost = try c.decodeIfPresent(Double.self, forKey: .cost) ?? 0
         calls = try c.decodeIfPresent(Int.self, forKey: .calls)
         if let raw = try? c.decodeIfPresent([JSONValue].self, forKey: .plugins) {
             plugins = raw.compactMap { entry in
@@ -63,12 +84,6 @@ struct RuntimeAgentPluginCall: Identifiable, Hashable, Sendable {
 
 struct RuntimePluginsOverviewResponse: Decodable, Sendable {
     var plugins: [RuntimePlugin]
-
-    private enum CodingKeys: String, CodingKey { case plugins }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        plugins = (try? c.decodeIfPresent([RuntimePlugin].self, forKey: .plugins)) ?? []
-    }
 }
 
 struct RuntimePluginSkill: Decodable, Identifiable, Hashable, Sendable {
@@ -84,6 +99,39 @@ struct RuntimePluginCheck: Decodable, Hashable, Sendable {
     var tool: String?
     var text: String?
     var error: String?
+    // A check POST reports one result. Remember which part of its history
+    // came from the last full snapshot, even across multiple local retries.
+    private var snapshotBeforeAppend: Double?
+    private var confirmedThrough: Double { snapshotBeforeAppend ?? ts ?? 0 }
+
+    private enum CodingKeys: String, CodingKey {
+        case ts, ok, secs, tool, text, error
+    }
+
+    /// The Hub uses the check timestamp to reconcile responses from different machines.
+    /// A repeated response for the same probe must not add another tick.
+    func isNewer(than other: Self?) -> Bool {
+        guard let other else { return true }
+        return (ts ?? 0) > (other.ts ?? 0)
+    }
+
+    func appended(to previous: Self?) -> Self {
+        var result = self
+        result.snapshotBeforeAppend = previous?.confirmedThrough ?? 0
+        return result
+    }
+
+    /// Two reads can include the same local retry but different prior
+    /// checks from other clients. Prefer the more recent server history.
+    func replacesHistory(of other: Self?) -> Bool {
+        guard let other, let ts, ts == other.ts else { return isNewer(than: other) }
+        return confirmedThrough > other.confirmedThrough
+    }
+
+    func sharesHistory(with other: Self?) -> Bool {
+        guard let other, let ts else { return false }
+        return ts == other.ts && confirmedThrough == other.confirmedThrough
+    }
 }
 
 struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
@@ -135,6 +183,45 @@ struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
 
     var isServer: Bool { server?.isEmpty == false }
     var isCheckable: Bool { checkable ?? isServer }
+
+    mutating func record(_ result: RuntimePluginCheck) {
+        guard result.isNewer(than: check) else { return }
+        check = result.appended(to: check)
+        recent = (recent ?? []) + [result.ok]
+    }
+
+    mutating func mergeChecks(_ latest: RuntimePluginCheck?, history: [Bool?]?) {
+        guard let latest else { return }
+        if let check, latest.ts == check.ts, history == nil { return }
+        if latest.replacesHistory(of: check) {
+            check = latest
+            recent = history
+        } else if latest.sharesHistory(with: check), let history {
+            // Both endpoints report the same rolling day, oldest first. With
+            // an unchanged last probe, expired checks drop from the front.
+            if let recent {
+                guard history.count < recent.count, recent.suffix(history.count).elementsEqual(history) else { return }
+            }
+            recent = history
+        }
+    }
+
+    mutating func synchronizeChecks(with detail: inout RuntimePluginDetail) {
+        if let check, check.replacesHistory(of: detail.check) {
+            if check.isNewer(than: detail.check) { detail.checks?.append(check) }
+            detail.check = check
+            // A list refresh may include several probes since the last detail
+            // read. Use its complete strip until the full records arrive.
+            if let recent, detail.checks?.map({ $0?.ok }) != recent { detail.checks = nil }
+            return
+        }
+        mergeChecks(detail.check, history: detail.checks?.map { $0?.ok })
+        guard check?.sharesHistory(with: detail.check) == true, let checks = detail.checks,
+              let recent, recent.count < checks.count else { return }
+        let window = checks.suffix(recent.count)
+        if window.map({ $0?.ok }) == recent { detail.checks = Array(window) }
+    }
+
     var iconKey: String {
         if let server, !server.isEmpty,
            server.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil {
@@ -175,6 +262,12 @@ struct RuntimePluginDetail: Decodable, Sendable {
     var check: RuntimePluginCheck?
     var checks: [RuntimePluginCheck?]?
     var tools: [RuntimePluginTool]?
+
+    mutating func record(_ result: RuntimePluginCheck) {
+        guard result.isNewer(than: check) else { return }
+        checks?.append(result)
+        check = result.appended(to: check)
+    }
 }
 
 struct RuntimePluginCheckResponse: Decodable, Sendable {
@@ -189,12 +282,6 @@ struct RuntimePluginToggleResponse: Decodable, Sendable {
 
 struct RuntimeProcessesResponse: Decodable, Sendable {
     var machines: [RuntimeMachineProcesses]
-
-    private enum CodingKeys: String, CodingKey { case machines }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        machines = (try? c.decodeIfPresent([RuntimeMachineProcesses].self, forKey: .machines)) ?? []
-    }
 }
 
 struct RuntimeMemoryInfo: Decodable, Hashable, Sendable {
@@ -254,6 +341,7 @@ struct RuntimeProcessGroup: Decodable, Identifiable, Hashable, Sendable {
 struct RuntimeMachineProcesses: Decodable, Identifiable, Hashable, Sendable {
     var id: String { machine }
     var machine: String
+    var at: Double?
     var cpus: Int?
     var load: [Double]?
     var memory: RuntimeMemoryInfo?
@@ -645,14 +733,6 @@ enum RuntimeFormat {
         return f.string(from: date)
     }
 
-    static func clockHM(_ ts: Double) -> String {
-        let date = Date(timeIntervalSince1970: ts)
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm"
-        return f.string(from: date)
-    }
-
     static func commonPrefix(_ names: [String]) -> String {
         guard names.count >= 2, var prefix = names.first else { return "" }
         for n in names {
@@ -660,6 +740,28 @@ enum RuntimeFormat {
         }
         guard let idx = prefix.lastIndex(of: "_"), idx > prefix.startIndex else { return "" }
         return String(prefix[...idx])
+    }
+
+    static func checkFailure(_ error: String?) -> String {
+        let lower = error?.lowercased() ?? ""
+        if lower.contains("expired") && (lower.contains("auth") || lower.contains("token")) { return "Auth expired" }
+        if lower.contains("unauthorized") || lower.contains("forbidden") { return "Access denied" }
+        if lower.contains("timed out") || lower.contains("timeout") { return "Timed out" }
+        if lower.contains("unreachable") || lower.contains("connection refused") { return "Unreachable" }
+        return "Check failed"
+    }
+
+    /// Align the time marker with the remaining quota shown by the bar.
+    static func pace(_ limit: UsageLimit, at time: Double) -> Double? {
+        guard time > 0, let reset = limit.reset, reset > time else { return nil }
+        let duration: Double
+        switch limit.title.components(separatedBy: ", ").last {
+        case "5 Hours": duration = 5 * 3600
+        case "Week": duration = 7 * 24 * 3600
+        default: return nil
+        }
+        let fraction = (reset - time) / duration
+        return fraction <= 1 ? fraction : nil
     }
 
     static func errorShort(_ raw: String?) -> String {
@@ -735,7 +837,7 @@ enum RuntimeFormat {
         case "codex": return ("Codex", .engineCodex)
         case "mcp": return ("Plugin servers", .purple)
         case "task": return ("Agent commands", .orange)
-        case "service": return ("Services", .green)
+        case "service": return ("Services", .indigo)
         case "drive": return ("Drive", .runtimeDrive)
         case "other": return ("Other", Color(.tertiaryLabel))
         default: return (kind, Color(.tertiaryLabel))
@@ -750,11 +852,5 @@ enum RuntimeFormat {
         case "node": return "Node"
         default: return key
         }
-    }
-
-    static func quotaTint(_ remaining: Double) -> Color {
-        if remaining < 0.15 { return .red }
-        if remaining < 0.40 { return .orange }
-        return .accentColor
     }
 }

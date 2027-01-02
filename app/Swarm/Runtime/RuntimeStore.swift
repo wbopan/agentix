@@ -3,11 +3,20 @@ import Foundation
 import Observation
 import SwiftUI
 
-/// Observable store for the native SwiftUI Runtime page (Usage, Plugins, Processes, Settings).
+/// Runtime readings and shared environment settings.
 @MainActor @Observable
 final class RuntimeStore {
+    @ObservationIgnored private var latestRead: [String: UUID] = [:]
+
     // Usage
-    var usage: Usage?
+    var usage: RuntimeUsageSnapshot?
+    var usageFetched: Date?
+    var agentsFetched: [Int: Date] = [:]
+    var pluginsFetched: Date?
+    var processesFetched: Date?
+    var checksTotal = 0
+    var checksDone = 0
+    var onlyActivePlugins = false
     var usageError: String?
     var usageDays = 1
     var agentUsage: [Int: [RuntimeAgentUsage]] = [:]
@@ -18,6 +27,11 @@ final class RuntimeStore {
     var plugins: [RuntimePlugin]?
     var pluginsError: String?
     var pluginDetails: [String: RuntimePluginDetail] = [:]
+    var pluginDetailsFetched: [String: Date] = [:]
+    var pluginDetailErrors: [String: String] = [:]
+    // Retain local checks only while a snapshot that might predate them is in flight.
+    @ObservationIgnored private var checksDuringListRead: [String: [RuntimePluginCheck]]?
+    @ObservationIgnored private var checksDuringDetailRead: [String: [RuntimePluginCheck]] = [:]
     var checkingPlugins = Set<String>()
     var selectedPlugin: String?
     var pluginSearchActive = false
@@ -62,6 +76,24 @@ final class RuntimeStore {
         }
     }
 
+    /// Pull-to-refresh, explicit retries and tab loads can overlap. Only the latest
+    /// read can publish data or an error for a path, including its reporting period.
+    private func snapshot<T: Decodable & Sendable>(_ path: String, api: API) async throws -> T {
+        try Task.checkCancellation()
+        let request = UUID()
+        latestRead[path] = request
+        let result: Result<T, Error>
+        do {
+            result = .success(try await api.get(path, timeout: 30))
+        } catch {
+            result = .failure(error)
+        }
+        guard latestRead[path] == request else { throw CancellationError() }
+        latestRead[path] = nil
+        try Task.checkCancellation()
+        return try result.get()
+    }
+
     // MARK: - Usage
 
     func loadUsage(api: API) async {
@@ -77,23 +109,25 @@ final class RuntimeStore {
 
     private func fetchUsageAccounts(api: API) async {
         do {
-            let u: Usage = try await api.get("/v1/usage", timeout: 30)
+            let u: RuntimeUsageSnapshot = try await snapshot("/v1/usage", api: api)
+            usageFetched = .now
             usage = u
             usageError = nil
         } catch {
             guard !Self.isCancellation(error) else { return }
-            if usage == nil { usageError = error.localizedDescription }
+            usageError = "Couldn’t refresh accounts"
         }
     }
 
     private func fetchAgentUsage(days: Int, api: API) async {
         do {
-            let r: RuntimeAgentUsageResponse = try await api.get("/v1/usage/agents?days=\(days)", timeout: 30)
+            let r: RuntimeAgentUsageResponse = try await snapshot("/v1/usage/agents?days=\(days)", api: api)
+            agentsFetched[days] = .now
             agentUsage[days] = r.agents
             agentUsageErrors[days] = nil
         } catch {
             guard !Self.isCancellation(error) else { return }
-            if agentUsage[days] == nil { agentUsageErrors[days] = error.localizedDescription }
+            agentUsageErrors[days] = "Couldn’t refresh agent usage"
         }
     }
 
@@ -110,6 +144,7 @@ final class RuntimeStore {
         guard let plugins else { return [] }
         let q = pluginQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filtered = plugins.filter { p in
+            if onlyActivePlugins && (p.calls ?? 0) == 0 { return false }
             guard !q.isEmpty else { return true }
             let skills = (p.skills ?? []).map(\.name).joined(separator: " ")
             return "\(p.display) \(p.name) \(skills)".lowercased().contains(q)
@@ -120,34 +155,77 @@ final class RuntimeStore {
         return enabledServers + enabledLocal + disabled
     }
 
+    private func refreshedPlugin(_ plugin: RuntimePlugin, replacing previous: RuntimePlugin?) -> RuntimePlugin {
+        var row = plugin
+        if let previous {
+            row.mergeChecks(previous.check, history: previous.recent)
+        }
+        if var detail = pluginDetails[row.name] {
+            row.synchronizeChecks(with: &detail)
+            pluginDetails[row.name] = detail
+        }
+        return row
+    }
+
     func loadPlugins(api: API) async {
+        guard !Task.isCancelled else { return }
+        let path = "/v1/plugins/overview"
         do {
-            let r: RuntimePluginsOverviewResponse = try await api.get("/v1/plugins/overview", timeout: 30)
-            plugins = r.plugins
+            checksDuringListRead = [:]
+            defer {
+                if latestRead[path] == nil { checksDuringListRead = nil }
+            }
+            let r: RuntimePluginsOverviewResponse = try await snapshot(path, api: api)
+            pluginsFetched = .now
+            let previous = Dictionary((plugins ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            plugins = r.plugins.map { plugin in
+                var row = plugin
+                for result in checksDuringListRead?[row.name] ?? [] { row.record(result) }
+                return refreshedPlugin(row, replacing: previous[row.name])
+            }
             pluginsError = nil
             applyEnvPluginStates()
         } catch {
             guard !Self.isCancellation(error) else { return }
-            if plugins == nil { pluginsError = error.localizedDescription }
+            pluginsError = "Couldn’t refresh plugins"
         }
         if let selected = selectedPlugin, !Task.isCancelled {
-            await loadPluginDetail(selected, api: api, quiet: true)
+            await loadPluginDetail(selected, api: api)
         }
     }
 
-    func loadPluginDetail(_ name: String, api: API, quiet: Bool = false) async {
+    func loadPluginDetail(_ name: String, api: API) async {
+        guard !Task.isCancelled else { return }
         let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        let path = "/v1/plugins/\(encoded)?days=7"
+        checksDuringDetailRead[name] = []
+        defer {
+            if latestRead[path] == nil { checksDuringDetailRead[name] = nil }
+        }
         do {
-            let d: RuntimePluginDetail = try await api.get("/v1/plugins/\(encoded)?days=7", timeout: 30)
+            var d: RuntimePluginDetail = try await snapshot(path, api: api)
+            // A check can finish after the runner assembled the GET but before it arrived.
+            // Reapply only newer probes, keeping the response's tools and prior history.
+            for result in checksDuringDetailRead[name] ?? [] { d.record(result) }
+            if let previous = pluginDetails[name], previous.check?.replacesHistory(of: d.check) == true {
+                d.check = previous.check
+                d.checks = previous.checks
+            }
+            if let i = plugins?.firstIndex(where: { $0.name == name }) {
+                plugins?[i].synchronizeChecks(with: &d)
+            }
             pluginDetails[name] = d
+            pluginDetailsFetched[name] = .now
+            pluginDetailErrors[name] = nil
         } catch {
             guard !Self.isCancellation(error) else { return }
-            if !quiet { showToast(error.localizedDescription) }
+            pluginDetailErrors[name] = "Couldn’t refresh plugin details"
         }
     }
 
-    func runCheck(_ name: String, api: API) async {
-        guard !checkingPlugins.contains(name) else { return }
+    @discardableResult
+    func runCheck(_ name: String, api: API) async -> Bool? {
+        guard !Task.isCancelled, !checkingPlugins.contains(name) else { return nil }
         checkingPlugins.insert(name)
         defer { checkingPlugins.remove(name) }
         let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
@@ -156,36 +234,47 @@ final class RuntimeStore {
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             let resp = try decoder.decode(RuntimePluginCheckResponse.self, from: data)
+            guard !Task.isCancelled else { return nil }
             if let ck = resp.check {
                 if let idx = plugins?.firstIndex(where: { $0.name == name }) {
-                    plugins?[idx].check = ck
-                    var recent = plugins?[idx].recent ?? []
-                    recent.append(ck.ok)
-                    plugins?[idx].recent = recent
+                    plugins?[idx].record(ck)
                 }
-                if var detail = pluginDetails[name] {
-                    detail.check = ck
-                    var checks = detail.checks ?? []
-                    checks.append(ck)
-                    detail.checks = checks
-                    pluginDetails[name] = detail
-                }
+                pluginDetails[name]?.record(ck)
+                checksDuringListRead?[name, default: []].append(ck)
+                checksDuringDetailRead[name]?.append(ck)
+                return ck.ok
             }
         } catch {
-            guard !Task.isCancelled, (error as? URLError)?.code != .cancelled else { return }
-            showToast(error.localizedDescription)
+            guard !Self.isCancellation(error) else { return nil }
         }
+        if checksTotal == 0 { showToast("Couldn’t get a check result") }
+        return nil
     }
 
     func runAllChecks(api: API) async {
+        guard checksTotal == 0, checkingPlugins.isEmpty else { return }
         let targets = (plugins ?? []).filter { $0.enabled && $0.isServer && $0.isCheckable }.map(\.name)
-        await withTaskGroup(of: Void.self) { group in
+        guard !targets.isEmpty else { showToast("No servers to check"); return }
+        checksTotal = targets.count
+        checksDone = 0
+        defer { checksTotal = 0; checksDone = 0 }
+        var healthy = 0, failed = 0
+        await withTaskGroup(of: Bool?.self) { group in
             for name in targets {
-                group.addTask { [weak self] in
-                    await self?.runCheck(name, api: api)
-                }
+                group.addTask { [weak self] in await self?.runCheck(name, api: api) }
+            }
+            for await result in group {
+                checksDone += 1
+                if result == true { healthy += 1 }
+                if result == false { failed += 1 }
             }
         }
+        guard !Task.isCancelled else { return }
+        let missing = targets.count - healthy - failed
+        var parts = ["\(healthy) healthy"]
+        if failed > 0 { parts.append("\(failed) failed") }
+        if missing > 0 { parts.append("\(missing) unavailable") }
+        showToast(parts.joined(separator: ", "))
     }
 
     func setPluginEnabled(_ name: String, on: Bool, api: API) async {
@@ -221,8 +310,8 @@ final class RuntimeStore {
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             if let resp = try? decoder.decode(RuntimePluginToggleResponse.self, from: data),
                let updated = resp.plugin {
-                if let currentIdx = plugins?.firstIndex(where: { $0.name == name }) {
-                    plugins?[currentIdx] = updated
+                if let currentIdx = plugins?.firstIndex(where: { $0.name == name }), let current = plugins?[currentIdx] {
+                    plugins?[currentIdx] = refreshedPlugin(updated, replacing: current)
                 }
                 pluginDetails[name]?.enabled = updated.enabled
             }
@@ -262,7 +351,8 @@ final class RuntimeStore {
 
     func loadProcesses(api: API) async {
         do {
-            let r: RuntimeProcessesResponse = try await api.get("/v1/processes", timeout: 30)
+            let r: RuntimeProcessesResponse = try await snapshot("/v1/processes", api: api)
+            processesFetched = .now
             processes = r
             processesError = nil
             if selectedMachine == nil || !r.machines.contains(where: { $0.machine == selectedMachine }) {
@@ -270,7 +360,7 @@ final class RuntimeStore {
             }
         } catch {
             guard !Self.isCancellation(error) else { return }
-            if processes == nil { processesError = error.localizedDescription }
+            processesError = "Couldn’t refresh processes"
         }
     }
 

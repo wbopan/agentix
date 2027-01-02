@@ -22,6 +22,31 @@ final class HitAreaUITests: XCTestCase {
             .write(to: dir.appendingPathComponent("\(prefix)-hit-\(name).png"))
     }
 
+    func testPhoneOverviewBackButtonCorner() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        let base = ProcessInfo.processInfo.environment["SIM_BASE_URL"] ?? "http://127.0.0.1:41180"
+        app.launchArguments = [
+            "-base", base, "-token", "mock", "-noNotifyPrompt", "YES",
+            "-open", "coord-demo-1", "-members", "YES",
+        ]
+        app.launch()
+        let back = app.buttons["Back to Chat"].firstMatch
+        let show = app.buttons["Show Right Pane"].firstMatch
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 20))
+        let frame = back.frame
+
+        // This is inside the 44 pt target, outside the circular glass.
+        tapEdge(back, dx: 0.10, dy: 0.10)
+        XCTAssertTrue(show.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: false, timeout: 5))
+        XCTAssertTrue(app.textViews["composer-input"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        show.tap()
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(back.wait(for: \.frame, toEqual: frame, timeout: 5))
+    }
+
     func testEdgeTaps() throws {
         continueAfterFailure = true
         let env = ProcessInfo.processInfo.environment

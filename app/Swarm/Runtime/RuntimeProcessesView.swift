@@ -1,15 +1,19 @@
+import AgentixCore
 import SwiftUI
 
 /// Native Runtime > Processes view: per-machine Memory, Swap, Load, Disk tiles + Memory by Kind
 /// stacked bar and expandable process groups.
 struct RuntimeProcessesView: View {
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: RuntimeStore
-
-    private var compact: Bool { sizeClass == .compact }
+    let compact: Bool
 
     var body: some View {
+        RuntimeRefreshNotice(date: store.processesFetched, error: store.processesError) {
+            await store.loadProcesses(api: model.api)
+        }
         if let response = store.processes {
             if response.machines.isEmpty {
                 RuntimeEmptyState(title: "No Machines")
@@ -20,29 +24,21 @@ struct RuntimeProcessesView: View {
                     groupsSection(machine)
                 }
             }
-        } else if let err = store.processesError {
-            RuntimeEmptyState(title: "Processes Unavailable", subtitle: err)
-        } else {
+        } else if store.processesError == nil {
             RuntimeLoadingState()
         }
     }
 
     private func machineSection(_ m: RuntimeMachineProcesses, all: [RuntimeMachineProcesses]) -> some View {
         let mem = m.memory
-        let totalMem = mem?.total ?? 0
-        let usedMem = max(0, totalMem - (mem?.available ?? 0))
-        let swapTotal = mem?.swapTotal ?? 0
-        let swapUsed = max(0, swapTotal - (mem?.swapFree ?? 0))
-        let load = m.load?.first ?? 0
+        let load = m.load?.first
         let cpus = m.cpus ?? 0
         let loadSub: String? = {
             guard !compact, let arr = m.load, arr.count >= 3 else { return nil }
             return String(format: "%.1f over 5 min, %.1f over 15", arr[1], arr[2])
         }()
 
-        let columns = compact
-            ? [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-            : [GridItem(.adaptive(minimum: 200), spacing: 12)]
+        let columns = [GridItem(.adaptive(minimum: compact ? 152 : 200), spacing: compact ? 10 : 12)]
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -59,7 +55,7 @@ struct RuntimeProcessesView: View {
                             Text(item.machine).tag(item.machine)
                         }
                     }
-                    if compact && all.count > 2 {
+                    if compact || all.count > 3 {
                         machinePicker.pickerStyle(.menu)
                     } else {
                         machinePicker.pickerStyle(.segmented).fixedSize()
@@ -68,18 +64,30 @@ struct RuntimeProcessesView: View {
             }
             .padding(.horizontal, 4)
 
+            if let at = m.at, at > 0 {
+                Text("Sampled \(Date(timeIntervalSince1970: at).formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption).foregroundStyle(Color.ink2).padding(.horizontal, 4)
+            }
+
             LazyVGrid(columns: columns, spacing: compact ? 10 : 12) {
-                sizeTile(name: "Memory", used: usedMem, total: totalMem)
-                if swapTotal > 0 {
-                    sizeTile(name: "Swap", used: swapUsed, total: swapTotal)
+                resourceTile(name: "Memory", total: mem?.total, free: mem?.available)
+                if let total = mem?.swapTotal, total > 0 {
+                    resourceTile(name: "Swap", total: total, free: mem?.swapFree)
                 }
-                RuntimeMetricTile(
-                    name: "Load",
-                    primary: String(format: "%.1f", load),
-                    secondary: cpus > 0 ? "on \(cpus) cores" : "",
-                    fraction: cpus > 0 ? load / Double(cpus) : nil,
-                    subtitle: loadSub
-                )
+                if let load {
+                    let ratio = cpus > 0 ? load / Double(cpus) : nil
+                    RuntimeMetricTile(
+                        name: "Load",
+                        trailingLabel: ratio.map { String(format: "%.2f×", $0) },
+                        primary: String(format: "%.1f", load),
+                        secondary: cpus > 0 ? "on \(cpus) cores" : "",
+                        fraction: ratio,
+                        tint: pressureTint(ratio ?? 0),
+                        subtitle: loadSub
+                    )
+                } else {
+                    unavailable("Load")
+                }
                 if let disk = m.disk {
                     sizeTile(name: "Disk", used: disk.used, total: disk.total)
                 }
@@ -87,15 +95,32 @@ struct RuntimeProcessesView: View {
         }
     }
 
-    private func sizeTile(name: String, used: Double, total: Double) -> some View {
+    private func resourceTile(name: String, total: Double?, free: Double?) -> RuntimeMetricTile {
+        guard let total, let free, free >= 0, free <= total else { return unavailable(name) }
+        return sizeTile(name: name, used: total - free, total: total)
+    }
+
+    private func unavailable(_ name: String) -> RuntimeMetricTile {
+        RuntimeMetricTile(name: name, primary: "", secondary: "Unavailable")
+    }
+
+    /// Continuous emphasis reflects the measured fraction without declaring a warning threshold.
+    private func pressureTint(_ fraction: Double) -> Color {
+        Color.accentColor.opacity(0.45 + 0.55 * min(1, max(0, fraction)))
+    }
+
+    private func sizeTile(name: String, used: Double, total: Double) -> RuntimeMetricTile {
+        guard total > 0, used >= 0 else { return unavailable(name) }
         let formatted = RuntimeFormat.gb(used).split(separator: " ", maxSplits: 1)
         let number = formatted.first.map(String.init) ?? "0"
         let unit = formatted.count > 1 ? String(formatted[1]) : "MB"
         return RuntimeMetricTile(
             name: name,
+            trailingLabel: RuntimeFormat.share(used / total),
             primary: number,
             secondary: "\(unit) of \(RuntimeFormat.gb(total))",
-            fraction: total > 0 ? used / total : nil
+            fraction: used / total,
+            tint: pressureTint(used / total)
         )
     }
 
@@ -118,12 +143,14 @@ struct RuntimeProcessesView: View {
                 .foregroundStyle(Color.ink2)
                 .padding(.horizontal, 4)
 
-            if !splitSegments.isEmpty {
+            if splitSegments.isEmpty {
+                Text("No process samples").font(.subheadline).foregroundStyle(Color.ink2)
+            } else {
                 RuntimeStackedSplitBar(parts: splitSegments)
             }
 
             VStack(spacing: 0) {
-                if !compact {
+                if !compact && !groups.isEmpty {
                     HStack(spacing: 12) {
                         Text("Kind").frame(maxWidth: .infinity, alignment: .leading)
                         Text("Memory").frame(width: 190, alignment: .leading)
@@ -163,7 +190,7 @@ struct RuntimeProcessesView: View {
                                         .font(.subheadline.monospacedDigit())
                                         .foregroundStyle(Color.ink2)
                                 }
-                                RuntimeProgressBar(fraction: max(0.01, g.rss / maxRSS), tint: meta.color, height: 4)
+                                RuntimeProgressBar(fraction: g.rss / maxRSS, tint: meta.color, height: 4)
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
@@ -182,7 +209,7 @@ struct RuntimeProcessesView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
                                 HStack(spacing: 8) {
-                                    RuntimeProgressBar(fraction: max(0.01, g.rss / maxRSS), tint: meta.color, height: 5)
+                                    RuntimeProgressBar(fraction: g.rss / maxRSS, tint: meta.color, height: 5)
                                         .frame(width: 110)
                                     Text(RuntimeFormat.gb(g.rss))
                                         .font(.subheadline.monospacedDigit())
@@ -222,6 +249,14 @@ struct RuntimeProcessesView: View {
         }
     }
 
+    private func owner(of detail: String) -> String? {
+        guard let marker = detail.range(of: "/worktrees/"),
+              let name = detail[marker.upperBound...].split(separator: "/").first,
+              let session = model.sessionID(forAgentName: String(name)),
+              model.boardIDs[session] == String(name) else { return nil }
+        return session
+    }
+
     private func processItemsView(_ items: [RuntimeProcessItem]) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
@@ -235,7 +270,21 @@ struct RuntimeProcessesView: View {
                             }
                         }
                         if let detail = item.detail, !detail.isEmpty {
+                            if let session = owner(of: detail) {
+                                Button {
+                                    guard !nav.isIgnoringDrawerTap else { return }
+                                    nav.open(session)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        BadgeMark(look: model.look(of: session), size: 13)
+                                        Text(model.summary(session)?.title ?? session).font(.caption).lineLimit(1)
+                                    }
+                                }
+                                .buttonStyle(.borderless)
+                            }
                             Text(detail)
+                                .textSelection(.enabled)
+                                .help(detail)
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(Color.ink2)
                                 .lineLimit(1)

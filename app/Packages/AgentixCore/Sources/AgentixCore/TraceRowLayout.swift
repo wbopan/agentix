@@ -22,6 +22,7 @@ public enum TraceFlatRowKind: Equatable, Hashable, Sendable {
     case event(id: String)
     case turnHeader(turnID: String)
     case step(turnID: String, itemID: String, slice: TraceCardSlice)
+    case exploration(turnID: String, itemIDs: [String], expanded: Bool, slice: TraceCardSlice)
     case thinkingFrontier(turnID: String, slice: TraceCardSlice)
     case pendingHeader
     case pendingItem(itemID: String, slice: TraceCardSlice)
@@ -80,10 +81,13 @@ public enum TraceRowLayout {
     /// Flattens grouped turn/event entries into direct `LazyVStack` rows with stable, unique IDs.
     public static func flatten(
         _ entries: [EntryDescriptor],
-        hasLeadingHeader: Bool = false
+        hasLeadingHeader: Bool = false,
+        readOnlyIDs: Set<String> = [],
+        expandedRuns: Set<String> = []
     ) -> [TraceFlatRow] {
         var rows: [TraceFlatRow] = []
         var seenIDs = Set<String>()
+        var reservedSteps = Set<String>()
         var hasContentAbove = hasLeadingHeader
 
         func appendUnique(_ row: TraceFlatRow) {
@@ -106,10 +110,9 @@ public enum TraceRowLayout {
                 guard !seenIDs.contains(headerID) else { continue }
 
                 var uniqueSteps: [String] = []
-                var seenStepIDs = Set<String>()
+
                 for sid in rawStepIDs {
-                    let rowID = stepRowID(for: sid)
-                    guard !seenIDs.contains(rowID), seenStepIDs.insert(sid).inserted else { continue }
+                    guard reservedSteps.insert(sid).inserted else { continue }
                     uniqueSteps.append(sid)
                 }
 
@@ -122,14 +125,30 @@ public enum TraceRowLayout {
 
                 let thinkingID = thinkingFrontierRowID(for: turnID)
                 let includeThinking = showThinkingFrontier && !seenIDs.contains(thinkingID)
-                let totalCardRows = uniqueSteps.count + (includeThinking ? 1 : 0)
-                guard totalCardRows > 0 else { continue }
-
-                for (idx, stepID) in uniqueSteps.enumerated() {
+                // Form runs before assigning card edges. Hidden members still reserve their IDs.
+                var slices: [(id: String, run: [String])] = []
+                var start = 0
+                while start < uniqueSteps.count {
+                    var end = start
+                    while end < uniqueSteps.count && readOnlyIDs.contains(uniqueSteps[end]) { end += 1 }
+                    if end == start { end += 1 }
+                    let first = uniqueSteps[start]
+                    let grouped = end - start >= 4
+                    if grouped { slices.append((first, Array(uniqueSteps[start..<end]))) }
+                    if !grouped || expandedRuns.contains(first) {
+                        for id in uniqueSteps[start..<end] { slices.append((id, [])) }
+                    }
+                    start = end
+                }
+                let totalCardRows = slices.count + (includeThinking ? 1 : 0)
+                for (idx, row) in slices.enumerated() {
                     let slice = cardSlice(index: idx, count: totalCardRows)
+                    let grouped = !row.run.isEmpty
                     appendUnique(TraceFlatRow(
-                        id: stepRowID(for: stepID),
-                        kind: .step(turnID: turnID, itemID: stepID, slice: slice),
+                        id: grouped ? "explore-\(row.id)" : stepRowID(for: row.id),
+                        kind: grouped
+                            ? .exploration(turnID: turnID, itemIDs: row.run, expanded: expandedRuns.contains(row.id), slice: slice)
+                            : .step(turnID: turnID, itemID: row.id, slice: slice),
                         hasTopGap: false
                     ))
                 }
@@ -175,6 +194,15 @@ public enum TraceRowLayout {
         }
 
         return rows
+    }
+
+    /// A timeline selection may point inside a collapsed run. Its first tap should land
+    /// on the group instead of silently trying to scroll to a nonexistent row.
+    public static func targetID(for item: String, in rows: [TraceFlatRow]) -> String {
+        for row in rows {
+            if case .exploration(_, let ids, false, _) = row.kind, ids.contains(item) { return row.id }
+        }
+        return stepRowID(for: item)
     }
 
     /// Concrete bottom row ID to scroll to instead of an unmeasured trailing spacer.
