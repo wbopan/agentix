@@ -195,6 +195,7 @@ export function buildBlocks(
   const updatesByMsgId = new Map<string, { text?: string; card?: Record<string, unknown>; cardDesign?: Record<string, unknown> }>();
   const cardReceipts = new Map<string, { actionId: string; label: string; ts: number }>();
   const cardPressById = new Map<string, { msgId: string; actionId: string; label: string }>();
+  const liveDecisionIds = new Set<string>();
   let lastVisibleUserIdx = -1;
   let lastExplicitMsgIdx = -1;
 
@@ -229,6 +230,12 @@ export function buildBlocks(
       }
     } else if (isExplicitUserMsgTool(it)) {
       lastExplicitMsgIdx = i;
+      const um = normalizeUserMsg(it.tool);
+      if (um.live && um.decisionIds) {
+        for (const did of um.decisionIds) liveDecisionIds.add(did);
+        for (const mid of um.ids) liveDecisionIds.add(mid);
+        if (um.headId) liveDecisionIds.add(um.headId);
+      }
     }
   }
 
@@ -469,7 +476,12 @@ export function buildBlocks(
             items: [item],
             event: "card_action",
             text: L(`Selected "${pressed.label}"`, `已选择「${pressed.label}」`),
-            meta: { card_msg_id: pressed.msgId, action_id: pressed.actionId, label: pressed.label },
+            meta: {
+              card_msg_id: pressed.msgId,
+              action_id: pressed.actionId,
+              label: pressed.label,
+              ...(liveDecisionIds.has(pressed.msgId) ? { suppressed: true } : {}),
+            },
           });
           break;
         }
@@ -785,7 +797,9 @@ export function buildBlocks(
     } else if (block.type === "user" || block.type === "inbox" || block.type === "source" || (block.type === "event" && block.event !== "compacted")) {
       closeTurn(false);
       if (block.type === "user" || block.type === "inbox" || block.type === "event") trailingSilent = [];
-      out.push(block);
+      if (!(block.type === "event" && block.event === "card_action" && block.meta?.suppressed)) {
+        out.push(block);
+      }
       opener = block.id;
       openerItem = block.item || null;
       openerTs = (block.item && block.item.ts) || 0;

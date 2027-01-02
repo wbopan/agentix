@@ -420,7 +420,9 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await expect(field).toHaveValue("Other");
     expect(posts).toEqual([{ text: "Other" }]);
     await field.press("Meta+Enter");
-    await expect(card).toContainText("Answered in chat");
+    await expect(card).toHaveClass(/is-settled/);
+    await expect(card.locator(".decision-pill-ans")).toHaveText("Other");
+    await expect(card).not.toContainText("owner#4");
     await card.locator("summary").click();
     await expect(card.locator(".decision-receipt")).toContainText("Other");
     expect(posts).toEqual([{ text: "Other" }, { text: "Other" }]);
@@ -518,7 +520,8 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       expect(acknowledged).toBe(0);
       await page.clock.fastForward(16_000);
       await expect.poll(() => acknowledged).toBeGreaterThan(0);
-      await expect(card).toContainText(question ? "Answered in chat" : "Submitted to Planner");
+      await expect(card).toContainText(question ? "Review" : "Submitted to Planner");
+      if (question) await expect(card).toHaveClass(/is-settled/);
       expect(posts).toEqual([question ? { text: "Review" } : { id: "msg_1", action: "send", body: "Review" }]);
     });
 
@@ -545,10 +548,10 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       await page.bringToFront();
       await field(page).press("Control+Enter");
       if (!question) await page.getByRole("button", { name: "Send now" }).click();
-      await expect(page.locator(selector)).toContainText(question ? "Answered in chat" : "Submitted to Planner");
+      await expect(page.locator(selector)).toContainText(question ? "First tab" : "Submitted to Planner");
       expect(posts).toEqual([question ? { text: "First tab" } : { id: "msg_1", action: "send", body: "First tab" }]);
       await visit(other, items);
-      await expect(other.locator(selector)).toContainText(question ? "Answered in chat" : "Submitted to Planner");
+      await expect(other.locator(selector)).toContainText(question ? "First tab" : "Submitted to Planner");
       for (const tab of [page, other]) {
         expect(await tab.evaluate(() => [localStorage, sessionStorage].flatMap(s =>
           Object.keys(s).filter(k => k.startsWith("chat-edit:"))))).toEqual([]);
@@ -788,7 +791,8 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await custom.press("Escape");
     await custom.fill("Confirmed");
     await command();
-    await expect(page.locator(".live-decision")).toContainText("Answered in chat");
+    await expect(page.locator(".live-decision")).toHaveClass(/is-settled/);
+    await expect(page.locator(".live-decision .decision-pill-ans")).toHaveText("Confirmed");
     expect(answers).toEqual([{ text: "Confirmed" }]);
     expect(await queues()).toEqual([]);
   });
@@ -829,15 +833,19 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
       { ...decision, status: "answered_text", answer_message_id: ref, answer_text: answer },
     ] }));
     await visit(page, [tool({ bubbles: [], decision_ids: ["msg_1"] }), ...messages]);
-    const link = page.locator('.live-decision a[href="#owner#4"]');
+    const card = page.locator(".live-decision");
+    const pill = card.locator("summary.decision-pill");
     const target = page.locator('[data-message-ref="owner#4"]');
-    await expect(link).toBeVisible();
+    await expect(pill).toBeVisible();
+    await expect(card).not.toContainText("owner#4");
+    await expect(card.locator("a")).toHaveCount(0);
     await page.keyboard.press("Home");
-    await expect(link).toBeInViewport();
+    await expect(pill).toBeInViewport();
     await expect(target).not.toBeInViewport();
     // The jump should work even after any keyboard scroll has settled.
     await page.waitForTimeout(720);
-    await link.click();
+    await pill.click();
+    await card.locator('button.decision-jump-btn[data-answer-ref="owner#4"]').click();
     await expect(target).toBeInViewport();
     await page.evaluate(() => window.SwarmChat!.receive({ type: "patch", upsert: [
       { id: "next", ord: 40, ts: 140, kind: "agent", text: "Another reply" },
@@ -910,23 +918,156 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     });
   }
 
-  test("answered decisions keep member names and the receipt link has just one target", async ({ page }) => {
+  test("answered decisions keep member names and the receipt pill has just one target", async ({ page }) => {
     await page.route("**/v1/decisions/msg_1", route => route.fulfill({ json: [
       { ...decision, status: "answered_tap", chose: 0, answer_text: "Ask @peer", answer_message_id: "owner#4" },
     ] }));
     await visit(page, [tool({ decision_ids: ["msg_1"] })]);
     const card = page.locator(".live-decision");
-    const answer = card.locator('a[href="#owner#4"]');
-    await expect(answer).toHaveText("Ask Reviewer owner#4");
+    await expect(card).toHaveClass(/is-settled/);
+    const answer = card.locator(".decision-pill-ans");
+    await expect(answer).toHaveText("Ask Reviewer");
+    await expect(card).not.toContainText("owner#4");
+    await expect(card.locator("a")).toHaveCount(0);
     await expect(answer.locator(".member-ref")).toHaveText("Reviewer");
-    await expect(answer.getByRole("link")).toHaveCount(0);
+    await expect(card.locator("summary [role=link]")).toHaveCount(0);
     await card.locator("summary").click();
-    await expect(card.locator(".decision-receipt .member-ref")).toHaveText(["Reviewer", "Reviewer"]);
-    await answer.click();
+    await expect(card.locator(".decision-receipt-meta .member-ref")).toHaveText("Planner");
+    await expect(card.locator(".decision-receipt-opts .member-ref")).toHaveText("Reviewer");
+    await card.locator('button.decision-jump-btn[data-answer-ref="owner#4"]').click();
     expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "openMember"))).toEqual([]);
     const peer = card.locator("blockquote").getByRole("link", { name: "Reviewer" });
     await peer.click();
     expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "openMember").map(m => m.sessionId))).toEqual(["review"]);
+  });
+
+  test("settled decisions fold into single-row pills, suppress duplicate card_action, and handle terminal states @gate", async ({ page }) => {
+    const crossCard = {
+      ...decision,
+      message_id: "msg_1",
+      owner: "owner",
+      question: "Allow Teams virtual mic in simulator?",
+      card_design: { layout: "decision", options: [
+        { id: "allow_teams", label: "Allow Teams mic" },
+        { id: "skip", label: "Skip voice checks" },
+      ] },
+      status: "answered_tap",
+      chose: 0,
+      answer_message_id: "owner#10",
+      answer_text: 'Pressed the button "Allow Teams mic" (action_id: allow_teams) on card msg_1.',
+    };
+    const selfCard = {
+      ...decision,
+      message_id: "msg_2",
+      owner: "self-agent",
+      question: "Switch simulator to Jump Desktop Microphone?",
+      card_design: { layout: "decision", options: [
+        { id: "allow_jump", label: "Allow Jump mic" },
+        { id: "skip", label: "Skip voice checks" },
+      ] },
+      status: "answered_tap",
+      chose: 0,
+      answer_message_id: "self-agent#12",
+      answer_text: 'Pressed the button "Allow Jump mic" (action_id: allow_jump) on card msg_2.',
+    };
+    const withdrawnCard = {
+      ...decision,
+      message_id: "msg_3",
+      owner: "self-agent",
+      question: "Still need to run audio check?",
+      card_design: { layout: "decision", options: [
+        { id: "run", label: "Run check", line: "Re-runs audio suite", pro: "Confirms mic path", con: "Adds 2 min" },
+        { id: "skip", label: "Skip check", warn: "Leaves voice untested" },
+      ] },
+      status: "withdrawn",
+    };
+    const revisedCard = {
+      ...decision,
+      message_id: "msg_4",
+      owner: "owner",
+      question: "Old wording?",
+      status: "revised",
+      revised_by: "msg_99",
+    };
+    await page.route("**/v1/decisions/msg_1", route => route.fulfill({ json: [crossCard, selfCard, withdrawnCard, revisedCard] }));
+    const items = [
+      tool({ ids: ["msg_1"], head_id: "msg_1", decision_ids: ["msg_1", "msg_2", "msg_3", "msg_4"], bubbles: ["Please approve below:"] }),
+      // Local press for msg_2 MUST be suppressed because msg_2 is rendered by DecisionStack above.
+      { id: "u-press-self", ord: 2, ts: 102, kind: "user", text: 'Pressed the button "Allow Jump mic" (action_id: allow_jump) on card msg_2.' },
+      // Follow-up agent reply MUST still be its own separate turn after the suppressed press.
+      { id: "m-after", ord: 3, ts: 103, kind: "tool", tool: { name: "user_message", status: "done", msg: { ids: ["msg_5"], head_id: "msg_5", bubbles: ["Forwarded approval."], last_message: true } } },
+      // Press for an unloaded older card msg_900 MUST keep fallback card_action visibility.
+      { id: "u-press-unloaded", ord: 4, ts: 104, kind: "user", text: 'Pressed the button "Older pick" (action_id: old_pick) on card msg_900.' },
+    ];
+    await page.goto("/index.html?demo=none&platform=ios");
+    await page.evaluate(({ items }) => {
+      window.SwarmChat!.receive({ type: "init", platform: "ios", phone: true, lang: "en" });
+      window.SwarmChat!.receive({
+        type: "setSession",
+        sessionId: "project",
+        state: "idle",
+        look: { name: "self-agent", shape: "bulb", color: "#0d9488" },
+        members: [
+          { name: "owner", label: "Planner", conversation: "plan", shape: "spark", color: "#8b5cf6", state: "idle" },
+          { name: "self-agent", label: "Current", conversation: "project", shape: "bulb", color: "#0d9488", state: "idle" },
+        ],
+        items,
+      });
+    }, { items });
+
+    const cards = page.locator(".live-decision");
+    await expect(cards).toHaveCount(4);
+
+    // 1. Cross-thread settled card: single-row pill, shadowless, shows peer icon only, no raw @id/#seq/blue link.
+    const cross = cards.nth(0);
+    await expect(cross).toHaveClass(/is-settled/);
+    await expect(cross.locator(".decision-pill-who")).toHaveCount(1);
+    await expect(cross.locator(".decision-pill-ans")).toHaveText("Allow Teams mic");
+    await expect(cross).not.toContainText("@owner");
+    await expect(cross).not.toContainText("owner#10");
+    await expect(cross.locator("a")).toHaveCount(0);
+    expect(await cross.evaluate(el => getComputedStyle(el).boxShadow)).toBe("none");
+
+    // 2. Local-thread settled card: omits redundant self-owner icon, strips boilerplate protocol text on expand.
+    const self = cards.nth(1);
+    await expect(self).toHaveClass(/is-settled/);
+    await expect(self.locator(".decision-pill-who")).toHaveCount(0);
+    await expect(self.locator(".decision-pill-ans")).toHaveText("Allow Jump mic");
+    await self.locator("summary").click();
+    await expect(self.locator(".decision-receipt-q")).toHaveText("Switch simulator to Jump Desktop Microphone?");
+    await expect(self.locator(".decision-receipt-opt.is-chosen")).toContainText("Allow Jump mic");
+    await expect(self).not.toContainText("Pressed the button");
+    await expect(self.locator(".decision-jump-btn")).toHaveCount(0);
+
+    // 3. Withdrawn card: muted pill, expands to offer Answer anyway which reopens options.
+    const withdrawn = cards.nth(2);
+    await expect(withdrawn).toHaveClass(/is-settled/);
+    await expect(withdrawn.locator(".decision-pill-ans")).toHaveText("Withdrawn");
+    await withdrawn.locator("summary").click();
+    await withdrawn.getByRole("button", { name: "Answer anyway" }).click();
+    await expect(withdrawn).not.toHaveClass(/is-settled/);
+    await expect(withdrawn.locator(".icard-radio")).toHaveCount(2);
+    // Open option pro/con notes stay quiet plain text (no loud green/red pill fill); warn keeps subtle amber tint.
+    const openNoteStyles = await withdrawn.evaluate(el => ({
+      proBg: getComputedStyle(el.querySelector(".icard-note-tag.kind-pro")!).backgroundColor,
+      conBg: getComputedStyle(el.querySelector(".icard-note-tag.kind-con")!).backgroundColor,
+      warnBg: getComputedStyle(el.querySelector(".icard-note-tag.kind-warn")!).backgroundColor,
+    }));
+    expect(openNoteStyles.proBg).toBe("rgba(0, 0, 0, 0)");
+    expect(openNoteStyles.conBg).toBe("rgba(0, 0, 0, 0)");
+    expect(openNoteStyles.warnBg).not.toBe("rgba(0, 0, 0, 0)");
+
+    // 4. Revised card: muted pill, no leaked msg_99 ID.
+    const revised = cards.nth(3);
+    await expect(revised).toHaveClass(/is-settled/);
+    await expect(revised.locator(".decision-pill-ans")).toHaveText("Updated");
+    await expect(revised).not.toContainText("msg_99");
+
+    // 5. Duplicate card_action for msg_2 is suppressed; fallback for unloaded msg_900 remains; follow-up reply stays visible.
+    const events = page.locator('.chat-event[data-event-kind="card_action"]');
+    await expect(events).toHaveCount(1);
+    await expect(events.first()).toContainText('Selected "Older pick"');
+    await expect(page.getByText("Forwarded approval.")).toBeVisible();
   });
 
   test("card prose links members, while mentions in actions keep the original target", async ({ page }) => {

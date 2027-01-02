@@ -172,9 +172,9 @@ try {
   await expect.poll(() => Boolean(heldRead)).toBe(true);
   const tapped = Date.now();
   await first.locator(".icard-radio").last().click();
-  await expect(card(source, ids[0]).locator("a")).toContainText("B", { timeout: 1500 });
+  await expect(card(source, ids[0]).locator(".decision-pill-ans")).toContainText("B", { timeout: 1500 });
   console.log("PASS independent origin folded in", Date.now() - tapped, "ms");
-  await expect(first.locator("a")).toContainText("B");
+  await expect(first.locator(".decision-pill-ans")).toContainText("B");
   await heldRead();
   await expect(first.locator(".icard-radio")).toHaveCount(0);
   await expect.poll(() => turns.length).toBe(1);
@@ -190,9 +190,10 @@ try {
   await card(source, ids[1]).locator("textarea").fill("A third option");
   const submitted = Date.now();
   await card(source, ids[1]).getByText("Send", { exact: true }).click();
-  await expect(card(lead, ids[1])).toContainText("Answered in chat", { timeout: 1500 });
+  await expect(card(lead, ids[1]).locator(".decision-pill-ans")).toContainText("A third option", { timeout: 1500 });
   console.log("PASS independent shell projection folded in", Date.now() - submitted, "ms");
-  await card(lead, ids[1]).locator("a").click();
+  await card(lead, ids[1]).locator("summary").click();
+  await card(lead, ids[1]).locator(".decision-jump-btn").click();
   await expect(card(lead, ids[1]).locator("blockquote")).toContainText("A third option");
   const more = [await ask("Prose?"), await ask("Withdraw?"), await ask("Old?")];
   const stack = await call("lead", "send_message", { text: "Review", decision_ids: ["msg_6", "msg_4"] });
@@ -224,16 +225,18 @@ try {
   await expect(copy.getByText("Updated choices")).toBeVisible();
   await expect(draft).toHaveValue("Keep this reply");
   const page = await show("child", more);
-  await expect(card(page, "msg_6")).toContainText("Superseded");
+  await expect(card(page, "msg_6").locator(".decision-pill-ans")).toContainText("Updated");
   await startTurn("child", "Use a different time");
   const ref = "child#" + board.head("child");
   await close("msg_4", { answer_message_id: ref });
   await close("msg_5");
-  await card(page, "msg_4").locator("a").click({ timeout: 8000 });
+  await card(page, "msg_4").locator("summary").click({ timeout: 8000 });
+  await card(page, "msg_4").locator(".decision-jump-btn").click();
   await expect(card(page, "msg_4").locator("blockquote")).toHaveText("Use a different time");
+  await card(page, "msg_5").locator("summary").click();
   await card(page, "msg_5").getByText(/Answer anyway/).click();
   await card(page, "msg_5").locator(".icard-radio").first().click();
-  await expect(card(page, "msg_5").locator("a")).toContainText("A");
+  await expect(card(page, "msg_5").locator(".decision-pill-ans")).toContainText("A");
   const before = board.head("child");
   await close("msg_8", { chose: 0, answer_message_id: ref });
   assert.equal(board.head("child"), before);
@@ -249,7 +252,7 @@ try {
   });
   const replacement = card(await show("lead", [relay]), current.msg.head_id);
   await replacement.getByText("Proceed", { exact: true }).click({ timeout: 8000 });
-  await expect(replacement.locator("a")).toContainText("Proceed");
+  await expect(replacement.locator(".decision-pill-ans")).toContainText("Proceed");
   assert.match(await close(current.msg.head_id, {}, "child", true), /chose=1 \(Proceed\)/);
   console.log("PASS projected choices follow successive revisions and submit against the current ID");
 

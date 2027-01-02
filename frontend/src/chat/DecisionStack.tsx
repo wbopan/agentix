@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { DecisionAnswer, LiveDecision } from "@agentix/protocol";
-import { InteractiveCard, type CardRenderCtx } from "./Cards";
+import { CheckSvg, ChevSvg, InteractiveCard, type CardRenderCtx } from "./Cards";
 import { FoldingCard } from "./FoldingCard";
 import { draftStore } from "./draft-store";
-import { formatCardRelative, L, sameOriginFetchUrl } from "./format";
+import { formatCardRelative, formatClock, L, parseCardPress, sameOriginFetchUrl } from "./format";
 import { withRequestTimeout } from "./local-request";
 import type { ChatBlock } from "./types";
 
@@ -60,6 +60,21 @@ async function answer(ctx: CardRenderCtx, id: string, input: DecisionAnswer) {
   });
 }
 
+const REPLY_PREFIX_RE = /^Reply to card msg_\d+:\s*/;
+
+function cleanDecisionAnswer(raw?: string): string {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed || parseCardPress(trimmed)) return "";
+  return trimmed.replace(REPLY_PREFIX_RE, "").trim();
+}
+
+const MutedDotSvg = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4" opacity=".65" />
+    <path d="M5.5 8h5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+  </svg>
+);
+
 function Decision({ d, ctx, ts, previous }: {
   d: LiveDecision; ctx: CardRenderCtx; ts?: number; previous?: string;
 }) {
@@ -107,9 +122,22 @@ function Decision({ d, ctx, ts, previous }: {
     }
   };
   const markdown = (text: string) => <div className="icard-section-body md" dangerouslySetInnerHTML={{ __html: window.SwarmMarkdown.render(text) }} />;
-  const label = d.chose == null ? L(lang, "Answered in chat", "已在聊天中回复") : options[d.chose]?.label;
+  const chosenLabel = d.chose == null ? "" : (options[d.chose]?.label || "");
+  const cleanAnswer = cleanDecisionAnswer(d.answer_text);
   const withdrawn = d.status === "withdrawn";
-  return <FoldingCard open={open && !deferred} trackFold={ctx.trackFold} className="icard decision live-decision" data-card-msg={d.message_id}
+  const revised = d.status === "revised";
+  const settled = !open;
+  const selfOwner = ctx.isSelfOwner(d.owner);
+  const ownerIcon = selfOwner ? "" : ctx.ownerIconHtml(d.owner);
+  const clock = ts ? formatClock(ts) : "";
+  const pillAnswer = withdrawn
+    ? L(lang, "Withdrawn", "已撤回")
+    : revised
+      ? L(lang, "Updated", "已更新为新版")
+      : chosenLabel || cleanAnswer || L(lang, "Answered in chat", "已在聊天中回复");
+  const canJumpReply = Boolean(ref && !withdrawn && !revised && (d.status !== "answered_tap" || Boolean(cleanAnswer)));
+  return <FoldingCard open={open && !deferred} trackFold={ctx.trackFold}
+    className={`icard decision live-decision${settled ? " is-settled" : ""}`} data-card-msg={d.message_id}
     onKeyDown={e => {
       if (e.nativeEvent.isComposing || e.repeat || !open || deferred || busy) return;
       if (e.target instanceof HTMLTextAreaElement) {
@@ -132,10 +160,10 @@ function Decision({ d, ctx, ts, previous }: {
         e.key === "ArrowDown" ? i + 1 : e.key === "ArrowUp" ? i - 1 : -1;
       if (buttons[next]) { e.preventDefault(); buttons[next].focus(); }
     }}>
-    <div className="icard-date-eyebrow decision-meta"><span dangerouslySetInnerHTML={{ __html: ctx.ownerHtml(d.owner) }} />
+    {!settled && <div className="icard-date-eyebrow decision-meta"><span dangerouslySetInnerHTML={{ __html: ctx.ownerHtml(d.owner) }} />
       {open && previous && <span>{L(lang, "Updated", "已更新")}</span>}
       {open && ts && Date.now() / 1000 - ts > 60 ? <time title={new Date(ts * 1000).toLocaleString()}>{formatCardRelative(ts * 1000, lang)}</time> : null}
-    </div>
+    </div>}
     {open && deferred ? <strong className="decision-preview">{text(d.question)}</strong> : open ? <>
       {d.card.blocks.map((b, i) => "text" in b && typeof b.text === "string" ?
         <div key={i} className={b.type === "context" ? "icard-sub" : b.text === d.question ? "decision-question" : ""}>
@@ -151,8 +179,12 @@ function Decision({ d, ctx, ts, previous }: {
               {o.id === d.card_design.pick_button_id && <span className="icard-rec-pill">{L(lang, "Recommended", "推荐")}</span>}
             </span>
             {o.line && <span className="icard-radio-conseq">{text(o.line, false)}</span>}
-            {(["pro", "con", "warn"] as const).map((kind, j) => o[kind] &&
-              <span key={kind} className={`icard-note-tag kind-${kind}`}>{["+", "−", "!"][j]} {text(o[kind], false)}</span>)}
+            {(o.pro || o.con || o.warn) && <span className="icard-radio-tags">
+              {(["pro", "con", "warn"] as const).map((kind, j) => o[kind] &&
+                <span key={kind} className={`icard-note-tag kind-${kind}`}>
+                  <span className="icard-note-sign" aria-hidden="true">{["+", "−", "!"][j]}</span>{text(o[kind], false)}
+                </span>)}
+            </span>}
           </span>
         </button>)}
       </div>
@@ -171,25 +203,54 @@ function Decision({ d, ctx, ts, previous }: {
       {tooLong && <span role="alert">{L(lang, "Maximum 8192 UTF-8 bytes", "回复不能超过 8192 字节")}</span>}
       {failed && <span role="alert">{failed === "rejected" ? L(lang, "Reply rejected. Check the options.", "回复未被接受，请核对选项。") :
         L(lang, "Could not confirm reply. Check the card before trying again.", "未能确认回复，请核对卡片后重试。")}</span>}
-    </> : <>
-      <details className="decision-receipt">
-        <summary>{text(d.question, false)}</summary>
-        {options.map((o, i) => <div key={o.id}>{i === d.chose ? "✓ " : ""}{text(o.label)}</div>)}
-        {d.answer_text && !showAnswer && <div>{text(d.answer_text)}</div>}
-        {d.status === "revised" && draft && <blockquote>{draft}</blockquote>}
-      </details>
-      {withdrawn ? <button type="button" className="icard-btn default" onClick={() => expand(true)}>
-        {L(lang, "Withdrawn. Answer anyway", "已撤回，仍要回答")}
-      </button> : d.status === "revised" ? <span>{L(lang, "Superseded", "已被新版替代")} {d.revised_by}</span> :
-        <div>
-          {d.status === "closed_by_agent" && L(lang, "Agent note ", "助手记录 ")}
-          {ref && <a href={"#" + ref} onClick={e => {
-            e.preventDefault();
-            if (!ctx.scrollToItem(ref)) reveal(!showAnswer);
-          }}>{label && text(label, false)} {ref}</a>}
-          {showAnswer && <blockquote ref={quote} data-answer-ref={ref}>{d.answer_text && text(d.answer_text)}</blockquote>}
+    </> : <details className="decision-receipt">
+      <summary className="decision-pill">
+        <span className={`decision-pill-ico ${withdrawn || revised ? "is-muted" : "is-ok"}`}>
+          {withdrawn || revised ? <MutedDotSvg /> : <CheckSvg />}
+        </span>
+        {ownerIcon && <span className="decision-pill-who" title={ctx.agentNames("@" + d.owner)}
+          dangerouslySetInnerHTML={{ __html: ownerIcon }} />}
+        <span className="decision-pill-body">
+          {d.status === "closed_by_agent" && <span className="decision-pill-prefix">{L(lang, "Agent note", "助手记录")}</span>}
+          <span className="decision-pill-ans">{text(pillAnswer, false)}</span>
+          <span className="decision-pill-sep" aria-hidden="true">·</span>
+          <span className="decision-pill-q">{text(d.question, false)}</span>
+        </span>
+        <span className="decision-pill-chev"><ChevSvg /></span>
+      </summary>
+      <div className="decision-receipt-body">
+        {!selfOwner && <div className="decision-receipt-meta">
+          <span dangerouslySetInnerHTML={{ __html: ctx.ownerHtml(d.owner) }} />
+          {clock && <time className="decision-receipt-time">{clock}</time>}
         </div>}
-    </>}
+        <div className="decision-receipt-q-row">
+          <div className="decision-receipt-q">{text(d.question)}</div>
+          {selfOwner && clock && <time className="decision-receipt-time">{clock}</time>}
+        </div>
+        {options.length > 0 && <div className="decision-receipt-opts">
+          {options.map((o, i) => <div key={o.id} className={`decision-receipt-opt${i === d.chose ? " is-chosen" : ""}`}>
+            <span className="decision-receipt-mark" aria-hidden="true">{i === d.chose ? "✓" : ""}</span>
+            <span>{text(o.label)}</span>
+          </div>)}
+        </div>}
+        {cleanAnswer && !showAnswer && (d.chose == null || cleanAnswer !== chosenLabel) &&
+          <div className="decision-receipt-answer">{text(cleanAnswer)}</div>}
+        {revised && draft && <blockquote className="decision-answer-quote">{draft}</blockquote>}
+        {withdrawn && <div className="decision-receipt-actions">
+          <button type="button" className="icard-btn default" onClick={() => expand(true)}>
+            {L(lang, "Answer anyway", "仍要回答")}
+          </button>
+        </div>}
+        {canJumpReply && <div className="decision-receipt-actions">
+          <button type="button" className="decision-jump-btn" data-answer-ref={ref} onClick={() => {
+            if (!ctx.scrollToItem(ref!)) reveal(v => !v);
+          }}>{L(lang, "View reply", "查看原消息")}</button>
+        </div>}
+        {showAnswer && cleanAnswer && <blockquote ref={quote} className="decision-answer-quote" data-answer-ref={ref}>
+          {text(cleanAnswer)}
+        </blockquote>}
+      </div>
+    </details>}
     {open && <button className="decision-later" type="button" aria-expanded={!deferred} disabled={busy} onClick={() => defer(!deferred)}>
       {deferred ? L(lang, "Resume", "继续回答") : L(lang, "Not now", "稍后回答")}
     </button>}

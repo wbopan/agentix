@@ -24,6 +24,8 @@ export interface CardRenderCtx extends CardMembers {
   scrollToItem: (id: string) => boolean;
   revealCardTarget: (el: HTMLElement) => void;
   ownerHtml: (id: string) => string;
+  ownerIconHtml: (id: string) => string;
+  isSelfOwner: (id: string) => boolean;
   trackFold: TrackCardFold;
   draftScope: string;
   sessionId: string;
@@ -38,7 +40,7 @@ export interface CardRenderCtx extends CardMembers {
 
 const ATT_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|heic|heif|avif)(?:[?#].*)?$/i;
 
-const CheckSvg = () => (
+export const CheckSvg = () => (
   <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
     <circle cx="8" cy="8" r="7" fill="currentColor" opacity=".16" />
     <path d="M5 8.2L7.1 10.3L11.2 5.8" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
@@ -61,7 +63,7 @@ const LinkSvg = () => (
     <path d="M8.5 11.5L11.5 8.5M7 13.5l-1.5 1.5a2.8 2.8 0 0 1-4-4L3 9.5M13 6.5l1.5-1.5a2.8 2.8 0 0 1 4 4L17 10.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
   </svg>
 );
-const ChevSvg = () => (
+export const ChevSvg = () => (
   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
     <path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
   </svg>

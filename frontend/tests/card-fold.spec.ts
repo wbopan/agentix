@@ -69,16 +69,20 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     });
     const { items } = await setup(page, "direct", false, true);
     const card = page.locator(selector);
-    await expect(card).toContainText("child#4");
+    await expect(card).toHaveClass(/is-settled/);
+    await expect(card).toContainText("First");
+    await expect(card).not.toContainText("child#4");
     const session = (sessionId: string, rows: typeof items) => page.evaluate(({ sessionId, rows }) =>
       window.SwarmChat.receive({ type: "setSession", sessionId, state: "idle", items: rows }), { sessionId, rows });
     await session("two", items);
-    await expect(card).toContainText("child#4");
+    await expect(card).toHaveClass(/is-settled/);
+    await expect(card).toContainText("First");
     const tail = [{ id: "tail", ord: 26, kind: "user", text: "Latest" }];
     await session("three", tail);
     await expect(card).toHaveCount(0);
     await session("three", [...items, ...tail]);
-    await expect(card).toContainText("child#4");
+    await expect(card).toHaveClass(/is-settled/);
+    await expect(card).toContainText("First");
     await page.waitForTimeout(450);
     await expect(page.locator("body")).not.toHaveAttribute("data-unexpected-fold", "yes");
   });
@@ -141,7 +145,9 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await setup(page, "projection", false);
     const card = page.locator(selector);
     await card.getByRole("button", { name: /First/ }).click();
-    await expect(card).toContainText("child#4");
+    await expect(card).toHaveClass(/is-settled/);
+    await expect(card).toContainText("First");
+    await expect(card).not.toContainText("child#4");
     expect(await card.evaluate(el => el.getAnimations().length)).toBe(0);
   });
 
@@ -211,9 +217,11 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
         } while (performance.now() - start < 850 || ((box.getAnimations().length || second?.getAnimations().length) && performance.now() - start < 3000));
         return { samples, moving, overlapped };
       }, scenario);
-      await expect(first).toContainText("child#4");
+      await expect(first).toHaveClass(/is-settled/);
+      await expect(first).toContainText("First");
       if (simultaneous || overlapping) {
-        await expect(lastClosing).toContainText("child#4");
+        await expect(lastClosing).toHaveClass(/is-settled/);
+        await expect(lastClosing).toContainText("First");
         expect(await lastClosing.evaluate(el => el.getAnimations().length)).toBe(0);
       }
       if (overlapping) expect(frames.overlapped, JSON.stringify(frames.samples)).toBe(true);
@@ -247,7 +255,8 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
         }
         frame();
       }));
-      await expect(card).toContainText(kind === "draft" ? (middle ? "Cancelled" : "Submitted") : "child#4");
+      await expect(card).toContainText(kind === "draft" ? (middle ? "Cancelled" : "Submitted") : "First");
+      if (kind !== "draft") await expect(card).toHaveClass(/is-settled/);
       // Keep the original 850ms motion checks even if a slow browser needs more
       // frames to settle. Check continuity through the final return to auto height.
       const end = samples.findIndex(s => s[4] >= 850);
