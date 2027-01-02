@@ -27,7 +27,12 @@ export function resolvePinTarget(b: Board, selfName: string, rawTarget: unknown)
 /** App Pin only. Resolve against the same board that commits the move. A stale menu or
  *  duplicate request must not override a manual move. Hosts without a session have no row. */
 export function pinByCreator(b: Board, a: Row): Row {
-  if (a.pin !== "none") return a;
+  // An archived row may still carry an old pin. It must reach writePin to reopen.
+  if (!a.archived_at && a.pin !== "none") {
+    if (a.pin === "toplevel") return a;
+    const host = b.agent(a.pin);
+    if (host?.pin === "toplevel" && !host.archived_at && host.name !== b.link.homeAgent?.()) return a;
+  }
   const creator = a.spawned_by ? b.agent(a.spawned_by) : undefined;
   if (creator?.session_id && !creator.archived_at && creator.pin === "toplevel" && creator.name !== b.link.homeAgent?.()) {
     return b.setPin(a.name, creator.name).agent;

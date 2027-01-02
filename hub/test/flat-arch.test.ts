@@ -137,6 +137,23 @@ describe("App default pin", () => {
     expect(await tree()).toEqual([["target"]]);
   });
 
+  it("reopens a stale archived pin through the default Pin action and resolves its creator again", async () => {
+    const { hub, board, add, organize, tree } = setup();
+    const root = add("root");
+    const stale = add("stale");
+    const child = add("child", root);
+    for (const id of ["root", "stale", "child"]) await organize(id, { pin: "toplevel" });
+    board.sql.exec("UPDATE agents SET archived_at = 1 WHERE name IN (?, ?)", stale, child);
+    expect(await tree()).toEqual([["root"]]);
+    await organize("stale");
+    await organize("child");
+    expect(board.agent(stale)).toMatchObject({ archived_at: 0, pin: "toplevel" });
+    expect(board.agent(child)).toMatchObject({ archived_at: 0, pin: root });
+    expect(await tree()).toEqual([["stale"], ["root", "child"]]);
+    const list = await (await hub.fetch(new Request("https://hub.test/v1/sessions"))).json();
+    expect(list.archived_sessions).toEqual([]);
+  });
+
   it("keeps pins visible when a stored host is a child, unpinned, missing or still starting", async () => {
     const { hub, board, add, organize, tree } = setup();
     const root = add("root");

@@ -516,7 +516,9 @@ struct ThreadsView: View {
         ScrollViewReader { reader in
             core.background {
                 if sidebar, !searchingNow, !searching {
-                    MacPinKeys(nav: nav, model: model, tree: tree, open: open, reader: reader)
+                    // Arrow keys visit every visible row. Option-arrow still uses only real siblings.
+                    MacPinKeys(nav: nav, model: model, tree: model.pinTree(rows: rows.map(\.treeRow)),
+                               open: open, reader: reader)
                 }
             }
         }
