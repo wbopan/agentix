@@ -1,6 +1,26 @@
 import Foundation
 import XCTest
 
+@MainActor
+extension XCUIApplication {
+    /// Resolve the first-use prompt before timing a recording. Otherwise
+    /// XCTest can accept it only when it tries to tap Stop.
+    func allowMicrophoneIfRequested() {
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let prompt = system.alerts.matching(NSPredicate(
+            format: "identifier == %@ OR (label CONTAINS %@ AND label CONTAINS[c] %@)",
+            "kTCCServiceMicrophone-alert", "Agentix", "microphone"
+        )).firstMatch
+        guard prompt.waitForExistence(timeout: 2) else { return }
+        let allow = prompt.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "kTCCServiceMicrophone-allow-button", "Allow"
+        )).firstMatch
+        XCTAssertTrue(allow.waitForExistence(timeout: 2) && allow.isHittable)
+        allow.tap()
+        XCTAssertTrue(prompt.waitForNonExistence(timeout: 5))
+    }
+}
+
 /// The composer in Everything, driven by real taps: the iPhone panel opens above the
 /// keyboard, the toolbar opens the model picker, a pick keeps the keyboard up, and
 /// losing focus settles the panel back. Screenshots go to SIM_SHOT_DIR; `/tmp/composer-rec-start` and
@@ -348,9 +368,7 @@ final class ComposerUITests: XCTestCase {
                 XCTAssertTrue(item.waitForExistence(timeout: 5) && item.isHittable)
                 item.tap()
             }
-            let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-                .alerts["kTCCServiceMicrophone-alert"].buttons["kTCCServiceMicrophone-allow-button"].firstMatch
-            if allow.waitForExistence(timeout: 2) { allow.tap() }
+            app.allowMicrophoneIfRequested()
             let button = app.buttons[finish].firstMatch
             XCTAssertTrue(button.waitForExistence(timeout: 8), "recording did not start")
             wait(2.5)

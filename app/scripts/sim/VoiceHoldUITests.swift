@@ -47,9 +47,7 @@ final class VoiceHoldUITests: XCTestCase {
         let menuVoice = app.buttons["Voice input"].firstMatch
         XCTAssertTrue(menuVoice.waitForExistence(timeout: 5) && menuVoice.isHittable)
         menuVoice.tap()
-        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-            .alerts["kTCCServiceMicrophone-alert"].buttons["kTCCServiceMicrophone-allow-button"].firstMatch
-        if allow.waitForExistence(timeout: 2) { allow.tap() }
+        app.allowMicrophoneIfRequested()
         let cancelTapBtn = app.buttons["Cancel voice input"].firstMatch
         XCTAssertTrue(cancelTapBtn.waitForExistence(timeout: 6))
         cancelTapBtn.tap()
