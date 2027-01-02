@@ -18,7 +18,7 @@ export interface ScrollDeps {
   getTranscriptEl: () => HTMLElement | null;
   getActiveHeightAnims: () => number;
   isFillingOlder: () => boolean;
-  visiblePinAnchors: (fromBottom: boolean) => HTMLElement[];
+  visiblePinAnchors: (fromBottom: boolean, top: number) => HTMLElement[];
   setUserClampHeight: (vh: number) => void;
   syncPendingScrollable: () => void;
   dismissLiveCard: () => void;
@@ -232,11 +232,13 @@ export function createScrollController(deps: ScrollDeps) {
     if (pin?.readingFold && folds.size && !stickToBottom && pin.anchors[0].el.isConnected && !readerScrolling(performance.now())) return;
     pin = null;
     if (appState.screen !== "chat" || !deps.getTranscriptEl()) return;
-    const anchors = deps.visiblePinAnchors(stickToBottom);
+    // Ignore every block behind native chrome before selecting a reading or fold anchor.
+    const top = stickToBottom ? 0 : getSafeTop();
+    const anchors = deps.visiblePinAnchors(stickToBottom, top);
     if (anchors.length) {
       const readingFold = !stickToBottom && folds.size > 0;
-      if (readingFold) anchors[0] = destination ?? readerFoldAnchor(anchors, folds);
-      pin = { anchors: captureAnchors(anchors, stickToBottom, getSafeTop), y: window.scrollY, readingFold };
+      if (readingFold) anchors[0] = destination ?? readerFoldAnchor(anchors, folds, top);
+      pin = { anchors: captureAnchors(anchors, stickToBottom, top), y: window.scrollY, readingFold };
     }
   }
 

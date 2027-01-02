@@ -76,12 +76,12 @@ export function cardFold(el: HTMLElement, animation: Animation, duration: number
 
 // One projection block can span several viewports. Track the first visible card
 // inside it, or the following content when the reader sees only a folding tail.
-export function readerFoldAnchor(blocks: HTMLElement[], folds: ReadonlyMap<HTMLElement, unknown>): HTMLElement {
+export function readerFoldAnchor(blocks: HTMLElement[], folds: ReadonlyMap<HTMLElement, unknown>, top: number): HTMLElement {
   const block = blocks[0];
   const cards = Array.from(block.querySelectorAll<HTMLElement>(".live-decision, .widget-draft"));
   for (const card of cards) {
     const rect = card.getBoundingClientRect();
-    if (rect.bottom > 0 && (rect.top >= 0 || !folds.has(card))) return card;
+    if (rect.bottom > top && (rect.top >= top || !folds.has(card))) return card;
   }
   return cards.length && blocks[1] ? blocks[1] : block;
 }
@@ -100,14 +100,13 @@ function isCardBlock(el: HTMLElement): boolean {
   return type === "widget" || type === "card" || type === "outputs";
 }
 
-export function captureAnchors(blocks: HTMLElement[], bottom: boolean, getSafeTop: () => number): PinAnchor[] {
+export function captureAnchors(blocks: HTMLElement[], bottom: boolean, top: number): PinAnchor[] {
   const first = blocks[0];
   if (!bottom && blocks.length > 1 && isCardBlock(first)) {
     // A clipped tail shorter than one line cannot hold the reader's place.
     // Prefer the following message, but keep the top of a tall card stable
     // when the reader is partway through it.
     const rect = first.getBoundingClientRect();
-    const top = getSafeTop();
     if (rect.top < top && rect.bottom < top + parseFloat(getComputedStyle(first).lineHeight)) {
       blocks = blocks.slice(1);
     }
@@ -168,7 +167,7 @@ export interface MotionDeps {
 export function createMotionController(deps: MotionDeps) {
   let activeHeightAnims = 0;
 
-  function visiblePinAnchors(fromBottom: boolean): HTMLElement[] {
+  function visiblePinAnchors(fromBottom: boolean, top = 0): HTMLElement[] {
     const transcriptEl = deps.getTranscriptEl();
     if (!transcriptEl) return [];
     const slot = transcriptEl.querySelector<HTMLElement>("[data-slot='blocks']");
@@ -185,7 +184,7 @@ export function createMotionController(deps: MotionDeps) {
         const el = child as HTMLElement;
         if (out.length >= 6) break;
         if (el.classList.contains("leaving") || el.classList.contains("kept") || el.classList.contains("meta-host")) continue;
-        if (el.getBoundingClientRect().bottom > 0) out.push(el);
+        if (el.getBoundingClientRect().bottom > top) out.push(el);
       }
     }
     return out;

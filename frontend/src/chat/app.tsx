@@ -154,7 +154,7 @@ import { sayInCss } from "./css-labels";
     getTranscriptEl: () => reconciler?.getTranscriptEl() || null,
     getActiveHeightAnims: () => motion.getActiveHeightAnims(),
     isFillingOlder: () => Boolean(reconciler?.isFillingOlder()),
-    visiblePinAnchors: (fromBottom) => motion.visiblePinAnchors(fromBottom),
+    visiblePinAnchors: motion.visiblePinAnchors,
     setUserClampHeight: (vh) => clamps.setUserClampHeight(vh),
     syncPendingScrollable: () => pendingTrayCtrl.syncScrollable(),
     dismissLiveCard: () => liveArea?.dismissCard(),

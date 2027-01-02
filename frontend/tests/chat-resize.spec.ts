@@ -4,11 +4,15 @@ import { sendDock, solidPng, webkitPage } from "./helpers";
 
 for (const browserName of ["chromium", "webkit"] as const) base.describe(browserName, () => {
   const test = base.extend({ browserName });
-  for (const history of [true, false]) {
+  for (const scenario of ["history", "bottom", "inset"] as const) {
+    const history = scenario !== "bottom";
+    const inset = scenario === "inset" ? 116 : 0;
     for (const kind of ["visualize", "ui-card", "images", "decision", "draft"] as const) {
-      test(`late ${kind} resize preserves ${history ? "history" : "bottom"} @gate`, async ({ browser, baseURL }) => {
+      if (inset && kind !== "draft" && kind !== "decision") continue;
+      test(`late ${kind} resize preserves ${scenario} @gate`, async ({ browser, baseURL }) => {
         expect(browser.browserType().name()).toBe(browserName);
-        const page = await webkitPage(browser, { viewport: { width: 390, height: 700 }, hasTouch: true });
+        const options = { viewport: { width: 390, height: 700 }, hasTouch: true };
+        const page = inset ? await browser.newPage(options) : await webkitPage(browser, options);
         await page.addInitScript(() => { window.AGENTIX_API = location.origin; });
         let release!: () => void;
         const gate = new Promise<void>(resolve => { release = resolve; });
@@ -32,6 +36,7 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
         });
         await page.goto(`${baseURL}/index.html?demo=none&platform=ios`);
         await sendDock(page, { height: 100 });
+        if (inset) await page.evaluate(top => window.SwarmChat.receive({ type: "inset", top }), inset);
         await page.evaluate(({ history, kind }) => {
           const rows = (start: number) => Array.from({ length: 28 }, (_, i) => ({
             kind: "user", ord: i + start, id: "row" + (i + start), text: "Reading row " + (i + start),
@@ -63,25 +68,31 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
         if (kind === "visualize") await expect(page.locator(".widget-vis-frame")).toHaveCSS("height", "94px");
         // Let the initial arrival snap window expire.
         await page.waitForTimeout(950);
-        if (history) {
+        if (inset) {
+          // The loading card and the row above it both sit behind the native header.
+          const bottom = () => target.evaluate(el => Math.round(el.closest("[data-block-id]")!.getBoundingClientRect().bottom));
+          await page.mouse.wheel(0, await bottom() - (inset - 8));
+          await expect.poll(bottom).toBe(inset - 8);
+          await page.waitForTimeout(350);
+        } else if (history) {
           await page.mouse.wheel(0, -350);
           await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY)).toBeGreaterThan(300);
           await page.waitForTimeout(350);
           expect(await target.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThan(0);
         }
         const initial = await target.evaluate(el => el.clientHeight);
-        await page.evaluate(history => {
+        await page.evaluate(({ history, inset }) => {
           const marker = [...document.querySelectorAll("[data-slot='blocks'] > [data-block-id]")]
-            .find(el => el.getBoundingClientRect().height > 10 && el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().top < innerHeight)!;
+            .find(el => el.getBoundingClientRect().height > 10 && el.getBoundingClientRect().top >= inset && el.getBoundingClientRect().top < innerHeight)!;
           const position = () => history ? marker.getBoundingClientRect().top : document.documentElement.scrollHeight - innerHeight - scrollY;
           const start = history ? position() : 0;
           window.sampleShift = () => Math.abs(position() - start);
           window.shifts = [window.sampleShift()];
           new ResizeObserver(() => window.shifts.push(window.sampleShift())).observe(document.getElementById("root")!);
           // Hold the transcript still with a finger while content above it settles.
-          if (history) window.dispatchEvent(new Event("touchstart"));
+          if (history && !inset) window.dispatchEvent(new Event("touchstart"));
           window.resizeReport(true);
-        }, history);
+        }, { history, inset });
         const reversible = history && (kind === "visualize" || kind === "ui-card");
         release();
         if (kind === "images") {
@@ -97,7 +108,7 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
         if (reversible || kind === "images") {
           await expect.poll(() => target.evaluate(el => el.clientHeight)).toBe(initial);
         }
-        if (history) await page.evaluate(() => window.dispatchEvent(new Event("touchend")));
+        if (history && !inset) await page.evaluate(() => window.dispatchEvent(new Event("touchend")));
         await page.waitForTimeout(350);
         const shifts = await page.evaluate(() => [...window.shifts, window.sampleShift()]);
         expect(shifts.length).toBeGreaterThanOrEqual(kind === "images" ? 2 : 3);
