@@ -57,7 +57,7 @@ struct AppCommand: Identifiable {
 
     let id: String
     let title: String
-    /// Chinese names, so pinyin finds the command too.
+    /// Other names that find the command: the English title, and Chinese ones for pinyin.
     let zh: [String]
     let symbol: String
     let group: Group
@@ -72,7 +72,7 @@ struct AppCommand: Identifiable {
     var needs: @MainActor (CommandContext) -> Bool = { _ in true }
     let run: @MainActor (CommandContext) -> CommandStep?
 
-    @MainActor func title(_ ctx: CommandContext) -> String { name?(ctx) ?? title }
+    @MainActor func title(_ ctx: CommandContext) -> String { name?(ctx).localized ?? title }
 
     var glyphs: String? {
         if let label { return label }
@@ -106,7 +106,7 @@ enum Cmd {
                              listed: Bool = true, name: (@MainActor (CommandContext) -> String)? = nil,
                              needs: @escaping @MainActor (CommandContext) -> Bool = { _ in true },
                              run: @escaping @MainActor (CommandContext) -> CommandStep?) -> AppCommand {
-        AppCommand(id: id, title: title, zh: zh, symbol: symbol, group: group, key: key, modifiers: modifiers,
+        AppCommand(id: id, title: title.localized, zh: [title] + zh, symbol: symbol, group: group, key: key, modifiers: modifiers,
                    label: label, listed: listed, name: name, needs: needs, run: run)
     }
 

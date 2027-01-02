@@ -1,13 +1,14 @@
 // Send-phase tracking, stop-request state, progress row rendering, and live-summary helpers.
 import { esc, sym, toolIconHtml } from "./agents";
 import {
-  formatSpan, L as LBase, pendingContentKey, stepIcon, stepParts, stepWaits,
-  subagentCall, thoughtSections, type Lang,
+  formatSpan, pendingContentKey, stepIcon, stepParts, stepWaits,
+  subagentCall, thoughtSections,
 } from "./format";
 import type {
   AppState, ChatBlock, ChatItem, LiveSummaryEntry, PhaseEntry, ProgressRow,
   ProgressState, SendPhases, StopState, ThoughtLineEntry,
 } from "./types";
+import { t } from "../shared/i18n";
 
 export const LIVE_ROWS = 5;
 export const STOP_RETRY = 6000;
@@ -65,21 +66,20 @@ export function phaseSpan(ms: number): string {
   return formatSpan(s);
 }
 
-export function phaseLimit(lang: Lang, id: string): [number, string, string?] | null {
-  const L = (en: string, zh: string) => LBase(lang, en, zh);
+export function phaseLimit(id: string): [number, string, string?] | null {
   switch (id) {
-    case "ph:send": return [30000, L("Message failed to send", "消息没发出去")];
-    case "ph:start": return [120000, L("Failed to start", "一直没启动起来")];
-    case "ph:prep": return [90000, L("Received, but never started", "收到了，但一直没开始处理")];
-    case "ph:behind": return [600000, L("Received, queued behind previous step", "收到了，还排在上一步后面"), L("Received, but never started", "收到了，但一直没开始处理")];
-    case "ph:ttft": return [300000, L("Timed out waiting for a response", "等了太久没回应")];
+    case "ph:send": return [30000, t("Message failed to send")];
+    case "ph:start": return [120000, t("Failed to start")];
+    case "ph:prep": return [90000, t("Received, but never started")];
+    case "ph:behind": return [600000, t("Received, queued behind previous step"), t("Received, but never started")];
+    case "ph:ttft": return [300000, t("Timed out waiting for a response")];
     default: return null;
   }
 }
 
 export function timedOutPhase(appState: AppState, id: string, ms: number): PhaseEntry {
   const failed = id === "ph:send" || !appState.working;
-  const limit = phaseLimit(appState.lang, id)!;
+  const limit = phaseLimit(id)!;
   return {
     kind: "phase",
     id,
@@ -99,10 +99,9 @@ export function phaseEntries(
   now: number,
   onRetryLoad: () => void,
 ): PhaseEntry[] {
-  const L = (en: string, zh: string) => LBase(appState.lang, en, zh);
   const out: PhaseEntry[] = [];
   const add = (id: string, icon: string, running: boolean, doing: string, done: string, ms: number | null) => {
-    const limit = running && !appState.linkDown ? phaseLimit(appState.lang, id) : null;
+    const limit = running && !appState.linkDown ? phaseLimit(id) : null;
     if (limit && ms != null && ms > limit[0]) {
       if (!p.timedOut) { p.timedOut = id; onRetryLoad(); }
       out.push(timedOutPhase(appState, id, ms));
@@ -118,14 +117,14 @@ export function phaseEntries(
       since: running && ms != null ? now - ms : 0,
     });
   };
-  const sentLbl = L("Received your message", "收到你的消息");
+  const sentLbl = t("Received your message");
   add("ph:send", "arrow_upward", !p.sent, sentLbl, sentLbl, p.sent ? p.sent - p.t0 : null);
   if (!p.sent) return out;
   const startKind = p.startKind || p.starting;
   const starting = Boolean(p.starting) && p.startMs == null && !p.taken;
   if (startKind) {
     const load = startKind === "load";
-    const label = load ? L("Loading previous context", "正在载入上次上下文") : L("Starting", "正在启动");
+    const label = load ? t("Loading previous context") : t("Starting");
     add("ph:start", "rocket_launch", starting, label, label,
       p.startMs != null ? p.startMs : now - (p.startT0 || p.sent));
     if (starting) return out;
@@ -133,15 +132,15 @@ export function phaseEntries(
   const startMs = p.startMs || 0;
   const from = p.sent + startMs;
   const hand: [string, string] = p.behind
-    ? ["ph:behind", L("Finishing previous step", "还在处理上一步")]
-    : ["ph:prep", L("Preparing to handle", "准备开始处理")];
+    ? ["ph:behind", t("Finishing previous step")]
+    : ["ph:prep", t("Preparing to handle")];
   if (!p.taken) {
     add(hand[0], "hourglass_top", true, hand[1], hand[1], now - from);
     return out;
   }
   const pending = (p.pendingMs != null ? p.pendingMs : p.taken - p.sent) - startMs;
   add(hand[0], "hourglass_top", false, hand[1], hand[1], Math.max(0, pending) + (p.prepMs || 0));
-  const thinkLbl = L("Thinking", "正在组织思路");
+  const thinkLbl = t("Thinking");
   if (!p.first) add("ph:ttft", "bolt", true, thinkLbl, thinkLbl, now - p.taken);
   else add("ph:ttft", "bolt", false, thinkLbl, thinkLbl, p.ttft || (p.blind ? null : p.first - p.taken));
   return out;
@@ -154,7 +153,7 @@ export function waitPhaseEntry(
   onRetryLoad: () => void,
 ): PhaseEntry {
   const ms = Math.max(0, now - st.waitStart);
-  const limit = !appState.linkDown ? phaseLimit(appState.lang, "ph:ttft") : null;
+  const limit = !appState.linkDown ? phaseLimit("ph:ttft") : null;
   if (limit && ms > limit[0]) {
     if (!st.waitTimedOut) { st.waitTimedOut = true; onRetryLoad(); }
     return timedOutPhase(appState, "ph:ttft", ms);
@@ -164,7 +163,7 @@ export function waitPhaseEntry(
     id: "ph:ttft",
     icon: "bolt",
     running: true,
-    act: LBase(appState.lang, "Thinking", "正在组织思路"),
+    act: t("Thinking"),
     secs: phaseSpan(ms),
     since: st.waitStart,
   };

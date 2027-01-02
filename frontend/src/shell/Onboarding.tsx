@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { loadList } from "./data";
+import { LANGS, LANGUAGES } from "@agentix/protocol/lang";
+import { applyLanguage } from "./host";
 import { api } from "./hub";
+import { lang, t } from "../shared/i18n";
 
 interface Setup {
   needs_onboarding: boolean;
@@ -53,6 +56,7 @@ export function Onboarding() {
       await api("POST", "/v1/onboarding/start", {
         name: data.get("name"), lang: data.get("lang"), engine: skip ? undefined : data.get("engine"), skip,
       });
+      applyLanguage(data.get("lang"));
       if (skip) setDismissed(true);
       else setAttempt(n => n + 1);
     } catch (e) {
@@ -61,25 +65,25 @@ export function Onboarding() {
     }
   }
 
-  return <section className="setup" aria-label="First run">
-    <strong>Welcome to Agentix</strong>
-    <p>Connect repositories and set up memory, or skip setup to chat. Optional automatic memory updates use your coding engine’s quota.</p>
-    {error && <p role="alert">{error} <button onClick={() => { setError(""); setAttempt(n => n + 1); }}>Refresh</button></p>}
+  return <section className="setup" aria-label={t("First run")}>
+    <strong>{t("Welcome to Agentix")}</strong>
+    <p>{t("Connect repositories and set up memory, or skip setup to chat. Optional automatic memory updates use your coding engine’s quota.")}</p>
+    {error && <p role="alert">{error} <button onClick={() => { setError(""); setAttempt(n => n + 1); }}>{t("Refresh")}</button></p>}
     {setup.setup_error && <p role="alert">{setup.setup_error}</p>}
-    {!setup.engines.length && <p>Sign in to Claude Code, Codex or Antigravity, run <code>./agentix up</code> and reload.</p>}
+    {!setup.engines.length && <p>{t("Sign in to Claude Code, Codex or Antigravity, run {command} and reload.", { command: "./agentix up" })}</p>}
     <form onSubmit={event => { event.preventDefault(); void submit(event.currentTarget, false); }}>
-      <label>Name<input name="name" maxLength={80} placeholder="Optional"
+      <label>{t("Name")}<input name="name" maxLength={80} placeholder={t("Optional")}
         defaultValue={setup.person.name === "the user" ? "" : setup.person.name} /></label>
-      <label>Replies<select name="lang" defaultValue={setup.person.lang}>
-        <option value="en">English</option><option value="zh">中文</option>
+      <label>{t("Language")}<select name="lang" defaultValue={lang()}>
+        {LANGS.map(code => <option key={code} value={code}>{LANGUAGES[code].label}</option>)}
       </select></label>
-      {!!setup.engines.length && <label>Engine<select name="engine" required>
+      {!!setup.engines.length && <label>{t("Engine")}<select name="engine" required>
         {setup.engines.map(e => <option key={e.id} value={e.id}>{e.label}</option>)}
       </select></label>}
       <button type="submit" disabled={busy || pending || !setup.engines.length}>
-        {pending ? "Starting…" : "Launch Setup Agent"}
+        {pending ? t("Starting…") : t("Launch Setup Agent")}
       </button>
-      <button type="button" disabled={busy && !pending} onClick={event => void submit(event.currentTarget.form!, true)}>Skip</button>
+      <button type="button" disabled={busy && !pending} onClick={event => void submit(event.currentTarget.form!, true)}>{t("Skip")}</button>
     </form>
   </section>;
 }

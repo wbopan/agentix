@@ -2,6 +2,8 @@
 // plus native `selectionAnchor` bridge coordination for the native macOS/iOS Liquid Glass Reply overlay.
 
 import type { LineRect } from "./selection";
+import { lang, t } from "../shared/i18n";
+import { matchLang } from "@agentix/protocol/lang";
 
 export interface AnnotationSourceMeta {
   kind: "chat" | "file" | "artifact";
@@ -115,11 +117,11 @@ export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorControl
     pillEl.classList.toggle("has-note", hasNote);
     pillEl.classList.toggle("recording", recording);
     if (micBtn) {
-      micBtn.setAttribute("aria-label", recording ? "Stop voice input" : "Voice input");
+      micBtn.setAttribute("aria-label", recording ? t("Stop voice input") : t("Voice input"));
       micBtn.setAttribute("aria-pressed", recording ? "true" : "false");
     }
     if (inputEl) {
-      inputEl.placeholder = recording ? "Listening…" : "Reply";
+      inputEl.placeholder = recording ? t("Listening…") : t("Reply");
     }
   }
 
@@ -152,7 +154,7 @@ export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorControl
       const rec = new speechCtor();
       rec.continuous = true;
       rec.interimResults = true;
-      rec.lang = document.documentElement.dataset.lang === "zh" ? "zh-CN" : (navigator.language || "en-US");
+      rec.lang = matchLang([navigator.language]) === lang() ? navigator.language : document.documentElement.lang;
       preVoiceValue = inputEl.value;
       commitAfterVoice = false;
       rec.onresult = (ev) => {

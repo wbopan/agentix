@@ -1,6 +1,7 @@
 // Links and images as agents write them: the hub's files (brain paths, file://, machine:/path), the
 // board (sidecar://swarm), other agents (conversation://), embeds, and plain web links with an icon.
 import { apiBase, escapeHtml, settings, sym, unescapeHtml } from "./settings";
+import { t } from "../shared/i18n";
 
 export interface BrainPath { convId: string; relPath: string; fragment: string; query: string }
 
@@ -135,7 +136,7 @@ export function renderAgentEmbedHtml(attrs: string): string | null {
   const fileName = resolved.relPath.split("/").pop() || "widget.html";
   const conv = escapeHtml(resolved.convId), path = escapeHtml(resolved.relPath), url = escapeHtml(resolved.url);
   return `<div class="agent-embed" data-embed-conv="${conv}" data-embed-path="${path}" data-embed-url="${url}">` +
-    `<button class="embed-expand-btn glass" type="button" data-open-artifact-conv="${conv}" data-open-artifact-path="${path}" data-open-artifact-url="${url}" aria-label="Open full screen">` +
+    `<button class="embed-expand-btn glass" type="button" data-open-artifact-conv="${conv}" data-open-artifact-path="${path}" data-open-artifact-url="${url}" aria-label="${escapeHtml(t("Open full screen"))}">` +
     sym("open_in_full", 15) +
     `</button>` +
     `<div class="agent-embed-stage">` +

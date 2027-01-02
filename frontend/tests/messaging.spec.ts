@@ -2020,11 +2020,11 @@ async function runChatEventsTest(browser, baseUrl, outDir) {
       }, { platform: c.platform, payload: { type: "setSession", sessionId: "events-demo-zh", title: "Release", state: "idle", working: false, items: fixtures } });
       await page.waitForTimeout(120);
       const zh = await page.evaluate(() => ({
-        lang: document.documentElement.dataset.lang,
+        lang: document.documentElement.lang,
         seps: [...document.querySelectorAll(".time-sep")].map((el) => el.textContent.trim()),
         events: [...document.querySelectorAll(".chat-event .ev-label")].map((el) => el.textContent.trim()),
       }));
-      assert(zh.lang === "zh" && /^昨天 \d\d:\d\d$/.test(zh.seps[0]) && zh.events[0] === "上下文已压缩" && zh.events[2] === "上下文已回收" && zh.events[3] === "已切换至 Codex GPT-5.4",
+      assert(zh.lang === "zh-Hans" && /^昨天 \d\d:\d\d$/.test(zh.seps[0]) && zh.events[0] === "上下文已压缩" && zh.events[2] === "上下文已回收" && zh.events[3] === "已切换至 Codex GPT-5.4",
         `zh localization check failed: ${JSON.stringify(zh)}`);
     }
 

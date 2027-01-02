@@ -68,6 +68,9 @@ jobs:
           if [[ -d "$bundle/Contents" ]]; then plugins="$bundle/Contents/PlugIns"; fi
           test -d "$plugins/NotificationService.appex"
           python3 scripts/verify-rpath.py "$bundle"
+          for lang in de es fr ja ko zh-Hans zh-Hant; do
+            test -n "$(find "$bundle" -path "*/$lang.lproj/Localizable.strings" -print -quit)" || { echo "no $lang strings in the app"; exit 1; }
+          done
       - uses: actions/setup-node@v4
         if: matrix.name == 'iOS'
         with:

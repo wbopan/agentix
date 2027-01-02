@@ -4,6 +4,7 @@ import {
   detectLang, dirOf, fileBadgeInfo, fmtBytes, fmtDate, parseUnifiedDiff, shortPath, stripAnsi, summarizeJsonlRow,
   type CsvData, type FileMessage, type JsonlRow, type ViewKind, type ViewMode,
 } from "./parsers";
+import { t } from "../shared/i18n";
 
 export interface Heading { id: string; level: number; text: string }
 export interface Inspector { label: string; value: string }
@@ -91,8 +92,8 @@ function PathStrip({ msg }: { msg: FileMessage }) {
         </span>
       </span>
       <span className="fv-tags">
-        {msg.source === "r2" ? <span className="fv-tag fv-tag-accent">Imported attachment</span> : null}
-        {msg.archive && msg.member ? <span className="fv-tag">Archive</span> : null}
+        {msg.source === "r2" ? <span className="fv-tag fv-tag-accent">{t("Imported attachment")}</span> : null}
+        {msg.archive && msg.member ? <span className="fv-tag">{t("Archive file")}</span> : null}
         {(msg.size || 0) > 0 && !msg.isDir ? <span className="fv-tag">{fmtBytes(msg.size)}</span> : null}
       </span>
     </div>
@@ -104,10 +105,10 @@ function ChunkBanner({ msg, position, onChunk }: { msg: FileMessage; position: "
     if (!msg.hasPrev) return null;
     return (
       <div className="fv-chunk-bar">
-        <span>Showing from byte {fmtBytes(msg.offset || 0)}</span>
+        <span>{t("Showing from byte {size}", { size: fmtBytes(msg.offset || 0) })}</span>
         <div className="fv-chunk-actions">
-          <button type="button" className="fv-pill" data-fv-chunk="prev" onClick={() => onChunk("prev")}>Load earlier</button>
-          <button type="button" className="fv-pill" data-fv-chunk="start" onClick={() => onChunk("start")}>Start</button>
+          <button type="button" className="fv-pill" data-fv-chunk="prev" onClick={() => onChunk("prev")}>{t("Load earlier")}</button>
+          <button type="button" className="fv-pill" data-fv-chunk="start" onClick={() => onChunk("start")}>{t("Start")}</button>
         </div>
       </div>
     );
@@ -115,10 +116,10 @@ function ChunkBanner({ msg, position, onChunk }: { msg: FileMessage; position: "
   if (!msg.hasMore) return null;
   return (
     <div className="fv-chunk-bar">
-      <span>Showing up to {fmtBytes(msg.nextOffset || 0)} of {fmtBytes(msg.size || 0)}</span>
+      <span>{t("Showing up to {end} of {size}", { end: fmtBytes(msg.nextOffset || 0), size: fmtBytes(msg.size || 0) })}</span>
       <div className="fv-chunk-actions">
-        <button type="button" className="fv-pill" data-fv-chunk="next" onClick={() => onChunk("next")}>Load more</button>
-        <button type="button" className="fv-pill fv-pill-accent" data-fv-chunk="tail" onClick={() => onChunk("tail")}>Jump to end</button>
+        <button type="button" className="fv-pill" data-fv-chunk="next" onClick={() => onChunk("next")}>{t("Load more")}</button>
+        <button type="button" className="fv-pill fv-pill-accent" data-fv-chunk="tail" onClick={() => onChunk("tail")}>{t("Jump to end")}</button>
       </div>
     </div>
   );
@@ -140,7 +141,7 @@ function CodeView({ text, lang, msg, s, actions }: { text: string; lang: string;
 
   return (
     <>
-      {s.jsonError ? <div className="fv-notice">Invalid JSON ({s.jsonError})</div> : null}
+      {s.jsonError ? <div className="fv-notice">{t("Invalid JSON ({error})", { error: s.jsonError })}</div> : null}
       <ChunkBanner msg={msg} position="top" onChunk={onChunk} />
       <div className={`fv-code-surface${s.wrap ? "" : " nowrap"}`}>
         <div className="fv-code-scroll">
@@ -182,7 +183,7 @@ function MarkdownView({ msg }: { msg: FileMessage }) {
 
 function CsvView({ s, actions }: { s: FileViewState; actions: FileViewActions }) {
   const csv = s.csv;
-  if (!csv || !csv.headers.length) return <div className="empty-state"><div className="empty-title">Empty table</div></div>;
+  if (!csv || !csv.headers.length) return <div className="empty-state"><div className="empty-title">{t("Empty table")}</div></div>;
   const q = s.csvFilter.trim().toLowerCase();
   let rows = q ? csv.rows.filter((r) => r.cells.some((c) => String(c ?? "").toLowerCase().includes(q))) : csv.rows;
   if (s.csvSortCol !== null) {
@@ -206,10 +207,10 @@ function CsvView({ s, actions }: { s: FileViewState; actions: FileViewActions })
       <div className="fv-subbar">
         <div className="fv-search-pill">
           <span className="sym" style={symStyle(15)} aria-hidden="true">search</span>
-          <input type="search" className="fv-filter-input" data-fv-filter="csv" value={s.csvFilter} placeholder="Filter rows"
+          <input type="search" className="fv-filter-input" data-fv-filter="csv" value={s.csvFilter} placeholder={t("Filter rows")}
             onChange={(e) => actions.onFilter("csv", e.target.value)} />
         </div>
-        <span className="fv-stat">{rows.length} rows</span>
+        <span className="fv-stat">{t("{n} rows", { n: rows.length })}</span>
       </div>
       <div className="fv-table-card">
         <div className="fv-table-scroll">
@@ -248,7 +249,7 @@ function CsvView({ s, actions }: { s: FileViewState; actions: FileViewActions })
       {rows.length > visible.length ? (
         <div className="fv-more-wrap">
           <button type="button" className="fv-pill" data-fv-csv-more="1" onClick={actions.onShowMoreCsv}>
-            Show more ({rows.length - visible.length} remaining)
+            {t("Show more ({n} remaining)", { n: rows.length - visible.length })}
           </button>
         </div>
       ) : null}
@@ -287,7 +288,7 @@ function JsonNode({
   const collapsed = !q && (s.jsonCollapsed.has(path) || (depth >= 3 && !s.jsonCollapsed.has(`!${path}`) && keys.length > 12));
   const openTok = isArr ? "[" : "{";
   const closeTok = isArr ? "]" : "}";
-  const meta = isArr ? `${keys.length} items` : `${keys.length} keys`;
+  const meta = t(isArr ? "{n} items" : "{n} keys", { n: keys.length });
   const cap = Math.min(keys.length, 300);
 
   return (
@@ -309,7 +310,7 @@ function JsonNode({
             );
           })}
           {keys.length > cap ? (
-            <div className="fv-jnode"><div className="fv-jrow"><span className="fv-jcaret" /><span className="fv-jmeta">{keys.length - cap} more omitted</span></div></div>
+            <div className="fv-jnode"><div className="fv-jrow"><span className="fv-jcaret" /><span className="fv-jmeta">{t("{n} more omitted", { n: keys.length - cap })}</span></div></div>
           ) : null}
           <div className="fv-jrow"><span className="fv-jcaret" /><span>{closeTok}</span></div>
         </>
@@ -325,11 +326,11 @@ function JsonView({ s, actions }: { s: FileViewState; actions: FileViewActions }
       <div className="fv-subbar">
         <div className="fv-search-pill">
           <span className="sym" style={symStyle(15)} aria-hidden="true">search</span>
-          <input type="search" className="fv-filter-input" data-fv-filter="json" value={s.jsonFilter} placeholder="Search keys or values"
+          <input type="search" className="fv-filter-input" data-fv-filter="json" value={s.jsonFilter} placeholder={t("Search keys or values")}
             onChange={(e) => actions.onFilter("json", e.target.value)} />
         </div>
-        <button type="button" className="fv-pill" data-fv-json-all="expand" onClick={() => actions.onJsonAll("expand")}>Expand</button>
-        <button type="button" className="fv-pill" data-fv-json-all="collapse" onClick={() => actions.onJsonAll("collapse")}>Collapse</button>
+        <button type="button" className="fv-pill" data-fv-json-all="expand" onClick={() => actions.onJsonAll("expand")}>{t("Expand")}</button>
+        <button type="button" className="fv-pill" data-fv-json-all="collapse" onClick={() => actions.onJsonAll("collapse")}>{t("Collapse")}</button>
       </div>
       <div className="fv-tree-card">
         <JsonNode label="root" val={s.jsonData} path="$" isRoot depth={0} s={s} actions={actions} />
@@ -347,10 +348,10 @@ function JsonlView({ s, actions }: { s: FileViewState; actions: FileViewActions 
       <div className="fv-subbar">
         <div className="fv-search-pill">
           <span className="sym" style={symStyle(15)} aria-hidden="true">search</span>
-          <input type="search" className="fv-filter-input" data-fv-filter="jsonl" value={s.jsonlFilter} placeholder="Filter records"
+          <input type="search" className="fv-filter-input" data-fv-filter="jsonl" value={s.jsonlFilter} placeholder={t("Filter records")}
             onChange={(e) => actions.onFilter("jsonl", e.target.value)} />
         </div>
-        <span className="fv-stat">{filtered.length} records</span>
+        <span className="fv-stat">{t("{n} records", { n: filtered.length })}</span>
       </div>
       <div className="fv-jsonl-list">
         {visible.map((r) => {
@@ -376,7 +377,7 @@ function JsonlView({ s, actions }: { s: FileViewState; actions: FileViewActions 
       {filtered.length > visible.length ? (
         <div className="fv-more-wrap">
           <button type="button" className="fv-pill" data-fv-jsonl-more="1" onClick={actions.onShowMoreJsonl}>
-            Show more ({filtered.length - visible.length} remaining)
+            {t("Show more ({n} remaining)", { n: filtered.length - visible.length })}
           </button>
         </div>
       ) : null}
@@ -459,10 +460,10 @@ function DirectoryArchiveView({ msg, s, actions }: { msg: FileMessage; s: FileVi
       <div className="fv-subbar">
         <div className="fv-search-pill">
           <span className="sym" style={symStyle(15)} aria-hidden="true">search</span>
-          <input type="search" className="fv-filter-input" data-fv-filter="dir" value={s.dirFilter} placeholder="Filter items"
+          <input type="search" className="fv-filter-input" data-fv-filter="dir" value={s.dirFilter} placeholder={t("Filter items")}
             onChange={(e) => actions.onFilter("dir", e.target.value)} />
         </div>
-        <span className="fv-stat">{filtered.length} items</span>
+        <span className="fv-stat">{t("{n} items", { n: filtered.length })}</span>
       </div>
       {filtered.length ? (
         <div className="fv-dir-card">
@@ -487,9 +488,9 @@ function DirectoryArchiveView({ msg, s, actions }: { msg: FileMessage; s: FileVi
           })}
         </div>
       ) : (
-        <div className="empty-state"><div className="empty-title">No matching items</div></div>
+        <div className="empty-state"><div className="empty-title">{t("No matching items")}</div></div>
       )}
-      {msg.entriesTruncated ? <div className="fv-notice">Showing first {entries.length} items</div> : null}
+      {msg.entriesTruncated ? <div className="fv-notice">{t("Showing first {n} items", { n: entries.length })}</div> : null}
     </>
   );
 }
@@ -500,18 +501,18 @@ function Overlays({ s, actions }: { s: FileViewState; actions: FileViewActions }
       {s.findOpen ? (
         <div className="fv-find-bar glass" id="fv-find-bar">
           <span className="sym" style={symStyle(15)} aria-hidden="true">search</span>
-          <input id="fv-find-input" type="search" value={s.findQuery} placeholder="Find in file"
+          <input id="fv-find-input" type="search" value={s.findQuery} placeholder={t("Find in file")}
             onChange={(e) => actions.onFindQuery(e.target.value)} />
           <span className="fv-find-count" id="fv-find-count">
             {s.findCount ? `${s.findIndex + 1}/${s.findCount}` : (s.findQuery ? "0" : "")}
           </span>
-          <button type="button" className="fv-icon-btn" data-fv-find-step="-1" aria-label="Previous match" onClick={() => actions.onFindStep(-1)}>
+          <button type="button" className="fv-icon-btn" data-fv-find-step="-1" aria-label={t("Previous match")} onClick={() => actions.onFindStep(-1)}>
             <span className="sym" style={symStyle(16)}>keyboard_arrow_up</span>
           </button>
-          <button type="button" className="fv-icon-btn" data-fv-find-step="1" aria-label="Next match" onClick={() => actions.onFindStep(1)}>
+          <button type="button" className="fv-icon-btn" data-fv-find-step="1" aria-label={t("Next match")} onClick={() => actions.onFindStep(1)}>
             <span className="sym" style={symStyle(16)}>keyboard_arrow_down</span>
           </button>
-          <button type="button" className="fv-icon-btn" data-fv-find-close="1" aria-label="Close" onClick={actions.onFindClose}>
+          <button type="button" className="fv-icon-btn" data-fv-find-close="1" aria-label={t("Close")} onClick={actions.onFindClose}>
             <span className="sym" style={symStyle(16)}>close</span>
           </button>
         </div>
@@ -519,8 +520,8 @@ function Overlays({ s, actions }: { s: FileViewState; actions: FileViewActions }
       {s.tocOpen && s.headings.length ? (
         <div className="fv-toc-card glass" id="fv-toc-card">
           <div className="fv-toc-head">
-            <span>Outline</span>
-            <button type="button" className="fv-icon-btn" data-fv-toc-close="1" aria-label="Close" onClick={actions.onTocClose}>
+            <span>{t("Outline")}</span>
+            <button type="button" className="fv-icon-btn" data-fv-toc-close="1" aria-label={t("Close")} onClick={actions.onTocClose}>
               <span className="sym" style={symStyle(16)}>close</span>
             </button>
           </div>
@@ -536,8 +537,8 @@ function Overlays({ s, actions }: { s: FileViewState; actions: FileViewActions }
           <div className="fv-insp-head">
             <span>{s.inspector.label}</span>
             <div className="fv-insp-actions">
-              <button type="button" className="fv-pill fv-pill-accent" data-fv-copy-insp="1" onClick={actions.onCopyInspector}>Copy</button>
-              <button type="button" className="fv-pill" data-fv-close-insp="1" onClick={actions.onCloseInspector}>Close</button>
+              <button type="button" className="fv-pill fv-pill-accent" data-fv-copy-insp="1" onClick={actions.onCopyInspector}>{t("Copy")}</button>
+              <button type="button" className="fv-pill" data-fv-close-insp="1" onClick={actions.onCloseInspector}>{t("Close")}</button>
             </div>
           </div>
           <div className="fv-insp-val">{s.inspector.value}</div>

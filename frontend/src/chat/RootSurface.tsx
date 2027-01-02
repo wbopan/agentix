@@ -1,5 +1,6 @@
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
+import { t } from "../shared/i18n";
 
 export function ChatPlaceholder({ mode, error, symHtml }: { mode: "loading" | "error"; error?: string; symHtml?: string }) {
   if (mode === "loading") {
@@ -12,9 +13,9 @@ export function ChatPlaceholder({ mode, error, symHtml }: { mode: "loading" | "e
   return (
     <div className="empty-state">
       {symHtml ? <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: symHtml }} /> : null}
-      <div className="empty-title">Couldn&apos;t load</div>
+      <div className="empty-title">{t("Couldn't load")}</div>
       <div className="empty-detail">{error || ""}</div>
-      <button className="empty-retry" type="button" data-retry-load="1">Retry</button>
+      <button className="empty-retry" type="button" data-retry-load="1">{t("Retry")}</button>
     </div>
   );
 }

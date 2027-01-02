@@ -461,7 +461,7 @@ describe("swarmd on Node", () => {
       expect((await get("/api/machines", { Cookie: cookie })).status).toBe(200);
       expect((await get("/api/machines", { Cookie: "agentix_web=nope" })).status).toBe(401);
       expect((await get("/?token=tok", { "X-Forwarded-Proto": "https" })).headers.get("set-cookie")).toContain("Secure");
-      expect(await (await get("/person.json", { Cookie: cookie })).json()).toEqual({ id: "ada", name: "Ada", lang: "en" });
+      expect(await (await get("/person.json", { Cookie: cookie })).json()).toEqual({ id: "ada", name: "Ada", lang: "en", lang_auto: false });
       // The change stream as the Hub's feed socket, signed in by the cookie: requires matching Origin (prevents CSWSH).
       const crossOriginFeed = new WebSocket(base.replace("http", "ws") + "/v1/events?since=-1", {
         headers: { Cookie: cookie, Origin: "http://127.0.0.1:9999" },

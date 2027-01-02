@@ -7,6 +7,7 @@ import { popDetail, pushDetail } from "./nav";
 import { bump, render, S, type Any, type Instr, type Rule } from "./state";
 import { toast } from "./ui";
 import { rangeName } from "./format";
+import { t } from "../shared/i18n";
 
 export const CHANGES = "changes"; // the tree's first row: what changed in the picked days
 const counted = (p: string) => p.endsWith(".md") && p !== "SPEC.md" && p !== "README.md";
@@ -116,7 +117,7 @@ export async function writeFile(path: string, content: string | null, version: s
   } catch (e) {
     if ((e as HttpError).status === 409) {
       await reloadFiles();
-      toast("This file changed since it was opened. It has been reloaded.");
+      toast(t("This file changed since it was opened. It has been reloaded."));
     } else toast((e as Error).message);
     render();
     return false;
@@ -138,7 +139,7 @@ export function scheduleFileSave(path: string, text: string) {
   clearTimeout(fileSaveTimers[path]);
   if (conflictedFiles.has(path) || !f) {
     // Keep the user's newer draft but never arm auto-save against a conflicted or deleted file.
-    d.state = !f ? "error:Deleted elsewhere" : "error:Changed elsewhere";
+    d.state = !f ? "error:" + t("Deleted elsewhere") : "error:" + t("Changed elsewhere");
     bump();
     return;
   }
@@ -150,7 +151,7 @@ export async function saveFileDraft(path: string) {
   clearTimeout(fileSaveTimers[path]);
   if (conflictedFiles.has(path)) {
     const d = S.drafts[path];
-    if (d) { d.state = fileAt(path) ? "error:Changed elsewhere" : "error:Deleted elsewhere"; bump(); }
+    if (d) { d.state = fileAt(path) ? "error:" + t("Changed elsewhere") : "error:" + t("Deleted elsewhere"); bump(); }
     return;
   }
   if (inFlightFileSaves[path]) {
@@ -163,7 +164,7 @@ export async function saveFileDraft(path: string) {
   if (!d || d.text == null || !d.text.trim()) return;
   if (!f) {
     conflictedFiles.add(path);
-    d.state = "error:Deleted elsewhere";
+    d.state = "error:" + t("Deleted elsewhere");
     bump();
     return;
   }
@@ -188,9 +189,9 @@ export async function saveFileDraft(path: string) {
         // flight, so neither timers nor close flushes overwrite the reloaded external version.
         conflictedFiles.add(path);
         clearTimeout(fileSaveTimers[path]);
-        d.state = "error:Changed elsewhere";
+        d.state = "error:" + t("Changed elsewhere");
         await reloadFiles();
-        d.state = fileAt(path) ? "error:Changed elsewhere" : "error:Deleted elsewhere";
+        d.state = fileAt(path) ? "error:" + t("Changed elsewhere") : "error:" + t("Deleted elsewhere");
       } else if (d.text === text) {
         d.state = "error:" + (e as Error).message;
       }
@@ -260,7 +261,7 @@ function setInstructions(g: Any) {
     applyRuleList(g.list);
     return;
   }
-  S.instrError = (g && g.error) || "Failed to load rules.";
+  S.instrError = (g && g.error) || t("Failed to load rules.");
   S.rules = [];
 }
 // Opening one reads it again, so an edit made elsewhere (shared.py, an agent) shows.
@@ -288,7 +289,7 @@ export function scheduleSave(key: string, text: string) {
   if (!x || x.error || x.editable === false) return;
   x.draft = text;
   clearTimeout(saveTimers[key]);
-  if (x.max && utf8(text) > x.max) x.state = `error:Longer than ${kfmt(x.max)} bytes`;
+  if (x.max && utf8(text) > x.max) x.state = "error:" + t("Longer than {n} bytes", { n: kfmt(x.max) });
   else if (!text.trim()) x.state = "editing"; // emptying a file would delete it: never on its own
   else { x.state = "editing"; saveTimers[key] = setTimeout(() => saveInstr(key), 700); }
   bump();
@@ -304,13 +305,13 @@ export async function saveInstr(key: string) {
   const x: Instr | undefined = S.instr[key];
   const text = x && x.draft;
   if (!x || text == null || x.editable === false || !text.trim()) return;
-  if (x.max && utf8(text) > x.max) { x.state = `error:Longer than ${kfmt(x.max)} bytes`; bump(); return; }
+  if (x.max && utf8(text) > x.max) { x.state = "error:" + t("Longer than {n} bytes", { n: kfmt(x.max) }); bump(); return; }
   x.state = "saving";
   bump();
   const run = (async () => {
     try {
       const r = await api<Any>("POST", `/v1/instructions?target=${encodeURIComponent(key)}`, { target: key, text });
-      if (r && r.key && r.key !== key) throw new Error("Saved to the wrong file");
+      if (r && r.key && r.key !== key) throw new Error(t("Saved to the wrong file"));
       x.text = r && typeof r.text === "string" ? r.text : text;
       if (x.draft === text) { x.draft = null; x.state = "saved"; } else x.state = "editing";
     } catch (e) { if (x.draft === text) x.state = "error:" + (e as Error).message; }

@@ -11,6 +11,7 @@ import { api } from "./hub";
 import { connect } from "./stream";
 import { changed, narrow, S } from "./store";
 import { watchSystemThemeTransitions } from "../shared/theme-switch";
+import { setLang } from "../shared/i18n";
 
 watchSystemThemeTransitions();
 
@@ -46,7 +47,11 @@ window.addEventListener("resize", () => {
 });
 
 (async () => {
-  try { S.person = await api("GET", "/person.json"); } catch (_) { /* marks only */ }
+  try {
+    S.person = await api("GET", "/person.json");
+    // A language the person chose goes before the browser's. One detected on the hub's machine does not.
+    if (S.person && !S.person.lang_auto) setLang(S.person.lang);
+  } catch (_) { /* marks only */ }
   try { await loadList(); } catch (e) { S.note = (e as Error).message; }
   go();
   connect();

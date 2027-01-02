@@ -171,8 +171,8 @@ describe("wiki & home bootstrap", () => {
     expect(readFileSync(join(root, "SPEC.md"), "utf8")).toBe("Custom format");
   });
 
-  it("renders shared conversation style across all engines for zh and en", () => {
-    for (const [lang, expectedLanguage] of [["en", "English"], ["zh", "Chinese"]] as const) {
+  it("renders shared conversation style across all engines in every language", () => {
+    for (const [lang, expectedLanguage] of [["en", "English"], ["zh", "Chinese"], ["zh-Hant", "Traditional Chinese"], ["ja", "Japanese"]] as const) {
       const fakeHome = makeTemp();
       installHome(fakeHome, personOf("ada", "Ada", "she", lang));
       const agents = readFileSync(join(fakeHome, "AGENTS.md"), "utf8");
@@ -235,7 +235,7 @@ it("updates rendered home rules on onboarding and subsequent launches without re
   writeFileSync(path, edited + "\nKeep the user's English notes intact.\n");
   savePerson({ user: "user", name: "Ada", pronoun: "they", lang: "zh" }, home);
   expect(readFileSync(path, "utf8")).toContain("Write to Ada in Chinese");
-  expect(JSON.parse(readFileSync(join(home, ".config/agentix/person"), "utf8"))).toMatchObject({ name: "Ada", lang: "zh" });
+  expect(JSON.parse(readFileSync(join(home, ".config/agentix/person"), "utf8"))).toMatchObject({ name: "Ada", lang: "zh", lang_auto: false });
   installHome(home, personOf("user", "Bea", "they", "en"));
   for (const guide of ["AGENTS.md", "PRINCIPLES.md", "MEMORY-RULES.md", ".claude/CLAUDE.md", ".codex/CODEX.md", ".gemini/AGENTS.md"]) {
     const content = readFileSync(join(home, guide), "utf8");

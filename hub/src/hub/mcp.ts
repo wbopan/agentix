@@ -130,7 +130,7 @@ export async function updateWithRecycle(h: Hub, me: Row, args: Row): Promise<{ t
   }
   const { plan, companionChanges } = prepared;
   const res = await sessions.executeSessionRecycle(h, plan, {
-    copied: () => json({ error: say("机器离线，暂无法回收上下文", `machine ${plan.machine} is offline`) }, 503),
+    copied: () => json({ error: say("machine {machine} is offline", { machine: plan.machine }) }, 503),
   });
   if (res.kind === "ok") {
     return {

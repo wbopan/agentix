@@ -28,6 +28,13 @@ struct DisplayChatPane: View {
                 Text("Dark").tag("dark")
             }
             .settingsReset(appearance != SettingsDefaults.appearance) { appearance = SettingsDefaults.appearance }
+            LabeledContent("Language") {
+                HStack(spacing: 12) {
+                    Text(AppLanguage.name(AppLanguage.current))
+                    Button(isMac ? "Open System Settings…" : "Open Settings…") { AppLanguage.openSettings() }
+                        .settingsRowButtons()
+                }
+            }
             LabeledContent("Text size") {
                 Slider(value: step, in: 0...Double(Prefs.textScales.count - 1), step: 1) {
                     Text("Text size")

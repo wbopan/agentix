@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import { readObject, writeAtomic } from "../env/fsx";
 import { marketplace } from "../env/identity";
 import { HOME } from "../env/paths";
+import { LANGUAGES } from "@agentix/protocol";
 import { overlay } from "../overlay";
 import { type Person, type Pronoun, render } from "../text/render";
 import { RESIDENT, residentFiles, residentText, WikiError } from "./wiki";
@@ -56,8 +57,7 @@ export function repoRoot(): string {
 }
 
 export function personOf(user = "user", name = "the user", pronoun: Pronoun = "they", lang = ""): Partial<Person> {
-  const map: Record<string, string> = { zh: "Chinese", en: "English" };
-  const language = map[lang] || lang || "the user's language";
+  const language = (LANGUAGES as Record<string, { name: string } | undefined>)[lang]?.name || lang || "the user's language";
   return { id: user, name, Name: name.slice(0, 1).toUpperCase() + name.slice(1), pronoun, language };
 }
 
@@ -279,7 +279,7 @@ function refreshGuides(home: string, templates: string, next: Partial<Person>): 
     typeof saved.user === "string" ? saved.user : undefined,
     typeof saved.name === "string" ? saved.name : undefined,
     saved.pronoun === "he" || saved.pronoun === "she" ? saved.pronoun : "they",
-    saved.lang === "zh" ? "zh" : "en",
+    typeof saved.lang === "string" ? saved.lang : "en",
   );
   for (const name of [...Object.keys(GUIDES), RULES]) {
     const file = join(home, name);
@@ -296,9 +296,10 @@ function refreshGuides(home: string, templates: string, next: Partial<Person>): 
   }
 }
 
-export function savePerson(identity: { user: string; name: string; pronoun: Pronoun; lang: string }, home = HOME): void {
+export function savePerson(identity: { user: string; name: string; pronoun: Pronoun; lang: string; langAuto?: boolean }, home = HOME): void {
   refreshGuides(home, join(repoRoot(), "home"), personOf(identity.user, identity.name, identity.pronoun, identity.lang));
-  writeAtomic(identityFile(home), JSON.stringify({ ...readObject(identityFile(home)), ...identity }) + "\n", 0o600);
+  const { langAuto = false, ...saved } = identity;
+  writeAtomic(identityFile(home), JSON.stringify({ ...readObject(identityFile(home)), ...saved, lang_auto: langAuto }) + "\n", 0o600);
 }
 
 export function installHome(

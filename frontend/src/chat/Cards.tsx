@@ -3,12 +3,10 @@
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { AgentHelpers } from "./agents";
-import {
-  artifactIcon, fileOutputSub, findCardButton, formatCardCountdown, formatCardRelative,
-  formatClock, L, parseCardTimestampMs, type Lang,
-} from "./format";
+import { artifactIcon, fileOutputSub, findCardButton, formatCardCountdown, formatCardRelative, formatClock, parseCardTimestampMs } from "./format";
 import type { AppState, AttachedOutput, ChatBlock, QuestionItem, QuestionOption, QuestionState } from "./types";
 import type { TrackCardFold } from "./FoldingCard";
+import { t } from "../shared/i18n";
 
 type CardMembers = Pick<AgentHelpers, "agentTextHtml" | "agentNames">;
 
@@ -29,7 +27,6 @@ export interface CardRenderCtx extends CardMembers {
   trackFold: TrackCardFold;
   draftScope: string;
   sessionId: string;
-  lang: Lang;
   sym: (name: string, size?: number) => string;
   resolveMediaUrl: (url: string) => string;
   cachedImgDims: (url: string) => { w: number; h: number } | null;
@@ -80,7 +77,7 @@ function outputImageUrl(o: AttachedOutput, resolveMediaUrl: (u: string) => strin
   return resolved ? resolveMediaUrl(resolved) : "";
 }
 
-function CardTime({ spec, lang }: { spec: Record<string, unknown>; lang: Lang }) {
+function CardTime({ spec }: { spec: Record<string, unknown> }) {
   const ms = parseCardTimestampMs(spec);
   const style = String(spec.style || spec.mode || "clock").toLowerCase();
   const [, setTick] = useState(0);
@@ -103,11 +100,11 @@ function CardTime({ spec, lang }: { spec: Record<string, unknown>; lang: Lang })
     return (
       <span className="icard-time countdown" data-countdown-ts={ms}>
         <ClockSvg />
-        <span>{formatCardCountdown(ms, lang)}</span>
+        <span>{formatCardCountdown(ms)}</span>
       </span>
     );
   }
-  const label = style === "relative" ? formatCardRelative(ms, lang) : formatClock(ms / 1000);
+  const label = style === "relative" ? formatCardRelative(ms) : formatClock(ms / 1000);
   return <span className={`icard-time${style === "relative" ? " relative" : ""}`}><span>{label}</span></span>;
 }
 
@@ -120,12 +117,12 @@ function CardAccessory({ acc, answeredTone, ctx }: { acc: unknown; answeredTone:
     let text = String(a.text || "").trim();
     if (answeredTone && tone === "attention") {
       tone = answeredTone === "danger" ? "negative" : "positive";
-      text = answeredTone === "danger" ? L(ctx.lang, "Declined", "已退回") : L(ctx.lang, "Confirmed", "已确认");
+      text = answeredTone === "danger" ? t("Declined") : t("Confirmed");
     }
     if (!text) return null;
     return <span className={`icard-badge ${tone}`} dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(text, { interactive: false }) }} />;
   }
-  if (a.type === "time") return <CardTime spec={a} lang={ctx.lang} />;
+  if (a.type === "time") return <CardTime spec={a} />;
   return null;
 }
 
@@ -146,7 +143,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
     : (typeof design.answersHeading === "string" ? design.answersHeading.trim() : "");
 
   const receipt = block.receipt || null;
-  const matchedBtn = receipt ? findCardButton(card, receipt.actionId, design, ctx.lang) : null;
+  const matchedBtn = receipt ? findCardButton(card, receipt.actionId, design) : null;
   const answeredStyle = receipt ? (receipt.style || (matchedBtn && matchedBtn.style) || "default") : "";
   const answeredLabel = receipt ? (receipt.doneLabel || (matchedBtn && (matchedBtn.done_label || matchedBtn.doneLabel)) || receipt.label) : "";
 
@@ -281,7 +278,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
           const stopsList = Array.isArray(l?.stops) ? l.stops.map((s) => String(s || "").trim()).filter(Boolean) : [];
           const stopCount = stopsList.length || (Number.isFinite(Number(l?.stops)) ? Math.max(0, Math.min(3, Number(l?.stops))) : 0);
           const stopNote = stopsList.length
-            ? L(ctx.lang, `${stopsList.length} ${stopsList.length === 1 ? "stop" : "stops"}: ${stopsList.join(", ")}`, `${stopsList.length} 站：${stopsList.join("、")}`)
+            ? t(stopsList.length === 1 ? "{n} stop: {names}" : "{n} stops: {names}", { n: stopsList.length, names: stopsList.join(", ") })
             : meta;
           if (!from && !to) return null;
           const dateLines = date.split("\n");
@@ -335,7 +332,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
         bodyParts.push(
           <div key={idx} className="icard-time-row">
             {lbl ? <span className="icard-time-label">{memberText(lbl)}</span> : null}
-            <CardTime spec={b} lang={ctx.lang} />
+            <CardTime spec={b} />
           </div>,
         );
       }
@@ -404,9 +401,9 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
       const savedId = block.msgId ? ctx.localCardChoices.get(block.msgId) : undefined;
       const activeIdx = Math.max(0, normOpts.findIndex((o) => o.id === savedId || (!savedId && o.id === pickDefault)));
       const active = normOpts[activeIdx] || normOpts[0];
-      const recLabel = L(ctx.lang, "Recommended", "推荐");
-      const confirmLbl = String(design.confirm_label || design.confirmLabel || L(ctx.lang, "Confirm", "就这个"));
-      const dismissLbl = String(design.dismiss_label || design.dismissLabel || L(ctx.lang, "Later", "稍后再说"));
+      const recLabel = t("Recommended");
+      const confirmLbl = String(design.confirm_label || design.confirmLabel || t("Confirm"));
+      const dismissLbl = String(design.dismiss_label || design.dismissLabel || t("Later"));
 
       if (answersHeading) {
         bodyParts.push(<div key="d-heading" className="icard-answers-heading">{memberText(answersHeading)}</div>);
@@ -423,7 +420,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
                 return (
                   <button key={o.id} className={`icard-btn ${style}`} type="button"
                     data-icard-msg={block.msgId} data-icard-action={o.id}
-                    data-icard-label={o.label} data-icard-done={L(ctx.lang, `Selected ${o.label}`, `已选择 ${o.label}`)}
+                    data-icard-label={o.label} data-icard-done={t("Selected {label}", { label: o.label })}
                     data-icard-style={style}>
                     {memberText(o.label, false)}
                   </button>
@@ -446,11 +443,11 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
               {normOpts.length > 1 ? (
                 <div className="icard-step-nav">
                   <button type="button" className="icard-radio icard-step-btn"
-                    aria-label={L(ctx.lang, "Previous option", "上一个选项")}
+                    aria-label={t("Previous option")}
                     data-icard-choice-msg={block.msgId} data-icard-choice-id={normOpts[prevIdx].id}>‹</button>
                   <span className="icard-step-count">{activeIdx + 1} / {normOpts.length}</span>
                   <button type="button" className="icard-radio icard-step-btn"
-                    aria-label={L(ctx.lang, "Next option", "下一个选项")}
+                    aria-label={t("Next option")}
                     data-icard-choice-msg={block.msgId} data-icard-choice-id={normOpts[nextIdx].id}>›</button>
                 </div>
               ) : null}
@@ -458,7 +455,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
             {active.note ? <div className="icard-step-note" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.note) }} /> : null}
             {active.tradeoff ? (
               <div className="icard-callout">
-                <strong>{L(ctx.lang, "Trade-off", "取舍")}</strong>
+                <strong>{t("Trade-off")}</strong>
                 <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.tradeoff) }} />
               </div>
             ) : null}
@@ -468,9 +465,9 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
           tailParts.push(
             <div key="d-acts" className="icard-actions">
               <button className="icard-btn quiet" type="button" data-icard-msg={block.msgId} data-icard-action="dismiss"
-                data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{memberText(dismissLbl, false)}</button>
+                data-icard-label={dismissLbl} data-icard-done={t("Deferred")} data-icard-style="default">{memberText(dismissLbl, false)}</button>
               <button className="icard-btn primary" type="button" data-icard-msg={block.msgId} data-icard-action={active.id}
-                data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{memberText(confirmLbl, false)}</button>
+                data-icard-label={active.label} data-icard-done={t("Selected {label}", { label: active.label })} data-icard-style="primary">{memberText(confirmLbl, false)}</button>
             </div>,
           );
         }
@@ -495,7 +492,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
         if (active.tradeoff) {
           bodyParts.push(
             <div key="d-trade" className="icard-callout">
-              <strong>{L(ctx.lang, "Trade-off", "取舍")}</strong>
+              <strong>{t("Trade-off")}</strong>
               <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.tradeoff) }} />
             </div>,
           );
@@ -504,9 +501,9 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
           tailParts.push(
             <div key="d-acts" className="icard-actions">
               <button className="icard-btn quiet" type="button" data-icard-msg={block.msgId} data-icard-action="dismiss"
-                data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{memberText(dismissLbl, false)}</button>
+                data-icard-label={dismissLbl} data-icard-done={t("Deferred")} data-icard-style="default">{memberText(dismissLbl, false)}</button>
               <button className="icard-btn primary" type="button" data-icard-msg={block.msgId} data-icard-action={active.id}
-                data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{memberText(confirmLbl, false)}</button>
+                data-icard-label={active.label} data-icard-done={t("Selected {label}", { label: active.label })} data-icard-style="primary">{memberText(confirmLbl, false)}</button>
             </div>,
           );
         }
@@ -518,7 +515,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
         if (active.tradeoff) {
           bodyParts.push(
             <div key="d-trade" className="icard-callout">
-              <strong>{L(ctx.lang, "Trade-off", "取舍")}</strong>
+              <strong>{t("Trade-off")}</strong>
               <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.tradeoff) }} />
             </div>,
           );
@@ -563,9 +560,9 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
           tailParts.push(
             <div key="d-acts" className="icard-actions">
               <button className="icard-btn quiet" type="button" data-icard-msg={block.msgId} data-icard-action="dismiss"
-                data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{memberText(dismissLbl, false)}</button>
+                data-icard-label={dismissLbl} data-icard-done={t("Deferred")} data-icard-style="default">{memberText(dismissLbl, false)}</button>
               <button className="icard-btn primary" type="button" data-icard-msg={block.msgId} data-icard-action={active.id}
-                data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{memberText(confirmLbl, false)}</button>
+                data-icard-label={active.label} data-icard-done={t("Selected {label}", { label: active.label })} data-icard-style="primary">{memberText(confirmLbl, false)}</button>
             </div>,
           );
         }
@@ -602,7 +599,7 @@ export function AttachedOutputs({ block, ctx }: { block: ChatBlock; ctx: CardRen
     const imgUrl = outputImageUrl(o, ctx.resolveMediaUrl);
     if (imgUrl) {
       const ref = String(o.ref || "").trim();
-      const base = ref.split(/[?#]/)[0].split("/").filter(Boolean).pop() || "Image";
+      const base = ref.split(/[?#]/)[0].split("/").filter(Boolean).pop() || t("Image");
       const thumbUrl = window.SwarmMarkdown?.fsThumbUrl ? window.SwarmMarkdown.fsThumbUrl(imgUrl) : imgUrl;
       imgs.push({
         url: imgUrl,
@@ -685,8 +682,8 @@ export function QuickReplies({ block, state, agents }: { block: ChatBlock; state
   const memberText = cardText(agents);
   const list = Array.isArray(block.replies) ? block.replies : [];
   if (!list.length) return null;
-  const hint = state.fillReply ? L(state.lang, "Send reply / Insert text (⌥-click)", "发送回复 / 填入输入框（⌥ 点击）") :
-    L(state.lang, "Send reply", "发送回复");
+  const hint = state.fillReply ? t("Send reply / Insert text (⌥-click)") :
+    t("Send reply");
   return (
     <div className="qr-row">
       {list.map((r, i) => (
@@ -706,7 +703,7 @@ export function AnsweredCard({ rows, agents }: { rows: { title: string; answer: 
       {rows.map((r, i) => (
         <div key={i} className="question-item">
           {r.title ? <div className="question-title">{memberText(r.title)}</div> : null}
-          <div className={`question-answer${r.answer ? "" : " empty"}`}>{memberText(r.answer || "No answer")}</div>
+          <div className={`question-answer${r.answer ? "" : " empty"}`}>{memberText(r.answer || t("No answer"))}</div>
         </div>
       ))}
     </div>
@@ -845,7 +842,7 @@ export function LiveQuestionCard({
                       <span className="question-mark" dangerouslySetInnerHTML={{ __html: sym(iconName, 20) }} />
                       <span className="question-opt-name">
                         {memberText(name, false)}
-                        {o.recommended ? <span className="question-rec">Recommended</span> : null}
+                        {o.recommended ? <span className="question-rec">{t("Recommended")}</span> : null}
                       </span>
                     </button>
                   );
@@ -859,7 +856,7 @@ export function LiveQuestionCard({
                 rows={1}
                 disabled={sending}
                 data-q-text={free}
-                placeholder={opts.length ? "Other" : "Answer"}
+                placeholder={opts.length ? t("Other") : t("Answer")}
                 defaultValue=""
                 onInput={(e) => {
                   const el = e.currentTarget;
@@ -883,9 +880,9 @@ export function LiveQuestionCard({
       })}
       <div className="question-actions">
         <button className="question-btn" type="button" disabled={sending} data-q-skip={q.id}
-          onClick={() => dispatch({ decline: true }, true)}>Skip</button>
+          onClick={() => dispatch({ decline: true }, true)}>{t("Skip")}</button>
         <button className="question-btn primary" type="button" disabled={sending || !answers} data-q-submit={q.id}
-          onClick={() => { if (answers) dispatch({ answers }); }}>Submit</button>
+          onClick={() => { if (answers) dispatch({ answers }); }}>{t("Submit")}</button>
       </div>
     </div>
   );
@@ -904,7 +901,7 @@ export function ArtifactCard({ block, sessionId, sym }: { block: ChatBlock; sess
       <span className="artifact-card-icon" dangerouslySetInnerHTML={{ __html: sym(icon, 18) }} />
       <span className="artifact-card-name">{art.name}</span>
       {needsReview ? (
-        <span className="artifact-card-review"><span className="artifact-review-dot" /><span>Review</span></span>
+        <span className="artifact-card-review"><span className="artifact-review-dot" /><span>{t("Review")}</span></span>
       ) : null}
       <span className="artifact-card-chev" dangerouslySetInnerHTML={{ __html: sym("chevron_right", 18) }} />
     </button>

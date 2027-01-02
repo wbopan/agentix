@@ -11,6 +11,7 @@ import { agentLabels, looksFor } from "./looks";
 import { addPendingAnnotation, changed, chatCovered, getDraft, routeChat, S, setDraft, type Frame, type PageName, type Route } from "./store";
 import { platform } from "./chat";
 import { retryConnection } from "./stream";
+import { lang, setLang } from "../shared/i18n";
 
 export const PAGES: Record<PageName, string> = { chat: "/app/index.html", channels: "/app/channels.html", wiki: "/app/pages.html" };
 
@@ -199,7 +200,7 @@ function pageMessage(name: PageName, f: Frame, m: bridge.PageOp) {
   switch (m.op) {
     case "ready":
       f.ready = true;
-      f.win?.Page?.init({ page: name === "wiki" ? "memory" : "channels", platform: platform(), launch: {}, top: 0 });
+      f.win?.Page?.init({ page: name === "wiki" ? "memory" : "channels", platform: platform(), lang: lang(), launch: {}, top: 0 });
       break;
     case "api": {
       const asDataURL = Boolean(m.body && m.body.as === "dataURL");
@@ -254,6 +255,13 @@ export function installHost() {
     attachFrame: (name: PageName, win: Window) => { frameFor(name).win = win; },
     getState: () => ({ lightbox: S.lightbox }),
   };
+}
+
+/** First-run setup named a language: the shell and the transcript switch to it at once. */
+export function applyLanguage(tag: unknown) {
+  setLang(tag);
+  changed();
+  reinitChat();
 }
 
 // The chat page learns the window's size class again when it changes.

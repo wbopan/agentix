@@ -3,9 +3,10 @@ import type { DecisionAnswer, LiveDecision } from "@agentix/protocol";
 import { CheckSvg, ChevSvg, InteractiveCard, type CardRenderCtx } from "./Cards";
 import { FoldingCard } from "./FoldingCard";
 import { draftStore } from "./draft-store";
-import { formatCardRelative, formatClock, L, parseCardPress, sameOriginFetchUrl } from "./format";
+import { formatCardRelative, formatClock, parseCardPress, sameOriginFetchUrl } from "./format";
 import { withRequestTimeout } from "./local-request";
 import type { ChatBlock } from "./types";
+import { t } from "../shared/i18n";
 
 const path = (id: string) => sameOriginFetchUrl("/v1/decisions/" + id);
 
@@ -87,7 +88,6 @@ function Decision({ d, ctx, ts, previous }: {
   const sending = useRef(false);
   const [failed, fail] = useState<"rejected" | "unknown" | null>(null);
   const [showAnswer, reveal] = useState(false);
-  const { lang } = ctx;
   const options = d.card_design.options ?? [];
   const open = d.status === "open" || (d.status === "withdrawn" && expanded);
   const ref = d.answer_message_id;
@@ -131,10 +131,10 @@ function Decision({ d, ctx, ts, previous }: {
   const ownerIcon = selfOwner ? "" : ctx.ownerIconHtml(d.owner);
   const clock = ts ? formatClock(ts) : "";
   const pillAnswer = withdrawn
-    ? L(lang, "Withdrawn", "已撤回")
+    ? t("Withdrawn")
     : revised
-      ? L(lang, "Updated", "已更新为新版")
-      : chosenLabel || cleanAnswer || L(lang, "Answered in chat", "已在聊天中回复");
+      ? t("Updated")
+      : chosenLabel || cleanAnswer || t("Answered in chat");
   const canJumpReply = Boolean(ref && !withdrawn && !revised && (d.status !== "answered_tap" || Boolean(cleanAnswer)));
   return <FoldingCard open={open && !deferred} trackFold={ctx.trackFold}
     className={`icard decision live-decision${settled ? " is-settled" : ""}`} data-card-msg={d.message_id}
@@ -161,22 +161,22 @@ function Decision({ d, ctx, ts, previous }: {
       if (buttons[next]) { e.preventDefault(); buttons[next].focus(); }
     }}>
     {!settled && <div className="icard-date-eyebrow decision-meta"><span dangerouslySetInnerHTML={{ __html: ctx.ownerHtml(d.owner) }} />
-      {open && previous && <span>{L(lang, "Updated", "已更新")}</span>}
-      {open && ts && Date.now() / 1000 - ts > 60 ? <time title={new Date(ts * 1000).toLocaleString()}>{formatCardRelative(ts * 1000, lang)}</time> : null}
+      {open && previous && <span>{t("Updated")}</span>}
+      {open && ts && Date.now() / 1000 - ts > 60 ? <time title={new Date(ts * 1000).toLocaleString()}>{formatCardRelative(ts * 1000)}</time> : null}
     </div>}
     {open && deferred ? <strong className="decision-preview">{text(d.question)}</strong> : open ? <>
       {d.card.blocks.map((b, i) => "text" in b && typeof b.text === "string" ?
         <div key={i} className={b.type === "context" ? "icard-sub" : b.text === d.question ? "decision-question" : ""}>
           {markdown(b.text)}
         </div> : null)}
-      {d.see_more && <details><summary>{L(lang, "See more", "查看更多")}</summary>{markdown(d.see_more)}</details>}
+      {d.see_more && <details><summary>{t("See more")}</summary>{markdown(d.see_more)}</details>}
       <div className="icard-radios is-decision">
         {options.map((o, i) => <button key={o.id} type="button" className="icard-radio is-decision"
           disabled={busy} onClick={() => submit({ chose: i })}>
           <span className="icard-decision-key">{String.fromCharCode(65 + i)}</span>
           <span className="icard-radio-content">
             <span className="icard-radio-head"><span className="icard-radio-label">{text(o.label, false)}</span>
-              {o.id === d.card_design.pick_button_id && <span className="icard-rec-pill">{L(lang, "Recommended", "推荐")}</span>}
+              {o.id === d.card_design.pick_button_id && <span className="icard-rec-pill">{t("Recommended")}</span>}
             </span>
             {o.line && <span className="icard-radio-conseq">{text(o.line, false)}</span>}
             {(o.pro || o.con || o.warn) && <span className="icard-radio-tags">
@@ -189,20 +189,20 @@ function Decision({ d, ctx, ts, previous }: {
         </button>)}
       </div>
       {typeof earlier === "string" && earlier && !draft && <details className="decision-previous">
-        <summary>{L(lang, "Unsent reply to the previous question", "上一版问题的未发送回复")}</summary>
+        <summary>{t("Unsent reply to the previous question")}</summary>
         <blockquote>{earlier}</blockquote>
         {d.allow_custom_reply && <button className="icard-btn default" disabled={busy}
-          onClick={() => { edit(earlier); store.write(earlier); }}>{L(lang, "Use this reply", "使用此回复")}</button>}
+          onClick={() => { edit(earlier); store.write(earlier); }}>{t("Use this reply")}</button>}
       </details>}
       {d.allow_custom_reply && <div className="icard-actions">
-        <textarea rows={1} aria-label={L(lang, "Write a reply", "自定义回复")} placeholder={L(lang, "Write a reply", "自定义回复")} value={draft}
+        <textarea rows={1} aria-label={t("Write a reply")} placeholder={t("Write a reply")} value={draft}
           onChange={e => { edit(e.target.value); store.write(e.target.value || undefined); }} disabled={busy} />
         <button type="button" data-card-submit="" className="icard-btn primary" disabled={busy || tooLong || !custom}
-          onClick={() => submit({ text: draft.trim() })}>{L(lang, "Send", "发送")}</button>
+          onClick={() => submit({ text: draft.trim() })}>{t("Send")}</button>
       </div>}
-      {tooLong && <span role="alert">{L(lang, "Maximum 8192 UTF-8 bytes", "回复不能超过 8192 字节")}</span>}
-      {failed && <span role="alert">{failed === "rejected" ? L(lang, "Reply rejected. Check the options.", "回复未被接受，请核对选项。") :
-        L(lang, "Could not confirm reply. Check the card before trying again.", "未能确认回复，请核对卡片后重试。")}</span>}
+      {tooLong && <span role="alert">{t("Maximum 8192 UTF-8 bytes")}</span>}
+      {failed && <span role="alert">{failed === "rejected" ? t("Reply rejected. Check the options.") :
+        t("Could not confirm reply. Check the card before trying again.")}</span>}
     </> : <details className="decision-receipt">
       <summary className="decision-pill">
         <span className={`decision-pill-ico ${withdrawn || revised ? "is-muted" : "is-ok"}`}>
@@ -211,7 +211,7 @@ function Decision({ d, ctx, ts, previous }: {
         {ownerIcon && <span className="decision-pill-who" title={ctx.agentNames("@" + d.owner)}
           dangerouslySetInnerHTML={{ __html: ownerIcon }} />}
         <span className="decision-pill-body">
-          {d.status === "closed_by_agent" && <span className="decision-pill-prefix">{L(lang, "Agent note", "助手记录")}</span>}
+          {d.status === "closed_by_agent" && <span className="decision-pill-prefix">{t("Agent note")}</span>}
           <span className="decision-pill-ans">{text(pillAnswer, false)}</span>
           <span className="decision-pill-sep" aria-hidden="true">·</span>
           <span className="decision-pill-q">{text(d.question, false)}</span>
@@ -238,13 +238,13 @@ function Decision({ d, ctx, ts, previous }: {
         {revised && draft && <blockquote className="decision-answer-quote">{draft}</blockquote>}
         {withdrawn && <div className="decision-receipt-actions">
           <button type="button" className="icard-btn default" onClick={() => expand(true)}>
-            {L(lang, "Answer anyway", "仍要回答")}
+            {t("Answer anyway")}
           </button>
         </div>}
         {canJumpReply && <div className="decision-receipt-actions">
           <button type="button" className="decision-jump-btn" data-answer-ref={ref} onClick={() => {
             if (!ctx.scrollToItem(ref!)) reveal(v => !v);
-          }}>{L(lang, "View reply", "查看原消息")}</button>
+          }}>{t("View reply")}</button>
         </div>}
         {showAnswer && cleanAnswer && <blockquote ref={quote} className="decision-answer-quote" data-answer-ref={ref}>
           {text(cleanAnswer)}
@@ -252,7 +252,7 @@ function Decision({ d, ctx, ts, previous }: {
       </div>
     </details>}
     {open && <button className="decision-later" type="button" aria-expanded={!deferred} disabled={busy} onClick={() => defer(!deferred)}>
-      {deferred ? L(lang, "Resume", "继续回答") : L(lang, "Not now", "稍后回答")}
+      {deferred ? t("Resume") : t("Not now")}
     </button>}
   </FoldingCard>;
 }
@@ -396,11 +396,11 @@ export function DecisionStack({ block, ctx, daySep }: { block: ChatBlock; ctx: C
       {cards?.map(d => <Decision key={d.message_id} d={d} ctx={ctx} ts={block.item?.ts} previous={revisions.current.get(d.message_id)} />)}
       {cards?.length === 0 && block.card && <InteractiveCard block={block} ctx={ctx} />}
       {failed ? <div role="alert">
-        {L(ctx.lang, "Decision unavailable", "暂时无法读取决策")}{" "}
+        {t("Decision unavailable")}{" "}
         <button type="button" className="icard-btn default" onClick={() => { fail(false); retry(n => n + 1); }}>
-          {L(ctx.lang, "Retry", "重试")}
+          {t("Retry")}
         </button>
-      </div> : waiting && <span className="spinner sm" role="status" aria-label={L(ctx.lang, "Loading decision", "正在加载决策")} />}
+      </div> : waiting && <span className="spinner sm" role="status" aria-label={t("Loading decision")} />}
     </div>
   </>;
 }

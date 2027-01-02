@@ -1557,14 +1557,15 @@ test("first-run setup opens the chosen engine and stays dismissed on return", as
     const setup = page.getByRole("region", { name: "First run" });
     await expect(setup).toContainText("automatic memory updates use your coding engine’s quota");
     await setup.getByLabel("Name").fill("Ada");
-    await setup.getByLabel("Replies").selectOption("zh");
+    await setup.getByLabel("Language").selectOption("zh-Hant");
     await setup.getByLabel("Engine").selectOption("codex");
     await setup.getByRole("button", { name: "Launch Setup Agent" }).click();
     await expect(page).toHaveURL(/#\/chat\/conv-\d+$/);
     expect(fresh.sessions.get(page.url().split("#/chat/")[1])?.engine).toBe("codex");
     const response = page.waitForResponse(r => r.url().endsWith("/v1/onboarding"));
     await page.goto(fresh.url + "/#/chat/home-everything");
-    expect(await (await response).json()).toMatchObject({ completed: true, person: { name: "Ada", lang: "zh" } });
+    expect(await (await response).json()).toMatchObject({ completed: true, person: { name: "Ada", lang: "zh-Hant", lang_auto: false } });
+    await expect(page.locator("html")).toHaveAttribute("lang", "zh-Hant");
     await expect(setup).toHaveCount(0);
   } finally { await fresh.close(); }
 });
@@ -1583,4 +1584,22 @@ test("a failed first-run status request after Skip does not bring the welcome ba
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(setup).toHaveCount(0);
   } finally { await fresh.close(); }
+});
+
+test("the client follows the browser's language unless the person chose one", async ({ browser }) => {
+  const open = async (lang: string, langAuto: boolean) => {
+    const board = await startHub({ id: "ada", name: "Ada", lang, langAuto });
+    const context = await browser.newContext({ locale: "fr-FR" });
+    const page = await context.newPage();
+    try {
+      // The sign-in page comes from the Hub, before any script.
+      await page.goto(board.url);
+      const signInButton = await page.getByRole("button").first().innerText();
+      await page.goto(board.url + "/?token=" + encodeURIComponent(board.token));
+      await expect(page.locator("#draft")).toBeVisible();
+      return { signInButton, lang: await page.locator("html").getAttribute("lang"), placeholder: await page.locator("#draft").getAttribute("placeholder") };
+    } finally { await context.close(); await board.close(); }
+  };
+  expect(await open("ja", true)).toEqual({ signInButton: "Se connecter", lang: "fr", placeholder: "Posez votre question" });
+  expect(await open("ja", false)).toEqual({ signInButton: "サインイン", lang: "ja", placeholder: "何でも聞いてください" });
 });

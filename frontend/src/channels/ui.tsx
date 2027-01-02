@@ -10,6 +10,7 @@ import { C, chip, clock, dayLabel, look, rangeOf, RANGES, recips, S, type Post }
 import { els, motion, subscribe, version } from "./dom";
 import { zoomButton } from "./graph";
 import { pickPost, select, setForce, setHours, setLevel, setPerson, setSilent } from "./sync";
+import { t } from "../shared/i18n";
 
 const usePart = (part: Parameters<typeof version>[0]) => useSyncExternalStore(subscribe, () => version(part));
 
@@ -18,8 +19,8 @@ function ChannelList() {
   usePart("channels");
   return (
     <div id="chlist">
-      <button className={`ch all${S.channel ? "" : " on"}`} data-ch="" onClick={() => select("")}><span className="n">All Channels</span></button>
-      <div className="chhead">{rangeOf(C.hours).label}</div>
+      <button className={`ch all${S.channel ? "" : " on"}`} data-ch="" onClick={() => select("")}><span className="n">{t("All Channels")}</span></button>
+      <div className="chhead">{t(rangeOf(C.hours).label)}</div>
       {S.channels.map((c) => (
         <button key={c.name} className={`ch${c.name === S.channel ? " on" : ""}`} data-ch={c.name} title={c.name} onClick={() => select(c.name)}>
           <span className="n">{c.name}</span>
@@ -77,7 +78,7 @@ function Posts() {
   let inner: React.ReactNode;
   if (S.loading) inner = <div className="wait waits"><span className="spinner" /></div>;
   else if (S.error) inner = <div className="empty">{S.error}</div>;
-  else if (!S.posts.length) inner = <div className="empty">No Posts</div>;
+  else if (!S.posts.length) inner = <div className="empty">{t("No Posts")}</div>;
   else {
     const rows: React.ReactNode[] = [];
     let lastDay = "";
@@ -134,33 +135,33 @@ function GraphControls() {
   };
   return (
     <>
-      <button id="gset" className={open ? "on" : undefined} aria-label="Graph Settings" onClick={toggle}>{SETTINGS_ICON}</button>
-      <div id="grange" role="radiogroup" aria-label="Time Range">
+      <button id="gset" className={open ? "on" : undefined} aria-label={t("Graph Settings")} onClick={toggle}>{SETTINGS_ICON}</button>
+      <div id="grange" role="radiogroup" aria-label={t("Time Range")}>
         {RANGES.map((r) => (
           <button key={r.hours} role="radio" data-hours={r.hours} className={r.hours === C.hours ? "on" : undefined}
             aria-checked={r.hours === C.hours ? "true" : "false"} onClick={() => setHours(r.hours)}>{r.short}</button>
         ))}
       </div>
       <div id="gcard" ref={(el) => { if (el && !el.dataset.motionInit) { el.dataset.motionInit = "1"; el.hidden = true; } }}>
-        <div className="gsec">Agents</div>
-        <div className="seg" role="radiogroup" aria-label="Agents Shown">
+        <div className="gsec">{t("Agents")}</div>
+        <div className="seg" role="radiogroup" aria-label={t("Agents Shown")}>
           {LEVELS.map(([lv, label]) => (
-            <button key={lv} data-level={lv} className={C.level === lv ? "on" : undefined} onClick={() => setLevel(lv)}>{label}</button>
+            <button key={lv} data-level={lv} className={C.level === lv ? "on" : undefined} onClick={() => setLevel(lv)}>{t(label)}</button>
           ))}
         </div>
-        <label className="grow"><span>Agents Without Posts</span><input type="checkbox" id="g-silent" className="sw" checked={C.silent} onChange={(e) => setSilent(e.target.checked)} /></label>
-        <label className="grow"><span>Show Me</span><input type="checkbox" id="g-person" className="sw" checked={!!C.person} onChange={(e) => setPerson(e.target.checked)} /></label>
-        <div className="gsec">Forces</div>
+        <label className="grow"><span>{t("Agents Without Posts")}</span><input type="checkbox" id="g-silent" className="sw" checked={C.silent} onChange={(e) => setSilent(e.target.checked)} /></label>
+        <label className="grow"><span>{t("Show Me")}</span><input type="checkbox" id="g-person" className="sw" checked={!!C.person} onChange={(e) => setPerson(e.target.checked)} /></label>
+        <div className="gsec">{t("Forces")}</div>
         {FORCES.map(([k, label, min, max, step]) => (
-          <label key={k} className="grow"><span>{label}</span>
+          <label key={k} className="grow"><span>{t(label)}</span>
             <input type="range" id={`g-${k}`} min={min} max={max} step={step} value={C[k]} onChange={(e) => setForce(k, Number(e.target.value))} />
           </label>
         ))}
       </div>
       <div id="zoom">
-        <button data-z="out" aria-label="Zoom Out" onClick={() => zoomButton("out")}>−</button>
-        <button data-z="fit" aria-label="Fit" onClick={() => zoomButton("fit")}>{FIT_ICON}</button>
-        <button data-z="in" aria-label="Zoom In" onClick={() => zoomButton("in")}>+</button>
+        <button data-z="out" aria-label={t("Zoom Out")} onClick={() => zoomButton("out")}>−</button>
+        <button data-z="fit" aria-label={t("Fit")} onClick={() => zoomButton("fit")}>{FIT_ICON}</button>
+        <button data-z="in" aria-label={t("Zoom In")} onClick={() => zoomButton("in")}>+</button>
       </div>
     </>
   );
@@ -171,8 +172,8 @@ function GraphControls() {
 export function App() {
   return (
     <>
-      <nav id="chans" className="card" aria-label="Channels"><ChannelList /></nav>
-      <section id="seq" className="card" aria-label="Sequence">
+      <nav id="chans" className="card" aria-label={t("Channels")}><ChannelList /></nav>
+      <section id="seq" className="card" aria-label={t("Sequence")}>
         <div id="seqscroll" ref={(el) => { if (el) els.seqScroll = el; }}>
           <div id="seqcanvas" ref={(el) => { if (el) els.seqCanvas = el; }}>
             <div id="band" ref={(el) => { if (el) els.seqBand = el; }} />
@@ -182,14 +183,14 @@ export function App() {
         </div>
         <div id="lanebox"><div id="lanes" ref={(el) => { if (el) els.lanesEl = el; }} /></div>
       </section>
-      <section id="graph" className="card" aria-label="Agents" ref={(el) => { if (el) els.graphEl = el; }}>
+      <section id="graph" className="card" aria-label={t("Agents")} ref={(el) => { if (el) els.graphEl = el; }}>
         <div id="gview" ref={(el) => { if (el) els.gview = el; }}>
           <svg id="links" aria-hidden="true" ref={(el) => { if (el) els.linksEl = el; }} />
           <div id="nodes" ref={(el) => { if (el) els.nodesEl = el; }} />
         </div>
         <GraphControls />
       </section>
-      <section id="timeline" aria-label="Posts" ref={(el) => { if (el) els.tlEl = el; }}><Posts /></section>
+      <section id="timeline" aria-label={t("Posts")} ref={(el) => { if (el) els.tlEl = el; }}><Posts /></section>
     </>
   );
 }

@@ -1168,7 +1168,7 @@ struct PaneOverviewView: View {
 
     private func sectionHeader(_ title: String, count: Int? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title)
+            Text(title.localized)
                 .font(.ui(size: 13.5, weight: .semibold))
                 .foregroundStyle(Color.ink2)
             Spacer(minLength: 0)

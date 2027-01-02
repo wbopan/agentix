@@ -217,7 +217,7 @@ final class PageWebHost {
         if let v = d.string(forKey: "memoryFile") { launch["file"] = v }
         if let v = d.string(forKey: "memoryDays") { launch["days"] = v }
         launch.merge(launchExtra) { _, new in new }
-        let opts: [String: Any] = ["page": page, "tab": tab, "theme": theme, "platform": isMac ? "mac" : "ios", "windowActive": windowActive, "launch": launch, "top": Double(top)]
+        let opts: [String: Any] = ["page": page, "tab": tab, "theme": theme, "platform": isMac ? "mac" : "ios", "lang": AppLanguage.current, "windowActive": windowActive, "launch": launch, "top": Double(top)]
         let json = (try? JSONSerialization.data(withJSONObject: opts)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
         webView.evaluateJavaScript("Page.init(\(json))")
     }

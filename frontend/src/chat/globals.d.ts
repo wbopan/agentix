@@ -3,6 +3,7 @@
 import type { bridge } from "@agentix/protocol";
 import type { SwarmMarkdownApi } from "../markdown/index";
 import type { Badge } from "../shared/badge";
+import type { I18nGlobal } from "../shared/i18n";
 
 export interface SwarmMotionGlobal {
   swap(el: Element | null): void;
@@ -68,6 +69,7 @@ export interface SwarmChatGlobal {
 
 declare global {
   interface Window {
+    AgentixI18n: I18nGlobal;
     webkit?: { messageHandlers?: Record<string, { postMessage(msg: unknown): void }> };
     SwarmMarkdown: SwarmMarkdownApi;
     SwarmMotion?: SwarmMotionGlobal;

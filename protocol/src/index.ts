@@ -9,8 +9,10 @@
 //   api        app requests and local push payloads
 //   usage      Settings > Usage
 //   telemetry  the app's telemetry
+//   lang       the languages shown to the person, locale matching, catalog lookup
 //   bridge     the native app <-> web page bridge (WKWebView message handlers and SwarmChat.receive)
 
+export * from "./lang";
 export * from "./parse";
 export * from "./messaging";
 export * from "./bubbles";

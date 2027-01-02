@@ -3,6 +3,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { CAT_COLOR, CATS, classify, clockOf, detail, shortMoney, shortSpan } from "./detail";
 import { changed, type ContextUsage, type ShellItem, type Timeline72h } from "./store";
+import { t } from "../shared/i18n";
 
 function TimelineSvg({ t72, ctxMax, liveItems }: { t72: Timeline72h; ctxMax: number; liveItems: ShellItem[] }) {
   const d = detail();
@@ -130,7 +131,7 @@ function TimelineSvg({ t72, ctxMax, liveItems }: { t72: Timeline72h; ctxMax: num
       {recs.map((r, i) => cut(r, i, "#00A3A3", "R"))}
       {comps.map((c, i) => cut(c, i, "#E07A00", "C", "2.5 2.2"))}
       {ticks.map((ts) => <text key={ts} x={xOfTs(ts).toFixed(1)} y={H - 3} textAnchor="middle" fontSize="9.5" fill="currentColor" fillOpacity="0.45">{clockOf(ts)}</text>)}
-      <text x={svgW - 2} y={H - 3} textAnchor="end" fontSize="9.5" fontWeight="600" fill="currentColor" fillOpacity="0.68">Now</text>
+      <text x={svgW - 2} y={H - 3} textAnchor="end" fontSize="9.5" fontWeight="600" fill="currentColor" fillOpacity="0.68">{t("Now")}</text>
     </svg>
   );
 }
@@ -158,7 +159,7 @@ export function TimelineBand({ t72, ctx, items }: { t72: Timeline72h | null | un
     <div className="ad-tl-band">
       <div className="ad-tl-bar">
         <div className="ad-tl-left">
-          <span className="ad-tl-title">Trajectory &amp; Spend</span>
+          <span className="ad-tl-title">{t("Trajectory & Spend")}</span>
           <div className="ad-segs">
             {[6, 24, 72].map((h) => <button key={h} type="button" className={`ad-seg${d.windowHrs === h ? " active" : ""}`} onClick={() => setWindow(h)}>{h}h</button>)}
           </div>
@@ -166,10 +167,10 @@ export function TimelineBand({ t72, ctx, items }: { t72: Timeline72h | null | un
             {([[300, "5m"], [900, "15m"], [3600, "1h"]] as const).map(([sec, lbl]) => <button key={sec} type="button" className={`ad-seg${d.granSec === sec ? " active" : ""}`} onClick={() => setGrain(sec)}>{lbl}</button>)}
           </div>
           <div className="ad-dot-key">
-            {CATS.map(([k, lbl, col]) => <span key={k} className="ad-dk"><i style={{ background: col }} />{lbl}</span>)}
+            {CATS.map(([k, lbl, col]) => <span key={k} className="ad-dk"><i style={{ background: col }} />{t(lbl)}</span>)}
           </div>
         </div>
-        <span className="ad-tl-meta">{shortSpan(t72.workingSeconds24h || 0)} active</span>
+        <span className="ad-tl-meta">{t("{time} active", { time: shortSpan(t72.workingSeconds24h || 0) })}</span>
       </div>
       <div className="ad-chart-scroll" ref={scroller}><TimelineSvg t72={t72} ctxMax={(ctx && ctx.max) || 0} liveItems={items} /></div>
     </div>

@@ -5,6 +5,7 @@ import type { Badge as BadgeApi } from "../shared/badge";
 const Badge: typeof BadgeApi = window.Badge;
 import { esc, pad } from "../shared/html";
 import { call, get, post } from "../shared/page-bridge";
+import { date, t } from "../shared/i18n";
 
 export interface Post {
   seq: number;
@@ -167,7 +168,7 @@ export const clock = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 export function dayLabel(d: Date) {
   const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const n = Math.round((day(new Date()) - day(d)) / 86400000);
-  if (n === 0) return "Today";
-  if (n === 1) return "Yesterday";
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  if (n === 0) return t("Today");
+  if (n === 1) return t("Yesterday");
+  return date(d);
 }

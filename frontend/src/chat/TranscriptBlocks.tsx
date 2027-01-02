@@ -10,11 +10,12 @@ import { DecisionStack } from "./DecisionStack";
 import { AnsweredCard, ArtifactCard, AttachedOutputs, InteractiveCard, QuickReplies, type CardRenderCtx } from "./Cards";
 import { WidgetBlock, type WidgetRenderCtx } from "./WidgetCard";
 import {
-  boardBody, boardWho, failureLabel, formatClock, formatHoverTimestamp, formatNote, L as LBase, MONTHS_EN,
+  boardBody, boardWho, failureLabel, formatClock, formatHoverTimestamp, formatNote, 
   splitLeadingQuote, timeSepLabel,
 } from "./format";
 import { statusGlyph } from "./phases";
 import type { AppState, BoardPost, ChatBlock, ChatItem, RenderCtx, ToolStep } from "./types";
+import { date, t } from "../shared/i18n";
 
 export const HOVER_COPY_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
 export const HOVER_CHECK_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
@@ -161,9 +162,9 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
   }
   const images = allImages.filter((_, i) => !claimedImages.has(i));
 
-  const sep = timeSepLabel(item.ts, since, appState.lang);
+  const sep = timeSepLabel(item.ts, since);
   const clock = formatClock(item.ts);
-  const hoverTs = formatHoverTimestamp(item.ts, appState.lang);
+  const hoverTs = formatHoverTimestamp(item.ts);
   let headerWhoHtml = "";
   if (citedText && item.sender) {
     const ref = agents.agentRef(boardWho(item.sender));
@@ -291,8 +292,8 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
               const style: CSSProperties | undefined = box ? { width: `${box.w}px`, height: `${box.h}px` } : undefined;
               return (
                 <button key={idx} className={`user-media-tile${box ? " sized" : ""}`} type="button"
-                  data-media-idx={idx} aria-label={m.name || "Image"} style={style}>
-                  <img src={thumb} alt={m.name || "Image"} loading="lazy" />
+                  data-media-idx={idx} aria-label={m.name || t("Image")} style={style}>
+                  <img src={thumb} alt={m.name || t("Image")} loading="lazy" />
                 </button>
               );
             })}
@@ -342,14 +343,14 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
                           type="button"
                           className="user-quote-media"
                           data-ann-img={group.regionImage.full}
-                          aria-label={`Preview ${sourceText || "Region"}`}
+                          aria-label={t("Preview {name}", { name: sourceText || t("Region") })}
                         >
-                          <img src={group.regionImage.thumb} alt={sourceText || "Region"} loading="lazy" />
+                          <img src={group.regionImage.thumb} alt={sourceText || t("Region")} loading="lazy" />
                           {sourceText ? <span className="user-quote-media-label">{sourceText}</span> : null}
                         </button>
                       ) : (
                         <div className="user-quote-pill">
-                          <span className="user-quote-source">{sourceText || ann.attachmentName || "Region"}</span>
+                          <span className="user-quote-source">{sourceText || ann.attachmentName || t("Region")}</span>
                         </div>
                       )}
                     </div>
@@ -359,7 +360,7 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
                       {showSource ? <span className="user-quote-source">{sourceText}</span> : null}
                       {hasTextQuote ? <span className="user-quote-body" dangerouslySetInnerHTML={{ __html: annQuoteHtml }} /> : null}
                       {hasTextQuote ? (
-                        <span className="user-quote-toggle" role="button" tabIndex={0} aria-label="Toggle quote"
+                        <span className="user-quote-toggle" role="button" tabIndex={0} aria-label={t("Toggle quote")}
                           aria-expanded={isOpen ? "true" : "false"} dangerouslySetInnerHTML={{ __html: QUOTE_CHEVRON_SVG }} />
                       ) : null}
                     </div>
@@ -370,19 +371,19 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
                         <div className={`user-text${citedText ? " has-cite" : ""}`} dangerouslySetInnerHTML={{ __html: bubbleHtml }} />
                         {bubbleKey ? (
                           <button className="user-more" type="button" data-user-more={bubbleKey}>
-                            <span className="more">Show More</span>
-                            <span className="less">Show Less</span>
+                            <span className="more">{t("Show More")}</span>
+                            <span className="less">{t("Show Less")}</span>
                           </button>
                         ) : null}
                       </div>
                       <span className="user-tail" aria-hidden="true" dangerouslySetInnerHTML={{ __html: USER_TAIL_SVG }} />
-                      <div className="msg-hover-bar user-hover-bar" role="toolbar" aria-label="Message actions">
+                      <div className="msg-hover-bar user-hover-bar" role="toolbar" aria-label={t("Message actions")}>
                         <div className="msg-hover-pill glass">
                           {!appState.readOnly ? (
-                            <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
+                            <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label={t("Reply to message")} title={t("Reply to message")}
                               dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
                           ) : null}
-                          <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label="Copy" title="Copy"
+                          <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label={t("Copy")} title={t("Copy")}
                             dangerouslySetInnerHTML={{ __html: HOVER_COPY_SVG }} />
                         </div>
                       </div>
@@ -399,7 +400,7 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
             {hasDetachedQuote ? (
               <div className={`user-quote-pill user-quote-fold${quoteIsOpen ? " open" : ""}`} data-quote-fold={quoteFoldKey}>
                 <span className="user-quote-body" dangerouslySetInnerHTML={{ __html: quoteHtml }} />
-                <span className="user-quote-toggle" role="button" tabIndex={0} aria-label="Toggle quote"
+                <span className="user-quote-toggle" role="button" tabIndex={0} aria-label={t("Toggle quote")}
                   aria-expanded={quoteIsOpen ? "true" : "false"} dangerouslySetInnerHTML={{ __html: QUOTE_CHEVRON_SVG }} />
               </div>
             ) : null}
@@ -407,19 +408,19 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
               <div className={`user-text${citedText ? " has-cite" : ""}`} dangerouslySetInnerHTML={{ __html: textHtml }} />
               {id ? (
                 <button className="user-more" type="button" data-user-more={id}>
-                  <span className="more">Show More</span>
-                  <span className="less">Show Less</span>
+                  <span className="more">{t("Show More")}</span>
+                  <span className="less">{t("Show Less")}</span>
                 </button>
               ) : null}
             </div>
             <span className="user-tail" aria-hidden="true" dangerouslySetInnerHTML={{ __html: USER_TAIL_SVG }} />
-            <div className="msg-hover-bar user-hover-bar" role="toolbar" aria-label="Message actions">
+            <div className="msg-hover-bar user-hover-bar" role="toolbar" aria-label={t("Message actions")}>
               <div className="msg-hover-pill glass">
                 {!appState.readOnly ? (
-                  <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
+                  <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label={t("Reply to message")} title={t("Reply to message")}
                     dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
                 ) : null}
-                <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label="Copy" title="Copy"
+                <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label={t("Copy")} title={t("Copy")}
                   dangerouslySetInnerHTML={{ __html: HOVER_COPY_SVG }} />
               </div>
             </div>
@@ -433,8 +434,8 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
 
 function AgentBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env: BlockRenderEnv }) {
   const item = block.item!;
-  const day = ctx.afterSource ? "" : timeSepLabel(item.ts, ctx.since, env.appState.lang);
-  const hoverTs = formatHoverTimestamp(item.ts, env.appState.lang);
+  const day = ctx.afterSource ? "" : timeSepLabel(item.ts, ctx.since);
+  const hoverTs = formatHoverTimestamp(item.ts);
   const html = window.SwarmMarkdown.renderBubble(item.text || "");
   return (
     <>
@@ -443,15 +444,15 @@ function AgentBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
         <div className="agent-body md" dangerouslySetInnerHTML={{ __html: html }} />
         {html && hoverTs ? <div className="msg-hover-ts" data-ts-label={hoverTs} aria-hidden="true" /> : null}
         {html ? (
-          <div className="msg-hover-bar" role="toolbar" aria-label="Message actions">
+          <div className="msg-hover-bar" role="toolbar" aria-label={t("Message actions")}>
             <div className="msg-hover-pill glass">
               {!env.appState.readOnly ? (
-                <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
+                <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label={t("Reply to message")} title={t("Reply to message")}
                   dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
               ) : null}
-              <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label="Copy" title="Copy"
+              <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label={t("Copy")} title={t("Copy")}
                 dangerouslySetInnerHTML={{ __html: HOVER_COPY_SVG }} />
-              <button className="msg-hover-btn" type="button" data-hover-action="more" aria-label="More" title="More"
+              <button className="msg-hover-btn" type="button" data-hover-action="more" aria-label={t("More")} title={t("More")}
                 dangerouslySetInnerHTML={{ __html: HOVER_MORE_SVG }} />
             </div>
           </div>
@@ -462,9 +463,6 @@ function AgentBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
 }
 
 function EventBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env: BlockRenderEnv }) {
-  const lang = env.appState.lang;
-  const isZh = lang === "zh";
-  const L = (en: string, zh: string) => LBase(lang, en, zh);
   const ev = String(block.event || "notice");
   const safeEv = /^[a-z0-9_-]+$/i.test(ev) ? ev : "notice";
   const meta = (block.meta && typeof block.meta === "object") ? block.meta : null;
@@ -472,43 +470,41 @@ function EventBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
 
   let label = raw;
   if (ev === "compacted") {
-    label = (!raw || raw === "Context compacted" || raw === "上下文已压缩") ? L("Context compacted", "上下文已压缩") : raw;
+    label = t("Context compacted");
   } else if (ev === "recycled") {
-    label = (!raw || raw === "Context recycled" || raw === "上下文已回收") ? L("Context recycled", "上下文已回收") : raw;
+    label = t("Context recycled");
   } else if (ev === "moved") {
     const target = meta && (meta.to_model || meta.to_engine);
-    if (!raw || /^Moved from /i.test(raw) || /^Switched to /i.test(raw) || raw === "Switched session engine" || /^已切换/.test(raw)) {
-      label = target ? L(`Switched to ${String(target)}`, `已切换至 ${String(target)}`) : L("Switched session engine", "已切换会话引擎");
-    }
+    label = target ? t("Switched to {target}", { target }) : t("Switched session engine");
   } else if (ev === "card_action") {
-    label = meta && meta.label ? L(`Selected "${String(meta.label)}"`, `已选择「${String(meta.label)}」`) : (raw || L("Option selected", "已选择卡片选项"));
+    label = meta && meta.label ? t("Selected \"{label}\"", { label: meta.label }) : (raw || t("Option selected"));
   }
 
-  const sep = block.item ? timeSepLabel(block.item.ts, ctx.since, lang) : "";
+  const sep = block.item ? timeSepLabel(block.item.ts, ctx.since) : "";
   if (!label) return sep ? <div className="time-sep">{sep}</div> : null;
 
   const tipParts: string[] = [];
   const trigger = (ev === "compacted" || ev === "recycled") &&
     (meta?.trigger === "manual" || meta?.trigger === "auto") ? meta.trigger : null;
   if (ev === "compacted" && meta && trigger) {
-    tipParts.push(meta.trigger === "manual" ? L("Manual compact", "手动压缩") : L("Auto compact", "自动压缩"));
+    tipParts.push(meta.trigger === "manual" ? t("Manual compact") : t("Auto compact"));
   } else if (ev === "recycled" && meta && trigger) {
-    tipParts.push(meta.trigger === "manual" ? L("Manual recycle", "手动回收") : L("Auto recycle", "自动回收"));
+    tipParts.push(meta.trigger === "manual" ? t("Manual recycle") : t("Auto recycle"));
   }
   const ts = block.item && block.item.ts;
   if (typeof ts === "number" && ts > 0) {
     const d = new Date(ts * 1000);
     const clock = formatClock(ts);
-    tipParts.push(isZh ? `${d.getMonth() + 1}月${d.getDate()}日 ${clock}` : `${MONTHS_EN[d.getMonth()]} ${d.getDate()} ${clock}`);
+    tipParts.push(`${date(d)} ${clock}`);
   }
-  const tip = tipParts.join(isZh ? "，" : ", ") || undefined;
+  const tip = tipParts.join(", ") || undefined;
   const icon = CHAT_EVENT_ICONS[safeEv] || "";
   const isBoundary = BOUNDARY_EVENTS.has(safeEv);
   const core = (
     <span className="ev-core">
       {icon ? <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: icon }} /> : null}
       <span className="ev-label">{label}</span>
-      {trigger && <span className="ev-trigger">{trigger === "manual" ? L("Manual", "手动") : L("Auto", "自动")}</span>}
+      {trigger && <span className="ev-trigger">{trigger === "manual" ? t("Manual") : t("Auto")}</span>}
     </span>
   );
 
@@ -526,7 +522,7 @@ function EventBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
 
 function SourceBlock({ block, since, env }: { block: ChatBlock; since: number | null; env: BlockRenderEnv }) {
   const { appState, agents } = env;
-  const day = timeSepLabel(block.item?.ts, since, appState.lang);
+  const day = timeSepLabel(block.item?.ts, since);
   const clock = formatClock(block.item?.ts);
 
   if (Array.isArray(block.refs) && block.refs.length) {
@@ -608,7 +604,7 @@ function InboxBlock({ block, since, env }: { block: ChatBlock; since: number | n
     id: it.id, dir: "in", agent: String(it.sender || "").replace(/^@/, ""),
     text: it.text || "", ts: it.ts, subagent: Boolean(it.subagent),
   };
-  const day = timeSepLabel(it.ts, since, env.appState.lang);
+  const day = timeSepLabel(it.ts, since);
   return (
     <>
       {day ? <div className="time-sep">{day}</div> : null}
@@ -626,7 +622,7 @@ function BoardBlock({ block, env }: { block: ChatBlock; env: BlockRenderEnv }) {
   const hidden = rows.length - shown.length;
   return (
     <div className="bpanel">
-      {hidden > 0 ? <div className="bpanel-row bpanel-more">{hidden} earlier</div> : null}
+      {hidden > 0 ? <div className="bpanel-row bpanel-more">{t("{n} earlier", { n: hidden })}</div> : null}
       {shown.map((r, i) => <BoardRow key={`${block.id}:${hidden + i}`} post={r.post} rowKey={`${block.id}:${hidden + i}`} env={env} />)}
     </div>
   );
@@ -673,7 +669,7 @@ function ChecklistBlock({ block, agents }: { block: ChatBlock; agents: AgentHelp
 
 export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: BlockRenderEnv): ReactNode {
   const { appState } = env;
-  const connText = () => LBase(appState.lang, "Cannot reach model service", "连不上模型服务");
+  const connText = () => t("Cannot reach model service");
 
   switch (block.type) {
     case "user":
@@ -686,16 +682,16 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
     case "agent":
       return block.item ? <AgentBlock block={block} ctx={ctx} env={env} /> : null;
     case "card": {
-      const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since, appState.lang) : "";
+      const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since) : "";
       if (block.decisionIds) return <DecisionStack key={block.msgId} block={block} ctx={env.cardCtx()} daySep={day} />;
       return <InteractiveCard block={block} ctx={env.cardCtx()} daySep={day} />;
     }
     case "widget": {
-      const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since, appState.lang) : "";
+      const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since) : "";
       return <WidgetBlock block={block} ctx={env.widgetCtx()} daySep={day} />;
     }
     case "outputs": {
-      const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since, appState.lang) : "";
+      const day = !ctx.afterSource && block.item ? timeSepLabel(block.item.ts, ctx.since) : "";
       return <>
         {day ? <div className="time-sep">{day}</div> : null}
         <AttachedOutputs block={block} ctx={env.cardCtx()} />
@@ -718,12 +714,12 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
         <div className={`block-failure${conn ? " conn" : ""}`}>
           <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: sym(conn ? "cloud_off" : "error", 16) }} />
           <div className="block-failure-text">
-            {conn ? connText() : long ? <details><summary>{failureLabel(text, appState.lang) || text.slice(0, 160).split("\n")[0] + "…"}</summary>
+            {conn ? connText() : long ? <details><summary>{failureLabel(text) || text.slice(0, 160).split("\n")[0] + "…"}</summary>
               <div className="failure-body">{text}</div></details> : text}
             {count > 1 ? <> <span className="block-failure-count">×{count}</span></> : null}
           </div>
           {(long || conn) && <button type="button" className="failure-details" data-inspect-steps={block.item?.id}>
-            {LBase(appState.lang, "Details", "详情")}
+            {t("Details")}
           </button>}
         </div>
       );

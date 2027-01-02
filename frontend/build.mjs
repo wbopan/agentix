@@ -19,6 +19,7 @@ const BANNER = "// Generated from frontend/src by `npm run build` in frontend/. 
 // One classic-script bundle per page script the HTML loads (no modules: WKWebView loads the pages
 // from files).
 export const bundles = [
+  { entry: "src/shared/i18n-global.ts", out: path.join(appWeb, "i18n.js") },
   { entry: "src/shared/badge-global.ts", out: path.join(appWeb, "badge.js") },
   { entry: "src/markdown/global.ts", out: path.join(appWeb, "markdown.js") },
   { entry: "src/channels/main.tsx", out: path.join(appWeb, "channels.js") },

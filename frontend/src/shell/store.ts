@@ -124,7 +124,7 @@ export const S = {
   board: [] as (AgentRecord & { unread?: boolean })[],
   boardAt: 0,
   homeID: "",
-  person: null as { id: string; name: string; lang?: string } | null,
+  person: null as { id: string; name: string; lang?: string; lang_auto?: boolean } | null,
   route: { name: "waiting" } as Route,
   chat: null as Chat | null,
   // The app's pages, in the order they were first opened: each stays loaded once opened.

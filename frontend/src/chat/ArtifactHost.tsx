@@ -6,6 +6,7 @@ import type { RootSurface } from "./RootSurface";
 import type { AppState } from "./types";
 import { bindArtifactState } from "./artifact-state";
 import { buildSandboxedHtml } from "./theme";
+import { t } from "../shared/i18n";
 
 export type ArtifactViewPayload =
   | { kind: "loading" }
@@ -62,13 +63,13 @@ export function ArtifactView({ payload, registerEmbed, hydrateRichContent }: Art
     return <div className="empty-state waits"><span className="spinner" /></div>;
   }
   if (payload.kind === "empty") {
-    return <div className="empty-state"><div className="empty-title">Empty artifact</div></div>;
+    return <div className="empty-state"><div className="empty-title">{t("Empty artifact")}</div></div>;
   }
   if (payload.kind === "error") {
     return (
       <div className="empty-state">
         <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: payload.symHtml }} />
-        <div className="empty-title">Couldn&apos;t load artifact</div>
+        <div className="empty-title">{t("Couldn't load artifact")}</div>
         <div className="empty-detail">{payload.message}</div>
       </div>
     );
@@ -93,7 +94,7 @@ export function ArtifactView({ payload, registerEmbed, hydrateRichContent }: Art
           <span className="md-code-lang">{payload.lang}</span>
           <button className="md-copy-btn" type="button" data-copy-code="1">
             <span className="sym" style={{ "--sym-size": "13px" } as React.CSSProperties} aria-hidden="true">content_copy</span>
-            <span>Copy</span>
+            <span>{t("Copy")}</span>
           </button>
         </div>
         <pre><code dangerouslySetInnerHTML={{ __html: payload.highlighted }} /></pre>
@@ -214,7 +215,7 @@ export function createArtifactRenderer(deps: ArtifactControllerDeps) {
         root.classList.remove("artifact-kind-html");
         mountArtifact({
           kind: "error",
-          message: err instanceof Error ? err.message : "Failed to load",
+          message: err instanceof Error ? err.message : t("Failed to load"),
           symHtml: sym("error", 24),
         });
       });

@@ -317,7 +317,7 @@ struct MemoryRulesPane: View {
         } header: {
             Text("Wiki")
         } footer: {
-            SettingsFootnote("\(data.memoryWatcherStatus) Automatic reviews use your coding engine’s quota.")
+            SettingsFootnote(data.memoryWatcherStatus.localized + " " + "Automatic reviews use your coding engine’s quota.".localized)
         }
         .task(id: data.memoryWatcherState) {
             await data.refreshWatcherStatus(model.api)

@@ -4,7 +4,9 @@
 const assert = require("assert");
 const path = require("path");
 global.window = {};
-global.document = {};
+global.document = { documentElement: {} };
+require(path.join(__dirname, "../Swarm/Web/i18n.js"));
+window.AgentixI18n.lang = "en";
 require(path.join(__dirname, "../Swarm/Web/markdown.js"));
 const md = window.SwarmMarkdown;
 const html = (s) => md.render(s).replace(/^<p>|<\/p>$/g, "").replace(/ rel="noopener noreferrer"/g, "").replace(/ data-link-ico="[a-z]+"/g, "");

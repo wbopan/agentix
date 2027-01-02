@@ -40,7 +40,7 @@ struct OnboardingView: View {
     @State private var verifiedStatus: OnboardingStatusResponse?
 
     @State private var displayName = ""
-    @State private var replyLang = "en"
+    @State private var replyLang = AppLanguage.current
     @State private var selectedGoals: Set<OnboardingGoal> = Set(OnboardingGoal.defaultSelection)
     @State private var launching = false
     @State private var launchError: String?
@@ -148,10 +148,10 @@ struct OnboardingView: View {
                     .foregroundStyle(tint)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
+                Text(title.localized)
                     .font(.ui(size: 13.5, weight: .semibold))
                     .foregroundStyle(Color.primary)
-                Text(detail)
+                Text(detail.localized)
                     .font(.ui(size: 12.5))
                     .foregroundStyle(Color.ink2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -284,7 +284,7 @@ struct OnboardingView: View {
                 .fill(Color.green)
                 .frame(width: 9, height: 9)
             VStack(alignment: .leading, spacing: 2) {
-                Text(status.machine.map { "Local Hub Ready on \($0)" } ?? "Local Hub Ready")
+                Text(status.machine.map { String(localized: "Local Hub Ready on \($0)") } ?? String(localized: "Local Hub Ready"))
                     .font(.ui(size: 13, weight: .semibold))
                     .foregroundStyle(Color.primary)
                 Text(local.base)
@@ -383,12 +383,10 @@ struct OnboardingView: View {
                                 .font(.ui(size: 13.5))
                             Spacer()
                             Picker("Reply Language", selection: $replyLang) {
-                                Text("English").tag("en")
-                                Text("中文").tag("zh")
+                                ForEach(AppLanguage.all, id: \.self) { Text(verbatim: AppLanguage.name($0)).tag($0) }
                             }
-                            .pickerStyle(.segmented)
+                            .pickerStyle(.menu)
                             .labelsHidden()
-                            .frame(width: 150)
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -436,10 +434,10 @@ struct OnboardingView: View {
         } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(goal.title)
+                    Text(goal.title.localized)
                         .font(.ui(size: 13.5, weight: .medium))
                         .foregroundStyle(Color.primary)
-                    Text(goal.subtitle)
+                    Text(goal.subtitle.localized)
                         .font(.ui(size: 12))
                         .foregroundStyle(Color.ink2)
                 }
@@ -469,7 +467,7 @@ struct OnboardingView: View {
     }
 
     private func sectionHeader(_ text: String) -> some View {
-        Text(text.uppercased())
+        Text(text.localized.uppercased())
             .font(.ui(size: 11, weight: .semibold))
             .foregroundStyle(Color.ink2)
             .padding(.leading, 4)
@@ -665,7 +663,7 @@ struct OnboardingView: View {
         if displayName.isEmpty, person.name.lowercased() != "the user" {
             displayName = person.name
         }
-        replyLang = person.lang == "zh" ? "zh" : "en"
+        replyLang = person.langAuto == true ? AppLanguage.current : person.lang
     }
 
     private func acceptVerifiedHub(
@@ -714,19 +712,19 @@ struct OnboardingView: View {
         }
 
         guard let parsed = OnboardingConnectionInput.parse(trimmedInput) else {
-            connectError = "Enter a valid http:// or https:// Hub address, or paste the Web link from ./agentix up."
+            connectError = String(localized: "Enter a valid http:// or https:// Hub address, or paste the Web link from ./agentix up.")
             return
         }
         // Re-check token binding right before probing in case autocomplete or paste bypassed onChange ordering.
         if parsed.token == nil, !tokenBoundBase.isEmpty, tokenBoundBase != parsed.base {
             token = ""
             tokenBoundBase = ""
-            connectError = "Enter the token for \(parsed.base), or paste its full sign-in link."
+            connectError = String(localized: "Enter the token for \(parsed.base), or paste its full sign-in link.")
             return
         }
         let resolvedToken = (parsed.token ?? trimmedToken).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !resolvedToken.isEmpty else {
-            connectError = "Enter the Hub token, or paste the full Web link containing ?token=…."
+            connectError = String(localized: "Enter the Hub token, or paste the full Web link containing ?token=….")
             return
         }
 
@@ -813,7 +811,7 @@ struct OnboardingView: View {
                             break
                         }
                         if polled.setupStatus == "failed" {
-                            launchError = "Setup Agent failed to start. Check your engine sign-in and try again, or skip to Everything."
+                            launchError = String(localized: "Setup Agent failed to start. Check your engine sign-in and try again, or skip to Everything.")
                             return
                         }
                     } catch is CancellationError {
@@ -824,9 +822,9 @@ struct OnboardingView: View {
                 }
                 if resolvedSession == nil || resolvedSession?.isEmpty == true {
                     if let lastPollError {
-                        launchError = "Could not verify Setup Agent startup: \(lastPollError). Try again or skip to Everything."
+                        launchError = String(localized: "Could not verify Setup Agent startup: \(lastPollError). Try again or skip to Everything.")
                     } else {
-                        launchError = "Setup Agent is still starting. Select Launch Setup Agent again to check status, or skip to Everything."
+                        launchError = String(localized: "Setup Agent is still starting. Select Launch Setup Agent again to check status, or skip to Everything.")
                     }
                     return
                 }
@@ -857,7 +855,7 @@ struct OnboardingView: View {
             Task { try? await model.refreshList() }
             dismiss()
         } catch is CancellationError {
-            launchError = "Setup Agent launch was cancelled. Try again or skip to Everything."
+            launchError = String(localized: "Setup Agent launch was cancelled. Try again or skip to Everything.")
         } catch {
             launchError = error.localizedDescription
         }
@@ -916,8 +914,8 @@ struct OnboardingView: View {
 #if os(macOS)
     private func chooseTokenFileOnMac(for base: String) {
         let panel = NSOpenPanel()
-        panel.title = "Choose Agentix Hub Token"
-        panel.message = "Select ~/.agentix/hub/token to connect to your local Hub."
+        panel.title = String(localized: "Choose Agentix Hub Token")
+        panel.message = String(localized: "Select ~/.agentix/hub/token to connect to your local Hub.")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -927,7 +925,7 @@ struct OnboardingView: View {
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         guard let raw = try? String(contentsOf: url, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            connectError = "The selected file did not contain a Hub token."
+            connectError = String(localized: "The selected file did not contain a Hub token.")
             return
         }
         linkOrBase = base

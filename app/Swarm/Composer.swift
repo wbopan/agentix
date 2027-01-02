@@ -283,12 +283,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         continueConfig.image = UIImage(systemName: "play.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
         continueConfig.imagePadding = 4
         continueConfig.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 11, bottom: 0, trailing: 11)
-        let continueTitle = AppModel.configuredLang == "zh" ? "继续" : "Continue"
+        let continueTitle = String(localized: "Continue")
         continueConfig.attributedTitle = AttributedString(continueTitle, attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 13, weight: .medium)]))
         continueButton.configuration = continueConfig
         continueButton.isPointerInteractionEnabled = true
         continueButton.isHidden = true
-        continueButton.accessibilityLabel = "Continue"
+        continueButton.accessibilityLabel = continueTitle
         continueButton.addTarget(self, action: #selector(continueTapped), for: .touchUpInside)
         toolbar.addSubview(continueButton)
 
@@ -1313,10 +1313,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let progressShouldShow = page.progress != nil && config.screen == .chat && !config.readOnly
         if let progress = page.progress, progressShouldShow {
             progressButton.show(count: progress.count, icon: !progress.wide, expanded: progress.expanded, animated: canAnimate && progressWasShown)
-            let isZh = AppModel.configuredLang == "zh"
             progressButton.accessibilityLabel = progress.count.contains("/")
-                ? (isZh ? "进度 " : "Progress ") + progress.count
-                : (progress.count.isEmpty ? (isZh ? "最近步骤" : "Recent steps") : progress.count)
+                ? String(localized: "Progress \(progress.count)")
+                : (progress.count.isEmpty ? String(localized: "Recent steps") : progress.count)
             progressButton.accessibilityValue = progress.expanded ? "expanded" : "collapsed"
         }
         if progressShouldShow != showsProgress {

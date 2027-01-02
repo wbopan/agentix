@@ -421,10 +421,10 @@ struct NetworkServicesPane: View {
     private func addressField(_ title: String, text: Binding<String>) -> some View {
         Group {
 #if os(macOS)
-            TextField(title, text: text)
+            TextField(title.localized, text: text)
 #else
-            LabeledContent(title) {
-                TextField(title, text: text).multilineTextAlignment(.trailing)
+            LabeledContent(title.localized) {
+                TextField(title.localized, text: text).multilineTextAlignment(.trailing)
             }
 #endif
         }

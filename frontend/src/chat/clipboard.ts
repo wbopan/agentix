@@ -1,5 +1,5 @@
-import { L } from "./format";
 import type { AppState } from "./types";
+import { t } from "../shared/i18n";
 
 export type CopyText = (text: string, onCopied?: () => void) => void;
 
@@ -21,7 +21,7 @@ export function createChatCopy(state: AppState, post: (msg: Record<string, unkno
           document.documentElement.classList.contains("host-hidden")) return;
       const dialog = document.createElement("dialog");
       dialog.className = "md-viewer manual-copy";
-      const label = L(state.lang, "Copy manually", "手动复制");
+      const label = t("Copy manually");
       dialog.setAttribute("aria-label", label);
       const field = document.createElement("textarea");
       field.setAttribute("aria-label", label);
@@ -29,10 +29,10 @@ export function createChatCopy(state: AppState, post: (msg: Record<string, unkno
       field.value = text;
       const done = document.createElement("button");
       done.type = "button";
-      done.textContent = L(state.lang, "Done", "完成");
+      done.textContent = t("Done");
       const close = () => dialog.close();
       done.onclick = close;
-      dialog.append(L(state.lang, "Clipboard unavailable. Copy the selected text.", "无法访问剪贴板，请手动复制选中的文字。"), field, done);
+      dialog.append(t("Clipboard unavailable. Copy the selected text."), field, done);
       dialog.addEventListener("keydown", e => e.stopPropagation());
       dialog.addEventListener("close", () => {
         window.removeEventListener("chatHidden", close);

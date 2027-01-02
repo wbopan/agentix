@@ -86,6 +86,12 @@ With **Send Audio as Attachment** enabled, the app uploads the recording in the 
 and includes its WAV path with the transcript. New recordings use a single numeric filename
 so agents can copy the path without skipping a UUID segment. Existing recordings keep their paths.
 
+## Language
+
+The app follows the system's language. To use another one for Agentix only, choose **Settings → Display & Chat →
+Language**, which opens the system's settings. Agents reply in the language picked during setup, whichever
+language the app shows.
+
 ## Dictation and notifications
 
 Apple dictation runs on the device by default and needs no API key. The first recording may

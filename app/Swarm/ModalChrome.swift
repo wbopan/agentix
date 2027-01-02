@@ -97,7 +97,7 @@ struct ModalGlassCapsuleButton: View {
                         .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
                         .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                 }
-                Text(title)
+                Text(title.localized)
                     .font(.ui(size: ModalMetrics.capsuleFontSize, weight: .medium))
                     .monospacedDigit()
                     .lineLimit(1)
@@ -129,7 +129,7 @@ struct ModalGlassPrimaryButton: View {
                 if busy {
                     NativeSpinner(size: 12)
                 } else {
-                    Text(title)
+                    Text(title.localized)
                         .font(.ui(size: ModalMetrics.capsuleFontSize, weight: .semibold))
                         .lineLimit(1)
                     if let shortcutHint {
@@ -185,7 +185,7 @@ struct ModalFormHeader<Trailing: View>: View {
 
     var body: some View {
         ZStack {
-            Text(title)
+            Text(title.localized)
                 .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
                 .foregroundStyle(Color.primary)
                 .lineLimit(1)

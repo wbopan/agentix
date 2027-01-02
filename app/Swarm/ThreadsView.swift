@@ -1091,7 +1091,7 @@ private struct SectionHeader: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(title)
+            Text(title.localized)
                 .font(.system(size: RowMetrics.sectionHeaderFont, weight: .semibold))
                 .foregroundStyle(Color.ink2)
                 .lineLimit(1)

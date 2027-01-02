@@ -272,7 +272,7 @@ export function retiredBoundaryEvent(
       const trigger = /manually recycled/i.test(summary) ? "manual" : "auto";
       return {
         event: "recycled",
-        text: say("上下文已回收", "Context recycled"),
+        text: say("Context recycled"),
         ts: Math.round((Number(recStep.ts) || retiredAtMs || 0) / 1000),
         meta: { trigger, from_session: prevSid },
       };
@@ -290,8 +290,8 @@ export function retiredBoundaryEvent(
       return {
         event: "moved",
         text: target
-          ? say(`已切换至 ${target}`, `Switched to ${target}`)
-          : say("已切换会话引擎", "Switched session engine"),
+          ? say("Switched to {target}", { target })
+          : say("Switched session engine"),
         ts: Math.round((Number(moveStep.ts) || retiredAtMs || 0) / 1000),
         meta: {
           from_session: prevSid,
@@ -303,7 +303,7 @@ export function retiredBoundaryEvent(
   }
   return {
     event: "recycled",
-    text: say("上下文已回收", "Context recycled"),
+    text: say("Context recycled"),
     ts: fallbackTs,
     meta: { from_session: prevSid },
   };

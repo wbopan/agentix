@@ -104,6 +104,8 @@ def command(component):
     who = person()
     for key in LAUNCH["PERSON_DEFAULTS"]:
         args.extend(["--" + key, who[key]])
+    if who.get("lang_auto"):
+        args.append("--lang-auto")
     if os.environ.get("AGENTIX_STATE") == "r2" or os.environ.get("RUNNER_NO_AGY"):
         raise SystemExit("The local Hub needs writable local state")
     if not read("machine") or not read("runner.key") or not Path(LAUNCH["LOCAL"]).is_file():

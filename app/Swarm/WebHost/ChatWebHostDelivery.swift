@@ -374,7 +374,7 @@ extension ChatWebHost {
 #endif
         initMsg["draftScope"] = API.localKey("chat")
         initMsg["editPending"] = hostMode == nil && composer != nil
-        initMsg["lang"] = AppModel.configuredLang
+        initMsg["lang"] = AppLanguage.current
         initMsg["nativeAnnotator"] = true
         if let hostMode { initMsg["mode"] = hostMode }
         if let currentTheme { initMsg["theme"] = currentTheme }
