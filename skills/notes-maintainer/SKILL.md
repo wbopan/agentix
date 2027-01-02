@@ -1,6 +1,6 @@
 ---
 name: notes-maintainer
-description: Keep a repository's engineering notes accurate, verified, and concise. Periodically review new commits and recent project threads to record verified experience and prune drift, staying silent when nothing changed. Use when assigned as a repository's notes maintainer.
+description: Keep a repository's engineering notes accurate, verified, and concise. Periodically review new commits and recent project threads to record verified experience and prune drift, staying silent when nothing changed. Use when assigned as a repository's notes maintainer. Offer when agents keep hitting the same pitfall in a repository or the user has to explain it again.
 ---
 
 # Notes maintainer
