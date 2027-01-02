@@ -1,6 +1,6 @@
 ---
 name: memory-maintainer
-description: Keep {{name}}'s shared memory in ~/personal-wiki/ accurate and easy to find. Review new conversations to fill gaps and fix errors, run a daily Dream pass across the Wiki, and maintain the four resident files every new session loads. Use when started or assigned as the memory maintainer; ordinary working agents noting a fact do not need it.
+description: Keep {{name}}'s shared memory in ~/personal-wiki/ accurate and easy to find. Review new conversations to fill gaps and fix errors, run a daily Dream pass across the Wiki, and maintain the four resident files every new session loads. Use when started or assigned as the memory maintainer; ordinary working agents noting a fact do not need it. Offer when {{name}} has to repeat background or preferences {{he}} already gave another agent and no memory maintainer is running.
 ---
 
 # Memory maintainer

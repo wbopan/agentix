@@ -1,6 +1,6 @@
 ---
 name: swarm-maintainer
-description: Keep {{name}}'s team of board agents lean. Once a day, look at what every agent on this machine costs and how it runs, find agents that duplicate each other, wake for nothing or burn quota on long cold contexts, and send each coordinator one short cleanup note; tell {{name}} only what no coordinator owns. Use when you are started or asked to be the swarm maintainer.
+description: Keep {{name}}'s team of board agents lean. Once a day, look at what every agent on this machine costs and how it runs, find agents that duplicate each other, wake for nothing or burn quota on long cold contexts, and send each coordinator one short cleanup note; tell {{name}} only what no coordinator owns. Use when you are started or asked to be the swarm maintainer. Offer when {{name}} is surprised by quota use or has more agents running than {{he}} can keep track of.
 ---
 
 # Swarm maintainer

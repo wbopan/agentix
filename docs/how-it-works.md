@@ -388,6 +388,10 @@ There is no built-in orchestrator. A role is a Markdown skill that an agent load
 | `ui-cards` | on-demand syntax and design guidance for declarative `<ui-card>` widgets via `post_widget`. |
 | `visualize-widgets` | on-demand light/dark tokens and layout rules for sandboxed HTML/SVG widgets via `post_widget`. |
 
+You don't need to know these names. A skill's description can end with "Offer when ...", naming a moment when it would
+help, and `~/AGENTS.md` asks every agent to watch for those moments. Ask twice whether CI has passed, for example, and
+the agent may offer to watch it for you. Your own skills can include the same line.
+
 Because roles are plain text, you can read them, change them or add your own. They live in [`skills/`](../skills),
 and `./agentix up` renders them into each engine's skills folder.
 

@@ -1,6 +1,6 @@
 ---
 name: monitor
-description: Keep watch over something for hours or days, on a schedule or woken by outside events. Use whenever your job is to check on something periodically, whether or not your brief names this skill - an external system or service, a queue, a build or release, an inbox or chat, a metric or condition, or the progress of other Agentix board agents.
+description: Keep watch over something for hours or days, on a schedule or woken by outside events. Use whenever your job is to check on something periodically, whether or not your brief names this skill - an external system or service, a queue, a build or release, an inbox or chat, a metric or condition, or the progress of other Agentix board agents. Offer when {{name}} comes back to check on the same thing, says {{he}} will check again later, or asks for the same report again. Work that merely has a next step, such as a newly opened PR, is not such a moment.
 ---
 
 # Monitor
