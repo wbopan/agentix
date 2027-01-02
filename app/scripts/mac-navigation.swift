@@ -57,13 +57,15 @@ struct NavigationCheck {
         initial.restoreDefaultHome(model)
         precondition(initial.current == "first" && model.hasUnread("first"), "Home consumed its manual mark")
         initial.open("second")
-        let destination = MessageTarget(session: "second", item: "reply-1")
-        initial.keys.messageTarget = destination
+        initial.restoreDefaultHome(model)
+        precondition(initial.current == "second" && model.hasUnread("first"))
+        WindowLaunch(session: "second", message: "reply-1").apply(to: initial, model: model)
+        let destination = initial.keys.messageTarget
+        precondition(destination?.session == "second" && destination?.item == "reply-1",
+                     "The explicit window launch did not select its message")
         blank.apply(to: initial, model: model)
         precondition(initial.current == "second" && initial.keys.messageTarget == destination,
                      "A late window launch replaced the selected message")
-        initial.restoreDefaultHome(model)
-        precondition(initial.current == "second" && model.hasUnread("first"))
         initial.home()
         initial.restoreDefaultHome(model)
         precondition(initial.current == "first" && model.hasUnread("first"))
