@@ -18,8 +18,8 @@ An engine is used when it is installed: Claude Code (`claude`), Codex (`codex`) 
 the ACP adapter each one needs into ~/.local/share/agentix with npm.
 
 `up` also gives the home what its agents read (`runner-ts/dist/runner.mjs home`): the guide ~/AGENTS.md,
-~/PRINCIPLES.md, the role skills and a Wiki of your own in ~/personal-wiki, written for the person given by
---user/--name/--pronoun/--lang (kept in ~/.config/agentix/person for the next `up`; without --lang, the system's language). Each git clone in ~/projects
+~/PRINCIPLES.md, the role skills and a Wiki of your own in ~/personal-wiki, using your board id and reply language.
+Without --lang, the system language is used. Your profile is kept in ~/.config/agentix/person for the next `up`. Each git clone in ~/projects
 becomes a repository agents can be started in.
 
 `up --sandbox auto|bwrap|seatbelt|direct` runs every engine process in a sandbox of its own thread
@@ -484,7 +484,7 @@ def sandbox_choice(args):
 
 def install_home(who, off):
     """The guide, the principles, the role skills and the Wiki, written for who (`runner-ts/dist/runner.mjs home`)."""
-    proc = subprocess.run(["node", RUNNER, "home", "--id", who["user"], "--name", who["name"], "--pronoun", who["pronoun"],
+    proc = subprocess.run(["node", RUNNER, "home", "--id", who["user"],
                            "--lang", who["lang"], "--ablate", ",".join(off)], capture_output=True, text=True, timeout=120)
     if proc.returncode:
         fail("setting up the home failed:\n" + (proc.stderr or proc.stdout)[-2000:])
@@ -874,8 +874,8 @@ def main():
                    help="reach the web client from a phone: over your tailnet (tailscale serve) or through a "
                         "temporary public HTTPS address (cloudflared)")
     p.add_argument("--user", help="the id agents use for you (from=...); default user")
-    p.add_argument("--name", help='how agents name you; default "the user"')
-    p.add_argument("--pronoun", choices=("he", "she", "they"), help="default they")
+    p.add_argument("--name", help='profile display name; default "the user"')
+    p.add_argument("--pronoun", choices=("he", "she", "they"), help="saved profile pronoun; prompts always use they")
     p.add_argument("--lang", choices=("auto",) + LANGS, help="the language of replies and the board's notices; default auto, the system's language")
     p.add_argument("--ablate", metavar="LIST", help="the paper's ablations, comma-separated: %s; \"\" turns them off" % ", ".join(ABLATIONS))
     p.add_argument("--sandbox", choices=("auto", "bwrap", "seatbelt", "direct"),

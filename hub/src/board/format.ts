@@ -114,7 +114,7 @@ export function formatPost(b: Board, p: Row, home: string, maxChars?: number, as
         const shown = maxChars !== undefined && safe.length > maxChars
           ? `${safe.slice(0, maxChars)}\n… (truncated, ${safe.length} chars in full; call read(seqs=["${p.channel}#${p.n}"]) for full text)`
           : safe;
-        const who = item.from === person.id ? person.name : `@${item.from}`;
+        const who = item.from === person.id ? "the user" : `@${item.from}`;
         const refLabel = item.ref ? ` (${item.ref})` : "";
         const quoted = shown.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n");
         return `> [Cited ${who}${refLabel}]\n${quoted}`;
@@ -127,7 +127,7 @@ export function formatPost(b: Board, p: Row, home: string, maxChars?: number, as
     ? `${safeBody.slice(0, maxChars)}\n… (truncated, ${safeBody.length} chars in full; call read(seqs=["${p.channel}#${p.n}"]) for full text)`
     : safeBody;
   const open = p.open_decision ? "Open decision: " + p.open_decision : "";
-  const activity = p.user_chat_at ? `${person.name} last messaged @${p.sender} at ${stamp(p.user_chat_at)} (UTC+8).` : "";
+  const activity = p.user_chat_at ? `The user last messaged @${p.sender} at ${stamp(p.user_chat_at)} (UTC+8).` : "";
   const text = [bodyPrefix, textBody, open, activity].filter(Boolean).join("\n\n");
   return `## ${ref}${p.title ? ` ${p.title}` : ""}\nFrom ${p.sender}${to.length ? ` to ${to.join(", ")}` : ""}, ${stamp(p.ts)}${citeBlock}${text ? `\n\n${text}` : ""}`;
 }

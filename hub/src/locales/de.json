@@ -11,7 +11,7 @@
   "Token": "Token",
   "a machine or service restart": "einen Neustart des Rechners oder Dienstes",
   "an engine restart": "einen Neustart der Engine",
-  "cannot recycle yourself ({name}); ask a peer or {Name} once idle": "du kannst dich nicht selbst erneuern ({name}); bitte einen anderen Agenten oder {Name} darum, sobald du inaktiv bist",
+  "cannot recycle yourself ({name}); ask a peer or the user once idle": "du kannst dich nicht selbst erneuern ({name}); bitte einen anderen Agenten oder den Benutzer darum, sobald du inaktiv bist",
   "client version does not support /recycle session switch; please update the app": "diese Client-Version unterstützt den Sitzungswechsel mit /recycle nicht; bitte aktualisiere die App",
   "conversation is not an active board agent": "die Unterhaltung ist kein aktiver Board-Agent",
   "machine offline": "Rechner offline",

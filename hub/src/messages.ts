@@ -43,13 +43,12 @@ export function extractSentAtMessageId(text: string): string {
 /** Builds the Reply Gate bounce prompt when an agent ends a turn without closing it cleanly. */
 export function buildReplyGateBounce(
   kind: "silent_turn" | "interim_sent" | "reply_errored",
-  personName: string,
   lastError = "",
 ): string {
   const why = kind === "reply_errored"
-    ? `Your last reply tool returned an error (${lastError || "failed"}). That reply did not reach ${personName}.`
+    ? `Your last reply tool returned an error (${lastError || "failed"}). That reply did not reach the user.`
     : kind === "interim_sent"
       ? "You sent an interim send_message, request_decision or post_widget without last_message=true."
-      : `Your turn ended without a closing reply. Plain text is not delivered to ${personName}.`;
+      : `Your turn ended without a closing reply. Plain text is not delivered to the user.`;
   return `[agentix] [System check] ${why} If a reply is still needed, use send_message(last_message=true), request_decision(last_message=true) or post_widget(last_message=true). If you already gave the complete answer or no reply is needed, call no_reply_needed to avoid a duplicate.`;
 }

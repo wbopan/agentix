@@ -11,7 +11,7 @@
   "Token": "令牌",
   "a machine or service restart": "机器或服务重启",
   "an engine restart": "引擎进程重启",
-  "cannot recycle yourself ({name}); ask a peer or {Name} once idle": "你不能在当前回合中回收自己（{name}）；空闲后请让其他代理或 {Name} 来回收",
+  "cannot recycle yourself ({name}); ask a peer or the user once idle": "你不能在当前回合中回收自己（{name}）；空闲后请让其他代理或 用户 来回收",
   "client version does not support /recycle session switch; please update the app": "当前客户端版本不支持 /recycle 切换新会话，请更新 App 后重试",
   "conversation is not an active board agent": "当前对话未接入看板或尚无活跃会话，无法回收上下文",
   "machine offline": "机器离线",

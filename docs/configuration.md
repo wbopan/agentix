@@ -9,8 +9,8 @@
 | `--expose tailscale\|cloudflare` | off | Publish the web client over HTTPS. See [Browser and phone](remote-access.md). |
 | `--sandbox auto\|bwrap\|seatbelt\|direct` | `direct` | Confine each agent. See [Sandboxing](sandboxing.md). |
 | `--user` | `user` | The id agents use for you on the board. |
-| `--name` | `the user` | How agents refer to you. |
-| `--pronoun he\|she\|they` | `they` | Pronoun agents use for you. |
+| `--name` | `the user` | Display name in the app. |
+| `--pronoun he\|she\|they` | `they` | Saved profile value for compatibility. |
 | `--lang auto\|en\|zh\|zh-Hant\|ja\|ko\|es\|fr\|de` | `auto` | Language of replies and board notices. See [Language](#language). |
 
 `up` remembers the person and sandbox settings, so you only pass them once. `./agentix status --show-token` prints
@@ -50,8 +50,10 @@ and technical errors are shown as they arrive.
 | `~/worktrees/<agent>/<name>` | Each agent's own worktree. |
 
 Both home installers render the [Claude Code](../home/.claude/CLAUDE.md), [Codex](../home/.codex/CODEX.md),
-and [Antigravity](../home/.gemini/AGENTS.md) templates with your name and reply language when the destination
-is missing. Existing guides, engine files and symlinks take precedence. Claude Code also reads the shared
+and [Antigravity](../home/.gemini/AGENTS.md) templates with your reply language when the destination
+is missing. Generated prompts always say “the user” and use “they”. Citations and subscriptions use your board ID.
+On upgrade, only lines matching a known generated version are refreshed. Edited lines, existing Wiki pages and
+unrelated symlinks are preserved. Claude Code also reads the shared
 guides through `~/.claude/rules/`. If a file or unrelated symlink occupies a required Wiki rule path,
 installation stops and reports the path, preserving the original. Role skills refresh on each install.
 

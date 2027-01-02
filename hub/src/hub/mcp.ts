@@ -11,7 +11,7 @@ import { ClientInfo, JsonRpcRequest, ToolsCallParams, issueText, type WhoseAnswe
 import type { Hub } from "./hub";
 import { closedTurnError, Refusal, type Row, type Sql, type UserRecyclePlan } from "../board";
 import { instructions, tools } from "../prompts";
-import { engineFamily, person, retried, say } from "../text";
+import { engineFamily, retried, say } from "../text";
 import { json, objectOf, type Whose } from "./base";
 import { agentStatuses } from "./overview";
 import { callTool } from "../board/tools";
@@ -166,7 +166,7 @@ export function configsTool(h: Hub, agent: string, args: Record<string, unknown>
     const file = h.configs.put(name, body, agent, typeof args.version === "number" ? args.version : undefined);
     if (file.version === before) return { text: `${name} is unchanged (version ${file.version}).`, isError: false };
     h.configChanged(file);
-    return { text: `${name} is now version ${file.version}; the machines and ${person.name}'s app were told.`, isError: false };
+    return { text: `${name} is now version ${file.version}; the machines and the user's app were told.`, isError: false };
   } catch (e) {
     return { text: e instanceof Refusal ? e.message : `could not write it: ${(e as Error).message}`, isError: true };
   }

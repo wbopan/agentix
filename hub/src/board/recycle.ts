@@ -5,7 +5,7 @@ import type { Board } from "./board";
 import { scheduledRecipients } from "./triggers";
 import { ablation } from "../ablation";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
-import { person, sameEngineFamily, say, stamp } from "../text";
+import { sameEngineFamily, say, stamp } from "../text";
 import { MAX_TURN_REPLIES, MAX_TURN_TOOLS, ManualRecycleError, refuse, type Row, type UserRecyclePlan } from "./base";
 import * as format from "./format";
 
@@ -236,7 +236,7 @@ export function planManualRecycle(
   if (opts.requester && opts.requester === name) {
     throw new ManualRecycleError(
       409,
-      say("cannot recycle yourself ({name}); ask a peer or {Name} once idle", { name, Name: person.Name }),
+      say("cannot recycle yourself ({name}); ask a peer or the user once idle", { name }),
     );
   }
   if (a.working) {
@@ -288,7 +288,7 @@ export function planManualRecycle(
     turnSource = "board";
     by = "board";
   } else {
-    summary = `Manually recycled conversation ${oldSid}${ctxNote} by ${person.Name} to keep context lean.`;
+    summary = `Manually recycled conversation ${oldSid}${ctxNote} by the user to keep context lean.`;
     if (followUp || hasAttachments) {
       handoffText = handoff(b, a, summary, { silent: true, userMessage: true, manual: true });
       wrappedText = followUp ? `${wrapHandoff(handoffText)}\n\n${followUp}` : wrapHandoff(handoffText);
@@ -432,10 +432,10 @@ export function handoff(
     ? `Older steps (1 to ${record.omitted}) and raw tool outputs were omitted; call read_conversation(agent="${a.name}", query="...") or read_conversation(agent="${a.name}", steps=[...]) or read(channel=...) if you need exact earlier details. `
     : `Raw tool outputs were omitted; call read_conversation(agent="${a.name}", query="...") or read_conversation(agent="${a.name}", steps=[...]) or read(channel=...) if you need exact earlier details. `;
   if (opts.manualAck) {
-    const replyLine = `Reply briefly to ${person.Name} in 1–2 concise lines via send_message(last_message=true) confirming context has been recycled and noting what open work you hold, then wait for ${person.his} next instruction.`;
+    const replyLine = `Reply briefly to the user in 1–2 concise lines via send_message(last_message=true) confirming context has been recycled and noting what open work you hold, then wait for their next instruction.`;
     return [
       `[agentix] You are ${a.name}${a.display_name ? ` (${a.display_name})` : ""} on the board: ${a.brief_title || "no brief title yet"}. ${summary} `
-        + `This conversation was manually recycled by ${person.Name} to start a fresh lean session: intermediate tool outputs from the previous conversation were dropped, while resident shared memory (~/personal-wiki/), workspace files, board subscriptions, and scheduled wakes remain intact.`,
+        + `This conversation was manually recycled by the user to start a fresh lean session: intermediate tool outputs from the previous conversation were dropped, while resident shared memory (~/personal-wiki/), workspace files, board subscriptions, and scheduled wakes remain intact.`,
       ...(roleLine ? [roleLine] : []),
       omitLine + replyLine,
       ...(snapshot ? [snapshot] : []),
@@ -443,36 +443,36 @@ export function handoff(
     ].join("\n\n");
   }
   if (opts.peerManual) {
-    const closeLine = `Load your role skill if required above, verify you are ready to continue, and close this turn with no_reply_needed(reason="nothing_to_add") unless ${person.Name} needs to hear from you via send_message(last_message=true).`;
+    const closeLine = `Load your role skill if required above, verify you are ready to continue, and close this turn with no_reply_needed(reason="nothing_to_add") unless the user needs to hear from you via send_message(last_message=true).`;
     return [
       `[agentix] You are ${a.name}${a.display_name ? ` (${a.display_name})` : ""} on the board: ${a.brief_title || "no brief title yet"}. ${summary} `
         + "This conversation was manually recycled into a fresh lean session: intermediate tool outputs from the previous conversation were dropped, while resident shared memory (~/personal-wiki/), workspace files, board subscriptions, and scheduled wakes remain intact.",
       ...(roleLine ? [roleLine] : []),
-      `${person.Name} did not initiate a chat turn here: do not greet or repost earlier messages. ` + omitLine + closeLine,
+      `The user did not initiate a chat turn here: do not greet or repost earlier messages. ` + omitLine + closeLine,
       ...(snapshot ? [snapshot] : []),
       record.text,
     ].join("\n\n");
   }
   if (opts.silent) {
     const reasonLine = opts.manual
-      ? `This conversation was manually recycled by ${person.Name} to start a fresh lean session: intermediate tool outputs from the previous conversation were dropped, while resident shared memory (~/personal-wiki/), workspace files, board subscriptions, and scheduled wakes remain intact.`
+      ? `This conversation was manually recycled by the user to start a fresh lean session: intermediate tool outputs from the previous conversation were dropped, while resident shared memory (~/personal-wiki/), workspace files, board subscriptions, and scheduled wakes remain intact.`
       : "This is a fresh conversation automatically recycled after an idle period to keep context lean: intermediate tool outputs from the previous conversation were dropped, while resident shared memory (~/personal-wiki/), workspace files, board subscriptions, and scheduled wakes remain intact.";
     return [
       `[agentix] You are ${a.name}${a.display_name ? ` (${a.display_name})` : ""} on the board: ${a.brief_title || "no brief title yet"}. ${summary} `
         + reasonLine,
       ...(roleLine ? [roleLine] : []),
-      (opts.manual ? "" : `${person.Name} does not see this recycle: do not greet, announce the handover, or repost earlier messages. `)
+      (opts.manual ? "" : `The user does not see this recycle: do not greet, announce the handover, or repost earlier messages. `)
         + omitLine
         + (opts.userMessage
-          ? `Respond to ${person.Name}'s message below seamlessly.`
+          ? `Respond to the user's message below seamlessly.`
           : "Handle the incoming wake below seamlessly."),
       ...(snapshot ? [snapshot] : []),
       record.text,
     ].join("\n\n");
   }
   const ending = isPinned
-    ? `Anything addressed to you meanwhile arrives in your next turn. Send two or three lines to ${person.name} with send_message(last_message=true): what you hold and what comes next.`
-    : `Anything addressed to you meanwhile arrives in your next turn. You are an unpinned background agent: handle any needed board posts or schedules and end this turn with no_reply_needed unless ${person.name} needs to hear from you via send_message(last_message=true).`;
+    ? `Anything addressed to you meanwhile arrives in your next turn. Send two or three lines to the user with send_message(last_message=true): what you hold and what comes next.`
+    : `Anything addressed to you meanwhile arrives in your next turn. You are an unpinned background agent: handle any needed board posts or schedules and end this turn with no_reply_needed unless the user needs to hear from you via send_message(last_message=true).`;
   return [
     `[agentix] You are ${a.name}${a.display_name ? ` (${a.display_name})` : ""} on the board: ${a.brief_title || "no brief title yet"}. ${summary} `
       + "This is a new conversation that takes over from the old one: you do not remember it, but its record is below and the work is yours now.",
@@ -527,7 +527,7 @@ export function transcript(
   );
   const isReplyIn = (r: Row, expTurn: boolean) => expTurn ? isUserMsg(r) : (r.role === "assistant" || isUserMsg(r));
   const isScratchpadIn = (r: Row, expTurn: boolean) => expTurn && r.role === "assistant";
-  const head = (r: Row, expTurn: boolean) => `### step ${r.step}, ${r.role === "user" ? (String(r.text).startsWith("New posts for you") || String(r.text).startsWith("[agentix]") ? "board" : person.Name) : isReplyIn(r, expTurn) ? "assistant" : r.role}, ${stamp(r.ts)}`;
+  const head = (r: Row, expTurn: boolean) => `### step ${r.step}, ${r.role === "user" ? (String(r.text).startsWith("New posts for you") || String(r.text).startsWith("[agentix]") ? "board" : "the user") : isReplyIn(r, expTurn) ? "assistant" : r.role}, ${stamp(r.ts)}`;
   const whole = (turn: Row[], includeTools: boolean) => {
     const expTurn = isExplicitTurn(turn);
     const visible = turn.filter((r) => !isScratchpadIn(r, expTurn));

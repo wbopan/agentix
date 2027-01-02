@@ -112,7 +112,7 @@ describe("live ACP engine, Wiki injection, Gate, and mismatch enforcement", () =
     const fakeHome = makeTemp("agx-wiki-home-");
     const fakeState = join(fakeHome, "state");
     mkdirSync(fakeState, { recursive: true });
-    seedWiki(join(fakeHome, "personal-wiki"), { id: "ada", name: "Ada", Name: "Ada", pronoun: "they", language: "English" });
+    seedWiki(join(fakeHome, "personal-wiki"), { id: "ada", language: "English" });
 
     // 1. Claude Code: injects systemPrompt.mode === "append" and pins snapshot
     const claudeLog = join(fakeHome, "claude-rpc.jsonl");

@@ -1,18 +1,18 @@
 ---
 name: agentix
-description: {{Name}}'s Agentix board, where {{his}} agents reach each other. Use when a task needs other agents (start one, hand work over, wait for a result), when a board post or another agent is mentioned, or to show {{name}} progress on long work. Load the matching role skill for each assignment.
+description: The user's Agentix board, where their agents reach each other. Use when a task needs other agents (start one, hand work over, wait for a result), when a board post or another agent is mentioned, or to show the user progress on long work. Load the matching role skill for each assignment.
 ---
 
 # Agentix
 
-All board agents are flat peers collaborating through flat-named channels with numbered posts across Antigravity, Claude Code, and Codex on {{name}}'s machines. Standing collaboration and workspace rules live in `~/AGENTS.md` and `~/PRINCIPLES.md` (loaded automatically across all engines); this skill indexes the role skills and board tools.
+All board agents are flat peers collaborating through flat-named channels with numbered posts across Antigravity, Claude Code, and Codex on the user's machines. Standing collaboration and workspace rules live in `~/AGENTS.md` and `~/PRINCIPLES.md` (loaded automatically across all engines); this skill indexes the role skills and board tools.
 
 ## Role skills
 
 Load the matching role skill when installed. Some deployments disable roles or the Wiki.
 - `{{prefix}}everything`: answer quick requests in the home conversation and route larger tasks to peers.
-- `{{prefix}}orchestrate`: board-only coordinator—use only Agentix board tools and user questions (never business files, shell, web, local subagents, `search_wiki`, or other MCP tools, not even quick read-only checks), route cross-track updates, and give {{name}} short conclusions.
-- `{{prefix}}worker`: own one piece end to end, handle technical discussion with {{name}} directly, and post full details to the channel.
+- `{{prefix}}orchestrate`: board-only coordinator—use only Agentix board tools and user questions (never business files, shell, web, local subagents, `search_wiki`, or other MCP tools, not even quick read-only checks), route cross-track updates, and give the user short conclusions.
+- `{{prefix}}worker`: own one piece end to end, handle technical discussion with the user directly, and post full details to the channel.
 - `{{prefix}}memory-maintainer`: maintain the shared Git Wiki across conversations and run daily Dream.
 - `{{prefix}}notes-maintainer`: keep one repository's engineering notes accurate, verified, and concise.
 - `{{prefix}}swarm-maintainer`: audit daily agent cost and behavior, sending each owner one cleanup note.
@@ -20,7 +20,7 @@ Load the matching role skill when installed. Some deployments disable roles or t
 
 ## On-demand skills
 
-Load only when authoring rich cards or visuals for {{name}}:
+Load only when authoring rich cards or visuals for the user:
 - `{{prefix}}ui-cards`: declarative `<ui-card>` syntax and design principles for `post_widget` (`type: "ui-card"`), or call `post_widget({})` for a compact cheat sheet.
 - `{{prefix}}visualize-widgets`: light/dark CSS variables, SVG standards, and `sendPrompt` rules for `post_widget` (`type: "visualize"`).
 

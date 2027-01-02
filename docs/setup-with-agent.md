@@ -40,7 +40,7 @@ Before changing anything or asking questions, run a single read-only shell check
 ### Phase 2: One compact interview
 
 Report what is ready and what is missing in a short bullet summary. Then ask the user **one** grouped set of questions before installing or starting anything:
-1. **Install location & identity**: Confirm clone directory (default `~/agentix`), how agents should address them (`--user`, `--name`, `--pronoun he|she|they`), and the reply language, only if it should differ from the system's (`--lang en|zh|zh-Hant|ja|ko|es|fr|de`).
+1. **Install location & identity**: Confirm clone directory (default `~/agentix`), board ID (`--user`), optional app display name (`--name`), and the reply language, only if it should differ from the system's (`--lang en|zh|zh-Hant|ja|ko|es|fr|de`).
 2. **Missing prerequisites (if any)**: Ask permission before installing missing runtimes (Node 22.13+, etc.) or prompting them to sign into an engine (`claude`, `codex login`, or `agy`).
 3. **Repositories (optional)**: Ask which Git repository URLs or existing local clones they want agents to work on (they will be cloned into `~/projects/<name>` before launching so `./agentix up` registers them automatically in one pass).
 4. **Port, phone access & sandbox (optional)**:
@@ -60,7 +60,7 @@ Execute idempotently so custom `--port` and `--expose` flags are never lost by a
    ```bash
    cd <agentix-dir>
    ./agentix up \
-     --user <id> --name "<Name>" --pronoun <he|she|they> [--lang <code>] \
+     --user <id> [--name "<Name>"] [--lang <code>] \
      [--port <port>] [--sandbox auto] [--expose tailscale|cloudflare] \
      >/dev/null && ./agentix status
    ```

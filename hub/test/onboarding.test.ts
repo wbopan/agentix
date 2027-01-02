@@ -46,8 +46,8 @@ it("tracks pending -> ready -> archived without losing completed state, and post
     const turn = engine.turns.find((m) => m.agent === "setup");
     expect(turn).toBeTruthy();
     expect(turn?.text).toContain("Load the onboarding skill before anything else.");
-    expect(turn?.text).toContain('Address the user as "Ada"');
-    expect(turn?.text).toContain("Chinese (zh)");
+    expect(turn?.text).not.toContain("Ada");
+    expect(turn?.text).toContain("Reply in Chinese (zh).");
     expect(turn?.text).toContain("- sandbox:");
   });
 
@@ -58,6 +58,7 @@ it("tracks pending -> ready -> archived without losing completed state, and post
   // While session is still starting, status is pending and repeat start is idempotent.
   const whilePending = (await (await fetch(base + "/v1/onboarding", { headers })).json()) as Record<string, unknown>;
   expect(whilePending).toMatchObject({
+    person: { name: "Ada", lang: "zh" },
     completed: false,
     needs_onboarding: false,
     setup_status: "pending",

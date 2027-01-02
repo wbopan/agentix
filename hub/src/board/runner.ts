@@ -32,7 +32,7 @@ export function maybeNudgeUnclosedTurn(b: Board, a: Row, stop: string): boolean 
   }
   const lastErr = String(a.turn_last_send_err || "").trim();
   const kind = lastErr ? "reply_errored" : outcome === "interim_sent" ? "interim_sent" : "silent_turn";
-  const bounce = buildReplyGateBounce(kind, person.name, lastErr);
+  const bounce = buildReplyGateBounce(kind, lastErr);
   // The original input is consumed. Carry only its failure routing into the
   // board reminder, including private events that must still notify the spawner.
   const reminderSource = source === "self" && reportToSpawner(a) ? "board" : source;
