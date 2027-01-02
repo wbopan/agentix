@@ -7,6 +7,7 @@ import {
 import { createArtifactRenderer } from "./ArtifactHost";
 import { findSessionArtifact } from "./blocks";
 import type { CardRenderCtx } from "./Cards";
+import { draftCaretY } from "./DraftCard";
 import type { WidgetRenderCtx } from "./WidgetCard";
 import { createChatCopy } from "./clipboard";
 import { attachTranscriptEvents } from "./events";
@@ -220,6 +221,10 @@ import { sayInCss } from "./css-labels";
     // The floating jump button sits above the dock. Keep the whole action
     // row clear of its hit area on both centered and trailing hosts.
     const bottom = scroll.readableBottom() - (scroll.hasJumpButton() ? 56 : 12);
+    if (el instanceof HTMLTextAreaElement && box.height > bottom - top) {
+      scroll.jumpTo(scrollY + draftCaretY(el, box) - (top + bottom) / 2, el);
+      return;
+    }
     if (box.top < top || box.height > bottom - top) scroll.jumpTo(scrollY + box.top - top, el);
     else if (box.bottom > bottom) scroll.jumpTo(scrollY + box.bottom - bottom, el);
   };
