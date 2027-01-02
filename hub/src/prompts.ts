@@ -87,7 +87,7 @@ export function tools(autoAttach = true) {
   ),
   tool(
     "request_decision",
-    `Ask ${P} to pick one of 2–4 concrete options or approve a trade-off (prefer this over \`suggested_replies\` for formal decisions; use \`post_widget\` with \`<ui-group>\` or \`<ui-checklist>\` for multi-slot or multi-select forms). Supports brief \`context\`, collapsible Markdown \`see_more\`, per-option \`consequence\`/\`pro\`/\`con\`/\`warn\`, an in-card custom text reply (\`allow_custom_reply\`, default true), and \`revises_message_id\` to supersede an earlier open card in place. Returns \`msg_N\` immediately. Pass \`last_message: true\` to close the turn right after posting the card; wait for an actual reply before acting.`,
+    `Ask ${P} to pick one of 2–4 options or approve a trade-off. Prefer this over \`suggested_replies\` for formal decisions. Use \`post_widget\` with \`<ui-group>\` or \`<ui-checklist>\` for multi-slot or multi-select forms. Keep the card scannable in seconds. State each fact once, give each option a short label and at most one brief \`consequence\` line, and omit unnecessary fields. Use \`see_more\` for collapsible Markdown, \`allow_custom_reply: false\` to hide the text box, or \`revises_message_id\` to replace an open card in place. Returns \`msg_N\` immediately. Pass \`last_message: true\` to close the turn right after posting the card; wait for an actual reply before acting.`,
     decisionFields, ["question", "options"], EAGER_META,
   ),
   tool(

@@ -212,15 +212,13 @@ export type Card = z.infer<typeof Card>;
 
 const choiceId = z.string().trim().regex(/^[A-Za-z0-9_-]{1,40}$/).refine(id => id !== "dismiss", "dismiss is reserved");
 const choiceLabel = z.string().trim().min(1).max(40).regex(/^[^"\r\n]+$/);
-const optionNotes = {
-  pro: byteText(300).optional(),
-  con: byteText(300).optional(),
-  warn: byteText(300).optional(),
-};
 const designOption = z.strictObject({
   id: choiceId.optional(),
   button_id: choiceId.optional(),
-  ...optionNotes,
+  // Stored cards retain the original notes and byte limits.
+  pro: byteText(300).optional(),
+  con: byteText(300).optional(),
+  warn: byteText(300).optional(),
   label: choiceLabel,
   line: z.string().trim().min(1).max(300).optional(),
   tradeoff: z.string().trim().min(1).max(240).optional(),
@@ -261,12 +259,13 @@ const decisionId = z.string().regex(/^msg_[1-9]\d*$/);
 const decisionOption = z.strictObject({
   id: choiceId.optional(),
   label: choiceLabel.refine(v => utf8Bytes(v) <= 120, "Option label exceeds 120 bytes"),
-  consequence: byteText(300).optional(),
+  consequence: byteText(200).optional().describe("One short line on the main effect (200 UTF-8 bytes max). Omit if the label says it all."),
+  warn: byteText(80).optional().describe("Brief warning for irreversible or high-risk actions only (80 UTF-8 bytes max). Omit otherwise."),
 });
 export const RequestDecision = z.strictObject({
   last_message: LastMessage,
   question: byteText(300),
-  context: byteText(1200).optional(),
+  context: byteText(1200).optional().describe("One line of background (1200 UTF-8 bytes max). Omit if the question stands alone."),
   recommended: z.int().min(0).max(3).optional().describe("Zero-based index. Omit for a neutral choice."),
   reason: byteText(300).optional().describe("Required with recommended."),
   referenced_agent_ids: z.array(z.string()).optional(),
@@ -275,7 +274,7 @@ export const RequestDecision = z.strictObject({
   see_more: byteText(8192).optional(),
   allow_custom_reply: z.boolean().optional(),
   revises_message_id: decisionId.optional(),
-  options: z.array(decisionOption.extend(optionNotes)).min(2).max(4),
+  options: z.array(decisionOption).min(2).max(4),
 }).refine(d => d.recommended == null || !!d.reason, "Include reason with recommended")
   .refine(d => d.recommended == null || d.recommended < d.options.length, "recommended must index an option")
   .refine(d => new Set(d.options.map((o, i) => o.id ?? "opt_" + (i + 1))).size === d.options.length, "Duplicate option id")

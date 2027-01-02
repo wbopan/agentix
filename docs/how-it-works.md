@@ -203,11 +203,12 @@ same position and show the new options. An answer sent to the old ID is rejected
 
 Call `request_decision` with a question and two to four options. For a neutral choice, omit
 `recommended`. To highlight an option, supply its zero-based index and a `reason`.
-Labels allow up to 40 characters and 120 UTF-8 bytes. Each note and reason can use 300 bytes.
+Labels allow up to 40 characters and 120 UTF-8 bytes. The reason can use up to 300 UTF-8 bytes.
+If the label needs explanation, add one line of `consequence` up to 200 UTF-8 bytes.
+Reserve `warn` for irreversible or high-risk actions, up to 80 UTF-8 bytes.
 The card accepts `attached_outputs`, `referenced_agent_ids` and `notify` like a message.
-Optional `context` appears above the question.
-Use `see_more` for collapsible Markdown details and `pro`, `con` and `warn` for short
-per-option notes. Set `allow_custom_reply: false` to hide the text box.
+Optional `context` appears above the question. Omit it when the question stands alone.
+Use `see_more` for collapsible Markdown details. Set `allow_custom_reply: false` to hide the text box.
 
 ```json
 {

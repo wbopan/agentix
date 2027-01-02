@@ -725,7 +725,7 @@ it("publishes open IDs at turn end, protects ownership and records closures sile
   t.call("lead", "subscribe", { channel: "child", from: "child" });
   t.call("lead", "no_reply_needed");
   t.end("lead");
-  const card = { question: "Which?", options: [{ label: "A", pro: "Fast" }, { label: "B" }], recommended: 0, reason: "Time" };
+  const card = { question: "Which?", options: [{ label: "A", consequence: "Fast" }, { label: "B" }], recommended: 0, reason: "Time" };
   expect(t.call("child", "post_widget").text).toContain("<ui-card>");
   expect(t.board.userMessages("child")).toEqual([]);
   expect(t.call("child", "request_decision", card).isError).toBe(false);

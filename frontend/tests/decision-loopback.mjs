@@ -57,7 +57,7 @@ try {
   assert.equal(board.userMessages("child").length, 0);
   const ask = (question, extra = {}) => call("child", "request_decision", {
     question, recommended: 0, reason: "Time", see_more: "[Details](https://example.com)",
-    options: [{ label: "A", pro: "Fast", con: "Cost", warn: "Final" }, { label: "B" }], ...extra,
+    options: [{ label: "A", consequence: "Visible immediately", warn: "Final" }, { label: "B" }], ...extra,
   });
   const startTurn = async (name, text) => {
     const res = await fetch(base + "/api/agents/" + name + "/messages", {
@@ -74,6 +74,9 @@ try {
   await call("lead", "subscribe", { channel: "child", from: "child" });
   await expect.poll(() => turns.length).toBe(1);
   const originals = [await ask("First?"), await ask("Second?", { last_message: true })];
+  // Simulate a historical card alongside one created with the current input schema.
+  board.sql.exec(`UPDATE user_messages SET card_design = json_set(card_design,
+    '$.options[0].pro', 'Fast', '$.options[0].con', 'Cost') WHERE id = ?`, originals[0].msg.head_id);
   assert.equal(turns.length, 1);
   await finish("child");
   await expect.poll(() => turns.length).toBe(2);
@@ -154,6 +157,8 @@ try {
   const first = card(lead, ids[0]);
   await expect(first).toContainText("@child");
   await expect(first.locator(".icard-note-tag")).toHaveCount(3);
+  await expect(card(lead, ids[1]).locator(".icard-note-tag")).toHaveText(["! Final"]);
+  await expect(card(lead, ids[1]).locator(".icard-radio-conseq")).toHaveText("Visible immediately");
   await first.locator("summary").click();
   await expect(first.locator("details a")).toBeVisible();
   await expect(card(source, ids[0]).locator(".icard-radio")).toHaveCount(2);
