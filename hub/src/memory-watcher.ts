@@ -1,5 +1,5 @@
 import { execFile, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -8,14 +8,24 @@ import type { Row, ToolResult } from "./board/base";
 
 const target = "memory-maintainer";
 
-// Old daemons checkpoint before posting and hold watch.lock until they exit.
-// Bind the receipt to those exact bytes, even when the reply never gets saved.
-function legacyBatch() {
+function digest(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+// Old daemons checkpoint before posting. A retry advances through and ages
+// entries out of seen, but preserves pending and the last acknowledged post.
+function legacyBatch(board: Hub["board"]): string | undefined {
   try {
     const raw = readFileSync(path.join(homedir(), ".local/state", target, "watch.json"));
     const state = JSON.parse(raw.toString());
     if (state.sending || !Object.keys(state.pending).length) return;
-    return "legacy:" + createHash("sha256").update(raw).digest("hex");
+    const prefix = "legacy:" + digest([state.posted, state.pending]) + ":";
+    // Equal counts and timestamps are possible for consecutive batches. Use
+    // the newest message IDs while present. They expire together after overlap.
+    const latest = Math.max(...Object.keys(state.pending).map(name => state.pending[name].last));
+    const ids = Object.keys(state.seen ?? {}).filter(key => state.seen[key] === latest);
+    if (ids.length) return prefix + digest(ids.sort());
+    return board.one("SELECT id FROM memory_receipts WHERE id GLOB ? LIMIT 1", prefix + "*")?.id ?? prefix;
   } catch {
     return undefined;
   }
@@ -28,6 +38,7 @@ export class MemoryWatcher {
   private child?: ChildProcess;
   private session?: string;
   private generation = 0;
+  private batch?: string;
   private result: "starting" | "active" | "legacy" | "error" = "starting";
 
   constructor(private hub: Hub) {}
@@ -53,9 +64,24 @@ export class MemoryWatcher {
     return !!this.maintainer() && this.hub.board.policies.memoryWatcherEnabled;
   }
 
-  legacyDelivered(checkpoint: unknown) {
-    return typeof checkpoint === "string" && /^[0-9a-f]{64}$/.test(checkpoint) &&
-      !!this.hub.board.one("SELECT 1 FROM memory_receipts WHERE id=?", "legacy:" + checkpoint);
+  // A single scanner owns watch.lock. Retire its predecessor's outstanding
+  // request and check the receipt in the same synchronous step, before scanning.
+  metadata(args: Row) {
+    const info = { available: this.available, dream_routine: this.dreamRoutine };
+    if (!info.available) return info;
+    const board = this.hub.board;
+    if (args.memory_scan !== true) {
+      // Old watchers only announce themselves at their pre-post status lookup.
+      if (args.channel === target && args.all === true && args.memory_batch_id === undefined) {
+        this.batch = legacyBatch(board);
+      }
+      return info;
+    }
+    this.batch = randomBytes(16).toString("hex");
+    const previous = args.memory_previous;
+    const id = previous === "legacy" ? legacyBatch(board) : previous;
+    const delivered = typeof id === "string" && !!board.one("SELECT 1 FROM memory_receipts WHERE id=?", id);
+    return { ...info, batch_id: this.batch, delivered };
   }
 
   // No await between eligibility and the write. A scan may have started before
@@ -67,11 +93,12 @@ export class MemoryWatcher {
     if (batch !== undefined && (typeof batch !== "string" || !/^[0-9a-f]{32}$/.test(batch))) return deferred;
     if (args.channel !== target || !Array.isArray(args.to) || args.to.length !== 1 ||
         args.to[0] !== target || args.at) return deferred;
-    const id = batch ?? legacyBatch();
+    const id = batch ?? (this.batch?.startsWith("legacy:") ? this.batch : undefined);
     if (!id) return deferred;
     return board.atomic(() => {
       const saved = board.one("SELECT receipt FROM memory_receipts WHERE id=?", id);
       if (saved) return { text: String(saved.receipt), isError: false };
+      if (id !== this.batch) return deferred;
       if (!this.available || !this.armed() || board.agent(target)?.working ||
           (status !== "idle" && status !== "ready")) return deferred;
       const result = board.call(me, "post", args);
@@ -93,6 +120,7 @@ export class MemoryWatcher {
     const session = this.hub.board.policies.memoryWatcherEnabled ? this.maintainer() : undefined;
     if (this.session === session) return;
     this.session = session;
+    this.batch = undefined;
     this.generation++;
     this.result = "starting";
     clearTimeout(this.timer);

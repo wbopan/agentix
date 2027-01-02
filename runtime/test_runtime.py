@@ -547,6 +547,9 @@ class RuntimeTest(unittest.TestCase):
         # A legacy watcher has no batch ID. Stop before it can clear the seven
         # messages, then append a new one that must survive the handover.
         def post(session, **args):
+            if session == "watch-memory":
+                self.cli("python3", "runtime/board.py", "--session", session, "agents", "--json",
+                         '{"channel":"memory-maintainer","all":true}')
             return self.cli("python3", "runtime/board.py", "--session", session, "post", "--json",
                             json.dumps({"channel": "memory-maintainer", "to": ["memory-maintainer"], **args}))
 
@@ -554,6 +557,11 @@ class RuntimeTest(unittest.TestCase):
         batch = {"title": "Memory catch-up for 7 messages in 1 threads", "text": "Catch up"}
         receipt = post("watch-memory", **batch)
         self.assertIn("Posted memory-maintainer#", receipt)
+        self.assertEqual(post("watch-memory", **batch), receipt)
+        # A restarted standalone daemon checkpoints again before retrying.
+        retry = json.loads(state.read_text())
+        retry["through"] += 1
+        state.write_text(json.dumps(retry))
         self.assertEqual(post("watch-memory", **batch), receipt)
         self.cli("./agentix", "down")
         with (project / "chat.jsonl").open("a") as transcript:
@@ -670,9 +678,14 @@ class RuntimeTest(unittest.TestCase):
 
         # Delay the second half of the watcher CLI exchange until after a
         # policy or archive change. The Hub must decline without reopening.
+        scan = self.cli("agentix-board", "--session", "watch-memory", "-o", "json", "agents",
+                        "--json", '{"memory_scan":true}')
+        batch_id = json.loads(scan)["_meta"]["agentix/memory"]["batch_id"]
+
         def delayed_post():
             return self.cli("agentix-board", "--session", "watch-memory", "post", "--json",
                             json.dumps({"channel": "memory-maintainer", "to": ["memory-maintainer"],
+                                        "memory_batch_id": batch_id,
                                         "title": "Memory catch-up for 10 messages in 1 threads", "text": "Catch up"}))
 
         def routine(**args):
@@ -710,6 +723,8 @@ class RuntimeTest(unittest.TestCase):
                            '{"channel":"memory-maintainer"}')
         self.assertIn("- @memory-maintainer (Wiki (daily): Review): ready, wakes itself at ", listing)
         self.assertEqual(api(policies)["memoryWatcherState"], "active")
+        with self.subTest("delayed post after archive, reopen and rearm"):
+            self.assertEqual(delayed_post().strip(), "Memory batch deferred.")
         self.assertEqual(api(policies, {"body": {"memoryWatcherEnabled": False}})["memoryWatcherState"], "disabled")
         self.assertEqual(delayed_post().strip(), "Memory batch deferred.")
         self.cli("python3", "runtime/watch_memory.py", "--once")

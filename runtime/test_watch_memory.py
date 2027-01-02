@@ -79,7 +79,7 @@ class MemoryBatchTest(unittest.TestCase):
         with mock.patch.object(watch_memory, "board", return_value={"text": text}) as board:
             with self.assertRaisesRegex(RuntimeError, "cannot confirm maintainer status"):
                 watch_memory.deliver({})
-            board.assert_called_once_with("agents", channel="memory-maintainer", all=True)
+            board.assert_called_once_with("agents", channel="memory-maintainer", all=True, memory_batch_id=None)
 
     def test_policy_limits(self):
         pending = {"one": {"count": 2, "last": 100}}

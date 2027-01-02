@@ -111,10 +111,8 @@ export async function plugin(h: Hub, request: Request): Promise<Response> {
       const payload: Record<string, unknown> = { content: [{ type: "text", text: result.text }], isError: result.isError };
       if ("_meta" in result && result._meta && !result.isError) payload._meta = result._meta;
       if (watching && name === "agents" && !result.isError) {
-        payload._meta = { ...(isRecord(payload._meta) ? payload._meta : {}), "agentix/memory": {
-          available: h.memoryWatcher?.available ?? false, dream_routine: h.memoryWatcher?.dreamRoutine ?? false,
-          legacy_delivered: h.memoryWatcher?.legacyDelivered(callArgs.memory_checkpoint) ?? false,
-        } };
+        payload._meta = { ...(isRecord(payload._meta) ? payload._meta : {}),
+          "agentix/memory": h.memoryWatcher?.metadata(callArgs) ?? { available: false } };
       }
       return reply(payload);
     }
