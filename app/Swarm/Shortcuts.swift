@@ -509,7 +509,7 @@ enum Cmd {
             nav.showAgent(.members)
         } else {
             nav.pane = .members
-            withAnimation(Nav.slide) { nav.drawer = .swarm }
+            nav.setDrawer(.swarm, animated: true)
         }
         return nil
     }
@@ -1765,7 +1765,7 @@ struct SwarmCommands: Commands {
             if nav.split && nav.showPane {
                 nav.togglePane()
             } else if !nav.split && nav.drawer != .none {
-                withAnimation(Nav.slide) { nav.drawer = .none }
+                nav.setDrawer(.none, animated: true)
             }
         }
     }

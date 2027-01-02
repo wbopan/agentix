@@ -223,10 +223,8 @@ final class Nav {
             showAgent(.members)
         } else {
             dismissKeyboard()
-            withAnimation(Self.slide) {
-                pane = .members
-                drawer = .swarm
-            }
+            pane = .members
+            setDrawer(.swarm, animated: true)
         }
         if let focus {
             let target = (sessionID?.isEmpty == false ? sessionID! : (active ?? ""))
@@ -234,7 +232,13 @@ final class Nav {
         }
     }
 
-    var drawer: Drawer = .none {
+    /// Whether the latest `drawer` change should animate (`Nav.slide` for user/navigation
+    /// open/close, `nil` for size-class resets and launch state). Driving compact drawer
+    /// transitions declaratively avoids SwiftUI's `@Observable` + imperative `withAnimation`
+    /// re-entrant `willSet` flush that can drop the drawer or chat-selection invalidation.
+    @ObservationIgnored private(set) var drawerTransitionAnimated = false
+
+    private(set) var drawer: Drawer = .none {
         didSet {
             if drawer != oldValue {
                 Telemetry.log("nav", ["what": "drawer", "drawer": "\(drawer)"])
@@ -245,9 +249,15 @@ final class Nav {
             }
         }
     }
+
+    func setDrawer(_ next: Drawer, animated: Bool) {
+        drawerTransitionAnimated = animated
+        if drawer != next { drawer = next }
+    }
+
     var showThreads: Bool {
         get { drawer == .threads }
-        set { drawer = newValue ? .threads : (drawer == .threads ? .none : drawer) }
+        set { setDrawer(newValue ? .threads : (drawer == .threads ? .none : drawer), animated: false) }
     }
     /// False where the chat list is always visible (iPad, Mac).
     var hasDrawer = false
@@ -442,12 +452,9 @@ final class Nav {
             }
         } else {
             phoneTransition = .none
-            // A separate pane update can mount the member while the drawer is still
-            // offscreen. Publish both in one slide, keeping the chat under the new page.
-            withAnimation(Nav.slide) {
-                pane = page
-                drawer = .swarm
-            }
+            // Publish pane and drawer in one plain transaction; compact drawer motion is declarative.
+            pane = page
+            setDrawer(.swarm, animated: true)
         }
     }
 
@@ -472,8 +479,13 @@ final class Nav {
     func phoneBack(then done: (() -> Void)? = nil) {
         dismissKeyboard()
         guard pane != .members else {
-            withAnimation(Self.slide) { drawer = .none } completion: {
-                done?()
+            setDrawer(.none, animated: true)
+            if let done {
+                if PlatformApp.reduceMotion {
+                    done()
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: done)
+                }
             }
             return
         }
@@ -1806,7 +1818,7 @@ final class Nav {
         } else {
             let opening = drawer != .swarm
             dismissKeyboard()
-            withAnimation(Nav.slide) { drawer = opening ? .swarm : .none }
+            setDrawer(opening ? .swarm : .none, animated: true)
         }
     }
 
@@ -1837,11 +1849,10 @@ final class Nav {
     }
 
     /// Opens a chat in the main column, from anywhere: the chat list (agent or pinned worker row),
-    /// the right drawer, a link, a shortcut. The chat changes at once and without animation (an
-    /// animated change cross-faded Home into the chat and the old header into the new one); an open
-    /// iPhone drawer slides closed over it. Callers do not wrap this in `withAnimation`: before
-    /// build 182 only the agent rows did, so a pinned worker row (and the right drawer) dropped the
-    /// drawer in one frame instead of sliding it back.
+    /// the right drawer, a link, a shortcut. All state writes (including closing an open iPhone
+    /// drawer) stay in one plain transaction so SwiftUI never triggers a re-entrant `willSet`
+    /// transaction flush that drops either the chat swap or the drawer dismissal; the compact
+    /// drawer animates its slide declaratively while keeping `Detail()` un-animated.
     private func selectMain(_ id: String) {
         keys.pendingLink = nil
         let target = resolvedSessionID(id)
@@ -1852,34 +1863,34 @@ final class Nav {
             setShowPane(false, animated: true)
         }
         if target != current { Perf.begin("switch"); RecentUse.note(target) }
-        withoutAnimation {
-            page = nil
-            let previousCurrent = current
-            let promoting = previousCurrent.flatMap { appModel?.createdNew[$0] } == target
-            if target != previousCurrent {
-                activatePaneLayout(for: target)
+        let closingDrawer = drawer != .none
+        if closingDrawer { dismissKeyboard() }
+        page = nil
+        let previousCurrent = current
+        let promoting = previousCurrent.flatMap { appModel?.createdNew[$0] } == target
+        if target != previousCurrent {
+            activatePaneLayout(for: target)
 #if os(iOS)
-                pendingSplit = split && showPane && !promoting && rootHost.presentedSession != target ? target : nil
-                if let pending = pendingSplit {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                        guard let self, self.pendingSplit == pending else { return }
-                        withAnimation(Motion.arrive) { self.pendingSplit = nil }
-                    }
+            pendingSplit = split && showPane && !promoting && rootHost.presentedSession != target ? target : nil
+            if let pending = pendingSplit {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self, self.pendingSplit == pending else { return }
+                    withAnimation(Motion.arrive) { self.pendingSplit = nil }
                 }
+            }
 #else
-                pendingSplit = nil
+            pendingSplit = nil
 #endif
-            }
-            if !isNavigatingMainHistory {
-                if promoting, let previousCurrent {
-                    mainHistory.rewrite { $0 == .chat(previousCurrent) ? .chat(target) : $0 }
-                } else {
-                    mainHistory.visit(.chat(target))
-                }
-            }
-            current = target
         }
-        slideClosed()
+        if !isNavigatingMainHistory {
+            if promoting, let previousCurrent {
+                mainHistory.rewrite { $0 == .chat(previousCurrent) ? .chat(target) : $0 }
+            } else {
+                mainHistory.visit(.chat(target))
+            }
+        }
+        current = target
+        if closingDrawer { setDrawer(.none, animated: true) }
     }
 
     func openPage(_ p: Page) {
@@ -1888,16 +1899,16 @@ final class Nav {
         keys.messageTarget = nil
         keys.memberCycle = nil
         paneTransitionAnimated = false
-        withoutAnimation {
-            if current != nil { activatePaneLayout(for: nil) }
-            pendingSplit = nil
-            current = nil
-            page = p
-            if !isNavigatingMainHistory {
-                mainHistory.visit(.page(p))
-            }
+        let closingDrawer = drawer != .none
+        if closingDrawer { dismissKeyboard() }
+        if current != nil { activatePaneLayout(for: nil) }
+        pendingSplit = nil
+        current = nil
+        page = p
+        if !isNavigatingMainHistory {
+            mainHistory.visit(.page(p))
         }
-        slideClosed()
+        if closingDrawer { setDrawer(.none, animated: true) }
     }
 
     // MARK: Navigation history (main column + per-chat right pane)
@@ -2182,20 +2193,20 @@ final class Nav {
     func home() {
         keys.memberCycle = nil
         paneTransitionAnimated = false
-        withoutAnimation {
-            page = nil
-            activatePaneLayout(for: nil)
-            pendingSplit = nil
-            current = nil
-        }
-        slideClosed()
+        let closingDrawer = drawer != .none
+        if closingDrawer { dismissKeyboard() }
+        page = nil
+        activatePaneLayout(for: nil)
+        pendingSplit = nil
+        current = nil
+        if closingDrawer { setDrawer(.none, animated: true) }
     }
 
     /// iPhone: slides an open drawer closed (and drops the keyboard of a chat inside it).
     func slideClosed() {
         guard drawer != .none else { return }
         dismissKeyboard()
-        withAnimation(Self.slide) { drawer = .none }
+        setDrawer(.none, animated: true)
     }
 
     private func withoutAnimation(_ body: () -> Void) {
@@ -2237,7 +2248,7 @@ final class Nav {
     func toggle() {
         let opening = drawer != .threads
         if opening { dismissKeyboard() }
-        withAnimation(Nav.slide) { drawer = opening ? .threads : .none }
+        setDrawer(opening ? .threads : .none, animated: true)
     }
 
     func close() {
@@ -2309,6 +2320,7 @@ struct RootView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.settingsOpener) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(Prefs.appearance) private var appearance = "system"
     @State private var nav = Nav()
     @State private var dragOffset: CGFloat = 0
@@ -2338,7 +2350,7 @@ struct RootView: View {
         nav.hasDrawer = size == .compact
         nav.split = size != .compact
         if size == .compact {
-            nav.drawer = .none
+            nav.setDrawer(.none, animated: false)
             nav.phoneStack = nav.pane == .members ? [] : [nav.pane]
             nav.phoneStackOverChat = nav.pane != .members
             dragOffset = 0
@@ -2399,6 +2411,11 @@ struct RootView: View {
             if compact ?? (sizeClass == .compact) {
                 // iPhone: left Chats stays a push-aside drawer; right Overview replaces 100% of the screen
                 // with a clean edge-to-edge horizontal page slide (no partial floating gap or scrim).
+                // Read `nav.drawer` unconditionally outside `GeometryReader` and drive slide motion
+                // declaratively so SwiftUI never misses drawer dismissal after a chat switch.
+                let drawer = nav.drawer
+                let drawerAnimation: Animation? = (reduceMotion || isDraggingDrawer || !nav.drawerTransitionAnimated) ? nil : Nav.slide
+                let dragResetAnimation: Animation? = (reduceMotion || isDraggingDrawer) ? nil : Nav.slide
                 GeometryReader { geo in
                     let fullWidth = geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing
                     let leftWidth = min(fullWidth * 0.84, 360)
@@ -2409,13 +2426,13 @@ struct RootView: View {
                     // Pages that scroll or draw sideways (web views, code/PDF/media files) close
                     // only from the left edge or top bar, matching iPad's `.trailingOverlay`.
                     let rightCloseMaxX: CGFloat? = {
-                        guard nav.drawer == .swarm else { return nil }
+                        guard drawer == .swarm else { return nil }
                         switch nav.pane {
                         case .member, .web, .artifact, .file: return Space.edgeSwipe
                         default: return nil
                         }
                     }()
-                    let shift: CGFloat = switch nav.drawer {
+                    let shift: CGFloat = switch drawer {
                     case .none:
                         max(canOpenRight ? -rightWidth : 0, min(canOpenLeft ? leftWidth : 0, dragOffset))
                     case .threads:
@@ -2437,22 +2454,28 @@ struct RootView: View {
                                 openFromSidebar(id)
                             })
                         }
+                        .animation(nil, value: drawer)
+                        .animation(nil, value: dragOffset)
                         .frame(width: leftWidth)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .opacity(shift > 0 ? 1 : 0)
-                        .allowsHitTesting(nav.drawer == .threads && !isDraggingDrawer)
-                        .accessibilityHidden(nav.drawer != .threads)
+                        .animation(drawerAnimation, value: drawer)
+                        .animation(dragResetAnimation, value: dragOffset)
+                        .allowsHitTesting(drawer == .threads && !isDraggingDrawer)
+                        .accessibilityHidden(drawer != .threads)
 
                         NavigationStack {
                             Detail()
                         }
+                        .animation(nil, value: drawer)
+                        .animation(nil, value: dragOffset)
                         .overlay {
                             // Catches the tap that closes the drawer. The card is not dimmed: it
                             // sits on top of the drawer, so it stays paper (DESIGN.md "Drawer depth").
-                            if leftProgress > 0 || nav.drawer == .threads {
+                            if leftProgress > 0 || drawer == .threads {
                                 Color.clear
                                     .hitArea(.rect)
-                                    .allowsHitTesting(nav.drawer == .threads)
+                                    .allowsHitTesting(drawer == .threads)
                                     .onTapGesture {
                                         guard !nav.isIgnoringDrawerTap else { return }
                                         nav.close()
@@ -2477,8 +2500,10 @@ struct RootView: View {
                             }
                         }
                         .offset(x: shift)
-                        .allowsHitTesting(nav.drawer == .none && !isDraggingDrawer)
-                        .accessibilityHidden(nav.drawer != .none)
+                        .animation(drawerAnimation, value: drawer)
+                        .animation(dragResetAnimation, value: dragOffset)
+                        .allowsHitTesting(drawer == .none && !isDraggingDrawer)
+                        .accessibilityHidden(drawer != .none)
 
                         if let scopeID {
                             NavigationStack {
@@ -2488,6 +2513,8 @@ struct RootView: View {
                                 }
                                 .navigationBarHiddenOnPhone()
                             }
+                            .animation(nil, value: drawer)
+                            .animation(nil, value: dragOffset)
                             .frame(width: rightWidth)
                             // Its leading edge, over the chat while it slides: the same hairline
                             // and shadow as the chat card, just off screen once it rests.
@@ -2507,21 +2534,23 @@ struct RootView: View {
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .offset(x: rightWidth + shift)
                             .opacity(rightProgress > 0 ? 1 : 0)
-                            .allowsHitTesting(nav.drawer == .swarm && !isDraggingDrawer)
-                            .accessibilityHidden(nav.drawer != .swarm)
+                            .animation(drawerAnimation, value: drawer)
+                            .animation(dragResetAnimation, value: dragOffset)
+                            .allowsHitTesting(drawer == .swarm && !isDraggingDrawer)
+                            .accessibilityHidden(drawer != .swarm)
                         }
                     }
                     .background(Color.paper)
                     .drawerPan(
                         DrawerPanGesture(
                             mode: .dual(
-                                drawer: nav.drawer,
+                                drawer: drawer,
                                 canOpenLeft: canOpenLeft,
                                 canOpenRight: canOpenRight,
                                 rightCloseMaxX: rightCloseMaxX
                             ),
-                            enabled: (nav.drawer != .threads || !nav.keys.reorderingSidebar)
-                                && !(nav.drawer == .swarm && nav.phonePopsInDrawer),
+                            enabled: (drawer != .threads || !nav.keys.reorderingSidebar)
+                                && !(drawer == .swarm && nav.phonePopsInDrawer),
                             onBegin: {
                                 nav.beginDrawerDrag()
                                 isDraggingDrawer = true
@@ -2572,18 +2601,14 @@ struct RootView: View {
                                 }
                                 // Browser-tab model: swiping back to main chat preserves the active
                                 // right-drawer tab so swiping back returns directly to that tab.
-                                withAnimation(Nav.slide) {
-                                    dragOffset = 0
-                                    nav.drawer = next
-                                }
+                                dragOffset = 0
+                                nav.setDrawer(next, animated: true)
                             },
                             onCancel: {
                                 nav.endDrawerDrag()
                                 isDraggingDrawer = false
                                 drawerDetentArmed = false
-                                withAnimation(Nav.slide) {
-                                    dragOffset = 0
-                                }
+                                dragOffset = 0
                             }
                         )
                     )
@@ -2591,7 +2616,7 @@ struct RootView: View {
                 .ignoresSafeArea([.container, .keyboard])
                 .onChange(of: nav.active == nil) { _, empty in
                     if empty, nav.drawer == .swarm {
-                        withAnimation(Nav.slide) { nav.drawer = .none }
+                        nav.setDrawer(.none, animated: true)
                     }
                 }
             } else {
@@ -2702,7 +2727,7 @@ struct RootView: View {
             // -threads opens the Chats drawer over the opened chat (after -open, which closes it);
             // -drawerDrag holds the chat that many points aside, as a finger mid-swipe would.
             let d = UserDefaults.standard
-            if d.bool(forKey: "threads") { nav.drawer = .threads }
+            if d.bool(forKey: "threads") { nav.setDrawer(.threads, animated: false) }
             if d.bool(forKey: "settings") { model.openSettings(openWindow) }
             if d.bool(forKey: "bugReport") {
                 try? await Task.sleep(for: .seconds(6))
@@ -2732,7 +2757,7 @@ struct RootView: View {
                 }
                 if d.bool(forKey: "members"), !nav.split {
                     for _ in 0..<10 where nav.active == nil { try? await Task.sleep(for: .milliseconds(300)) }
-                    if nav.active != nil { nav.drawer = .swarm }
+                    if nav.active != nil { nav.setDrawer(.swarm, animated: false) }
                 }
                 if let link = d.string(forKey: "file"), let url = URL(string: link) {
                     for _ in 0..<10 where nav.active == nil { try? await Task.sleep(for: .milliseconds(300)) }
@@ -2748,7 +2773,7 @@ struct RootView: View {
                 // After the composer's own focus on a cold launch (about 16 s in the simulator).
                 try? await Task.sleep(for: .seconds(18))
                 dismissKeyboard()
-                nav.drawer = .threads
+                nav.setDrawer(.threads, animated: false)
             }
             if d.object(forKey: "drawerDrag") != nil {
                 // After the composer's own focus on a cold launch (about 16 s in the simulator).

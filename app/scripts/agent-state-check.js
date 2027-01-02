@@ -931,6 +931,26 @@ if (bad) process.exit(1);
   if (!/\.animation\(reduceMotion\s*\|\|\s*!nav\.paneTransitionAnimated\s*\?\s*nil\s*:\s*Motion\.slow,\s*value:\s*visible\)/.test(paneSrc)) {
     problems.push("SwarmPane.swift: SplitDetail must animate right-pane visibility declaratively via .animation(..., value: visible)");
   }
+  if (!/private\(set\)\s+var\s+drawer:\s*Drawer\s*=\s*\.none/.test(appSrc)) {
+    problems.push("SwarmApp.swift: Nav.drawer must be private(set) so all writes route through setDrawer(_:animated:)");
+  }
+  if (!/func\s+setDrawer\(_\s+next:\s*Drawer,\s*animated:\s*Bool\)/.test(appSrc)) {
+    problems.push("SwarmApp.swift: Nav must expose setDrawer(_:animated:)");
+  }
+  const drawerWriteSrc = [appSrc, fs.readFileSync(swiftPath("AgentMenu.swift"), "utf8"), fs.readFileSync(swiftPath("Shortcuts.swift"), "utf8")].join("\n");
+  if (/withAnimation\([^)]*\)\s*\{[^}]*\b(drawer|setDrawer)\b/.test(drawerWriteSrc)) {
+    problems.push("SwarmApp.swift / AgentMenu.swift / Shortcuts.swift: never mutate drawer inside imperative withAnimation (use setDrawer(_:animated:))");
+  }
+  const compactBranchStart = appSrc.indexOf("if compact ?? (sizeClass == .compact)");
+  const compactGeoIdx = appSrc.indexOf("GeometryReader {", compactBranchStart);
+  const compactHeader = appSrc.slice(compactBranchStart, compactGeoIdx);
+  if (!/\bnav\.drawer\b/.test(compactHeader)) {
+    problems.push("SwarmApp.swift: compact columns must read nav.drawer unconditionally before GeometryReader");
+  }
+  const selectMainSlice = appSrc.slice(appSrc.indexOf("private func selectMain("), appSrc.indexOf("func openPage("));
+  if (/\bwithoutAnimation\b/.test(selectMainSlice)) {
+    problems.push("SwarmApp.swift: selectMain must keep chat selection and drawer dismissal in one plain transaction (no withoutAnimation transaction split)");
+  }
   const tabsSrc = fs.readFileSync(swiftPath("PaneTabs.swift"), "utf8");
   const combinedPaneSrc = appSrc + "\n" + paneSrc + "\n" + bar + "\n" + tabsSrc;
   if (/\b(?:threeColumns|threeColumnMinWidth|PaneColumn|columnMainShare|columnContentShare)\b/.test(combinedPaneSrc)) {
