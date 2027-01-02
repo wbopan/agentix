@@ -288,7 +288,10 @@ it("limits templates to deployment fields even with extra overlay values", () =>
 
 it("migrates only exact legacy lines when the display name, sender and language change", () => {
   const home = makeTemp();
-  savePerson({ user: "owner", name: "Ada", pronoun: "she", lang: "en" }, home);
+  mkdirSync(join(home, ".config/agentix"), { recursive: true });
+  writeFileSync(join(home, ".config/agentix/person"), JSON.stringify({
+    user: "owner", name: "Ada", pronoun: "she", lang: "en",
+  }));
   const path = join(home, "AGENTS.md");
   const legacy = "- **Ordinary conversation**: help Ada directly and reply to her.";
   writeFileSync(path, legacy + "\n" + legacy + " Keep this custom rule.\n");
@@ -296,4 +299,34 @@ it("migrates only exact legacy lines when the display name, sender and language 
   expect(readFileSync(path, "utf8")).toBe(
     "- **Ordinary conversation**: help the user directly and reply to them.\n" + legacy + " Keep this custom rule.\n",
   );
+});
+
+it("preserves an edit to neutral wording during a legacy install's language change", () => {
+  const home = makeTemp();
+  const profile = { user: "owner", name: "Grace Stone", pronoun: "she", lang: "en" } as const;
+  mkdirSync(join(home, ".config/agentix"), { recursive: true });
+  writeFileSync(join(home, ".config/agentix/person"), JSON.stringify(profile));
+  const template = readFileSync(join(__dirname, "../../home/AGENTS.md"), "utf8");
+  const edited = render(template, personOf("owner", "en")).split("\n").find(line => line.startsWith("Write to "))!;
+  expect(edited).toContain("Write to the user in English");
+  const path = join(home, "AGENTS.md");
+  writeFileSync(path, edited + "\n- **Ordinary conversation**: help Grace Stone directly and reply to her.\n");
+  installHome(home, personOf("owner", "zh"));
+  expect(readFileSync(path, "utf8")).toBe(edited + "\n- **Ordinary conversation**: help the user directly and reply to them.\n");
+});
+
+it("preserves a manual display name on fresh installs across restarts and onboarding", () => {
+  const home = makeTemp();
+  const profile = { user: "owner", name: "Grace Stone", pronoun: "she", lang: "zh" } as const;
+  installHome(home, personOf("owner", "zh"));
+  savePerson(profile, home);
+  const path = join(home, "AGENTS.md");
+  const edited = readFileSync(path, "utf8").replace("Write to the user in Chinese", "Write to Grace Stone in Chinese");
+  expect(edited).toContain("Write to Grace Stone in Chinese");
+  writeFileSync(path, edited);
+  installHome(home, personOf("owner", "zh"));
+  expect(readFileSync(path, "utf8")).toBe(edited);
+  savePerson({ ...profile, lang: "en" }, home);
+  expect(readFileSync(path, "utf8")).toContain("Write to Grace Stone in Chinese");
+  expect(readFileSync(path, "utf8")).toContain("Always write step titles in English");
 });

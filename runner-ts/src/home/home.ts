@@ -294,6 +294,10 @@ const renderedSkills = (home: string) => join(home, ".local", "share", "agentix"
 // A generated guide or skill can also contain handwritten rules. Only replace whole lines
 // matching a known rendering, never arbitrary occurrences of a name or pronoun.
 function refreshRendered(home: string, root: string, next: TemplateFields): void {
+  // The launcher rewrites the profile on every start. Keep the installed guide
+  // format separately so a manual edit matching the other format stays intact.
+  const marker = join(home, ".local", "share", "agentix", "neutral-guides");
+  const migrating = !existsSync(marker);
   const saved = readObject(identityFile(home));
   const previous = personOf(
     typeof saved.user === "string" ? saved.user : undefined,
@@ -311,13 +315,13 @@ function refreshRendered(home: string, root: string, next: TemplateFields): void
     for (const line of readFileSync(template, "utf8").split("\n")) {
       const old = render(line, previous);
       const updated = render(line, next);
-      replacements.set(old, updated);
-      replacements.set(legacyGuideLine(old, saved), updated);
+      replacements.set(migrating ? legacyGuideLine(old, saved) : old, updated);
     }
     const text = readFileSync(file, "utf8");
     const updated = text.replace(/[^\r\n]+/g, line => replacements.get(line) ?? line);
     if (text !== updated) writeAtomic(file, updated, stat.mode & 0o777);
   }
+  if (migrating) writeAtomic(marker, "1\n", 0o600);
 }
 
 export function savePerson(identity: { user: string; name: string; pronoun: "he" | "she" | "they"; lang: string; langAuto?: boolean }, home = HOME): void {
