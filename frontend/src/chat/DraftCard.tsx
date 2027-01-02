@@ -15,6 +15,19 @@ type View = DraftView & {
 type Edit = { body: string; subject: string; recipient: string; owner: string; channel: string };
 const request = (input: DraftRequest & { subject?: string }) => localRequest<View>("drafts", input);
 
+// Undo can restore a selection deep inside a multi-page draft. Measure the
+// wrapped prefix without changing the live value, selection or undo history.
+export function draftCaretY(el: HTMLTextAreaElement, box: DOMRect): number {
+  const caret = el.selectionDirection === "backward" ? el.selectionStart : el.selectionEnd;
+  const prefix = el.cloneNode(false) as HTMLTextAreaElement;
+  prefix.style.cssText = `position: fixed; visibility: hidden; width: ${box.width}px; min-height: 0; height: 0`;
+  prefix.value = el.value.slice(0, caret);
+  el.after(prefix);
+  const y = box.top + prefix.scrollHeight - el.scrollTop;
+  prefix.remove();
+  return y;
+}
+
 export function DraftCard({ id, ctx, fallback, newer }: {
   ctx: WidgetRenderCtx; id: string; fallback?: string; newer?: boolean;
 }) {
