@@ -80,6 +80,21 @@ export function buildSessionList(h: Hub, list: Row | null, head: number): Row {
 
   const home = h.appState.homeAgent();
   const pinned = h.board.pinnedAgents();
+  // Hosts can temporarily lack a session. Flatten legacy nesting for both sidebar
+  // representations without rewriting the board while a host starts or moves.
+  const hosts = new Map(pinned.map(a => [a.name, a]));
+  function sidebarPin(row: Row): string {
+    let pin = row.pin;
+    const seen = new Set([row.name]);
+    while (pin && pin !== "toplevel" && pin !== "none" && !seen.has(pin)) {
+      const host = hosts.get(pin);
+      if (!host || pin === home) break;
+      if (host.pin === "toplevel" && host.session_id) return pin;
+      seen.add(pin);
+      pin = host.pin;
+    }
+    return "toplevel";
+  }
   const markers = manualUnread(h);
   const subsSet = h.board.subscribedAgents();
   const wakesMap = h.board.upcomingWakes();
@@ -95,7 +110,7 @@ export function buildSessionList(h: Hub, list: Row | null, head: number): Row {
     const base = summaryById.get(sid) ?? h.local?.summary(sid) ?? {};
     let look: Row = {};
     try { look = JSON.parse(String(a.look || "{}")); } catch { /* empty */ }
-    const pin = String(a.pin || "none");
+    const pin = sidebarPin(a);
     const pinOrder = Number(a.pin_order) || 0;
     const pinFolded = pin === "toplevel" ? Boolean(a.pin_folded) : false;
     const updated = Number(base.updated) || Math.round((Number(a.created) || 0) / 1000);

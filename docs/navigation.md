@@ -5,6 +5,13 @@ Selecting a pinned chat opens it in the main column and restores its side pane.
 Unpinned and archived chats open in the side pane or the iPhone drawer.
 Choose **Open in Main** to promote a chat without pinning it.
 
+**Pin** groups a chat with its creator, regardless of which chat is open.
+If the creator is a child, the new pin appears immediately after it under
+the same top-level chat. Expand that group to see its children if folded.
+If the creator is unpinned, unavailable or Everything, the new pin goes
+at the top of the movable list. A pin with no visible host appears at
+the top level until its group is available again.
+
 ## Windows and history
 
 On Mac and on iPads that support multiple scenes, use **Open in New Window** on

@@ -16,10 +16,10 @@ test.afterAll(async () => { await hub?.close(); });
 
 // Start a pinned worker through the board, then send its first user message.
 let worker = 0;
-async function newConversation(text: string, board = hub, pin: "toplevel" | "none" = "toplevel"): Promise<string> {
+async function newConversation(text: string, board = hub, pin = "toplevel", creator = "everything"): Promise<string> {
   const id = `worker-${++worker}`;
   const headers = { Authorization: `Bearer ${board.token}`, "Content-Type": "application/json" };
-  const spawn = await fetch(`${board.url}/api/agents/everything/call`, {
+  const spawn = await fetch(`${board.url}/api/agents/${creator}/call`, {
     method: "POST", headers,
     body: JSON.stringify({ tool: "spawn", args: {
       id, name: text, channel: id, brief_title: text, brief: text, repo: "none", pin, model: "claude-code/opus",
@@ -1583,4 +1583,39 @@ test("a failed first-run status request after Skip does not bring the welcome ba
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(setup).toHaveCount(0);
   } finally { await fresh.close(); }
+});
+
+test("manual pins from a child or unpinned creator appear once in the sidebar @gate", async ({ page }) => {
+  const root = await newConversation("Group");
+  const names = async () => (await (await page.request.get(hub.url + "/v1/sessions")).json()).agents;
+  await signIn(page, `#/chat/${root}`);
+  const host = (await names())[root];
+  const child = await newConversation("Member", hub, host, host);
+  const creator = (await names())[child];
+  const row = (id: string) => page.locator(`#agents a[href="#/chat/${id}"]`);
+  // The shell has no Pin button. Exercise the app endpoint in the signed-in page.
+  const organize = (id: string, data: object) => page.evaluate(async ({ id, data }) => {
+    const response = await fetch(`/v1/sessions/${id}/organize`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    return response.json();
+  }, { id, data });
+  await row(child).click();
+  for (const pinned of [true, false]) {
+    if (!pinned) {
+      await organize(child, { pin: "none" });
+      await expect(row(child)).toHaveCount(0);
+    }
+    const id = await newConversation("New pin", hub, "none", creator);
+    await expect(page).toHaveURL(new RegExp("#/chat/" + child + "$"));
+    expect(await organize(id, { pin_default: true })).toMatchObject({ pin: pinned ? host : "toplevel" });
+    await expect(row(id)).toBeVisible();
+    if (pinned) {
+      await expect(row(id)).toHaveClass(/child/);
+      await expect(page.locator(`#agents a[href="#/chat/${child}"] + a`)).toHaveAttribute("href", "#/chat/" + id);
+    } else {
+      await expect(row(id)).not.toHaveClass(/child/);
+    }
+  }
 });

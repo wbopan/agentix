@@ -9,6 +9,37 @@ public enum SidebarFolds {
         sessions.filter { $0.isPinnedTopLevel && $0.isHome != true && $0.id != homeID }
     }
 
+    /// Recover children from a partial or older list. Only actual top-level rows can
+    /// host a group. Keep the original pin intact for the next complete snapshot.
+    public static func groups(
+        _ sessions: [SessionSummary], homeID: String?, agentIDs: [String: String],
+        sessionsByName: [String: String]
+    ) -> (roots: [SessionSummary], hostByChild: [String: String]) {
+        var byID: [String: SessionSummary] = [:]
+        var ids: [String: String] = [:]
+        for row in sessions where row.isPinned && row.id != homeID && row.isHome != true {
+            byID[row.id] = row
+            if let name = agentIDs[row.id], !name.isEmpty { ids[name] = row.id }
+        }
+        var roots = movableRoots(sessions, homeID: homeID)
+        var hosts: [String: String] = [:]
+        for row in sessions where byID[row.id] != nil {
+            guard var name = row.pinHostName else { continue }
+            var seen: Set<String> = [row.id]
+            while let parent = byID[ids[name] ?? name] ?? sessionsByName[name].flatMap({ byID[$0] }),
+                  seen.insert(parent.id).inserted {
+                if parent.isPinnedTopLevel {
+                    hosts[row.id] = parent.id
+                    break
+                }
+                guard let next = parent.pinHostName else { break }
+                name = next
+            }
+            if hosts[row.id] == nil { roots.append(row) }
+        }
+        return (roots, hosts)
+    }
+
     /// A default pin is resolved by the hub, including the exact rank between siblings.
     public struct Placement: Decodable, Sendable {
         public let pin: String

@@ -148,26 +148,14 @@ final class AppModel {
         for old in was where !now.contains(old.id) { listed[old.id] = nil }
         for s in sessions { listed[s.id] = s }
 
-        let tops = SidebarFolds.movableRoots(sessions, homeID: homeSessionID).sorted(by: pinSort)
-        let topIDs = Set(tops.map(\.id))
-
-        var nameToTopID: [String: String] = [:]
-        for t in tops {
-            if let agentName = boardIDs[t.id], !agentName.isEmpty { nameToTopID[agentName] = t.id }
-            nameToTopID[t.id] = t.id
-        }
-        for (name, bl) in boardLabels {
-            if let sid = bl.session, topIDs.contains(sid), nameToTopID[name] == nil {
-                nameToTopID[name] = sid
-            }
-        }
-
+        let (roots, hostMap) = SidebarFolds.groups(
+            sessions, homeID: homeSessionID, agentIDs: boardIDs, sessionsByName: boardSessionsByName
+        )
+        let tops = roots.sorted(by: pinSort)
         var kids: [String: [SessionSummary]] = [:]
-        var hostMap: [String: String] = [:]
         for s in sessions {
-            guard let hostName = s.pinHostName, let hostID = nameToTopID[hostName], hostID != s.id else { continue }
+            guard let hostID = hostMap[s.id] else { continue }
             kids[hostID, default: []].append(s)
-            hostMap[s.id] = hostID
         }
         for hostID in kids.keys {
             kids[hostID]?.sort(by: pinSort)

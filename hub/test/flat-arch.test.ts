@@ -98,8 +98,52 @@ describe("App default pin", () => {
       const list: any = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
       return list.pins.toplevel.map((h: any) => [h.session, ...h.children.map((c: any) => c.session)]);
     };
-    return { board, add, organize, tree };
+    return { hub, board, add, organize, tree };
   }
+
+  it("keeps pins visible when a stored host is a child, unpinned, missing or still starting", async () => {
+    const { hub, board, add, organize, tree } = setup();
+    const root = add("root");
+    const child = add("child");
+    const loose = add("loose");
+    const starting = board.adopt("cloud", {}).name;
+    await organize("root", { pin: "toplevel" });
+    await organize("child", { pin: root });
+    board.setPin(starting, "toplevel");
+    for (const [id, host] of [["nested", child], ["orphan", loose], ["lost", "missing"], ["pending", starting]]) {
+      const name = add(id);
+      board.sql.exec("UPDATE agents SET pin = ? WHERE name = ?", host, name);
+    }
+    const response = await hub.fetch(new Request("https://hub.test/v1/sessions"));
+    const list = await response.json();
+    const pins = Object.fromEntries(list.sessions.map((s: {id: string; pin: string}) => [s.id, s.pin]));
+    expect(pins).toMatchObject({ child: root, nested: root, orphan: "toplevel", lost: "toplevel", pending: "toplevel" });
+    const groups = await tree();
+    expect(groups.flat().sort()).toEqual(["child", "lost", "nested", "orphan", "pending", "root"]);
+    expect(groups.find((group: string[]) => group[0] === "root").slice(1).sort()).toEqual(["child", "nested"]);
+    expect(board.bySession("pending")!.pin).toBe(starting);
+  });
+
+  it("rejects explicit HTTP and MCP moves under non-root agents without changing the pin", async () => {
+    const { hub, board, add, organize } = setup();
+    const root = add("root");
+    const child = add("child");
+    const loose = add("loose");
+    const target = add("target");
+    await organize("root", { pin: "toplevel" });
+    await organize("child", { pin: root });
+    for (const host of [child, loose]) {
+      const res = await hub.fetch(new Request("https://hub.test/v1/sessions/target/organize", {
+        method: "POST", body: JSON.stringify({ pin: host }),
+      }));
+      expect(res.status).toBe(400);
+      expect(await res.text()).toContain("not pinned at top level");
+      const result = board.call(board.agent(root)!, "update", { agent: target, pin: host });
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("not pinned at top level");
+      expect(board.agent(target)!.pin).toBe("none");
+    }
+  });
 
   it("uses the creator group without moving existing pins or building a third level", async () => {
     const { board, add, organize, tree } = setup();
