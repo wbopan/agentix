@@ -2,17 +2,32 @@
 // Question Cards (with native React state), Answered Cards, and Inline Artifact Cards.
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
+import type { AgentHelpers } from "./agents";
 import {
   artifactIcon, fileOutputSub, findCardButton, formatCardCountdown, formatCardRelative,
   formatClock, L, parseCardTimestampMs, type Lang,
 } from "./format";
-import type { AttachedOutput, ChatBlock, QuestionItem, QuestionOption, QuestionState } from "./types";
+import type { AppState, AttachedOutput, ChatBlock, QuestionItem, QuestionOption, QuestionState } from "./types";
 import type { TrackCardFold } from "./FoldingCard";
 
-export interface CardRenderCtx {
+type CardMembers = Pick<AgentHelpers, "agentTextHtml" | "agentNames">;
+
+// The shared renderer escapes prose before inserting known members.
+// Inside a button the name is a label, never a second activation target.
+export function cardText({ agentTextHtml }: CardMembers) {
+  return (text = "", interactive = true) => text.includes("@")
+    ? <span dangerouslySetInnerHTML={{ __html: agentTextHtml(text, { interactive }) }} /> : text;
+}
+
+export interface CardRenderCtx extends CardMembers {
+  onReply: () => void;
+  scrollToItem: (id: string) => boolean;
+  revealCardTarget: (el: HTMLElement) => void;
+  ownerHtml: (id: string) => string;
   trackFold: TrackCardFold;
+  draftScope: string;
+  sessionId: string;
   lang: Lang;
-  agentTextHtml: (text: string, opts?: { interactive?: boolean }) => string;
   sym: (name: string, size?: number) => string;
   resolveMediaUrl: (url: string) => string;
   cachedImgDims: (url: string) => { w: number; h: number } | null;
@@ -113,6 +128,8 @@ function CardAccessory({ acc, answeredTone, ctx }: { acc: unknown; answeredTone:
 }
 
 export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx: CardRenderCtx; daySep?: string }) {
+  const memberText = cardText(ctx);
+  const names = ctx.agentNames;
   const card = (block.card || {}) as Record<string, unknown>;
   const blocks = Array.isArray(card.blocks) ? (card.blocks.slice(0, 12) as Record<string, unknown>[]) : [];
   const design = (block.cardDesign && typeof block.cardDesign === "object" ? block.cardDesign : {}) as Record<string, unknown>;
@@ -136,7 +153,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
   let seenActions = false;
 
   if (designDate) {
-    bodyParts.push(<div key="d-date" className="icard-date-eyebrow">{designDate}</div>);
+    bodyParts.push(<div key="d-date" className="icard-date-eyebrow">{names(designDate)}</div>);
   }
 
   const sectionIndices = layout === "decision"
@@ -179,7 +196,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
               const v = String(f && (f.value ?? f.text) || "");
               return (
                 <div key={fi} className="icard-field">
-                  <span className="icard-field-k">{k}</span>
+                  <span className="icard-field-k">{memberText(k)}</span>
                   <span className="icard-field-v" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(v) }} />
                 </div>
               );
@@ -198,9 +215,9 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
               const cap = String(c && (c.caption ?? c.sub) || "");
               return (
                 <div key={ci} className="icard-col">
-                  <span className="icard-col-lbl">{lbl}</span>
-                  <span className="icard-col-val">{val}</span>
-                  {cap ? <span className="icard-col-cap">{cap}</span> : null}
+                  <span className="icard-col-lbl">{memberText(lbl)}</span>
+                  <span className="icard-col-val">{memberText(val)}</span>
+                  {cap ? <span className="icard-col-cap">{memberText(cap)}</span> : null}
                 </div>
               );
             })}
@@ -214,12 +231,12 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
         bodyParts.push(
           <div key={idx} className="icard-table-wrap">
             <table className="icard-table">
-              <thead><tr>{headers.map((h, hi) => <th key={hi}>{String(h ?? "")}</th>)}</tr></thead>
+              <thead><tr>{headers.map((h, hi) => <th key={hi}>{memberText(String(h ?? ""))}</th>)}</tr></thead>
               <tbody>
                 {rows.map((r, ri) => (
                   <tr key={ri}>
                     {(Array.isArray(r) ? r.slice(0, headers.length) : []).map((cell: unknown, ci: number) => (
-                      <td key={ci}>{String(cell ?? "")}</td>
+                      <td key={ci}>{memberText(String(cell ?? ""))}</td>
                     ))}
                   </tr>
                 ))}
@@ -237,7 +254,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
       bodyParts.push(
         <div key={idx} className="icard-progress">
           <div className="icard-progress-head">
-            <span className="icard-progress-lbl">{lbl || `${pct}%`}</span>
+            <span className="icard-progress-lbl">{memberText(lbl || `${pct}%`)}</span>
             <span className="icard-progress-val">{pct}%</span>
           </div>
           <div className="icard-progress-track">
@@ -270,12 +287,12 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
             <div key={li} className={`icard-route-leg${hasDate ? "" : " no-date"}`}>
               {hasDate ? (
                 <div className="icard-route-date">
-                  {dateLines.map((dl, di) => <Fragment key={di}>{di > 0 ? <br /> : null}{dl}</Fragment>)}
+                  {dateLines.map((dl, di) => <Fragment key={di}>{di > 0 ? <br /> : null}{names(dl)}</Fragment>)}
                 </div>
               ) : null}
               <div className="icard-route-end">
-                {dep ? <div className="icard-route-time">{dep}</div> : null}
-                <div className="icard-route-place">{from}</div>
+                {dep ? <div className="icard-route-time">{names(dep)}</div> : null}
+                <div className="icard-route-place">{names(from)}</div>
               </div>
               <div className="icard-route-mid">
                 <div className="icard-route-rail">
@@ -285,12 +302,12 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
                     <span className="icard-route-dot" />
                   </div>
                 </div>
-                {dur ? <div className="icard-route-dur">{dur}</div> : null}
-                {stopNote ? <div className="icard-route-meta">{stopNote}</div> : null}
+                {dur ? <div className="icard-route-dur">{names(dur)}</div> : null}
+                {stopNote ? <div className="icard-route-meta">{names(stopNote)}</div> : null}
               </div>
               <div className="icard-route-end right">
-                {arr ? <div className="icard-route-time">{arr}</div> : null}
-                <div className="icard-route-place">{to}</div>
+                {arr ? <div className="icard-route-time">{names(arr)}</div> : null}
+                <div className="icard-route-place">{names(to)}</div>
               </div>
             </div>
           );
@@ -300,8 +317,8 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
             <div key={idx} className="icard-route">
               {carrier || price ? (
                 <div className="icard-route-top">
-                  <span className="icard-route-carrier">{carrier}</span>
-                  <span className="icard-route-price">{price}</span>
+                  <span className="icard-route-carrier">{names(carrier)}</span>
+                  <span className="icard-route-price">{names(price)}</span>
                 </div>
               ) : null}
               {legEls}
@@ -315,7 +332,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
         const lbl = String(b.label || "").trim();
         bodyParts.push(
           <div key={idx} className="icard-time-row">
-            {lbl ? <span className="icard-time-label">{lbl}</span> : null}
+            {lbl ? <span className="icard-time-label">{memberText(lbl)}</span> : null}
             <CardTime spec={b} lang={ctx.lang} />
           </div>,
         );
@@ -335,7 +352,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
         const clock = formatClock(receipt.ts || block.item?.ts);
         tailParts.push(
           <div key={idx} className={`icard-receipt${toneCls}`}>
-            <span className="icard-receipt-left"><CheckSvg /><span>{answeredLabel}</span></span>
+            <span className="icard-receipt-left"><CheckSvg /><span dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(answeredLabel) }} /></span>
             {clock ? <span className="icard-receipt-time">{clock}</span> : null}
           </div>,
         );
@@ -353,7 +370,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
                 return (
                   <button key={bid || ei} className={`icard-btn ${style}`} type="button"
                     data-icard-msg={block.msgId} data-icard-action={bid} data-icard-label={lbl} data-icard-done={doneLbl} data-icard-style={style}>
-                    {lbl}
+                    <span dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(lbl, { interactive: false }) }} />
                   </button>
                 );
               })}
@@ -390,7 +407,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
       const dismissLbl = String(design.dismiss_label || design.dismissLabel || L(ctx.lang, "Later", "稍后再说"));
 
       if (answersHeading) {
-        bodyParts.push(<div key="d-heading" className="icard-answers-heading">{answersHeading}</div>);
+        bodyParts.push(<div key="d-heading" className="icard-answers-heading">{memberText(answersHeading)}</div>);
       }
 
       if (answersMode === "buttons") {
@@ -406,7 +423,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
                     data-icard-msg={block.msgId} data-icard-action={o.id}
                     data-icard-label={o.label} data-icard-done={L(ctx.lang, `Selected ${o.label}`, `已选择 ${o.label}`)}
                     data-icard-style={style}>
-                    {o.label}
+                    {memberText(o.label, false)}
                   </button>
                 );
               })}
@@ -449,9 +466,9 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
           tailParts.push(
             <div key="d-acts" className="icard-actions">
               <button className="icard-btn quiet" type="button" data-icard-msg={block.msgId} data-icard-action="dismiss"
-                data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{dismissLbl}</button>
+                data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{memberText(dismissLbl, false)}</button>
               <button className="icard-btn primary" type="button" data-icard-msg={block.msgId} data-icard-action={active.id}
-                data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{confirmLbl}</button>
+                data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{memberText(confirmLbl, false)}</button>
             </div>,
           );
         }
@@ -485,9 +502,9 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
           tailParts.push(
             <div key="d-acts" className="icard-actions">
               <button className="icard-btn quiet" type="button" data-icard-msg={block.msgId} data-icard-action="dismiss"
-                data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{dismissLbl}</button>
+                data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{memberText(dismissLbl, false)}</button>
               <button className="icard-btn primary" type="button" data-icard-msg={block.msgId} data-icard-action={active.id}
-                data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{confirmLbl}</button>
+                data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{memberText(confirmLbl, false)}</button>
             </div>,
           );
         }
@@ -530,7 +547,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
                     {inlineConsequence && o.notes.length ? (
                       <span className="icard-radio-tags">
                         {o.notes.slice(0, 3).map((n, ni) => (
-                          <span key={ni} className={`icard-note-tag kind-${n.kind}`}>{n.text}</span>
+                          <span key={ni} className={`icard-note-tag kind-${n.kind}`}>{memberText(n.text, false)}</span>
                         ))}
                       </span>
                     ) : null}
@@ -544,9 +561,9 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
           tailParts.push(
             <div key="d-acts" className="icard-actions">
               <button className="icard-btn quiet" type="button" data-icard-msg={block.msgId} data-icard-action="dismiss"
-                data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{dismissLbl}</button>
+                data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{memberText(dismissLbl, false)}</button>
               <button className="icard-btn primary" type="button" data-icard-msg={block.msgId} data-icard-action={active.id}
-                data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{confirmLbl}</button>
+                data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{memberText(confirmLbl, false)}</button>
             </div>,
           );
         }
@@ -557,7 +574,7 @@ export function InteractiveCard({ block, ctx, daySep }: { block: ChatBlock; ctx:
     const clock = formatClock(receipt.ts || block.item?.ts);
     tailParts.push(
       <div key="d-rcpt" className={`icard-receipt${toneCls}`}>
-        <span className="icard-receipt-left"><CheckSvg /><span>{answeredLabel}</span></span>
+        <span className="icard-receipt-left"><CheckSvg /><span dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(answeredLabel) }} /></span>
         {clock ? <span className="icard-receipt-time">{clock}</span> : null}
       </div>,
     );
@@ -662,27 +679,32 @@ export function AttachedOutputs({ block, ctx }: { block: ChatBlock; ctx: CardRen
   );
 }
 
-export function QuickReplies({ block }: { block: ChatBlock }) {
+export function QuickReplies({ block, state, agents }: { block: ChatBlock; state: AppState; agents: CardMembers }) {
+  const memberText = cardText(agents);
   const list = Array.isArray(block.replies) ? block.replies : [];
   if (!list.length) return null;
+  const hint = state.fillReply ? L(state.lang, "Send reply / Insert text (⌥-click)", "发送回复 / 填入输入框（⌥ 点击）") :
+    L(state.lang, "Send reply", "发送回复");
   return (
     <div className="qr-row">
       {list.map((r, i) => (
-        <button key={i} className="qr-chip" type="button" data-quick-reply={r} data-quick-reply-key={block.key || ""}>
-          {r}
+        <button key={i} className="qr-chip" type="button" data-quick-reply={r} data-quick-reply-key={block.key || ""}
+          disabled={state.readOnly || state.quickRepliesDisabled} title={hint}>
+          {memberText(r, false)}
         </button>
       ))}
     </div>
   );
 }
 
-export function AnsweredCard({ rows }: { rows: { title: string; answer: string }[] }) {
+export function AnsweredCard({ rows, agents }: { rows: { title: string; answer: string }[]; agents: CardMembers }) {
+  const memberText = cardText(agents);
   return (
     <div className="question-card answered">
       {rows.map((r, i) => (
         <div key={i} className="question-item">
-          {r.title ? <div className="question-title">{r.title}</div> : null}
-          <div className={`question-answer${r.answer ? "" : " empty"}`}>{r.answer || "No answer"}</div>
+          {r.title ? <div className="question-title">{memberText(r.title)}</div> : null}
+          <div className={`question-answer${r.answer ? "" : " empty"}`}>{memberText(r.answer || "No answer")}</div>
         </div>
       ))}
     </div>
@@ -693,13 +715,16 @@ const RECOMMENDED_RE = /^\s*\(recommended\)\s*/i;
 
 export function LiveQuestionCard({
   q,
+  agents,
   sym,
   onSend,
 }: {
   q: QuestionState;
+  agents: CardMembers;
   sym: (name: string, size?: number) => string;
   onSend: (qid: string, payload: Record<string, unknown>, rows: { title: string; answer: string }[]) => void;
 }) {
+  const memberText = cardText(agents);
   const qs: QuestionItem[] = q.questions || [];
   const [selected, setSelected] = useState<Record<string, string[]>>({});
   const [typed, setTyped] = useState<Record<string, string>>({});
@@ -761,7 +786,7 @@ export function LiveQuestionCard({
   if (!qs.length) {
     return (
       <div className={`question-card live${sending ? " sending" : ""}`}>
-        <div className="question-title">{q.title || ""}</div>
+        <div className="question-title">{memberText(q.title)}</div>
         <div className="question-options inline">
           {(q.options || []).map((o: QuestionOption, idx: number) => {
             const val = o.id || o.value || o.name || "";
@@ -769,7 +794,7 @@ export function LiveQuestionCard({
               <button key={idx} className={`question-btn${idx === 0 ? " primary" : ""}`} type="button"
                 disabled={sending} data-answer-q={q.id} data-answer-v={val}
                 onClick={() => dispatch({ option: val })}>
-                {o.name || o.label || "OK"}
+                {memberText(o.name || o.label || "OK", false)}
               </button>
             );
           })}
@@ -800,7 +825,7 @@ export function LiveQuestionCard({
         const picks = selected[it.key] || [];
         return (
           <div key={it.key || qi} className="question-item">
-            <div className="question-title">{it.title || ""}</div>
+            <div className="question-title">{memberText(it.title)}</div>
             {opts.length ? (
               <div className="question-options">
                 {opts.map((o, oi) => {
@@ -817,7 +842,7 @@ export function LiveQuestionCard({
                       onClick={() => toggleOpt(it, oid)}>
                       <span className="question-mark" dangerouslySetInnerHTML={{ __html: sym(iconName, 20) }} />
                       <span className="question-opt-name">
-                        {name}
+                        {memberText(name, false)}
                         {o.recommended ? <span className="question-rec">Recommended</span> : null}
                       </span>
                     </button>

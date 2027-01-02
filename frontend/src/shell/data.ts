@@ -41,6 +41,9 @@ export async function loadList() {
   S.boot = d.boot || S.boot;
   S.seq = Math.max(S.seq, d.seq || 0);
   S.sessions = new Map((d.sessions || []).map((s) => [s.id, s]));
+  // Manual marks can change on another device with only a list event.
+  // An open detail snapshot must not keep blocking future read receipts.
+  if (S.chat && S.sessions.has(S.chat.id)) S.chat.state.manualUnread = !!S.sessions.get(S.chat.id)?.manualUnread;
   S.pins = (d.pins && d.pins.toplevel) || [];
   S.agents = d.agents || {};
   S.archivedSessions = new Set(d.archivedSessions);

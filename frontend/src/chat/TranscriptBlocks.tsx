@@ -10,7 +10,7 @@ import { DecisionStack } from "./DecisionStack";
 import { AnsweredCard, ArtifactCard, AttachedOutputs, InteractiveCard, QuickReplies, type CardRenderCtx } from "./Cards";
 import { WidgetBlock, type WidgetRenderCtx } from "./WidgetCard";
 import {
-  boardBody, boardWho, formatClock, formatHoverTimestamp, formatNote, L as LBase, MONTHS_EN,
+  boardBody, boardWho, failureLabel, formatClock, formatHoverTimestamp, formatNote, L as LBase, MONTHS_EN,
   splitLeadingQuote, timeSepLabel,
 } from "./format";
 import { statusGlyph } from "./phases";
@@ -482,9 +482,11 @@ function EventBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
   if (!label) return sep ? <div className="time-sep">{sep}</div> : null;
 
   const tipParts: string[] = [];
-  if (ev === "compacted" && meta && meta.trigger) {
+  const trigger = (ev === "compacted" || ev === "recycled") &&
+    (meta?.trigger === "manual" || meta?.trigger === "auto") ? meta.trigger : null;
+  if (ev === "compacted" && meta && trigger) {
     tipParts.push(meta.trigger === "manual" ? L("Manual compact", "手动压缩") : L("Auto compact", "自动压缩"));
-  } else if (ev === "recycled" && meta && meta.trigger) {
+  } else if (ev === "recycled" && meta && trigger) {
     tipParts.push(meta.trigger === "manual" ? L("Manual recycle", "手动回收") : L("Auto recycle", "自动回收"));
   }
   const ts = block.item && block.item.ts;
@@ -500,6 +502,7 @@ function EventBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
     <span className="ev-core">
       {icon ? <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: icon }} /> : null}
       <span className="ev-label">{label}</span>
+      {trigger && <span className="ev-trigger">{trigger === "manual" ? L("Manual", "手动") : L("Auto", "自动")}</span>}
     </span>
   );
 
@@ -508,7 +511,7 @@ function EventBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
       {sep ? <div className="time-sep">{sep}</div> : null}
       <div className={`chat-event ev-${safeEv}${isBoundary ? " is-boundary" : ""}`} data-event-kind={safeEv} title={tip}>
         {isBoundary ? <span className="ev-rule" aria-hidden="true" /> : null}
-        {core}
+        {isBoundary ? <button type="button" className="boundary-details" data-inspect-steps={block.item?.id}>{core}</button> : core}
         {isBoundary ? <span className="ev-rule" aria-hidden="true" /> : null}
       </div>
     </>
@@ -623,7 +626,7 @@ function BoardBlock({ block, env }: { block: ChatBlock; env: BlockRenderEnv }) {
   );
 }
 
-function AskedBlock({ item }: { item: ChatItem }) {
+function AskedBlock({ item, agents }: { item: ChatItem; agents: AgentHelpers }) {
   let questions: { question?: string }[] = [];
   try {
     const parsed = JSON.parse(item.tool?.args || "{}") as { questions?: { question?: string }[] };
@@ -638,13 +641,13 @@ function AskedBlock({ item }: { item: ChatItem }) {
     ? questions.map((q, i) => ({ title: q.question || "", answer: answers[i + 1] || "" }))
     : [{ title: "", answer: item.tool?.output || "" }];
   return (
-    <AnsweredCard
+    <AnsweredCard agents={agents}
       rows={rows.map((r) => ({ title: r.title, answer: String(r.answer || "").replace(/\(recommended\)\s*/gi, "").trim() }))}
     />
   );
 }
 
-function ChecklistBlock({ block }: { block: ChatBlock }) {
+function ChecklistBlock({ block, agents }: { block: ChatBlock; agents: AgentHelpers }) {
   const steps = Array.isArray(block.steps) ? (block.steps as ToolStep[]) : [];
   return (
     <button className={`checklist${block.joined ? " joined" : ""}`} type="button" data-open-reasoning={block.turn || ""}>
@@ -654,7 +657,7 @@ function ChecklistBlock({ block }: { block: ChatBlock }) {
         return (
           <div key={i} className={`check-row ${status}`}>
             <span className="live-icon" dangerouslySetInnerHTML={{ __html: statusGlyph(CHECK_GLYPHS[status], null) }} />
-            <span className={`check-title${moving ? " shimmer" : ""}`}>{st.title}</span>
+            <span className={`check-title${moving ? " shimmer" : ""}`}>{agents.agentNames(st.title)}</span>
           </div>
         );
       })}
@@ -693,7 +696,7 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
       </>;
     }
     case "quick-replies":
-      return <QuickReplies block={block} />;
+      return <QuickReplies block={block} state={appState} agents={env.agents} />;
     case "board":
       return <BoardBlock block={block} env={env} />;
     case "event":
@@ -703,22 +706,28 @@ export function renderTranscriptBlock(block: ChatBlock, ctx: RenderCtx, env: Blo
     case "failure": {
       const count = (block.items && block.items.length) || 1;
       const conn = Boolean(block.item?.conn);
+      const text = block.item?.text || "";
+      const long = !conn && (text.length > 180 || text.includes("\n"));
       return (
         <div className={`block-failure${conn ? " conn" : ""}`}>
           <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: sym(conn ? "cloud_off" : "error", 16) }} />
-          <span className="block-failure-text">
-            {conn ? connText() : block.item?.text || ""}
+          <div className="block-failure-text">
+            {conn ? connText() : long ? <details><summary>{failureLabel(text, appState.lang) || text.slice(0, 160).split("\n")[0] + "…"}</summary>
+              <div className="failure-body">{text}</div></details> : text}
             {count > 1 ? <> <span className="block-failure-count">×{count}</span></> : null}
-          </span>
+          </div>
+          {(long || conn) && <button type="button" className="failure-details" data-inspect-steps={block.item?.id}>
+            {LBase(appState.lang, "Details", "详情")}
+          </button>}
         </div>
       );
     }
     case "asked":
-      return block.item ? <AskedBlock item={block.item} /> : null;
+      return block.item ? <AskedBlock item={block.item} agents={env.agents} /> : null;
     case "artifact":
       return <ArtifactCard block={block} sessionId={appState.sessionId || ""} sym={sym} />;
     case "checklist":
-      return <ChecklistBlock block={block} />;
+      return <ChecklistBlock block={block} agents={env.agents} />;
     case "meta":
     case "live":
     default:

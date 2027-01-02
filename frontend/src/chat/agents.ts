@@ -1,7 +1,7 @@
 // Shared HTML/glyph utilities, agent mention resolution, user text rendering, board formatting,
 // and persistent image dimension caching for the chat page.
 import type { Atom } from "../markdown/source";
-import { boardBody, boardWho, FENCE_RE, mentionsIn, sameOriginFetchUrl } from "./format";
+import { boardBody, boardWho, FENCE_RE, L, mentionsIn, sameOriginFetchUrl } from "./format";
 import type { AgentRef, AppState, BoardPost, MediaAttachment, MemberLook } from "./types";
 
 export const esc = (s: unknown): string => window.SwarmMarkdown.escapeHtml(String(s ?? ""));
@@ -154,9 +154,32 @@ reloadSessionImgDims();
 
 export function installImageArrivalListener(root: HTMLElement, isArriving?: () => boolean): void {
   const shownPictures = new Set<string>();
+  root.addEventListener("error", e => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement) || !img.matches(".agent-body .md-img-frame > img[data-md-img]") || img.closest("a")) return;
+    const src = img.getAttribute("src");
+    if (!src) return;
+    const frame = img.parentElement!;
+    const lang = document.documentElement.dataset.lang === "zh" ? "zh" : "en";
+    const retry = frame.querySelector<HTMLButtonElement>(".md-img-retry") || document.createElement("button");
+    retry.type = "button";
+    retry.className = "md-img-retry";
+    retry.dataset.description = img.alt || L(lang, "Image unavailable", "图片加载失败");
+    retry.ariaLabel = L(lang, "Try again", "重试");
+    retry.disabled = false;
+    retry.onclick = () => {
+      retry.disabled = true;
+      retry.ariaLabel = L(lang, "Loading…", "加载中…");
+      // WebKit ignores a repeated assignment of the failed URL.
+      img.removeAttribute("src");
+      img.setAttribute("src", src);
+    };
+    if (!retry.parentElement) frame.append(retry);
+  }, true);
   document.addEventListener("load", (e) => {
     const img = e.target;
     if (!(img instanceof HTMLImageElement)) return;
+    if (img.matches("[data-md-img]")) img.parentElement?.querySelector(".md-img-retry")?.remove();
     const attrSrc = img.getAttribute("src") || "";
     if (img.naturalWidth > 0 && img.naturalHeight > 0) {
       rememberImgDims(attrSrc, img.naturalWidth, img.naturalHeight);
@@ -226,7 +249,9 @@ export interface AgentHelpers {
   agentRef: (token: string | undefined, byLabel?: boolean) => AgentRef | null;
   agentChipHtml: (ref: AgentRef, labelHtml?: string | null, markHtml?: string, extraClass?: string) => string;
   agentTextHtml: (text: string, opts?: { interactive?: boolean }) => string;
+  agentNames: (text?: string) => string;
   membersKey: () => string;
+  refreshMemberHints: () => void;
   relevantMembersKey: (text: string | undefined, requireBacktick: boolean) => string;
   memberChipHtml: (name: string, extraClass?: string, subagent?: boolean) => string;
   boardWhoHtml: (post: BoardPost) => string;
@@ -248,6 +273,35 @@ export function createAgentHelpers(deps: {
   onLooksChanged: () => void;
 }): AgentHelpers {
   const { appState, openQuoteFolds, onLooksChanged } = deps;
+
+  // A state-only patch updates badge corners without replacing the selected
+  // Markdown or the enclosing React portal. Keep any visible hint in sync.
+  function refreshHint(chip: HTMLElement) {
+    const ref = agentRef(chip.dataset.openMember, false);
+    if (!ref?.known) return;
+    const lang = appState.lang;
+    const phase = ref.look.state;
+    chip.toggleAttribute("data-peer-failed", phase === "failed");
+    const status = phase === "asking" ? L(lang, "Needs input", "等待回复") :
+      phase === "working" ? L(lang, "Working", "处理中") :
+      phase === "failed" ? L(lang, "Failed", "失败") :
+      phase === "offline" ? L(lang, "Offline", "已离线") :
+      phase === "waiting" ? L(lang, "Waiting", "等待中") :
+      phase === "idle" || phase === "still" ? L(lang, "Idle", "空闲") : "";
+    chip.title = ["@" + ref.id, status, ref.look.unread ? L(lang, "Unread", "未读") : ""].filter(Boolean).join("\n");
+  }
+  const chipSelector = ".member-ref[data-open-member]";
+  function refreshMemberHints() {
+    for (const el of document.querySelectorAll<HTMLElement>(`.turn-source-who ${chipSelector}, ${chipSelector}:is(:focus, :hover)`)) refreshHint(el);
+  }
+  document.addEventListener("pointerover", e => {
+    if (e.pointerType === "touch" || !(e.target instanceof Element)) return;
+    const chip = e.target.closest<HTMLElement>(chipSelector);
+    if (chip && !document.documentElement.matches(".hover-suspended,.has-selection,.is-selecting")) refreshHint(chip);
+  });
+  document.addEventListener("focusin", e => {
+    if (e.target instanceof HTMLElement && e.target.matches(chipSelector)) refreshHint(e.target);
+  });
 
   function cloneHtml(size: number): string {
     const look = appState.look;
@@ -330,24 +384,34 @@ export function createAgentHelpers(deps: {
 
   function agentChipHtml(ref: AgentRef, labelHtml?: string | null, markHtml?: string, extraClass?: string): string {
     const name = labelHtml != null ? labelHtml : esc(ref.label);
-    const open = ref.conv ? ` role="link" data-open-member="${esc(ref.conv)}"` : "";
+    const failure = ref.look.state === "failed" ? " data-peer-failed" : "";
+    const open = ref.conv ? ` role="link" tabindex="0" data-open-member="${esc(ref.conv)}"${failure}` : "";
     return `<span class="member-ref${ref.known ? "" : " unknown"}${extraClass ? ` ${extraClass}` : ""}"${open} title="@${esc(ref.id)}">` +
       `${markHtml || memberMarkHtml(ref.look)}<span class="member-ref-name">${name}</span></span>`;
   }
 
-  function agentTextHtml(text: string, { interactive = true } = {}): string {
+  function formatMentions(src: string, text: (s: string) => string, mention: (ref: AgentRef) => string): string {
+    if (!src.includes("@")) return text(src);
     let out = "";
     let last = 0;
-    const src = String(text || "");
     AGENT_ID_RE.lastIndex = 0;
     for (let m: RegExpExecArray | null; (m = AGENT_ID_RE.exec(src));) {
       const ref = agentRef(m[3], false);
       if (!ref?.known) continue;
       const at = m.index + m[1].length;
-      out += esc(src.slice(last, at)) + agentChipHtml(interactive ? ref : { ...ref, conv: "" });
+      out += text(src.slice(last, at)) + mention(ref);
       last = m.index + m[0].length;
     }
-    return out + esc(src.slice(last));
+    return out + text(src.slice(last));
+  }
+
+  function agentTextHtml(text: string, { interactive = true } = {}): string {
+    return formatMentions(String(text || ""), esc, ref => agentChipHtml(interactive ? ref : { ...ref, conv: "" }));
+  }
+
+  // Plain text for accessible names and compact figure labels.
+  function agentNames(text = ""): string {
+    return formatMentions(text, s => s, ref => ref.label);
   }
 
   window.SwarmMarkdown.mention = (id: string) => {
@@ -516,8 +580,8 @@ export function createAgentHelpers(deps: {
   loadAgentLabels();
 
   return {
-    cloneHtml, memberMarkHtml, agentRef, agentChipHtml, agentTextHtml,
-    membersKey, relevantMembersKey, memberChipHtml, boardWhoHtml,
+    cloneHtml, memberMarkHtml, agentRef, agentChipHtml, agentTextHtml, agentNames,
+    membersKey, refreshMemberHints, relevantMembersKey, memberChipHtml, boardWhoHtml,
     renderUserSegment, userTextHtml, loadAgentLabels, agentLabelsMissed,
   };
 }

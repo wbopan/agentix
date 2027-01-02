@@ -8,6 +8,9 @@
   let host = null;
   try { host = window.parent !== window ? window.parent.AgentixHost : null; } catch (_) { /* another site */ }
   if (!host) return;
+  // The transcript handles web links and clipboard writes directly in a
+  // browser. The API base alone does not identify the host.
+  window.AGENTIX_SHELL = true;
   // Where the pages build the hub's addresses (markdown.js, app.js): this site, so images and files load signed in.
   window.AGENTIX_API = location.origin;
   // Native message handlers answer later, never inside postMessage: keep that order.

@@ -310,6 +310,7 @@ export interface ChatBlock {
   card?: Record<string, unknown>;
   decisionIds?: string[];
   newestDecision?: boolean;
+  newerMessages?: boolean;
   cardDesign?: Record<string, unknown> | null;
   widget?: WidgetPayload | null;
   widgetFallback?: string;
@@ -373,6 +374,8 @@ export interface AppState {
   closedThrough: string | null;
   question: QuestionState | null;
   readOnly: boolean;
+  fillReply?: boolean;
+  quickRepliesDisabled?: boolean;
   model: string | null;
   models: unknown[];
   engine?: string;

@@ -125,9 +125,10 @@ export function decodeXmlEntities(raw: string): string {
 }
 
 const PRESS_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
-const CTRL_OR_ZERO_WIDTH_RE = /[\x00-\x1f\x7f\u200b-\u200d\ufeff]/;
-const HTML_ENTITY_RE = /&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]+);/i;
-const DISALLOWED_URI_RE = /\/\/|\\\\|(?:javascript|data|vbscript|https?|file|mailto|tel|ftp|blob|wss?|about|swarm|sidecar|sms):/i;
+const UNSAFE_ACTION_TEXT = /[\p{Cc}\p{Cf}]|&(?:#|[a-z][a-z0-9]*;)/iu;
+// As in the protocol, a scheme must start outside a word. "News:" and
+// "metadata:" are labels, even though they end in "ws:" and "data:".
+const DISALLOWED_URI_RE = /[/\\]{2}|(?:^|[^a-z])(?:javascript|data|vbscript|https?|file|mailto|tel|ftp|blob|wss?|about|swarm|sidecar|sms):|\b(?:open|launch|visit)\s+[a-z][a-z0-9+.-]*:/i;
 
 function parseAttributes(tag: string, rawAttrs: string): Record<string, string> {
   const allowed = UI_CARD_TAG_ATTRS[tag];
@@ -140,34 +141,34 @@ function parseAttributes(tag: string, rawAttrs: string): Record<string, string> 
     if (rawName.startsWith("on") || rawName === "style" || rawName === "href" || rawName === "src") continue;
     if (!allowed.has(rawName)) continue;
     const rawVal = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : "true");
-    if (rawName === "action" && (HTML_ENTITY_RE.test(rawVal) || CTRL_OR_ZERO_WIDTH_RE.test(rawVal))) continue;
+    if (rawName === "action" && UNSAFE_ACTION_TEXT.test(rawVal)) continue;
     attrs[rawName] = decodeXmlEntities(rawVal).trim();
   }
   return attrs;
 }
 
 export function parseUiAction(raw: string | undefined, selections?: Record<string, string>): UiAction | null {
-  const text = String(raw || "").trim();
-  if (!text || CTRL_OR_ZERO_WIDTH_RE.test(text) || HTML_ENTITY_RE.test(text)) return null;
+  if (!raw || UNSAFE_ACTION_TEXT.test(raw)) return null;
+  const text = raw.trim();
   const colon = text.indexOf(":");
   if (colon <= 0) return null;
-  const kind = text.slice(0, colon).trim();
+  const kind = text.slice(0, colon);
   if (kind !== "copy" && kind !== "prompt" && kind !== "press") return null;
   let value = text.slice(colon + 1).trim();
-  if (!value) return null;
+  if (!value || value.length > 1000) return null;
   if (kind === "press") {
     return PRESS_ID_RE.test(value) ? { kind, value } : null;
   }
+  if (DISALLOWED_URI_RE.test(value)) return null;
   if (kind === "prompt" && selections) {
     value = value.replace(/\$([a-zA-Z0-9_-]+)/g, (_, name: string) => {
       return Object.prototype.hasOwnProperty.call(selections, name) ? selections[name] : `$${name}`;
     });
+    if (UNSAFE_ACTION_TEXT.test(value)) return null;
+    value = value.trim();
+    if (!value || value.length > 1000 || DISALLOWED_URI_RE.test(value)) return null;
   }
-  const clean = value.trim();
-  if (!clean || CTRL_OR_ZERO_WIDTH_RE.test(clean) || HTML_ENTITY_RE.test(clean)) return null;
-  const compact = clean.replace(/[\x00-\x1f\x7f\u200b-\u200d\ufeff]/g, "");
-  if (DISALLOWED_URI_RE.test(compact)) return null;
-  return { kind, value: clean.slice(0, 1000) };
+  return { kind, value };
 }
 
 export type InlineTextSegment =

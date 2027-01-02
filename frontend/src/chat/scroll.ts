@@ -1,6 +1,7 @@
 // Explicit scroll anchoring, floor spacer, visual viewport sync, dock height sync, arrival reveal,
 // back-to-bottom navigation state, composer state sync, and drag-and-drop file forwarding.
 import { installFileDropForwarder } from "./drop";
+import { createComposerState } from "./composer-state";
 import { L as LBase } from "./format";
 import { cardFold, layoutDocTop, motionMs, readerFoldAnchor, type FoldAnchor, type PinState } from "./motion";
 import { createWheelTracker } from "./wheel";
@@ -21,7 +22,7 @@ export interface ScrollDeps {
   setUserClampHeight: (vh: number) => void;
   syncPendingScrollable: () => void;
   dismissLiveCard: () => void;
-  onReaderScrollUpNearTop: () => void;
+  onReaderScroll: (checkOlder: boolean) => void;
 }
 
 export function createScrollController(deps: ScrollDeps) {
@@ -210,9 +211,13 @@ export function createScrollController(deps: ScrollDeps) {
   }
   tellTrace();
 
+  function readableBottom(): number {
+    // The host reports the composer. The laid-out dock also includes the pending tray.
+    return Math.max(0, window.innerHeight - Math.max(dockState.covers, dockReported));
+  }
+
   function maxFloorHeight(): number {
-    const dockOcc = Math.max(dockState.covers, dockReported > 0 ? dockReported : 0);
-    const visible = Math.max(0, window.innerHeight - dockOcc);
+    const visible = readableBottom();
     // Always keep at least half of the visible transcript viewport above the dock/keyboard
     // occupied by real messages so a floor spacer can never push the entire list off-screen.
     return Math.max(0, Math.min(window.innerHeight * 0.45, visible * 0.45));
@@ -224,14 +229,14 @@ export function createScrollController(deps: ScrollDeps) {
     setFloor(Math.min(maxFloorHeight(), floorHeight() + delta));
   }
 
-  function pinBlock(): void {
+  function pinBlock(destination?: HTMLElement): void {
     if (pin?.readingFold && folds.size && !stickToBottom && pin.anchors[0].el.isConnected && !readerScrolling(performance.now())) return;
     pin = null;
     if (appState.screen !== "chat" || !deps.getTranscriptEl()) return;
     const anchors = deps.visiblePinAnchors(stickToBottom);
     if (anchors.length) {
       const readingFold = !stickToBottom && folds.size > 0;
-      if (readingFold) anchors[0] = readerFoldAnchor(anchors, folds);
+      if (readingFold) anchors[0] = destination ?? readerFoldAnchor(anchors, folds);
       pin = { anchors: anchors.map((el) => ({ el, top: layoutDocTop(el) })), y: window.scrollY, readingFold };
     }
   }
@@ -396,6 +401,22 @@ export function createScrollController(deps: ScrollDeps) {
     reportArrival(appState.sessionId);
   }
 
+  function resetReaderInput(): void {
+    lastReaderScroll = lastScrollKey = -1e9;
+    releasedAt = 0;
+    wheel.reset();
+  }
+
+  function startBottomJump(end: number, gap: number): void {
+    const jump: BottomJump = bottomJump = { start: performance.now(), end, gap, force: false };
+    window.setTimeout(() => {
+      if (bottomJump === jump) {
+        jump.force = true;
+        followNow(loopContent);
+      }
+    }, jumpMs + 16);
+  }
+
   function scrollToBottom(smooth: boolean): void {
     floorTotal = 0;
     setFloor(0);
@@ -403,21 +424,12 @@ export function createScrollController(deps: ScrollDeps) {
     stickToBottom = true;
     bottomJump = null;
     if (smooth) {
-      lastReaderScroll = -1e9;
-      wheel.reset();
-      lastScrollKey = -1e9;
-      releasedAt = 0;
+      resetReaderInput();
       const end = floorTotal - window.innerHeight;
-      const jump: BottomJump = bottomJump = { start: performance.now(), end, gap: end - window.scrollY, force: false };
+      startBottomJump(end, end - window.scrollY);
       if (loopRaf) cancelAnimationFrame(loopRaf);
       loopRaf = 0;
       followBottom();
-      window.setTimeout(() => {
-        if (bottomJump === jump) {
-          jump.force = true;
-          followNow(loopContent);
-        }
-      }, jumpMs + 16);
     } else {
       setScroll(Math.max(0, document.documentElement.scrollHeight - window.innerHeight));
     }
@@ -461,7 +473,9 @@ export function createScrollController(deps: ScrollDeps) {
       }
     }
     for (const fold of folds.values()) fold.advance(now);
-    const dt = Math.min(250, Math.max(0, now - loopLast));
+    // The exponential glide cannot overshoot. Count the full interval when
+    // layout stalls the main thread while a large reply finishes unfolding.
+    const dt = Math.max(0, now - loopLast);
     loopLast = now;
     holdPin(now, holdFloor(now));
     easeFloor(now);
@@ -520,40 +534,7 @@ export function createScrollController(deps: ScrollDeps) {
   }
 
   // ---- Composer state & dock sync ------------------------------------------
-  const composerState: {
-    canContinue: boolean;
-    stopping: boolean;
-    progress: { count: string; expanded: boolean; wide: boolean } | null;
-    history: string[];
-    below: string | null;
-  } = { canContinue: false, stopping: false, progress: null, history: [], below: null };
-  let composerStateKey = "";
-  let composerStateQueued = false;
-
-  function userHistory(): string[] {
-    const out: string[] = [];
-    for (let i = appState.itemsOrder.length - 1; i >= 0 && out.length < 50; i -= 1) {
-      const it = appState.itemsOrder[i];
-      if (it.kind !== "user" || !it.text) continue;
-      const t = String(it.text).trim();
-      if (!t || (out.length && out[out.length - 1] === t)) continue;
-      out.push(t);
-    }
-    return out;
-  }
-
-  function pushComposerState(): void {
-    if (composerStateQueued) return;
-    composerStateQueued = true;
-    queueMicrotask(() => {
-      composerStateQueued = false;
-      composerState.history = appState.screen === "chat" ? userHistory() : [];
-      const key = JSON.stringify(composerState);
-      if (key === composerStateKey) return;
-      composerStateKey = key;
-      postToSwift({ action: "composerState", ...composerState });
-    });
-  }
+  const { composerState, pushComposerState } = createComposerState(appState, postToSwift);
 
   function trayHeight(): number {
     return pendingTray && !pendingTray.hidden ? Math.ceil(pendingTray.getBoundingClientRect().height) + 8 : 0;
@@ -768,7 +749,10 @@ export function createScrollController(deps: ScrollDeps) {
     }
     const dist = distanceFromBottom();
     if (stickToBottom || dist <= 60) belowUnread = false;
-    composer.setBelow(!stickToBottom && dist > 120 ? belowBadge() : null);
+    // The host draws this button outside the page. Leave room for its badge
+    // and keep it behind modal views even when the page is a short iframe.
+    const show = !stickToBottom && dist > 120 && innerHeight >= 56 && !document.querySelector("dialog[open]");
+    composer.setBelow(show ? belowBadge() : null);
   }
 
   function scheduleNavSync(): void {
@@ -824,6 +808,8 @@ export function createScrollController(deps: ScrollDeps) {
   }
 
   // ---- Window & ResizeObserver listeners -----------------------------------
+  document.addEventListener("toggle", scheduleNavSync, true);
+  document.addEventListener("close", scheduleNavSync, true);
   window.addEventListener("resize", () => {
     syncVisualViewport();
     if (appState.screen === "chat") {
@@ -865,6 +851,14 @@ export function createScrollController(deps: ScrollDeps) {
     if (/^(PageUp|Home|ArrowUp)$/.test(e.key) || (e.key === " " && e.shiftKey)) readerGoesUp();
   }, true);
 
+  root.addEventListener("focusin", e => {
+    // Chromium scrolls a keyboard target into view before focusin, WebKit
+    // follows it afterwards. Treat that scroll like keyboard navigation.
+    if (appState.screen !== "chat" || !(e.target instanceof Element) || !e.target.matches(":focus-visible")) return;
+    const rect = e.target.getBoundingClientRect();
+    if (window.scrollY !== lastScrollY || rect.top < 0 || rect.bottom > innerHeight) lastReaderScroll = performance.now();
+  });
+
   function isReaderScroll(): boolean {
     const now = performance.now();
     return touching || releasedAt > 0 || wheel.active(now) || now - lastScrollKey < 600 ||
@@ -890,9 +884,7 @@ export function createScrollController(deps: ScrollDeps) {
       else pinBlock();
       if (floorEasing) setFloorEasing(false);
       if (floorHeight() > 0) holdFloor(now);
-      if (appState.screen === "chat" && appState.hasOlder && !stickToBottom) {
-        deps.onReaderScrollUpNearTop();
-      }
+      if (appState.screen === "chat") deps.onReaderScroll(appState.hasOlder && !stickToBottom);
     } else if (!own && appState.screen === "chat") {
       followBottom(120);
     }
@@ -924,12 +916,30 @@ export function createScrollController(deps: ScrollDeps) {
     composer,
     dockState,
     distanceFromBottom,
+    jumpTo(y: number, destination?: HTMLElement) {
+      bottomJump = null;
+      resetReaderInput();
+      snapUntil = 0;
+      setScroll(Math.max(0, y));
+      stickToBottom = distanceFromBottom() < 1;
+      pin = null; // A jump supersedes the position captured at the start of a fold.
+      pinBlock(destination);
+      syncBackBottom();
+    },
+    setUnreadCount(count: number) {
+      if (composerState.belowUnreadCount === count) return;
+      composerState.belowUnreadCount = count;
+      if (count) belowUnread = true;
+      syncBackBottom();
+    },
     scrollToBottom,
     settling,
     setScroll,
     syncTopFade,
     getSafeTop,
     getSafeBottom,
+    readableBottom,
+    hasJumpButton: () => composerState.below !== null,
     hasHardwareKeyboard,
     setHardwareKeyboard,
     syncVisualViewport,
@@ -958,15 +968,7 @@ export function createScrollController(deps: ScrollDeps) {
     scheduleNavSync,
     markUserSending,
     continueTurn,
-    triggerSendJump(end: number, gap: number) {
-      const jump: BottomJump = bottomJump = { start: performance.now(), end, gap, force: false };
-      window.setTimeout(() => {
-        if (bottomJump === jump) {
-          jump.force = true;
-          followNow(loopContent);
-        }
-      }, jumpMs + 16);
-    },
+    triggerSendJump: startBottomJump,
     isStickToBottom: () => stickToBottom,
     setStickToBottom: (v: boolean) => { stickToBottom = v; wheel.reset(); },
     isAutoScrolling: () => isAutoScrolling,

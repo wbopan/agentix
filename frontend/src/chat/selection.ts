@@ -142,6 +142,14 @@ export function plainText(nodeOrFragment: Node, preserveWhitespace = false): str
   box.style.cssText = "position:fixed;left:-10000px;top:0;width:600px;white-space:normal";
   if (preserveWhitespace) box.style.whiteSpace = "pre-wrap";
   box.append(nodeOrFragment);
+  // Measuring line breaks must not activate a second copy of embedded media.
+  box.querySelectorAll("iframe, img, audio, video").forEach(el => el.remove());
+  // A diagram carries both source and SVG labels. Keep one complete source
+  // block, but never extend a selection that ends partway through its code.
+  for (const diagram of box.querySelectorAll<HTMLElement>(".md-mermaid[data-mermaid-src]")) {
+    const code = diagram.querySelector(".md-mermaid-fallback");
+    if (code && code.textContent === diagram.dataset.mermaidSrc) diagram.replaceWith(code);
+  }
   window.SwarmMarkdown.mathToTex(box);
   for (const ref of box.querySelectorAll<HTMLElement>(".member-ref")) {
     const name = ref.querySelector<HTMLElement>(".member-ref-name");
@@ -332,7 +340,7 @@ export function extractMessageText(msgEl: Element | null): string {
     return bodyEl ? trimSelectionText(bodyEl.innerText || bodyEl.textContent || "") : "";
   }
   const clone = msgEl.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll(".md-code-head, .md-carousel-nav, .embed-expand-btn").forEach((n) => n.remove());
-  if (!clone.querySelector(".katex")) return trimSelectionText(clone.innerText || clone.textContent || "");
+  clone.querySelectorAll(".md-code-head, .md-tools, .md-carousel-nav, button").forEach(n => n.remove());
+  // Detached innerText joins adjacent paragraphs, list items and table cells.
   return trimSelectionText(plainText(clone));
 }

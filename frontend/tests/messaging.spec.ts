@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { expect } from "@playwright/test";
 import { test } from "./fixtures";
 import { assert, webkitPage, solidPng } from "./helpers";
 
@@ -195,6 +196,12 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   assert(macMetrics.attSub === "block" && macMetrics.attImgSrc.includes("/v1/fs/abs/artifacts/compare-mac.png?thumb=1") && macMetrics.hasHoverBar,
     `inline image / two-line doc card / hover bar mismatch: ${JSON.stringify(macMetrics)}`);
 
+  // A native scroll back to the earlier attachments releases the bottom
+  // anchor before the browser tries to click a tile above the viewport.
+  await expect(page.locator("#root:not(.arriving)")).toBeVisible();
+  await page.mouse.move(8, 400);
+  await page.mouse.wheel(0, -2000);
+  await expect(page.locator(".att-media-tile[data-att-media-idx]")).toBeInViewport({ ratio: 1 });
   // Click inline image attached_output -> posts previewImage with full-resolution URL (no thumb=1)
   await page.click(".att-media-tile[data-att-media-idx]");
   const imgAct = await page.evaluate(() => window.__posted.find((m) => m.action === "previewImage"));
@@ -213,6 +220,8 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   assert(fileAct && fileAct.path === "/abs/docs/notes/duet-messaging-spec.md", `file output click failed: ${JSON.stringify(fileAct)}`);
 
   // Click card primary button -> in-place receipt + exact wire message
+  await page.mouse.wheel(0, 2000);
+  await expect(page.locator('.icard-btn[data-icard-action="merge_ship"]')).toBeInViewport({ ratio: 1 });
   await page.click('.icard-btn[data-icard-action="merge_ship"]');
   await flush();
   const afterPress = await page.evaluate(() => ({
@@ -326,9 +335,12 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   // - New-protocol user_message with NO referenced_agent_ids draws ZERO .turn-source arcs even after
   //   timer/task/System/inbox wakes or >5-min gaps.
   // - Legacy pre-cutover history (wake + plain agent reply) keeps its old .turn-source alarm arc.
-  await page.evaluate(({ look, members, nowSec }) => {
+  // Measure adjacent bubbles on the same day. A midnight crossing adds
+  // a date heading between them, which we check separately below.
+  const showArcs = (hour: number) => page.evaluate(({ look, members, hour }) => {
+    const nowSec = new Date(2025, 0, 15, hour, 3).getTime() / 1000;
     window.SwarmChat.receive({
-      type: "setSession", sessionId: "exp-arcs", state: "idle", working: false, hasOlder: false, look, members,
+      type: "setSession", sessionId: "exp-arcs-" + hour, state: "idle", working: false, hasOlder: false, look, members,
       items: [
         // Legacy pre-cutover timer wake -> keeps old alarm arc
         { id: "leg-w", ord: 1, kind: "wake", source: "timer", ts: nowSec - 1200, text: "" },
@@ -353,7 +365,8 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
         } },
       ],
     });
-  }, { look, members, nowSec });
+  }, { look, members, hour });
+  await showArcs(12);
   await flush();
   const arcAudit = await page.evaluate(() => {
     const els = [...document.querySelectorAll(".agent-body")];
@@ -373,6 +386,12 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     arcAudit.refArcs === 1 && JSON.stringify(arcAudit.refNames) === JSON.stringify(["发版官"]) &&
     arcAudit.separateGap >= 7.5 && arcAudit.separateGap <= 8.5,
     `strict referenced_agent_ids arc / separate-bubble gap failed: ${JSON.stringify(arcAudit)}`);
+  const dateHeading = page.locator('[data-block-id="exp-m2:b0"] .time-sep');
+  await expect(dateHeading).toHaveCount(0);
+  await showArcs(0);
+  await flush();
+  await expect(dateHeading).toBeVisible();
+  await expect(page.locator(".turn-source")).toHaveCount(2);
 
   // Standalone Markdown table / code-block bubbles in multi-bubble explicit messages must
   // fill the full reading column on both iPhone (390px) and Mac (900px) instead of collapsing under

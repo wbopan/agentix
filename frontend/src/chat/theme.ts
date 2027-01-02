@@ -233,6 +233,7 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
 
   function syncThemeDependents() {
     broadcastThemeToEmbeds();
+    void window.SwarmMarkdown.renderMermaid(document.querySelector(".md-viewer[open]"), effectiveTheme());
     window.SwarmMarkdown.renderMermaid(deps.getRoot(), effectiveTheme(), () => {
       if (deps.getScreen() === "chat") {
         deps.stabilize();

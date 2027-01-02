@@ -336,7 +336,7 @@ async function runMemoryPageTest(browser, baseUrl) {
     failSave: null,  // a target whose next save fails
     posts: [],
   };
-  const open = async (width, launch) => {
+  const open = async (width, launch, ready = ".frow") => {
     const page = await browser.newPage({ viewport: { width, height: 760 } });
     page.on("pageerror", (e) => { throw e; });
     await page.addInitScript((fx) => {
@@ -429,7 +429,7 @@ async function runMemoryPageTest(browser, baseUrl) {
     }, fx);
     await page.goto(`${baseUrl}/pages.html`);
     await page.evaluate((launch) => window.Page.init({ page: "memory", theme: "light", platform: "mac", launch }), launch || {});
-    await page.waitForSelector(".frow");
+    await page.waitForSelector(ready);
     return page;
   };
 
@@ -954,7 +954,9 @@ async function runMemoryPageTest(browser, baseUrl) {
   await page.close();
 
   // Narrow: the strip scrolls with the tree in one column, a file pushes in with the highlighted editor.
-  page = await open(390, { file: "areas/swarm.md" });
+  // A direct file launch hides the tree after the push animation. Check
+  // its rows on the way back, when the reader can actually see them.
+  page = await open(390, { file: "areas/swarm.md" }, "body.pushed #detail #mdtext.cm-content");
   const narrow = await page.evaluate(() => ({
     top: getComputedStyle(document.querySelector("#top")).display,
     strip: !!document.querySelector("#list .dstrip"),
@@ -963,6 +965,8 @@ async function runMemoryPageTest(browser, baseUrl) {
     newLines: document.querySelectorAll("#detail #mdtext .mline.ln-new").length,
   }));
   assert(narrow.top === "none" && narrow.strip && narrow.pushed && narrow.hasEditor && narrow.newLines === 1, `narrow layout: ${JSON.stringify(narrow)}`);
+  await page.evaluate(() => window.Page.command("back"));
+  await page.waitForSelector("body:not(.pushed) .frow");
   await page.close();
 
   // A runner without the timeline route still shows the files.

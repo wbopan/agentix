@@ -16,6 +16,18 @@ export interface CardButtonSpec {
 
 export const L = (lang: Lang, en: string, zh: string) => (lang === "zh" ? zh : en);
 
+// Only summarize explicit failures. A trace can quote unrelated errors deeper in its output.
+export function failureLabel(text: string, lang: Lang): string {
+  const line = text.slice(0, 256).split("\n", 1)[0];
+  if (/\b(?:HTTP\s*429|too many requests|rate[ -]limit(?:ed| exceeded)?)\b|请求过于频繁|限流/i.test(line))
+    return L(lang, "Rate limited", "请求受限");
+  if (/\b(?:context_length_exceeded|context (?:length|window|limit) (?:exceeded|reached|is full)|exceeds? (?:the )?(?:maximum )?context length)\b|上下文(?:过长|已满)/i.test(line))
+    return L(lang, "Context limit reached", "上下文已满");
+  if (/\b(?:request timed out|deadline exceeded|ETIMEDOUT|gateway timeout)\b|请求超时/i.test(line))
+    return L(lang, "Timed out", "请求超时");
+  return "";
+}
+
 export function stepWaits(item: StepLike): boolean {
   if (typeof item.waits === "boolean") return item.waits;
   const t = item.tool;
@@ -186,6 +198,19 @@ export function formatClock(ts: unknown): string {
   if (typeof ts !== "number" || !ts) return "";
   const d = new Date(ts * 1000);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+// Resolve undated times on hover, using today's date in the source zone.
+// The browser applies the local daylight-saving offset on the indicated date.
+export function localClock(value: string, hours: number, lang: Lang) {
+  const offset = hours * 3_600_000;
+  const fixed = value.includes("T");
+  const day = fixed ? value.slice(0, 10) : new Date(Date.now() + offset).toISOString().slice(0, 10);
+  const local = new Date(Date.parse(day + "T" + value.slice(-5) + "Z") - offset);
+  const wall = new Date(local.getTime() - local.getTimezoneOffset() * 60000).toISOString();
+  const localDay = wall.slice(0, 10);
+  const shift = fixed || localDay === day ? "" : localDay > day ? L(lang, " next day", " 次日") : L(lang, " previous day", " 前一天");
+  return L(lang, "Local time ", "本地时间 ") + (fixed ? localDay + " " : "") + wall.slice(11, 16) + shift;
 }
 
 export function dayHeading(ts: unknown, lang: Lang): string {
@@ -422,6 +447,18 @@ export function isPendingUserItem(item: StepLike | null | undefined): boolean {
     item.kind === "user" &&
     (item.local === "sending" || item.local === "failed" || item.queued === true || item.live === true),
   );
+}
+
+export function userHistory(items: ChatItem[]): string[] {
+  const out: string[] = [];
+  for (let i = items.length - 1; i >= 0 && out.length < 50; i -= 1) {
+    const it = items[i];
+    if (it.kind !== "user" || !it.text) continue;
+    const t = String(it.text).trim();
+    if (!t || (out.length && out[out.length - 1] === t)) continue;
+    out.push(t);
+  }
+  return out;
 }
 
 export function pendingKind(item: StepLike): "failed" | "queued" | "sending" {

@@ -12,10 +12,23 @@ const fresh = (): DetailState => ({
 // The detail's state, made once and kept across openings (its window, filters and folds stay).
 export const detail = (): DetailState => (S.detail ??= fresh());
 
-export async function openAgentDetail(sid: string | null | undefined, tab: DetailState["tab"]) {
+export async function openAgentDetail(sid: string | null | undefined, tab: DetailState["tab"], itemId?: string) {
   if (!sid) return;
   const d = detail();
-  Object.assign(d, { open: true, sessionId: sid, tab, expandedId: "", showAllSubs: false, showTriggers: false });
+  if (d.sessionId !== sid) {
+    d.info = null;
+    d.fullItems.clear();
+    d.collapsedTurns.clear();
+  }
+  const target = itemId && S.chat?.id === sid ? S.chat.items.get(itemId) : undefined;
+  Object.assign(d, { open: true, sessionId: sid, tab, expandedId: target?.id || "", revealId: target?.id, showAllSubs: false, showTriggers: false });
+  if (target) {
+    d.autoFollow = false;
+    // An explicit link must be reachable even if the last inspection was filtered.
+    d.search = "";
+    d.filters.clear();
+    if (target.kind !== "event") void expandStep(target.id, true);
+  }
   changed();
   try {
     const info = await apiCamel<ShellSessionInfo>("GET", `/v1/sessions/${encodeURIComponent(sid)}/info`);
@@ -40,9 +53,10 @@ export async function expandStep(itemId: string, wide: boolean) {
   d.autoFollow = false;
   changed();
   if (d.expandedId && !d.fullItems.has(itemId) && d.sessionId) {
+    const sid = d.sessionId;
     try {
-      const r = await apiCamel<{ item?: ShellItem }>("GET", `/v1/sessions/${encodeURIComponent(d.sessionId)}/items/${encodeURIComponent(itemId)}`);
-      if (r && r.item) { d.fullItems.set(itemId, r.item); changed(); }
+      const r = await apiCamel<{ item?: ShellItem }>("GET", `/v1/sessions/${encodeURIComponent(sid)}/items/${encodeURIComponent(itemId)}`);
+      if (r?.item && d.sessionId === sid) { d.fullItems.set(itemId, r.item); changed(); }
     } catch (_) { /* the short form stays */ }
   }
 }

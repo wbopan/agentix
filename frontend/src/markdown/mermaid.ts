@@ -176,7 +176,10 @@ export function renderMermaid(container: Element | null, theme: string, onRender
       try {
         const result = await mermaid.render(id, raw);
         if (!el.isConnected) continue;
-        el.innerHTML = `<div class="md-mermaid-svg">${result.svg}</div>`;
+        const svg = el.querySelector<HTMLElement>(":scope > .md-mermaid-svg") || document.createElement("div");
+        svg.className = "md-mermaid-svg";
+        svg.innerHTML = result.svg;
+        if (!svg.parentElement) el.append(svg);
         el.dataset.mermaidTheme = theme;
         el.classList.add("is-rendered");
         renderedAny = true;

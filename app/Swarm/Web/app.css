@@ -529,7 +529,7 @@ a[href] {
   font-display: block;
 }
 
-.sym {
+.sym, .md-zoom::after {
   display: inline-block;
   width: var(--sym-size, 18px);
   height: var(--sym-size, 18px);
@@ -647,6 +647,7 @@ html[data-platform="mac"] .turn-source.inline { padding-left: 0; }
 .turn-source-mark { width: 15px; height: 15px; fill: currentColor; }
 .turn-source-system { color: var(--ink); font-weight: 500; }
 .turn-source-who { display: inline-flex; min-width: 0; }
+.member-ref[role="link"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .turn-source .member-ref { display: inline-flex; align-items: center; max-width: 100%; min-width: 0; overflow: visible; padding: 1px 2px 1px 0; }
 .turn-source .member-ref .member-ref-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .turn-source .member-ref .member-ref-icon { width: 14px; height: 14px; margin-right: 5px; vertical-align: 0; flex: none; }
@@ -1478,8 +1479,7 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
   border-bottom-left-radius: var(--r-small);
   -webkit-mask-box-image: none;
 }
-/* Mac hover floating Liquid Glass pill (Reply / Copy / More) & built-in subtle timestamp pill
-   (Option A, Claude Duet parity, 2026-12-31):
+/* Pointer hover actions and compact timestamps on desktop and tablets.
    - Agent bubbles: right-side floating pill aligned vertically with the hovered Markdown block
      unit (paragraph, list item, heading, code block, table row), tucking above top-right when
      narrow panes have insufficient right margin; subtle built-in timestamp pill fades in at
@@ -1488,16 +1488,16 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
    - User bubbles: symmetric left-side Reply/Copy pill and quiet timestamp pill below bottom-right. */
 .msg-hover-bar,
 .msg-hover-ts { display: none; }
-@media (any-hover: hover) {
-  html[data-platform="mac"] .transcript-blocks > [data-block-type="agent"]:has(> .agent-bubble:hover),
-  html[data-platform="mac"] .transcript-blocks > [data-block-type="agent"]:has(> .agent-bubble .msg-hover-btn:focus-visible),
-  html[data-platform="mac"] .transcript-blocks > [data-block-type="user"]:has(.user-bubble:hover),
-  html[data-platform="mac"] .transcript-blocks > [data-block-type="user"]:has(.user-bubble .msg-hover-btn:focus-visible) {
+@media screen {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks > [data-block-type="agent"]:has(> .agent-bubble:hover),
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks > [data-block-type="agent"]:has(> .agent-bubble .msg-hover-btn:focus-visible),
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks > [data-block-type="user"]:has(.user-bubble:hover),
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks > [data-block-type="user"]:has(.user-bubble .msg-hover-btn:focus-visible) {
     position: relative;
     z-index: 5;
   }
 
-  html[data-platform="mac"] .msg-hover-bar {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar {
     position: absolute;
     top: var(--hover-bar-top, 6px);
     left: calc(100% + 10px);
@@ -1517,7 +1517,7 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
   }
   /* Invisible horizontal hover bridge across the 10 px gap so moving from a hovered paragraph
      (including top/bottom lines of a multi-line block) onto the right-side action pill never drops `:hover`. */
-  html[data-platform="mac"] .msg-hover-bar::before {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar::before {
     content: "";
     position: absolute;
     top: -18px;
@@ -1527,33 +1527,33 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
   }
   /* Compact vertical right-gutter rail when narrow Mac panes lack horizontal pill room
      (keeps every button completely outside `.agent-body` so links and selection are never blocked). */
-  html[data-platform="mac"] .msg-hover-bar.is-rail {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar.is-rail {
     flex-direction: column;
     left: calc(100% + 4px);
     gap: 1px;
     padding: 2px;
     transform: translateX(-2px) scale(.96);
   }
-  html[data-platform="mac"] .msg-hover-bar.is-rail::before {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar.is-rail::before {
     top: -4px;
     bottom: -4px;
     left: -6px;
     width: 8px;
   }
-  html[data-platform="mac"] .msg-hover-bar.is-rail .msg-hover-btn {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar.is-rail .msg-hover-btn {
     width: 22px;
     height: 22px;
   }
-  html[data-platform="mac"] .msg-hover-bar.is-rail .msg-hover-btn svg {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar.is-rail .msg-hover-btn svg {
     width: 13px;
     height: 13px;
   }
   /* Extreme ultra-narrow fallback when even the 30 px right gutter is unavailable. */
-  html[data-platform="mac"] .msg-hover-bar.is-tucked {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar.is-tucked {
     left: max(0px, calc(100% - var(--hover-bar-w, 94px) - 8px));
     transform: translateY(3px) scale(.96);
   }
-  html[data-platform="mac"] .msg-hover-bar.is-tucked::before {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar.is-tucked::before {
     left: 0;
     right: 0;
     top: 100%;
@@ -1562,21 +1562,21 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     height: 10px;
   }
   /* User blue bubble: symmetric left-side pill with right-facing hover bridge. */
-  html[data-platform="mac"] .msg-hover-bar.user-hover-bar {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar.user-hover-bar {
     left: auto;
     right: calc(100% + 10px);
     transform: translateX(3px) scale(.96);
   }
-  html[data-platform="mac"] .msg-hover-bar.user-hover-bar::before {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar.user-hover-bar::before {
     left: auto;
     right: -14px;
   }
-  html[data-platform="mac"] .msg-hover-bar.user-hover-bar.is-tucked {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar.user-hover-bar.is-tucked {
     right: 4px;
     left: auto;
     transform: translateY(3px) scale(.96);
   }
-  html[data-platform="mac"] .msg-hover-bar.user-hover-bar.is-tucked::before {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-bar.user-hover-bar.is-tucked::before {
     left: 0;
     right: 0;
     top: 100%;
@@ -1584,10 +1584,10 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     width: auto;
     height: 10px;
   }
-  html[data-platform="mac"] .transcript-blocks .agent-bubble:hover > .msg-hover-bar,
-  html[data-platform="mac"] .transcript-blocks .agent-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-bar,
-  html[data-platform="mac"] .transcript-blocks .user-bubble:hover > .msg-hover-bar,
-  html[data-platform="mac"] .transcript-blocks .user-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-bar {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks .agent-bubble:hover > .msg-hover-bar,
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks .agent-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-bar,
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks .user-bubble:hover > .msg-hover-bar,
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks .user-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-bar {
     visibility: visible;
     opacity: 1;
     transform: translate(0, 0) scale(1);
@@ -1597,7 +1597,7 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
 
   /* Built-in low-key hover timestamp pill tucked inside the bubble's bottom-right corner
      (with a quiet delay on enter so fast cursor sweeps do not flash timestamps). */
-  html[data-platform="mac"] .msg-hover-ts {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-ts {
     position: absolute;
     right: 8px;
     bottom: 7px;
@@ -1622,66 +1622,66 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     opacity: 0;
     transition: opacity var(--t-quick) ease, visibility 0s linear var(--t-quick);
   }
-  html[data-platform="mac"] .msg-hover-ts::before {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-ts::before {
     content: attr(data-ts-label);
   }
-  html[data-platform="mac"] .msg-hover-ts[data-ts-outside="1"] {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-ts[data-ts-outside="1"] {
     top: calc(100% + 4px);
     bottom: auto;
     right: 4px;
     z-index: 4;
   }
-  html[data-platform="mac"] .msg-hover-ts[data-ts-outside="1"][data-ts-align="left"] {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-ts[data-ts-outside="1"][data-ts-align="left"] {
     left: 2px;
     right: auto;
   }
-  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="right"] {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-ts[data-ts-pos="right"] {
     left: calc(100% + 10px);
     right: auto;
     bottom: 7px;
     top: auto;
     z-index: 4;
   }
-  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="after-bar"] {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-ts[data-ts-pos="after-bar"] {
     left: calc(100% + var(--hover-bar-w, 94px) + 18px);
     right: auto;
     top: calc(var(--hover-bar-top, 6px) + 6px);
     bottom: auto;
     z-index: 4;
   }
-  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="right-above-bar"] {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-ts[data-ts-pos="right-above-bar"] {
     left: calc(100% + 10px);
     right: auto;
     top: calc(var(--hover-bar-top, 6px) - 26px);
     bottom: auto;
     z-index: 4;
   }
-  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="before-bar"] {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-ts[data-ts-pos="before-bar"] {
     right: calc(100% + var(--hover-bar-w, 64px) + 18px);
     left: auto;
     top: calc(var(--hover-bar-top, 6px) + 6px);
     bottom: auto;
     z-index: 4;
   }
-  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="left"] {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-ts[data-ts-pos="left"] {
     right: calc(100% + 10px);
     left: auto;
     bottom: 7px;
     top: auto;
     z-index: 4;
   }
-  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="above"] {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-ts[data-ts-pos="above"] {
     bottom: calc(100% + 4px);
     top: auto;
     right: 4px;
     left: auto;
     z-index: 4;
   }
-  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="above"][data-ts-align="left"] {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-ts[data-ts-pos="above"][data-ts-align="left"] {
     left: 2px;
     right: auto;
   }
-  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="seam"] {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-ts[data-ts-pos="seam"] {
     top: var(--hover-ts-top, 100%);
     bottom: auto;
     right: 4px;
@@ -1690,55 +1690,55 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     padding: 0 6px;
     z-index: 4;
   }
-  html[data-platform="mac"] .msg-hover-ts[data-ts-pos="seam"][data-ts-align="left"] {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .msg-hover-ts[data-ts-pos="seam"][data-ts-align="left"] {
     left: 2px;
     right: auto;
   }
-  html[data-platform="mac"] .transcript-blocks .agent-bubble:hover > .msg-hover-ts,
-  html[data-platform="mac"] .transcript-blocks .agent-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts,
-  html[data-platform="mac"] .transcript-blocks .user-bubble:hover > .msg-hover-ts,
-  html[data-platform="mac"] .transcript-blocks .user-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks .agent-bubble:hover > .msg-hover-ts,
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks .agent-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts,
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks .user-bubble:hover > .msg-hover-ts,
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks .user-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts {
     visibility: visible;
     opacity: 1;
     transition: opacity var(--t-quick) ease var(--t-quick), visibility 0s linear var(--t-quick);
   }
-  html[data-platform="mac"] .transcript-blocks .agent-bubble:hover > .msg-hover-ts[data-ts-hidden="1"],
-  html[data-platform="mac"] .transcript-blocks .agent-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts[data-ts-hidden="1"],
-  html[data-platform="mac"] .transcript-blocks .user-bubble:hover > .msg-hover-ts[data-ts-hidden="1"],
-  html[data-platform="mac"] .transcript-blocks .user-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts[data-ts-hidden="1"] {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks .agent-bubble:hover > .msg-hover-ts[data-ts-hidden="1"],
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks .agent-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts[data-ts-hidden="1"],
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks .user-bubble:hover > .msg-hover-ts[data-ts-hidden="1"],
+  html:is([data-platform="mac"], [data-pointer-hover="1"]) .transcript-blocks .user-bubble:has(> .msg-hover-bar .msg-hover-btn:focus-visible) > .msg-hover-ts[data-ts-hidden="1"] {
     visibility: hidden;
     opacity: 0;
   }
 
   /* Subtle per-block highlight inside multi-block agent bubbles (zero layout shift via box-shadow). */
-  html[data-platform="mac"]:not(.has-selection):not(.is-selecting) .transcript-blocks .agent-body .hover-unit-active {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]):not(.hover-suspended):not(.has-selection):not(.is-selecting) .transcript-blocks .agent-body .hover-unit-active {
     background: var(--hover-unit-bg);
     box-shadow: 0 0 0 4px var(--hover-unit-bg);
     border-radius: var(--r-mark);
   }
-  html[data-platform="mac"]:not(.has-selection):not(.is-selecting) .transcript-blocks .agent-body :is(.md-code, .md-mermaid, .md-math).hover-unit-active {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]):not(.hover-suspended):not(.has-selection):not(.is-selecting) .transcript-blocks .agent-body :is(.md-code, .md-mermaid, .md-math).hover-unit-active {
     background: var(--agent-band);
     box-shadow: inset 0 0 0 999px var(--hover-unit-bg);
     border-radius: 0;
   }
-  html[data-platform="mac"]:not(.has-selection):not(.is-selecting) .transcript-blocks .agent-body tr.hover-unit-active {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]):not(.hover-suspended):not(.has-selection):not(.is-selecting) .transcript-blocks .agent-body tr.hover-unit-active {
     background: transparent;
     box-shadow: none;
     border-radius: 0;
   }
-  html[data-platform="mac"]:not(.has-selection):not(.is-selecting) .transcript-blocks .agent-body tr.hover-unit-active > :is(td, th) {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]):not(.hover-suspended):not(.has-selection):not(.is-selecting) .transcript-blocks .agent-body tr.hover-unit-active > :is(td, th) {
     background: var(--hover-unit-bg);
   }
 
   /* Suppress hover toolbars and timestamps while selecting or when a transcript selection exists so only one Reply UI shows. */
-  html[data-platform="mac"].has-selection .transcript-blocks .agent-bubble > .msg-hover-bar,
-  html[data-platform="mac"].is-selecting .transcript-blocks .agent-bubble > .msg-hover-bar,
-  html[data-platform="mac"].has-selection .transcript-blocks .user-bubble > .msg-hover-bar,
-  html[data-platform="mac"].is-selecting .transcript-blocks .user-bubble > .msg-hover-bar,
-  html[data-platform="mac"].has-selection .transcript-blocks .agent-bubble > .msg-hover-ts,
-  html[data-platform="mac"].is-selecting .transcript-blocks .agent-bubble > .msg-hover-ts,
-  html[data-platform="mac"].has-selection .transcript-blocks .user-bubble > .msg-hover-ts,
-  html[data-platform="mac"].is-selecting .transcript-blocks .user-bubble > .msg-hover-ts {
+  html:is([data-platform="mac"], [data-pointer-hover="1"]).has-selection .transcript-blocks .agent-bubble > .msg-hover-bar,
+  html:is([data-platform="mac"], [data-pointer-hover="1"]).is-selecting .transcript-blocks .agent-bubble > .msg-hover-bar,
+  html:is([data-platform="mac"], [data-pointer-hover="1"]).has-selection .transcript-blocks .user-bubble > .msg-hover-bar,
+  html:is([data-platform="mac"], [data-pointer-hover="1"]).is-selecting .transcript-blocks .user-bubble > .msg-hover-bar,
+  html:is([data-platform="mac"], [data-pointer-hover="1"]).has-selection .transcript-blocks .agent-bubble > .msg-hover-ts,
+  html:is([data-platform="mac"], [data-pointer-hover="1"]).is-selecting .transcript-blocks .agent-bubble > .msg-hover-ts,
+  html:is([data-platform="mac"], [data-pointer-hover="1"]).has-selection .transcript-blocks .user-bubble > .msg-hover-ts,
+  html:is([data-platform="mac"], [data-pointer-hover="1"]).is-selecting .transcript-blocks .user-bubble > .msg-hover-ts {
     visibility: hidden;
     opacity: 0;
     pointer-events: none;
@@ -1758,6 +1758,12 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
   .msg-hover-btn:hover { background: var(--hover); color: var(--ink); }
   .msg-hover-btn.copied { color: var(--ok); }
   .msg-hover-btn.copied svg { animation: copy-pop var(--t-slow) var(--ease-spring); }
+  html.hover-suspended .transcript-blocks :is(.agent-bubble, .user-bubble):not(:has(.msg-hover-btn:focus-visible)) > :is(.msg-hover-bar, .msg-hover-ts) {
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transition: none;
+  }
 }
 .transcript-blocks .agent-bubble::after {
   content: "";
@@ -3424,8 +3430,25 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
 .uic-faces-names { font-size: var(--font-sub); color: var(--ink2); }
 
 /* Charts (bars & line) */
-.uic-chart { display: flex; flex-direction: column; gap: 5px; padding-top: 16px; }
+.uic-chart { position: relative; touch-action: pan-y pinch-zoom; display: flex; flex-direction: column; gap: 5px; padding-top: 16px; }
 .uic-chart.is-line { padding-top: 0; }
+.uic-chart-readout {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  top: 0; right: 0;
+  max-width: 100%;
+  padding: 3px 7px;
+  border-radius: var(--r-small);
+  background: var(--card);
+  border: var(--hairline) solid var(--line);
+  font-size: var(--font-sub);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.uic-bar-col.inspecting .uic-bar-fill { outline: 2px solid var(--uic-accent-ink); }
 .uic-bars-plot {
   position: relative;
   display: flex;
@@ -3840,7 +3863,7 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
   gap: 8px;
 }
 .widget-draft { overflow-wrap: anywhere; color: var(--ink); }
-.widget-draft textarea {
+.widget-draft input, .widget-draft textarea {
   resize: vertical;
   background: var(--icard-callout);
   color: var(--ink);
@@ -3863,8 +3886,9 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
 }
 .widget-confirm {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 10px;
   padding: 8px 10px;
   border-radius: var(--r-row);
@@ -3872,16 +3896,18 @@ html[data-platform="mac"] .uic-card { padding: 14px 16px; gap: 11px; }
   border: var(--hairline) solid var(--line-soft);
 }
 .widget-confirm-text {
-  flex: 1;
+  flex: 1 1 13em;
   min-width: 0;
   font-size: var(--font-sub);
   color: var(--ink);
   line-height: 1.35;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  max-height: min(9em, 24vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .widget-confirm-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .widget-confirm-btn {
@@ -4357,6 +4383,20 @@ html[data-platform="ios"] .sel-pill-btn {
   border-radius: 50%;
   background: var(--warn);
 }
+.conn-pill:has(button) {
+  max-width: calc(100% - 12px);
+  height: auto;
+  min-height: 30px;
+  white-space: normal;
+  pointer-events: auto;
+}
+.conn-pill button, .pending-edit, .failure-details {
+  color: var(--accent);
+  font: inherit;
+  padding: 4px;
+  cursor: pointer;
+}
+.pending-surface .draft-meta { color: var(--ink2); font-size: var(--font-sub); }
 .conn-pill[hidden] { display: none; }
 
 .pending-tray {
@@ -4564,9 +4604,11 @@ html[data-platform="mac"] .pending-surface { padding: 9.5px 15px; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 10px;
   padding-top: 2px;
 }
+.pending-edit { min-height: 30px; font-size: var(--font-sub); font-weight: 500; }
 .pending-failed-label {
   display: inline-flex;
   align-items: center;
@@ -4579,9 +4621,27 @@ html[data-platform="mac"] .pending-surface { padding: 9.5px 15px; }
 .pending-failed-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 10px;
   flex: none;
 }
+/* Reserve both confirmation labels, so neither action moves under a finger. */
+.pending-failed-actions > span {
+  display: grid;
+  place-items: center end;
+  font-size: var(--font-sub);
+  font-weight: 500;
+}
+.pending-failed-actions > span::before {
+  content: attr(data-reserve);
+  visibility: hidden;
+  white-space: nowrap;
+  padding-inline: 12px;
+}
+.pending-failed-actions > span::before, .pending-failed-actions button { grid-area: 1 / 1; }
 .pending-retry {
   position: relative;
   display: inline-flex;
@@ -4684,6 +4744,7 @@ html[data-platform="ios"] .pending-discard.armed { width: auto; padding: 0 11px;
 /* Pre-reserve a steady 4:3 frame for inline Markdown images in chat on a non-replaced wrapper
    so WebKit never overrides aspect-ratio to 1:1 on slow or broken (404) images. */
 .transcript-blocks .md .md-img-frame {
+  position: relative;
   display: block;
   width: 420px;
   max-width: 100%;
@@ -4693,6 +4754,31 @@ html[data-platform="ios"] .pending-discard.armed { width: auto; padding: 0 11px;
   background: var(--bubble);
   overflow: hidden;
 }
+.md-img-retry {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: fit-content;
+  max-width: 90%;
+  height: fit-content;
+  padding: 8px 14px;
+  font-size: var(--font-ui);
+  color: var(--accent);
+  border-radius: var(--r-small);
+  cursor: pointer;
+}
+.md-img-frame img:has(+ .md-img-retry) { opacity: 0; }
+.md-img-retry::before {
+  display: block;
+  content: attr(data-description);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink2);
+  margin-bottom: 6px;
+}
+.md-img-retry::after { content: attr(aria-label); }
+.md-img-retry:disabled { color: var(--ink2); cursor: default; }
 .transcript-blocks .md img[data-md-img] {
   width: 420px;
   max-width: 100%;
@@ -5410,6 +5496,17 @@ html[data-platform="mac"] {
   gap: 8px;
   font-size: var(--step-font);
 }
+/* Let a linked name move to the next line as a unit. Clipping the title
+   leaves the link's accessibility target outside the tappable area. */
+.live-tools .progress-row:has(.member-ref) {
+  height: auto;
+  min-height: var(--step-row);
+  align-items: flex-start;
+  padding-block: calc((var(--step-row) - 1.5em) / 2);
+}
+.progress-row:has(.member-ref) .progress-marks { height: 1.5em; }
+.progress-title:has(.member-ref) { white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.5; }
+.progress-title .member-ref { max-width: 100%; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
 .progress-marks { display: inline-flex; flex: none; min-width: var(--step-mark); justify-content: center; gap: 4px; align-items: center; }
 .progress-marks .glyph { width: var(--step-glyph); height: var(--step-glyph); }
 .progress-title { color: var(--ink); flex: 1; transition: color var(--t-standard) ease; }
@@ -6174,3 +6271,196 @@ mark.fv-find-hit.cur {
   color: var(--ink); background: var(--icard-btn); border: none; font: inherit; user-select: text;
 }
 .live-decision blockquote { white-space: pre-wrap; margin: 8px 0; }
+
+/* Reading position and in-chat Find. Highlights leave selection ranges intact. */
+.unread-sep {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 550;
+  user-select: none;
+}
+.unread-sep::before, .unread-sep::after {
+  content: "";
+  flex: 1;
+  height: var(--hairline);
+  background: currentColor;
+  opacity: .32;
+}
+::highlight(chat-find) { background-color: color-mix(in srgb, var(--warn) 28%, transparent); }
+::highlight(chat-find-active) { background-color: var(--accent); color: white; }
+
+.widget-draft input { min-width: 0; resize: none; }
+.widget-draft .draft-meta { color: var(--ink2); font-size: var(--font-sub); }
+.widget-draft .draft-reply {
+  margin: 0;
+  border-left: 2px solid var(--line);
+  padding-left: 10px;
+  color: var(--ink2);
+  font-size: var(--font-sub);
+  white-space: pre-wrap;
+}
+.draft-reply > div { color: var(--ink); font-weight: 550; }
+.draft-reply time { margin-left: 8px; font-weight: 400; color: var(--ink2); }
+.widget-draft .widget-confirm-actions { flex-wrap: wrap; }
+.widget-draft .draft-copy { margin-right: auto; }
+.draft-edited { margin-left: 10px; font-style: italic; }
+.decision-preview { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.decision-previous summary { cursor: pointer; color: var(--ink2); font-size: var(--font-sub); }
+.decision-previous blockquote { margin: 8px 0; white-space: pre-wrap; }
+.decision-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* Fit the display name inside the control, even when it replaces a short handle. */
+.icard-radio-label, .icard-receipt-left > span, .decision-meta > span { min-width: 0; }
+:is(.uic-btn, .icard-btn, .uic-chip):has(.member-ref) { min-width: 0; max-width: 100%; white-space: normal; padding-block: 5px; }
+:is(.uic-btn, .icard-btn, .uic-chip) > span:has(.member-ref) { min-width: 0; }
+:is(.icard, .uic-card, .widget-draft, .question-card, .qr-chip) .member-ref {
+  display: inline-flex; box-sizing: border-box; max-width: 100%;
+  vertical-align: middle; white-space: normal; overflow-wrap: anywhere; text-align: left;
+}
+:is(.icard, .uic-card, .widget-draft, .question-card, .qr-chip) .member-ref-icon { flex: none; margin-top: .1em; }
+:is(.uic-badge, .qr-chip):has(.member-ref) { max-width: 100%; white-space: normal; }
+:is(.uic-badge, .qr-chip):has(.member-ref) > span { min-width: 0; }
+:is(.uic-header > .uic-badge, .uic-kv-v, .uic-legend-val, .uic-item-val, .uic-total-v, .uic-level-val):has(.member-ref) {
+  max-width: 60%; min-width: 0; white-space: normal; overflow-wrap: anywhere;
+}
+.decision-later { align-self: flex-end; color: var(--ink2); padding: 4px; }
+.decision-receipt summary { font-weight: 600; }
+.decision-receipt[open] > div { margin-top: 6px; color: var(--ink2); }
+
+/* Controls stay within the Markdown band, including in split panes. */
+.md-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink2);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.md-tools button {
+  padding: 4px 6px;
+  border-radius: var(--r-small);
+  color: inherit;
+  cursor: pointer;
+}
+.md-tools button::before { content: attr(aria-label); }
+.md-tools button:hover, .decision-later:hover { background: var(--hover); }
+.md-code-head:has([data-code-fold]) { container: code-head / inline-size; gap: 4px; }
+.md-code-head .md-tools { padding: 0; margin-left: auto; flex: none; max-width: calc(100% - 72px); flex-wrap: wrap; }
+.md-code-head .md-code-lang { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.md-code-head .md-copy-btn { flex-shrink: 0; }
+@container code-head (max-width: 310px) {
+  /* Both actions keep their accessible names in icon-only form. */
+  .md-copy-btn .sym + span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .md-copy-btn::after { inset-inline: -2px; }
+  .md-code-head .md-tools button { padding-inline: 4px; }
+  .md-code-head .md-zoom::before { content: none; }
+  .md-code-head .md-zoom::after { --sym-size: 15px; content: "open_in_full"; display: block; }
+}
+.md-code.code-folded pre {
+  max-height: 26em;
+  overflow: hidden;
+  mask-image: linear-gradient(black calc(100% - 32px), transparent);
+}
+.md-mermaid.is-rendered:not(.show-source) .md-mermaid-fallback,
+.md-mermaid:not(.is-rendered) .md-source-toggle,
+.md-mermaid.show-source .md-mermaid-svg { display: none; }
+.md-mermaid.is-rendered:has(.md-tools) { padding-top: 0; }
+.md-table-wrap > .md-tools { position: sticky; left: 0; }
+.md-table-wrap th > .md-tools {
+  display: inline-flex;
+  float: right;
+  margin: -4px -6px -4px 8px;
+  padding: 0;
+}
+.md-table-wrap.more-left { --fade-start: transparent; }
+.md-table-wrap.more-right { --fade-end: transparent; }
+.md-table-wrap:is(.more-left, .more-right) {
+  mask-image: linear-gradient(to right, var(--fade-start, black), black 16px, black calc(100% - 16px), var(--fade-end, black));
+}
+@media (hover: hover) and (pointer: fine) {
+  html[data-platform="mac"] .md-table-wrap > .md-tools { opacity: .72; transition: opacity var(--t-quick); }
+  html[data-platform="mac"] .md-table-wrap:is(:hover, :focus-within) > .md-tools { opacity: 1; }
+}
+.md-viewer {
+  width: calc(100vw - 24px);
+  height: fit-content;
+  max-width: none;
+  max-height: calc(100dvh - var(--inset-top) - var(--safe-top) - var(--dock-height) - 32px);
+  inset: calc(var(--inset-top) + var(--safe-top)) 0 var(--dock-height);
+  margin: auto;
+  padding: 0;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--card);
+  color: var(--ink);
+  overscroll-behavior: contain;
+}
+.md-viewer[open] { display: flex; flex-direction: column; }
+.md-viewer::backdrop { background: rgb(0 0 0 / .28); }
+.md-viewer .md-tools { padding: 8px; }
+.md-viewer-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 12px 12px; }
+.md-viewer-body .md-table-wrap { container-type: normal; width: max-content; min-width: 100%; margin: 0; }
+.md-viewer-body .md-table-wrap td { white-space: normal; overflow-wrap: anywhere; }
+.md-viewer-body .md-mermaid-svg svg { max-width: none !important; }
+.md-viewer-body .md-code pre code { white-space: pre; }
+.md-viewer-body .md-code { overflow: visible; }
+.manual-copy {
+  max-width: 460px;
+  padding: 14px;
+  gap: 10px;
+  font-size: var(--font-body);
+}
+.manual-copy textarea {
+  min-height: 0;
+  height: 10em;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r-small);
+  font: inherit;
+  color: inherit;
+  background: var(--paper);
+  padding: 8px;
+  white-space: pre;
+  resize: none;
+}
+.manual-copy button { align-self: flex-end; color: var(--accent); padding: 5px 8px; cursor: pointer; }
+
+.boundary-details { color: inherit; font: inherit; cursor: pointer; min-width: 0; }
+.ev-trigger { color: var(--ink3); font-size: .94em; flex: none; }
+.failure-body {
+  white-space: pre-wrap;
+  margin-top: 6px;
+  color: var(--ink2);
+  max-height: min(46dvh, 420px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.block-failure summary { cursor: pointer; }
+.failure-details { flex-shrink: 0; }
+@media (min-width: 520px) {
+  [data-block-type="ref-source"] .turn-source-who:only-child { align-items: center; gap: 6px; }
+  [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ring)::after { content: "Working"; color: var(--ink2); }
+  [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ask)::after { content: "Needs input"; color: var(--warn); }
+  [data-block-type="ref-source"] .turn-source-who:only-child:has([data-peer-failed])::after { content: "Failed"; color: var(--danger); }
+  html[data-lang="zh"] [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ring)::after { content: "处理中"; }
+  html[data-lang="zh"] [data-block-type="ref-source"] .turn-source-who:only-child:has(.badge-ask)::after { content: "等待回复"; }
+  html[data-lang="zh"] [data-block-type="ref-source"] .turn-source-who:only-child:has([data-peer-failed])::after { content: "失败"; }
+}
+
+/* Outside the shimmer mask so the clock stays legible. */
+.live-elapsed { display: none; }
+.live-area.working-capsule .live-elapsed:not(:empty) {
+  display: block;
+  color: var(--ink2);
+  font-size: var(--font-sub);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

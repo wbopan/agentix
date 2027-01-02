@@ -1147,7 +1147,7 @@ async function runPendingTrayTest(browser, baseUrl, outDir) {
   await page.waitForSelector('#pending-tray [data-retry="local-fail-1"]');
   await page.click('#pending-tray [data-media-idx="0"]');
   await page.click('#pending-tray [data-retry="local-fail-1"]');
-  // Discard asks once more before it deletes (app.js handleDiscardClick): the first tap arms it.
+  // The first tap asks for confirmation. Only the second tap discards the message.
   await page.click('#pending-tray [data-discard="local-fail-1"]');
   const armed = await page.evaluate(() => ({
     armed: document.querySelector('#pending-tray [data-discard="local-fail-1"]')?.dataset.armed === "1",

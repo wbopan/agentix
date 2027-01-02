@@ -1,6 +1,8 @@
 // React 19 renderer for `post_widget` transcript blocks (`ui-card` declarative cards and
 // sandboxed `visualize` HTML/SVG widgets with user-confirmed `sendPrompt` bridging).
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { AgentHelpers } from "./agents";
+import type { CopyText } from "./clipboard";
 import { L, type Lang } from "./format";
 import { parseUiCard } from "./ui-card-parser";
 import { DraftCard } from "./DraftCard";
@@ -10,7 +12,13 @@ import type { ChatBlock } from "./types";
 import type { TrackCardFold } from "./FoldingCard";
 
 export interface WidgetRenderCtx {
+  revealCardTarget: (el: HTMLElement) => void;
   trackFold: TrackCardFold;
+  draftScope: string;
+  sessionId: string;
+  ownerHtml: (id: string) => string;
+  agentTextHtml: AgentHelpers["agentTextHtml"];
+  agentNames: AgentHelpers["agentNames"];
   lang: Lang;
   platform: string;
   effectiveTheme: () => "light" | "dark";
@@ -19,7 +27,7 @@ export interface WidgetRenderCtx {
     callbacks: { onPrompt: (text: string) => void; onOpenLink: (url: string) => void },
   ) => string;
   unregisterWidgetFrame: (embedId: string) => void;
-  onCopy: (text: string) => void;
+  onCopy: CopyText;
   onSendPrompt: (text: string) => void;
   onPressAction: (msgId: string, actionId: string, label: string, doneLabel: string, style: string) => void;
 }
@@ -39,6 +47,11 @@ function VisualizeWidget({
   const [pendingPrompt, setPendingPrompt] = useState("");
   const [pendingLink, setPendingLink] = useState("");
   const [sentNotice, setSentNotice] = useState(false);
+  const confirm = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (confirm.current) ctx.revealCardTarget(confirm.current);
+  }, [pendingPrompt, pendingLink]);
 
   useEffect(() => {
     if (!sentNotice) return;
@@ -82,8 +95,8 @@ function VisualizeWidget({
         title={title || L(ctx.lang, "Interactive widget", "交互组件")}
       />
       {pendingPrompt ? (
-        <div className="widget-confirm" role="region" aria-label={L(ctx.lang, "Confirm message", "确认发送消息")}>
-          <div className="widget-confirm-text">{pendingPrompt}</div>
+        <div ref={confirm} className="widget-confirm" role="region" aria-label={L(ctx.lang, "Confirm message", "确认发送消息")}>
+          <div key={pendingPrompt} className="widget-confirm-text" tabIndex={0}>{pendingPrompt}</div>
           <div className="widget-confirm-actions">
             <button type="button" className="widget-confirm-btn" data-widget-confirm-cancel="1"
               onClick={() => setPendingPrompt("")}>
@@ -101,8 +114,8 @@ function VisualizeWidget({
           </div>
         </div>
       ) : pendingLink ? (
-        <div className="widget-confirm" role="region" aria-label={L(ctx.lang, "Confirm link", "确认打开链接")}>
-          <div className="widget-confirm-text" data-widget-link-url="1">{pendingLink}</div>
+        <div ref={confirm} className="widget-confirm" role="region" aria-label={L(ctx.lang, "Confirm link", "确认打开链接")}>
+          <div key={pendingLink} className="widget-confirm-text" tabIndex={0} data-widget-link-url="1">{pendingLink}</div>
           <div className="widget-confirm-actions">
             <button type="button" className="widget-confirm-btn" data-widget-link-cancel="1"
               onClick={() => setPendingLink("")}>
@@ -136,7 +149,7 @@ export function WidgetBlock({ block, ctx, daySep }: { block: ChatBlock; ctx: Wid
 
   if (widget?.type === "draft") return <>
     {daySep ? <div className="time-sep">{daySep}</div> : null}
-    <DraftCard trackFold={ctx.trackFold} key={msgId} id={msgId} lang={ctx.lang} fallback={block.widgetFallback} />
+    <DraftCard ctx={ctx} key={msgId} id={msgId} newer={block.newerMessages} fallback={block.widgetFallback} />
   </>;
   if (!widget || !code) return null;
 
@@ -160,6 +173,10 @@ export function WidgetBlock({ block, ctx, daySep }: { block: ChatBlock; ctx: Wid
           root={parsedUiCard.root}
           host={{
             lang: ctx.lang,
+            revealCardTarget: ctx.revealCardTarget,
+            agentTextHtml: ctx.agentTextHtml,
+            agentNames: ctx.agentNames,
+            trackFold: ctx.trackFold,
             msgId,
             receipt: block.receipt,
             fallbackTs: block.item?.ts,

@@ -32,6 +32,23 @@ export async function checkLocalCards({ board, startTurn, finish, turns, call, s
   const body = '  Friday?\n\n"Yes" ✓  ';
   const field = cards.first().locator("textarea");
   await field.fill(body);
+  await expect(cards.first()).toContainText("Edited");
+  await cards.first().getByRole("button", { name: "Cancel" }).click();
+  await expect(cards.first().getByRole("button", { name: "Discard edits?" })).toBeVisible();
+  await field.press("Control+Enter");
+  await expect(cards.first().getByRole("button", { name: "Undo" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue(body);
+  await page.evaluate(tools => {
+    window.SwarmChat.receive({ type: "setSession", sessionId: "other", items: [] });
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "writer", state: "idle",
+      items: tools.map((tool, i) => ({ id: "t" + i, ord: i + 1, ts: Date.now() / 1000, kind: "tool", tool })),
+    });
+  }, drafts);
+  await expect(field).toHaveValue(body);
+  assert.equal(board.head("writer"), before);
   await cards.first().getByRole("button", { name: "Send" }).dblclick();
   await expect(cards.first()).toContainText("Submitted to @writer");
   await expect(field).toBeDisabled();
@@ -40,6 +57,9 @@ export async function checkLocalCards({ board, startTurn, finish, turns, call, s
   assert.ok(sent()[0].text.includes(JSON.stringify(body)));
   assert.ok(sent()[0].text.includes(widget.recipient));
   assert.ok(sent()[0].text.includes(widget.subject));
+  await cards.first().getByRole("button", { name: "Copy" }).click();
+  assert.equal(await page.evaluate(() => window.__swarmSent.findLast(m => m.action === "copyText").text),
+    widget.subject + "\n\n" + body);
   const post = (route, input) => fetch(base + "/v1/" + route, { method: "POST", headers, body: JSON.stringify(input) });
   for (const tool of drafts) {
     assert.equal((await post("drafts", { id: tool.msg.head_id, action: "send", body })).status, 400);

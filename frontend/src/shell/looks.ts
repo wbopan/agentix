@@ -35,10 +35,10 @@ const boardLook = (a: AgentRecord): { shape?: string; color?: string } => {
   try { return JSON.parse(a.look || "{}") || {}; } catch (_) { return {}; }
 };
 
-export function lookOf(conv: string): Look & { conversation: string; shape: string; color: string } {
+export function lookOf(conv: string, record?: AgentRecord): Look & { conversation: string; shape: string; color: string } {
   const s = S.sessions.get(conv) || (S.chat && S.chat.id === conv ? S.chat.state : undefined);
-  const agent = S.agents[conv] || S.retiredAgents[conv];
-  const a = agent && S.board.find((b) => b.name === agent);
+  const agent = record?.name || S.agents[conv] || S.retiredAgents[conv];
+  const a = record || (agent && S.board.find((b) => b.name === agent));
   const picked = a ? boardLook(a) : {};
   return {
     conversation: conv,
@@ -50,7 +50,7 @@ export function lookOf(conv: string): Look & { conversation: string; shape: stri
 // A board agent's mark: its conversation's when it has one.
 const agentLook = (a: AgentRecord) => (
   a.session_id
-    ? lookOf(a.session_id)
+    ? lookOf(a.session_id, a)
     : { shape: valid(boardLook(a).shape) || autoShape(a.name), color: boardLook(a).color || autoColor(a.name) }
 );
 

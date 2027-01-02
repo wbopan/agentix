@@ -2,6 +2,7 @@
 // Only engine-owned state and turn outcomes are provided by the test.
 import { TestEngine } from "../../../hub/test/local-engine";
 import { once } from "node:events";
+import { selectPageItems } from "../../../runner-ts/src/transcript/shape";
 import { stripHiddenBlocks } from "../../../runner-ts/src/transcript/text";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -80,7 +81,11 @@ export async function startHub(): Promise<TestHub> {
     }
     const s = parts[0] === "sessions" ? sessions.get(parts[1]) : undefined;
     if (s && method === "GET" && parts.length === 2) {
-      return [200, { seq, has_older: false, session: { ...summary(s), items: s.items, models: ENGINES[0].models, can_send: true } }];
+      const before = u.searchParams.get("before");
+      const end = before ? s.items.findIndex(it => it.id === before) : s.items.length;
+      const [items, older] = selectPageItems(s.items.slice(0, Math.max(0, end)), Number(u.searchParams.get("limit")) || null);
+      return [200, { seq, has_older: older, oldest_id: items[0]?.id,
+        session: { ...summary(s), items, models: ENGINES[0].models, can_send: true } }];
     }
     if (s && method === "POST" && parts[2] === "messages") {
       const item = { id: `${s.id}-u${s.items.length + 1}`, ord: s.items.length + 1, kind: "user", text: body.text, ts: Date.now() / 1000 };

@@ -1,6 +1,7 @@
 // Delegated DOM event handlers for the chat transcript, cards, quick replies, and pending tray.
 import { boardMessagePayload } from "./agents";
-import { splitLeadingQuote } from "./format";
+import type { CopyText } from "./clipboard";
+import { localClock, splitLeadingQuote } from "./format";
 import { countAgentUnits, extractUnitText } from "./hover";
 import type { LiveAreaController } from "./live";
 import { motionMs, type createMotionController } from "./motion";
@@ -12,7 +13,7 @@ import type { AppState, BoardPost, CardReceipt, ChatBlock } from "./types";
 export interface EventsDeps {
   root: HTMLElement;
   pendingTray: HTMLElement | null;
-  nativeHandler: { postMessage(msg: unknown): void } | null;
+  copyText: CopyText;
   appState: AppState;
   scroll: ScrollController;
   motion: ReturnType<typeof createMotionController>;
@@ -37,10 +38,6 @@ export interface EventsDeps {
   showContextMenu: (x: number, y: number, text: string, sel: string, turn: ChatBlock | null) => void;
 }
 
-interface ArmedButton extends HTMLElement {
-  _origHtml?: string;
-}
-
 function previewRectOf(el: HTMLElement | null): { x: number; y: number; w: number; h: number } | undefined {
   if (!el) return undefined;
   const r = el.getBoundingClientRect();
@@ -55,49 +52,17 @@ function previewRectOf(el: HTMLElement | null): { x: number; y: number; w: numbe
 
 export function attachTranscriptEvents(deps: EventsDeps): void {
   const {
-    root, pendingTray, nativeHandler, appState, scroll, motion, liveArea,
+    root, pendingTray, copyText, appState, scroll, motion, liveArea,
     openFolds, openQuoteFolds, localCardReceipts, localCardChoices,
     dismissedQuickReplies, boardMessages, postToSwift,
   } = deps;
 
-  let armedDiscardBtn: ArmedButton | null = null;
-  let armedDiscardTimer = 0;
-
-  function disarmDiscard(btn?: ArmedButton | null): void {
-    const target = btn || armedDiscardBtn;
-    if (!target) return;
-    if (target === armedDiscardBtn) {
-      window.clearTimeout(armedDiscardTimer);
-      armedDiscardTimer = 0;
-      armedDiscardBtn = null;
+  root.addEventListener("pointerover", e => {
+    const time = e.target;
+    if (e.pointerType !== "touch" && time instanceof HTMLTimeElement && time.dataset.offset) {
+      time.title = localClock(time.dateTime, Number(time.dataset.offset), appState.lang);
     }
-    if (target.dataset.armed) {
-      delete target.dataset.armed;
-      target.classList.remove("armed");
-      if (typeof target._origHtml === "string") target.innerHTML = target._origHtml;
-      target.setAttribute("aria-label", "Discard");
-    }
-  }
-
-  function handleDiscardClick(btn: ArmedButton): void {
-    if (!btn || !btn.dataset.discard) return;
-    if (btn.dataset.armed === "1") {
-      const id = btn.dataset.discard;
-      disarmDiscard(btn);
-      postToSwift({ action: "haptic", style: "interrupt" });
-      postToSwift({ action: "discard", itemId: id });
-      return;
-    }
-    disarmDiscard();
-    armedDiscardBtn = btn;
-    btn._origHtml = btn.innerHTML;
-    btn.dataset.armed = "1";
-    btn.classList.add("armed");
-    btn.textContent = "Delete";
-    btn.setAttribute("aria-label", "Confirm delete");
-    postToSwift({ action: "haptic", style: "warning" });
-    armedDiscardTimer = window.setTimeout(() => disarmDiscard(btn), 3000);
-  }
+  });
 
   // Strip one-shot entrance classes once finished so WebKit never replays them on later DOM updates.
   root.addEventListener("animationend", (e) => {
@@ -128,6 +93,12 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
 
   root.addEventListener("keydown", (e) => {
     const target = e.target as HTMLElement | null;
+    if (e.key === "Enter" && !e.isComposing && !e.repeat && target?.matches('.member-ref[role="link"][data-open-member]')) {
+      e.preventDefault();
+      e.stopPropagation();
+      target.click();
+      return;
+    }
     if ((e.key === "Enter" || e.key === " ") && target?.closest) {
       const toggle = target.closest<HTMLElement>(".user-quote-toggle");
       if (toggle) {
@@ -189,24 +160,29 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
   root.addEventListener("click", (e) => {
     const target = e.target as HTMLElement;
 
+    const details = target.closest<HTMLElement>("[data-inspect-steps]");
+    if (details) {
+      deps.openLiveAvatarMenu(details, "steps");
+      return;
+    }
     const copyBtn = target.closest<HTMLElement>("[data-copy-code]");
     if (copyBtn) {
       const codeEl = copyBtn.closest<HTMLElement>(".md-code")?.querySelector<HTMLElement>("pre code");
       const text = codeEl ? codeEl.textContent || "" : "";
-      postToSwift({ action: "copyText", text });
-      if (!nativeHandler && navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
-      if (copyBtn.classList.contains("copied")) return;
-      copyBtn.classList.add("copied");
-      const label = copyBtn.querySelector<HTMLElement>("span:last-child");
-      const icon = copyBtn.querySelector<HTMLElement>(".sym");
-      const glyph = icon && icon !== label ? icon.textContent : null;
-      if (label && label.textContent === "Copy") label.textContent = "Copied";
-      if (glyph && icon) icon.textContent = "check";
-      window.setTimeout(() => {
-        copyBtn.classList.remove("copied");
-        if (label && label.textContent === "Copied") label.textContent = "Copy";
-        if (glyph && icon) icon.textContent = glyph;
-      }, 1400);
+      copyText(text, () => {
+        if (copyBtn.classList.contains("copied")) return;
+        copyBtn.classList.add("copied");
+        const label = copyBtn.querySelector<HTMLElement>("span:last-child");
+        const icon = copyBtn.querySelector<HTMLElement>(".sym");
+        const glyph = icon && icon !== label ? icon.textContent : null;
+        if (label && label.textContent === "Copy") label.textContent = "Copied";
+        if (glyph && icon) icon.textContent = "check";
+        window.setTimeout(() => {
+          copyBtn.classList.remove("copied");
+          if (label && label.textContent === "Copied") label.textContent = "Copy";
+          if (glyph && icon) icon.textContent = glyph;
+        }, 1400);
+      });
       return;
     }
 
@@ -259,9 +235,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
         const parsed = splitLeadingQuote(raw);
         const text = trimSelectionText(parsed.body.trim() ? parsed.body : raw);
         if (act === "copy" && text) {
-          postToSwift({ action: "copyText", text });
-          if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
-          flashCopied();
+          copyText(text, flashCopied);
         } else if (act === "reply" && text) {
           deps.applyQuoteReply(text);
         }
@@ -271,29 +245,23 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       const bubble = hoverBtn.closest<HTMLElement>(".agent-bubble");
       const body = bubble && bubble.querySelector<HTMLElement>(".agent-body");
       if (bubble && body) {
-        const slot = bubble.closest<HTMLElement>("[data-block-id]");
         const activeUnit = deps.getHoverUnit(bubble);
-        const isMultiUnit = Boolean(activeUnit && countAgentUnits(body) > 1);
-        const unitText = isMultiUnit && activeUnit ? extractUnitText(activeUnit) : "";
-        const fullText = deps.extractMessageText(body);
-        const bubbleMd = deps.getBlockMarkdown(slot);
-        const turn = deps.turnOfMessage(body);
+        const unitText = act !== "more" && activeUnit && countAgentUnits(body) > 1 ? extractUnitText(activeUnit) : "";
         if (act === "copy") {
-          const toCopy = unitText || bubbleMd || fullText;
+          const slot = bubble.closest<HTMLElement>("[data-block-id]");
+          const toCopy = unitText || deps.getBlockMarkdown(slot) || deps.extractMessageText(body);
           if (toCopy) {
-            postToSwift({ action: "copyText", text: toCopy });
-            if (navigator.clipboard?.writeText) navigator.clipboard.writeText(toCopy).catch(() => {});
-            flashCopied();
+            copyText(toCopy, flashCopied);
           }
         } else if (act === "reply") {
-          const toQuote = unitText || fullText;
+          const toQuote = unitText || deps.extractMessageText(body);
           if (toQuote) deps.applyQuoteReply(toQuote);
         } else if (act === "more") {
           const r = hoverBtn.getBoundingClientRect();
           const codeText = activeUnit?.classList.contains("md-code")
             ? (activeUnit.querySelector("pre code")?.textContent || "").replace(/\n+$/, "")
             : "";
-          deps.showContextMenu(r.left, r.bottom + 4, fullText, codeText, turn);
+          deps.showContextMenu(r.left, r.bottom + 4, deps.extractMessageText(body), codeText, deps.turnOfMessage(body));
         }
       }
       return;
@@ -518,7 +486,12 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
 
     const qrBtn = target.closest<HTMLElement>(".qr-chip[data-quick-reply]");
     if (qrBtn && !(qrBtn as HTMLButtonElement).disabled) {
+      if (appState.readOnly || appState.quickRepliesDisabled) return;
       const text = qrBtn.dataset.quickReply || "";
+      if (e.altKey) {
+        if (appState.fillReply && text) postToSwift({ action: "fillReply", sessionId: appState.sessionId, text });
+        return;
+      }
       const key = qrBtn.dataset.quickReplyKey || "";
       if (key) dismissedQuickReplies.add(key);
       if (text) scroll.markUserSending();
@@ -532,17 +505,6 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     const qOptBtn = target.closest<HTMLElement>(".question-opt");
     if (qOptBtn && !(qOptBtn as HTMLButtonElement).disabled) {
       postToSwift({ action: "haptic", style: "selection" });
-      return;
-    }
-
-    const retryBtn = target.closest<HTMLElement>("[data-retry]");
-    if (retryBtn) {
-      postToSwift({ action: "retry", itemId: retryBtn.dataset.retry });
-      return;
-    }
-    const discardBtn = target.closest<ArmedButton>("[data-discard]");
-    if (discardBtn) {
-      handleDiscardClick(discardBtn);
       return;
     }
 
@@ -562,19 +524,6 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
   if (pendingTray) {
     pendingTray.addEventListener("click", (e) => {
       const target = e.target as HTMLElement;
-      const retryBtn = target.closest<HTMLElement>("[data-retry]");
-      if (retryBtn) {
-        e.stopPropagation();
-        disarmDiscard();
-        postToSwift({ action: "retry", itemId: retryBtn.dataset.retry });
-        return;
-      }
-      const discardBtn = target.closest<ArmedButton>("[data-discard]");
-      if (discardBtn) {
-        e.stopPropagation();
-        handleDiscardClick(discardBtn);
-        return;
-      }
       const mediaBtn = target.closest<HTMLElement>("[data-media-idx]");
       if (mediaBtn) {
         const grid = mediaBtn.closest<HTMLElement>("[data-media-urls]");

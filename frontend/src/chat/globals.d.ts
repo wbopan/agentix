@@ -50,6 +50,9 @@ export interface SwarmFileViewGlobal {
 
 export interface SwarmChatGlobal {
   receive(msg: bridge.ChatMessage | Record<string, unknown>): void;
+  supportsConnectionActions?: boolean;
+  setUnreadBoundary?(ts?: number, land?: boolean): void;
+  scrollToItem?(id: string, highlight?: boolean): boolean;
   trackpad?(state: string): void;
   setArtifact?(msg: Record<string, unknown>): void;
   setFile?(msg: Record<string, unknown>): void;
@@ -71,9 +74,11 @@ declare global {
     SwarmTrace?: SwarmTraceGlobal;
     SwarmFileView?: SwarmFileViewGlobal;
     SwarmChat?: SwarmChatGlobal;
+    ChatFind?: ReturnType<typeof import("./find").createChatFind>["api"];
     Badge: typeof Badge;
     BADGE_DATA?: BadgeDataGlobal;
     AGENTIX_API?: string;
+    AGENTIX_SHELL?: boolean;
     Page?: PageGlobal;
     AgentixHost?: {
       post(handler: string, msg: unknown, win: Window): void;

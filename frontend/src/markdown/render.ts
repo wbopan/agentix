@@ -256,6 +256,28 @@ Object.assign(chat.renderer.rules, rules);
 chat.renderer.rules.hr = () => "";
 chat.use(chatRules);
 
+// Only named fixed offsets. Ambiguous abbreviations and explicit UTC offsets
+// stay literal. Link labels and code already have their own tokens here.
+const zoneHours: Record<string, number> = { UTC: 0, GMT: 0, HKT: 8, JST: 9, EST: -5, EDT: -4, PST: -8, PDT: -7 };
+const zonedTime = /(^|[^\w:])((?:(\d{4}-\d{2}-\d{2})[ T])?([01]?\d|2[0-3]):([0-5]\d)[ \u00a0]+(UTC|GMT|HKT|JST|EST|EDT|PST|PDT))(?![\w+−-])/g;
+chat.core.ruler.push("time_hints", state => {
+  for (const block of state.tokens) for (const token of block.children || []) {
+    if (token.type !== "text" || !token.content.includes(":")) continue;
+    const text = escapeHtml(token.content);
+    const html = text.replace(zonedTime, (all, lead, label, date, hour, minute, zone) => {
+      if (date) {
+        const stamp = Date.parse(date + "T00:00Z");
+        if (!Number.isFinite(stamp) || !new Date(stamp).toISOString().startsWith(date)) return all;
+      }
+      const clock = (date ? date + "T" : "") + hour.padStart(2, "0") + ":" + minute;
+      return `${lead}<time datetime="${clock}" data-offset="${zoneHours[zone]}">${label}</time>`;
+    });
+    if (html === text) continue;
+    token.type = "md_html";
+    token.content = html;
+  }
+});
+
 function renderChat(text: string): string {
   const lines = text.split("\n");
   const n = frontMatterLength(lines);

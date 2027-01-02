@@ -5,13 +5,14 @@ import { createPortal } from "react-dom";
 import type { Badge as BadgeApi } from "../shared/badge";
 const Badge: typeof BadgeApi = window.Badge;
 import { annotationPillLabel, annotationTargetPreview, composeAnnotations, singleLine } from "../chat/annotations";
+import { userHistory } from "../chat/format";
 import { plain } from "../shared/hub-data";
 import { AgentDetail } from "./AgentDetail";
 import { recycle, send, setModel, toChat } from "./chat";
 import { openAgentDetail } from "./detail";
-import { homeShortcut, pageOf, PAGES } from "./host";
+import { homeShortcut, openFind, pageOf, PAGES } from "./host";
 import { lookOf, stateOf } from "./looks";
-import { changed, getDraft, removePendingAnnotation, routeChat, S, setDraft, touch, updatePendingAnnotationNote, useShell } from "./store";
+import { changed, chatCovered, getDraft, removePendingAnnotation, routeChat, S, setDraft, touch, updatePendingAnnotationNote, useShell } from "./store";
 
 const Icon = ({ children }: { children: ReactNode }) => <svg viewBox="0 0 24 24" aria-hidden="true">{children}</svg>;
 const Mark = ({ html, className }: { html: string; className: string }) => <span className={className} dangerouslySetInnerHTML={{ __html: html }} />;
@@ -42,13 +43,29 @@ function Agents() {
   }
   // Pinned conversations the pin list did not name yet (it comes with the next list).
   for (const conv of S.sessions.keys()) if (conv !== S.homeID && !seen.has(conv)) rows.push(<AgentRow key={conv} conv={conv} child={false} />);
-  // Every badge's corner: what its agent is doing.
+  const lastMembers = useRef("");
   useEffect(() => {
-    Badge.setMembers([...S.sessions.values()].map((s) => ({
-      ...lookOf(s.id),
+    const records = new Map(S.board.map(a => [a.name, a]));
+    const members = [...S.sessions.values()].map((s) => ({
+      name: S.agents[s.id],
+      label: records.get(S.agents[s.id])?.display_name || plain(s.title),
+      ...lookOf(s.id, records.get(S.agents[s.id])),
       state: stateOf(s) === "idle" ? "still" : stateOf(s),
-      unread: (S.route.name !== "chat" || S.route.id !== s.id) && (s.unreadAt || 0) > (s.readAt || 0),
-    })));
+      unread: !!s.manualUnread || (s.unreadAt || 0) > (s.readAt || 0),
+    }));
+    // Mentions can point outside the pinned list. Include those peers in the
+    // transcript's badge updates without adding them to the sidebar.
+    for (const a of records.values()) {
+      if (!a.session_id || a.archived_at || S.sessions.has(a.session_id)) continue;
+      members.push({ name: a.name, label: a.display_name || a.name, ...lookOf(a.session_id, a),
+        state: a.state, unread: !!a.unread });
+    }
+    Badge.setMembers(members);
+    if (!S.chat?.loaded) return;
+    const key = JSON.stringify([S.chat.id, members]);
+    if (key === lastMembers.current) return;
+    lastMembers.current = key;
+    toChat({ type: "patch", sessionId: S.chat.id, members });
   });
   return <div id="agents">{rows}</div>;
 }
@@ -111,12 +128,60 @@ function Bar() {
         onKeyDown={r.name === "chat" ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void openAgentDetail(r.id, "status"); } } : undefined}>
         <span id="bar-title">{title}</span><span id="bar-sub">{sub.replace(/^\/(?:home|Users)\/[^/]+/, "~")}</span>
       </span>
+      {chat?.loaded && <button className="icon-btn" id="find" type="button" aria-label="Find in conversation"
+        title="Find in conversation" aria-expanded={!!S.find} onClick={openFind}>
+        <Icon><circle cx="10" cy="10" r="6.5" /><path d="m15 15 5.5 5.5" /></Icon>
+      </button>}
       <button className="icon-btn" id="recycle" type="button" aria-label="Recycle context" title="Recycle context"
         hidden={!(r.name === "chat" && isBoardAgent(r.id) && !S.archivedSessions.has(r.id) && !readOnly)} disabled={S.sending || working} onClick={() => recycle()}>
         <Icon><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></Icon>
       </button>
     </header>
   );
+}
+
+function FindBar() {
+  const field = useRef<HTMLInputElement>(null);
+  const api = S.frames.get("chat")?.win?.ChatFind;
+  const find = S.find;
+  useLayoutEffect(() => {
+    field.current?.select();
+    field.current?.focus();
+  }, []);
+  useEffect(() => { if (find) api?.find(find.query); }, [api, find?.query]);
+  if (!find || !api) return null;
+  const chat = routeChat();
+  const close = () => {
+    S.find = null;
+    api.findClear();
+    changed();
+    document.getElementById("find")?.focus();
+  };
+  return <div className="chat-find" role="search" onKeyDown={e => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+    if (e.key === "Enter" && e.target === field.current) {
+      e.preventDefault();
+      api.findStep(e.shiftKey ? -1 : 1);
+    }
+  }}>
+    <input ref={field} id="find-text" type="text" placeholder="Find in conversation" aria-label="Find in conversation"
+      value={find.query} onChange={e => { find.query = e.target.value; changed(); }} />
+    <span role="status">{find.query && (find.total ? `${find.index} / ${find.total}${find.hasOlder ? "+" : ""}` : "No matches")}</span>
+    {find.hasOlder && find.query && <button type="button" className="find-earlier" disabled={!!chat?.loadingOlder} onClick={() => {
+      api.searchEarlier();
+      field.current?.focus({ preventScroll: true });
+    }}>{chat?.loadingOlder ? "Searching…" : chat?.olderFailed ? "Retry search" : "Search earlier"}</button>}
+    <button type="button" className="icon-btn" aria-label="Previous match" disabled={!find.total} onClick={() => api.findStep(-1)}>
+      <Icon><path d="m6 15 6-6 6 6" /></Icon>
+    </button>
+    <button type="button" className="icon-btn" aria-label="Next match" disabled={!find.total} onClick={() => api.findStep(1)}>
+      <Icon><path d="m6 9 6 6 6-6" /></Icon>
+    </button>
+    <button type="button" className="icon-btn" aria-label="Close find" onClick={close}>
+      <Icon><path d="m6 6 12 12M6 18 18 6" /></Icon>
+    </button>
+  </div>;
 }
 
 function Frames() {
@@ -128,6 +193,11 @@ function Frames() {
           onLoad={e => e.currentTarget.contentDocument?.addEventListener("keydown", homeShortcut)}
           ref={(el) => { f.el = el; }} />
       ))}
+      {S.route.name === "chat" && S.below && <button type="button" className="icon-btn chat-tail"
+        aria-label="Jump to latest" data-badge={S.below.badge} onClick={() => toChat({ type: "command", name: "scrollToBottom" })}>
+        <Icon><path d="M12 4v16m-7-7 7 7 7-7" /></Icon>
+        {S.below.badge && <span>{S.below.badge === "unread" && S.below.count > 1 ? S.below.count : ""}</span>}
+      </button>}
     </div>
   );
 }
@@ -150,9 +220,14 @@ function modelMenu(): { groups: Group[]; value: string } {
 function Composer() {
   const r = S.route;
   const chat = routeChat();
-  const { text: draft, annotations } = getDraft(r);
+  const { text: typed, annotations } = getDraft(r);
+  const [history, recall] = useState<{ chat: string; index: number; texts: string[] } | null>(null);
+  const browsing = !!history && history.chat === chat?.id && !annotations.length;
+  const draft = browsing ? history.texts[history.index] : typed;
   const [inspectId, setInspectId] = useState<string | null>(null);
   const [inspectNote, setInspectNote] = useState("");
+  const [expanded, expand] = useState(false);
+  const [clipped, setClipped] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const { groups, value } = modelMenu();
   const label = groups.flatMap((g) => g.items).find((i) => i.value === value)?.label || "";
@@ -165,37 +240,58 @@ function Composer() {
     if (inspectId && !annotations.some((a) => a.id === inspectId)) setInspectId(null);
   }, [annotations, inspectId]);
 
-  // The field grows with its text, up to 40% of the window.
+  useLayoutEffect(() => { recall(null); expand(false); }, [chat?.id, r.name]);
+  useEffect(() => { if (annotations.length) recall(null); }, [annotations.length]);
+  // Keep long messages usable above a phone's keyboard and on narrow splits.
   useLayoutEffect(() => {
     const el = area.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4))}px`;
-  }, [draft, annotations]);
+    if (!el || r.name !== "chat") return;
+    const size = () => {
+      const y = el.scrollTop;
+      el.style.height = "auto";
+      const available = (visualViewport?.height ?? innerHeight);
+      const room = Math.max(44, available - (el.form!.offsetHeight - el.offsetHeight) - (document.getElementById("bar")?.offsetHeight ?? 0)
+        - (document.querySelector(".chat-find")?.clientHeight ?? 0) - 20);
+      const cap = Math.min(room, Math.round(available * .4));
+      const content = el.scrollHeight;
+      setClipped(content > cap && room > cap);
+      el.style.height = `${Math.min(content, expanded ? room : cap)}px`;
+      el.scrollTop = y;
+    };
+    size();
+    window.addEventListener("resize", size);
+    visualViewport?.addEventListener("resize", size);
+    return () => {
+      window.removeEventListener("resize", size);
+      visualViewport?.removeEventListener("resize", size);
+    };
+  }, [draft, annotations.length, expanded, r.name, !!S.find, inspectId]);
 
   useEffect(() => {
     if (r.name === "waiting") return;
     if (S.composerFocusTick !== lastFocusTick.current) {
       lastFocusTick.current = S.composerFocusTick;
+      recall(null);
       if (r.name === "chat") area.current?.focus();
     }
   }, [S.composerFocusTick, r.name]);
 
   const canSend = Boolean(draft.trim() || annotations.length);
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  const submit = async (queue: boolean) => {
     const trimmed = draft.trim();
-    if (!trimmed && !annotations.length) return;
+    if (S.sending || readOnly || (!trimmed && !annotations.length)) return;
     const prevDraft = draft;
     const prevAnnotations = annotations;
     const payload = prevAnnotations.length ? composeAnnotations(prevAnnotations, trimmed) : prevDraft;
     const targetRoute = r;
     setInspectId(null);
-    setDraft({ text: "", annotations: [] }, targetRoute);
+    recall(null);
+    expand(false);
+    if (!browsing) setDraft({ text: "", annotations: [] }, targetRoute);
     toChat({ type: "composerSent" });
     // A message that did not go out comes back to the field, unless something new was typed.
-    if (!(await send(payload, false))) {
+    if (!(await send(payload, queue))) {
       const cur = getDraft(targetRoute);
       setDraft({
         text: cur.text || prevDraft,
@@ -204,14 +300,38 @@ function Composer() {
     }
   };
   const keyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || touch()) return;
+    const el = e.currentTarget;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Escape" && (browsing || expanded)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (browsing) recall(null);
+      else expand(false);
+      return;
+    }
+    if (chat && !annotations.length && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+        el.selectionStart === el.selectionEnd && ((e.key === "ArrowUp" && el.selectionStart === 0) ||
+        (e.key === "ArrowDown" && browsing && (el.selectionEnd === draft.length || !draft.includes("\n"))))) {
+      const texts = browsing ? history.texts : userHistory([...chat.items.values()].filter(it => !it.local).sort((a, b) => a.ord - b.ord));
+      if (!texts.length) return;
+      e.preventDefault();
+      const index = Math.min(texts.length - 1, (browsing ? history.index : -1) + (e.key === "ArrowUp" ? 1 : -1));
+      const text = index < 0 ? typed : texts[index];
+      recall(index < 0 ? null : { chat: chat.id, index, texts });
+      queueMicrotask(() => {
+        const at = e.key === "ArrowUp" ? 0 : text.length;
+        el.setSelectionRange(at, at);
+      });
+      return;
+    }
+    if (e.key !== "Enter" || e.shiftKey || e.altKey || (touch() && !e.metaKey && !e.ctrlKey)) return;
     e.preventDefault();
-    e.currentTarget.form?.requestSubmit();
+    if (!e.repeat) void submit(e.metaKey || e.ctrlKey);
   };
   const pick = setModel;
 
   return (
-    <form id="composer" hidden={r.name !== "chat"} autoComplete="off" onSubmit={submit}>
+    <form id="composer" hidden={r.name !== "chat"} autoComplete="off" onSubmit={(e: FormEvent) => { e.preventDefault(); void submit(false); }}>
       {inspected ? (
         <div className="composer-ann-inspector" role="dialog" aria-label="Annotation details">
           <div className="composer-ann-insp-head">
@@ -286,7 +406,7 @@ function Composer() {
           ) : null}
           <textarea id="draft" ref={area} rows={1} aria-label="Message" value={draft} disabled={readOnly}
             placeholder={readOnly ? "This conversation takes no messages" : "Ask anything"}
-            onChange={(e) => setDraft({ text: e.target.value }, r)} onKeyDown={keyDown} />
+            onChange={(e) => { recall(null); setDraft({ text: e.target.value }, r); }} onKeyDown={keyDown} />
         </div>
         <div className="composer-row">
           <label className="model-pick" hidden={!groups.length}>
@@ -299,6 +419,16 @@ function Composer() {
             </select>
           </label>
           <span className="composer-note" id="composer-note" role="status">{S.note}</span>
+          {S.canContinue && !working && !readOnly && !canSend &&
+            <button className="continue-btn" type="button" disabled={S.sending}
+              onClick={() => toChat({ type: "command", name: "continueTurn" })}>Continue</button>}
+          {(clipped || expanded) && <button type="button" className="icon-btn" aria-controls="draft" aria-expanded={expanded}
+            aria-label={expanded ? "Collapse message" : "Expand message"} onClick={() => {
+              expand(!expanded);
+              area.current?.focus({ preventScroll: true });
+            }}>
+            <Icon><path d={expanded ? "M5 13h6v6M19 11h-6V5M11 13l-7 7m9-9 7-7" : "M9 20H4v-5M15 4h5v5M4 20l6-6m4-4 6-6"} /></Icon>
+          </button>}
           <button className="round-btn" id="stop" type="button" aria-label="Stop" hidden={!working} onClick={() => toChat({ type: "command", name: "stop" })}>
             <Icon><rect x="7" y="7" width="10" height="10" rx="2" /></Icon>
           </button>
@@ -325,6 +455,8 @@ function Lightbox() {
 
 export function App() {
   useShell();
+  const covered = chatCovered();
+  useLayoutEffect(() => { toChat({ type: "setHidden", hidden: covered }); }, [covered]);
   useEffect(() => { document.body.classList.toggle("drawer-open", S.drawer); });
   return (
     <>
@@ -332,6 +464,7 @@ export function App() {
       <div id="scrim" hidden={!S.drawer} onClick={() => { S.drawer = false; changed(); }} />
       <main id="main">
         <Bar />
+        {S.find && <FindBar />}
         <Frames />
         <Composer />
       </main>

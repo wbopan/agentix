@@ -1,14 +1,18 @@
 // The hub, as the shell reads it: /v1 and /api over this site, signed in by its cookie.
 import { camel } from "../shared/hub-data";
+import { withRequestTimeout } from "../chat/local-request";
 
 export interface HttpError extends Error { status?: number }
 
 export async function api<T = unknown>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
   const headers = { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(extraHeaders || {}) };
-  const r = await fetch(path, { method, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  // The cookie went (signed out elsewhere, or the key changed): the sign-in page.
+  const request = async (signal?: AbortSignal) => {
+    const r = await fetch(path, { method, signal, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { r, text: r.status === 401 ? "" : await r.text() };
+  };
+  // Timing out a write would leave the sender unsure whether it arrived.
+  const { r, text } = method === "GET" ? await withRequestTimeout(20_000, request) : await request();
   if (r.status === 401) { location.reload(); throw new Error("Signed out"); }
-  const text = await r.text();
   let data: unknown = null;
   try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
   if (!r.ok) {

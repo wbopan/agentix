@@ -8,9 +8,13 @@ import { createArtifactRenderer } from "./ArtifactHost";
 import { findSessionArtifact } from "./blocks";
 import type { CardRenderCtx } from "./Cards";
 import type { WidgetRenderCtx } from "./WidgetCard";
+import { createChatCopy } from "./clipboard";
 import { attachTranscriptEvents } from "./events";
-import { lookSig, normalizeItem } from "./format";
+import { L as LBase, lookSig, normalizeItem } from "./format";
 import { createGestureController } from "./gestures";
+import { createMarkdownTools } from "./markdown-tools";
+import { createChatFind } from "./find";
+import { createUnread } from "./unread";
 import { createHoverController } from "./hover";
 import { RootSurface } from "./RootSurface";
 import { createLiveArea, type LiveAreaController } from "./live";
@@ -46,6 +50,8 @@ import "../fileview/main";
   const nativeHandler = window.webkit?.messageHandlers?.swarm || null;
 
   function postToSwift(message: Record<string, unknown>): void {
+    if (message.action === "arrived") unread.schedule();
+    if (message.action === "send" || message.action === "answer") unread.sent();
     if (nativeHandler) {
       nativeHandler.postMessage(message);
     } else {
@@ -151,7 +157,10 @@ import "../fileview/main";
     setUserClampHeight: (vh) => clamps.setUserClampHeight(vh),
     syncPendingScrollable: () => pendingTrayCtrl.syncScrollable(),
     dismissLiveCard: () => liveArea?.dismissCard(),
-    onReaderScrollUpNearTop: () => reconciler?.onReaderNearTop(),
+    onReaderScroll: checkOlder => {
+      find.cancelSeek();
+      if (checkOlder) reconciler?.onReaderNearTop();
+    },
   });
 
   const themeHost = createThemeAndRichHost({
@@ -181,28 +190,56 @@ import "../fileview/main";
     scheduleChatRender: () => reconciler?.scheduleChatRender(),
   });
 
+  let draftScope = "";
+  let editPending = false;
+  let readTracking = false;
+  // Owner is a structured board ID, even when the name lookup has not
+  // completed. Keep its handle legible until a display name is available.
+  const ownerHtml = (id: string) => {
+    const ref = agents.agentRef(id, false);
+    return ref ? agents.agentChipHtml(ref, ref.label === ref.id ? esc("@" + ref.id) : null) : "";
+  };
+  // Keep an explicit expansion in view without fighting the transcript's
+  // reading anchor. A long answer starts at its first line.
+  const revealCardTarget = (el: HTMLElement) => {
+    const box = el.getBoundingClientRect();
+    const top = scroll.getSafeTop() + 12;
+    // The floating jump button sits above the dock. Keep the whole action
+    // row clear of its hit area on both centered and trailing hosts.
+    const bottom = scroll.readableBottom() - (scroll.hasJumpButton() ? 56 : 12);
+    if (box.top < top || box.height > bottom - top) scroll.jumpTo(scrollY + box.top - top, el);
+    else if (box.bottom > bottom) scroll.jumpTo(scrollY + box.bottom - bottom, el);
+  };
   const cardCtx = (): CardRenderCtx => ({
+    ownerHtml,
+    scrollToItem: find.scrollToItem,
+    revealCardTarget,
     trackFold: scroll.trackCardFold,
+    draftScope, sessionId: appState.sessionId || "",
     lang: appState.lang,
     agentTextHtml: agents.agentTextHtml,
+    agentNames: agents.agentNames,
     sym,
     resolveMediaUrl,
     cachedImgDims,
     attSingleBox,
-    localCardChoices, postToSwift,
+    localCardChoices, postToSwift, onReply: () => unread.sent(),
   });
 
+  const copyText = createChatCopy(appState, postToSwift);
   const widgetCtx = (): WidgetRenderCtx => ({
+    revealCardTarget,
     trackFold: scroll.trackCardFold,
+    draftScope, sessionId: appState.sessionId || "",
     lang: appState.lang,
     platform: appState.platform,
+    agentTextHtml: agents.agentTextHtml,
+    agentNames: agents.agentNames,
+    ownerHtml,
     effectiveTheme,
     registerWidgetFrame,
     unregisterWidgetFrame,
-    onCopy: (text) => {
-      postToSwift({ action: "copyText", text });
-      if (!nativeHandler && navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
-    },
+    onCopy: copyText,
     onSendPrompt: (text) => {
       const clean = text.trim();
       if (!clean) return;
@@ -237,7 +274,14 @@ import "../fileview/main";
     return pendingTrayCtrl.render(
       items,
       animate,
-      { sym, resolveMediaUrl, userTextHtml: agents.userTextHtml },
+      {
+        sym, resolveMediaUrl, postToSwift, userTextHtml: agents.userTextHtml,
+        agentNames: agents.agentNames, membersKey: items.length ? agents.membersKey() : "",
+        latestReply: items.length ? appState.itemsOrder.reduce((ts, it) =>
+          !it.live && (it.kind === "agent" || it.tool?.name === "user_message" && it.tool.status === "done")
+            ? Math.max(ts, it.ts) : ts, 0) : 0,
+        edit: editPending && !appState.readOnly ? id => postToSwift({ action: "editPending", id, itemId: id, sessionId: appState.sessionId }) : undefined,
+      },
       reduceMotion.matches,
     );
   };
@@ -282,10 +326,49 @@ import "../fileview/main";
     renderPendingTray,
     clearPendingTray,
     postToSwift,
-    onTranscriptUpdated: () => hoverCtrl?.refresh(),
+    onQuestionStored: (slot, block) => find.moveQuestion(slot, block),
+    onTranscriptUpdated: () => {
+      hoverCtrl?.refresh();
+      tools.enhance(root, appState.lang);
+      unread.update();
+      queueMicrotask(unread.land);
+      find.refresh();
+    },
   });
 
+  const tools = createMarkdownTools(scroll, copyText, effectiveTheme);
+  const unread = createUnread(appState, reconciler, scroll, postToSwift);
+  const find = createChatFind(appState, reconciler, scroll, postToSwift, unread.cancelLanding);
+  // Opening a disclosure at the tail should leave its heading under the pointer.
+  root.addEventListener("click", e => {
+    const summary = (e.target as Element).closest("summary");
+    if (!summary) return;
+    const y = scrollY;
+    requestAnimationFrame(() => { if (summary.isConnected) scroll.jumpTo(y); });
+  });
+  root.addEventListener("toggle", find.refresh, true);
+  window.addEventListener("keydown", e => {
+    if (e.isComposing || e.defaultPrevented || appState.screen !== "chat") return;
+    // A held Return must not click a button again after it changes to a confirmation.
+    if (e.repeat && e.key === "Enter" && e.target instanceof HTMLButtonElement &&
+        e.target.closest(".pending-failed-actions, .widget-confirm-actions")) {
+      e.preventDefault();
+      return;
+    }
+    if (e.altKey || e.ctrlKey || e.shiftKey) return;
+    if (e.target !== document.body && e.target !== root && e.target !== document.documentElement) return;
+    if (window.getSelection()?.isCollapsed === false) return;
+    const start = e.key === "Home" || (e.metaKey && e.key === "ArrowUp");
+    const end = e.key === "End" || (e.metaKey && e.key === "ArrowDown");
+    if (!start && !end) return;
+    e.preventDefault();
+    unread.cancelLanding();
+    find.cancelSeek();
+    if (start) scroll.jumpTo(0);
+    else scroll.scrollToBottom(!reduceMotion.matches);
+  });
   const gestures = createGestureController({
+    copyText,
     root,
     dock,
     selectionReplyBtn,
@@ -325,9 +408,9 @@ import "../fileview/main";
   });
 
   attachTranscriptEvents({
+    copyText,
     root,
     pendingTray,
-    nativeHandler,
     appState,
     scroll,
     motion,
@@ -370,6 +453,10 @@ import "../fileview/main";
     hideSelectionPill();
     hideContextMenu();
     hoverCtrl.clear();
+    tools.close();
+    unread.reset();
+    find.clear();
+    delete window.ChatFind;
     syncNativeSelectionState(false);
     resetReplyGestures();
   }
@@ -389,16 +476,42 @@ import "../fileview/main";
   });
 
   // ---- Swift -> JS Message Router ------------------------------------------
-  function renderConnection(text: string): void {
+  let connectionKey = "";
+  function renderConnection(value: unknown): void {
+    const L = (en: string, zh: string) => LBase(appState.lang, en, zh);
+    const data = value && typeof value === "object" ? value as Record<string, unknown> : null;
+    const state = data?.state;
+    const text = typeof value === "string" ? value : state === "offline" ? L("Offline", "已离线") :
+      state === "stale" ? L("Conversation out of date", "对话未能更新") :
+      state === "stalled" ? L("Cannot reach Hub", "无法连接 Hub") : state === "authFailed" ? L("Sign in required", "请重新登录") :
+      state === "reconnecting" ? L("Reconnecting…", "正在重连…") : "";
     appState.linkDown = Boolean(text);
     if (!connPill) return;
-    if (text && connPill.textContent !== text) connPill.textContent = text;
+    const key = JSON.stringify([text, state, data?.canSwitchRoute, data?.alternateLabel]);
+    if (connectionKey === key) return;
+    connectionKey = key;
+    const action = (label: string, action: string) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = label;
+      btn.onclick = () => postToSwift({ action, sessionId: appState.sessionId });
+      connPill.append(btn);
+    };
+    if (text) {
+      connPill.replaceChildren(document.createTextNode(text));
+      if (state === "stalled") {
+        action(L("Retry", "重试"), "retryConnection");
+        if (data?.canSwitchRoute === true) action(String(data.alternateLabel || L("Switch route", "切换线路")), "switchRoute");
+      } else if (state === "authFailed") action(L("Settings", "设置"), "openSettings");
+      else if (state === "stale") action(L("Retry", "重试"), "retryLoad");
+    }
     window.SwarmMotion?.present(connPill, Boolean(text), "pill", { speed: CHAT_MOTION_SPEED });
   }
 
   function applySessionMeta(msg: Record<string, unknown>): void {
     if (typeof msg.title === "string") appState.title = msg.title;
     if (typeof msg.readOnly === "boolean") appState.readOnly = msg.readOnly;
+    if (typeof msg.quickRepliesDisabled === "boolean") appState.quickRepliesDisabled = msg.quickRepliesDisabled;
     if (typeof msg.hasOlder === "boolean") appState.hasOlder = msg.hasOlder;
     if (typeof msg.refreshing === "boolean") appState.refreshing = msg.refreshing;
     if (typeof msg.loading === "boolean") appState.loading = msg.loading;
@@ -420,12 +533,16 @@ import "../fileview/main";
       const batch = appState.members.slice();
       if (appState.look && appState.look.shape) batch.push(appState.look);
       window.Badge.setMembers(batch);
+      if (hasMembers) agents.refreshMemberHints();
     }
     if (Array.isArray(msg.artifacts)) appState.artifacts = msg.artifacts as ToolArtifact[];
     if ("progress" in msg) appState.progress = (msg.progress as ProgressState) || null;
     if ("liveSummary" in msg) appState.liveSummary = (msg.liveSummary as AppState["liveSummary"]) || null;
     if (Array.isArray(msg.backgroundTasks)) appState.backgroundTasks = msg.backgroundTasks;
-    if (typeof msg.connection === "string") renderConnection(msg.connection);
+    if ("connection" in msg) {
+      renderConnection(msg.connection);
+      unread.schedule();
+    }
 
     if (typeof msg.state === "string") {
       appState.loading = msg.state === "loading";
@@ -460,14 +577,17 @@ import "../fileview/main";
         break;
       }
       case "submitQueue": {
-        const qInput = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>("[data-q-text]");
-        const btn = qInput?.closest<HTMLElement>(".question-card")?.querySelector<HTMLButtonElement>("[data-q-submit]");
-        if (btn && !btn.disabled) btn.click();
-        else if (!qInput) postToSwift({ action: "composerKey", key: "queue" });
+        const target = document.activeElement;
+        const card = target?.closest(".question-card, .live-decision, .widget-draft");
+        if (card) {
+          if (target?.matches("textarea, input")) card.querySelector<HTMLButtonElement>("[data-q-submit], [data-card-submit]")?.click();
+        } else if (!target?.closest("dialog")) postToSwift({ action: "composerKey", key: "queue" });
         break;
       }
       case "continueTurn": scroll.continueTurn(); break;
       case "scrollToBottom":
+        unread.cancelLanding();
+        find.cancelSeek();
         scroll.setBelowUnread(false);
         scroll.scrollToBottom(!reduceMotion.matches);
         scroll.syncBackBottom();
@@ -489,6 +609,10 @@ import "../fileview/main";
 
     switch (msg.type) {
       case "init":
+        editPending = msg.editPending === true;
+        readTracking = msg.readTracking === true;
+        appState.fillReply = msg.fillReply === true;
+        if (typeof msg.draftScope === "string") draftScope = msg.draftScope;
         appState.platform = msg.platform === "mac" ? "mac" : "ios";
         appState.lang = msg.lang === "zh" ? "zh" : "en";
         document.documentElement.dataset.platform = appState.platform;
@@ -512,18 +636,29 @@ import "../fileview/main";
       case "decisionChanged":
         window.dispatchEvent(new CustomEvent("decisionChanged", { detail: msg.id }));
         break;
+      case "olderFailed":
+        if (msg.sessionId === appState.sessionId) {
+          find.cancelSeek();
+          reconciler.olderFailed();
+        }
+        break;
       case "hardwareKeyboard": scroll.setHardwareKeyboard(Boolean(msg.connected)); break;
       case "setTheme": applyTheme(String(msg.theme || "auto")); break;
       case "setWindowActive":
         document.documentElement.classList.toggle("window-blurred", !Boolean(msg.active));
+        unread.schedule();
         break;
       case "setHidden": {
         const nextHidden = Boolean(msg.hidden);
         if (hostHidden === nextHidden) break;
         hostHidden = nextHidden;
         document.documentElement.classList.toggle("host-hidden", hostHidden);
-        liveArea.setHidden(hostHidden);
-        if (hostHidden) hideSelectionPill();
+        liveArea.setHidden(hostHidden || document.hidden);
+        unread.schedule();
+        if (hostHidden) {
+          hideSelectionPill();
+          window.dispatchEvent(new Event("chatHidden"));
+        }
         break;
       }
       case "display":
@@ -532,7 +667,7 @@ import "../fileview/main";
         if (appState.screen === "chat") reconciler.renderChat({});
         break;
       case "dock": scroll.receiveDock(msg); break;
-      case "composerSent": scroll.markUserSending(); break;
+      case "composerSent": unread.sent(); scroll.markUserSending(); break;
       case "inset":
         if (typeof msg.top === "number") {
           appState.insetTop = msg.top;
@@ -575,6 +710,12 @@ import "../fileview/main";
         const promoted = Boolean(appState.screen === "chat" && promotedFrom && appState.sessionId === promotedFrom && sid && sid !== promotedFrom);
         const hadVisibleChat = appState.screen === "chat" && reconciler.blockNodes.size > 0 && !root.classList.contains("arriving");
         const changed = (appState.screen !== "chat" || appState.sessionId !== sid) && !promoted;
+        if (changed || promoted) {
+          window.dispatchEvent(new Event("chatHidden"));
+          tools.close();
+          unread.reset();
+          find.clear();
+        }
         if (changed) reloadSessionImgDims();
         if (changed || promoted) agents.agentLabelsMissed();
         delete document.documentElement.dataset.mode;
@@ -582,6 +723,7 @@ import "../fileview/main";
         appState.artifactKey = "";
         appState.artifact = null;
         appState.screen = "chat";
+        window.ChatFind = find.api;
         if (dock) dock.hidden = false;
         delete root.dataset.pane;
         appState.sessionId = sid;
@@ -595,6 +737,7 @@ import "../fileview/main";
         if (changed) {
           scroll.setFromPlaceholder(false);
           appState.readOnly = false;
+          appState.quickRepliesDisabled = false;
           appState.refreshing = false;
           appState.closedThrough = null;
           appState.progress = null;
@@ -627,6 +770,8 @@ import "../fileview/main";
           syncNativeSelectionState(false);
         }
 
+        if (typeof msg.unreadBoundary === "number") unread.setBoundary(msg.unreadBoundary, changed || !hadVisibleChat);
+        else if (readTracking || msg.readTracking === true) unread.setBoundary();
         const prevFirst = appState.itemsOrder[0] ? appState.itemsOrder[0].id : null;
         patchBatch += 1;
         if (promoted && promotedFrom) {
@@ -677,6 +822,7 @@ import "../fileview/main";
             scroll.arrive(nativeCover);
           }
         }
+        unread.land();
         break;
       }
 
@@ -694,9 +840,11 @@ import "../fileview/main";
         const checkArtifacts = Array.isArray(msg.artifacts);
         const prevHasOlder = appState.hasOlder;
         const prevLoading = appState.loading;
+        const prevRefreshing = appState.refreshing;
         const prevError = appState.error;
         const prevWorking = appState.working;
         const prevReadOnly = appState.readOnly;
+        const prevBlocked = appState.quickRepliesDisabled;
         const prevQuestion = checkQuestion ? JSON.stringify(appState.question) : "";
         const prevProgress = checkProgress ? JSON.stringify(appState.progress) : "";
         const prevLiveSummary = checkLiveSummary ? JSON.stringify(appState.liveSummary) : "";
@@ -727,12 +875,15 @@ import "../fileview/main";
         const prepended = reconciler.olderAbove(prevFirst, nextFirst);
 
         const nextLook = checkLook ? lookSig(appState.look) : "";
-        const transcriptDirty = hasRemove || hasUpsert ||
+        if (typeof msg.unreadBoundary === "number") unread.setBoundary(msg.unreadBoundary, false);
+        const transcriptDirty = hasRemove || hasUpsert || typeof msg.unreadBoundary === "number" ||
           appState.hasOlder !== prevHasOlder ||
           appState.loading !== prevLoading ||
+          appState.refreshing !== prevRefreshing ||
           appState.error !== prevError ||
           appState.working !== prevWorking ||
           appState.readOnly !== prevReadOnly ||
+          appState.quickRepliesDisabled !== prevBlocked ||
           (checkQuestion && JSON.stringify(appState.question) !== prevQuestion) ||
           (checkProgress && JSON.stringify(appState.progress) !== prevProgress) ||
           (checkLiveSummary && JSON.stringify(appState.liveSummary) !== prevLiveSummary) ||
@@ -753,6 +904,14 @@ import "../fileview/main";
   window.SwarmChat = {
     receive,
     trackpad,
+    supportsConnectionActions: true,
+    scrollToItem: find.scrollToItem,
+    setUnreadBoundary(ts, land = true) {
+      if (ts === undefined) unread.reset();
+      unread.setBoundary(ts, land);
+      unread.update();
+      unread.land();
+    },
     setArtifact: (msg: Record<string, unknown>) => receive({ type: "setArtifact", ...msg }),
     setFile: (msg: Record<string, unknown>) => receive({ type: "setFile", ...msg }),
     fileCommand: (msg: Record<string, unknown>) => receive({ type: "fileCommand", ...msg }),

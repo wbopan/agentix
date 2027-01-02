@@ -12,6 +12,28 @@ test("swipe quote", async ({ browser, baseURL }, testInfo) => {
 test("press", async ({ browser, baseURL }) => {
   await runPressTest(browser, baseURL);
 });
+test("a host-handled click after a small drag fires only once", async ({ page }) => {
+  await page.goto("/index.html?demo=none&platform=mac");
+  await page.evaluate(() => {
+    const button = document.createElement("button");
+    button.className = "embed-expand-btn";
+    Object.assign(button.style, { position: "fixed", top: "80px", right: "80px", width: "44px", height: "44px", opacity: "1", zIndex: 50 });
+    document.body.append(button);
+    window.addEventListener("click", e => {
+      if (!button.contains(e.target as Node)) return;
+      button.dataset.clicks = String(Number(button.dataset.clicks || 0) + 1);
+      e.stopPropagation();
+    }, true);
+  });
+  const button = page.locator(".embed-expand-btn");
+  await button.hover();
+  await page.mouse.down();
+  const box = await button.boundingBox();
+  await page.mouse.move(box.x + box.width / 2 + 4, box.y + box.height / 2, { steps: 2 });
+  await page.mouse.up();
+  await page.waitForTimeout(160);
+  assert(await button.getAttribute("data-clicks") === "1", "a captured native click must not fire again");
+});
 test("user bubble @gate", async ({ browser, baseURL }, testInfo) => {
   await runUserBubbleTest(browser, baseURL, testInfo.outputDir);
 });

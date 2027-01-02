@@ -58,6 +58,7 @@ export interface ReconcilerDeps {
   renderPendingTray: (items: ChatItem[], animate: boolean) => boolean;
   clearPendingTray: () => boolean;
   postToSwift: (msg: Record<string, unknown>) => void;
+  onQuestionStored: (slot: HTMLElement, block: HTMLElement) => void;
   onTranscriptUpdated?: () => void;
 }
 
@@ -74,6 +75,7 @@ export function createReconciler(deps: ReconcilerDeps) {
   let portalSeq = 0;
   let pendingRenderRaf = 0;
   let answered: AnsweredQuestionState | null = null;
+  let questionMembers = "";
   let lastStaggerTurn = { headId: "", nextStartAt: 0 };
   let deferPortalFlush = false;
 
@@ -109,9 +111,9 @@ export function createReconciler(deps: ReconcilerDeps) {
     olderFill = { session: sessionId, waitingFor: undefined, since: 0, pages: 0, retries: 0, retryAfter: 0 };
   }
 
-  function expireOlderWait(now: number): boolean {
+  function expireOlderWait(now: number, failed = false): boolean {
     if (olderFill.session !== appState.sessionId || olderFill.waitingFor === undefined) return false;
-    if (now - olderFill.since < OLDER_TIMEOUT_MS) return false;
+    if (!failed && now - olderFill.since < OLDER_TIMEOUT_MS) return false;
     window.clearTimeout(olderTimeoutTimer);
     olderTimeoutTimer = 0;
     olderFill.waitingFor = undefined;
@@ -221,11 +223,12 @@ export function createReconciler(deps: ReconcilerDeps) {
     return Boolean(prevFirst && nextFirst && prevFirst !== nextFirst && appState.itemsMap.has(prevFirst));
   }
 
-  function takeAnswered(): number {
+  function takeAnswered(block: HTMLElement): number {
     const qSlot = transcriptEl && transcriptEl.querySelector<HTMLElement>("[data-slot='question']");
     if (!answered || !qSlot || answered.done) return 0;
     answered.done = true;
     if (qSlot.hidden || qSlot.dataset.qid !== answered.id) return 0;
+    deps.onQuestionStored(qSlot, block);
     const h = qSlot.offsetHeight;
     qSlot.hidden = true;
     portals.delete("slot:question");
@@ -356,6 +359,12 @@ export function createReconciler(deps: ReconcilerDeps) {
         appState.working,
         sendTracker.trackSend(appState.itemsOrder),
       );
+      let laterMessage = false;
+      for (let i = blocks.length - 1; i >= 0; i--) {
+        const b = blocks[i];
+        if (b.widget?.type === "draft") b.newerMessages = laterMessage;
+        if (["agent", "user", "card", "widget"].includes(b.type)) laterMessage = true;
+      }
       const previous = lastBlocks;
       lastBlocks = blocks;
       scroll.composer.setCanContinue(latestTurnFailed(appState, blocks));
@@ -534,6 +543,8 @@ export function createReconciler(deps: ReconcilerDeps) {
       const sigDeps = {
         lang: appState.lang,
         readOnly: appState.readOnly,
+        quickRepliesDisabled: appState.quickRepliesDisabled,
+        fillReply: appState.fillReply,
         openFolds,
         localCardChoices,
         membersKey: agents.membersKey,
@@ -578,7 +589,7 @@ export function createReconciler(deps: ReconcilerDeps) {
             portals.set(portalId, el, renderTranscriptBlock(block, ctx, blockEnv));
             committedPortal = true;
           }
-          const fromAnswer = block.type === "asked" && answered && answered.steps.has(block.id) ? takeAnswered() : 0;
+          const fromAnswer = block.type === "asked" && answered && answered.steps.has(block.id) ? takeAnswered(el) : 0;
           if (block.type === "user") enteredUser = true;
           if (fromAnswer && animateThisBlock) {
             grown.push([el, fromAnswer, 0]);
@@ -690,26 +701,29 @@ export function createReconciler(deps: ReconcilerDeps) {
       const qSlot = transcriptEl!.querySelector<HTMLElement>("[data-slot='question']")!;
       let popQuestionSlot = false;
       let qMorphFrom: { rect: DOMRect; radius: string } | null = null;
+      const people = appState.question || answered ? agents.membersKey() : "";
+      const namesChanged = questionMembers !== people;
+      questionMembers = people;
       if (appState.question && !(answered && answered.done && answered.id === appState.question.id)) {
         const q = appState.question;
         const wasHidden = qSlot.hidden;
         window.SwarmMotion?.present(qSlot, true, "fade", { animate: false });
-        if (qSlot.dataset.qid !== q.id || qSlot.dataset.answered) {
+        if (qSlot.dataset.qid !== q.id || qSlot.dataset.answered || namesChanged) {
           delete qSlot.dataset.answered;
           qSlot.dataset.qid = q.id;
-          portals.set("slot:question", qSlot, <LiveQuestionCard key={q.id} q={q} sym={sym} onSend={sendQuestion} />);
+          portals.set("slot:question", qSlot, <LiveQuestionCard key={q.id} q={q} agents={agents} sym={sym} onSend={sendQuestion} />);
           if (wasHidden && patchAnimate && !reduceMotion.matches && !document.hidden) {
             popQuestionSlot = true;
           }
         }
       } else if (!appState.question && answered && !answered.done && qSlot.dataset.qid === answered.id) {
-        if (!qSlot.dataset.answered) {
+        if (!qSlot.dataset.answered || namesChanged) {
           const oldCard = qSlot.querySelector<HTMLElement>(".question-card");
-          if (patchAnimate && oldCard && !qSlot.hidden) {
+          if (patchAnimate && oldCard && !qSlot.hidden && !qSlot.dataset.answered) {
             qMorphFrom = { rect: oldCard.getBoundingClientRect(), radius: getComputedStyle(oldCard).borderRadius };
           }
           qSlot.dataset.answered = "1";
-          portals.set("slot:question", qSlot, <AnsweredCard rows={answered.rows} />);
+          portals.set("slot:question", qSlot, <AnsweredCard rows={answered.rows} agents={agents} />);
         }
       } else {
         const wasShown = !qSlot.hidden;
@@ -896,6 +910,9 @@ export function createReconciler(deps: ReconcilerDeps) {
     requestOlder,
     fillOlder,
     isFillingOlder: fillingOlder,
+    olderFailed() {
+      if (expireOlderWait(Date.now(), true)) syncEarlier();
+    },
     olderAbove,
     resetTranscript,
     clearSessionState,

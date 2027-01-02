@@ -30,7 +30,7 @@ export const toChat = (msg: Record<string, unknown>) => {
 
 export const platform = () => (narrow() ? "ios" : "mac");
 const chatLang = () => (S.person && S.person.lang === "zh" ? "zh" : "en");
-export const chatInit = () => ({ type: "init", platform: platform(), lang: chatLang(), phone: narrow(), hardwareKeyboard: !touch() });
+export const chatInit = () => ({ type: "init", readTracking: true, fillReply: true, draftScope: S.person?.id, platform: platform(), lang: chatLang(), phone: narrow(), hardwareKeyboard: !touch() });
 
 // The app's `Item` for the page (`ChatWebHost.serializeItem`).
 const media = (u: unknown) => (typeof u === "string" && u.startsWith("/") ? location.origin + u : u);
@@ -67,8 +67,14 @@ export function serializeItem(raw: unknown): Record<string, unknown> {
   return out;
 }
 
+export function connectionState() {
+  if (S.connection) return { state: S.connection };
+  return S.chat?.refreshFailed ? { state: "stale" } : "";
+}
+
 export function sessionMeta(st: ShellSession) {
   return {
+    connection: connectionState(),
     title: plain(st.title),
     working: !!st.working,
     state: { working: !!st.working, question: st.question || null, canSend: st.canSend !== false },
@@ -84,53 +90,96 @@ export function sessionMeta(st: ShellSession) {
 
 const items = (chat: Chat) => [...chat.items.values()].map(serializeItem);
 
+const readBoundary = (s: ShellSession) => (s.unreadAt || 0) > (s.readAt || 0) ? s.readAt || 0 : undefined;
+
+// Apply edits to the visible chat as they arrive. While the snapshot is in
+// flight, remember just those edits so a late response cannot undo them.
+export function updateChat(chat: Chat, apply: (target: Chat) => void, seq = 0) {
+  if (seq && seq <= chat.seq) return false;
+  apply(chat);
+  chat.pending?.push({ seq, apply });
+  return true;
+}
+
+function showChat(chat: Chat) {
+  const s = chat.state;
+  toChat({
+    type: "setSession", sessionId: chat.id, loading: false, refreshing: !!chat.pending,
+    unreadBoundary: readBoundary(s), hasOlder: chat.hasOlder, items: items(chat),
+    artifacts: s.artifacts || [], progress: s.progress || null, liveSummary: s.liveSummary || null,
+    ...sessionMeta(s),
+  });
+}
+
 export async function openChat(id: string, again?: boolean) {
-  if (!again && S.chat && S.chat.id === id && S.chat.loaded) {
-    toChat({ type: "setSession", sessionId: id, items: items(S.chat), hasOlder: S.chat.hasOlder, ...sessionMeta(S.chat.state) });
+  const chat: Chat = S.chat?.id === id ? S.chat :
+    { id, items: new Map(), state: S.sessions.get(id) || { id, title: "" }, hasOlder: false, oldestId: null, loaded: false, seq: 0 };
+  if (!again && chat.loaded) return showChat(chat);
+  S.chat = chat;
+  const pending: NonNullable<Chat["pending"]> = [];
+  chat.pending = pending;
+  chat.refreshFailed = false;
+  if (chat.loaded) toChat({ type: "patch", sessionId: id, refreshing: true, connection: connectionState(), error: null });
+  else toChat({ type: "setSession", sessionId: id, items: [], loading: true, ...sessionMeta(chat.state) });
+  changed();
+  let d: SessionPageResponse;
+  try {
+    const limit = Math.max(80, chat.items.size);
+    d = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(id)}?limit=${limit}`);
+    if (!d?.session || d.session.id !== id || !Array.isArray(d.session.items)) throw new Error("Unexpected conversation response");
+  } catch (e) {
+    if (S.chat !== chat || chat.pending !== pending) return;
+    chat.pending = undefined;
+    chat.refreshFailed = chat.items.size > 0;
+    toChat({ type: "patch", sessionId: id, loading: false, refreshing: false, connection: connectionState(), error: (e as Error).message });
+    changed();
     return;
   }
-  const chat: Chat = { id, items: new Map(), state: S.sessions.get(id) || { id, title: "" }, hasOlder: false, oldestId: null, loaded: false, seq: 0 };
-  S.chat = chat;
-  toChat({ type: "setSession", sessionId: id, items: [], loading: true, ...sessionMeta(chat.state) });
+  if (S.chat !== chat || chat.pending !== pending) return;
+  const s = d.session;
+  chat.seq = d.seq || 0;
+  chat.state = { ...chat.state, artifacts: [], progress: null, liveSummary: null, manualUnread: false, ...s, items: undefined };
+  chat.hasOlder = !!d.hasOlder;
+  chat.oldestId = d.oldestId || null;
+  chat.loaded = true;
+  const next = new Map((s.items || []).map(it => [it.id, it]));
+  for (const it of chat.items.values()) if (it.local) next.set(it.id, it);
+  chat.items = next;
+  for (const change of pending) if (!change.seq || change.seq > chat.seq) change.apply(chat);
+  chat.pending = undefined;
+  showChat(chat);
+  renderDetailIfOpen();
   changed();
-  try {
-    const d = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(id)}?limit=80`);
-    if (S.chat !== chat) return;
-    const s: Partial<ShellSession> = d.session || {};
-    chat.seq = d.seq || 0;
-    chat.state = { ...chat.state, ...s, items: undefined };
-    chat.hasOlder = !!d.hasOlder;
-    chat.oldestId = d.oldestId || null;
-    chat.loaded = true;
-    for (const it of s.items || []) chat.items.set(it.id, it);
-    toChat({
-      type: "setSession", sessionId: id, loading: false, hasOlder: chat.hasOlder, items: items(chat),
-      artifacts: s.artifacts || [], progress: s.progress || null, liveSummary: s.liveSummary || null,
-      ...sessionMeta(chat.state),
-    });
-    changed();
-    if ((s.unreadAt || 0) > (s.readAt || 0)) api("POST", `/v1/sessions/${encodeURIComponent(id)}/read`, {}).catch(() => {});
-  } catch (e) {
-    if (S.chat === chat) toChat({ type: "patch", sessionId: id, loading: false, error: (e as Error).message });
-  }
 }
 
 export async function loadOlder() {
   const chat = S.chat;
   if (!chat || !chat.hasOlder || chat.loadingOlder) return;
-  chat.loadingOlder = true;
+  const current = chat.items;
+  const edited = chat.loadingOlder = new Set<string>();
+  chat.olderFailed = false;
+  changed();
   try {
     const before = chat.oldestId || [...chat.items.values()].sort((a, b) => a.ord - b.ord)[0]?.id;
     const d = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(chat.id)}?limit=80&before=${encodeURIComponent(before || "")}`);
     if (S.chat !== chat) return;
-    const older = (d.session && d.session.items) || [];
+    if (chat.items !== current || d?.session?.id !== chat.id || !Array.isArray(d.session.items)) {
+      throw new Error("History page no longer matches the conversation");
+    }
+    const older = d.session.items.filter(it => !edited.has(it.id));
     for (const it of older) chat.items.set(it.id, it);
     chat.hasOlder = !!d.hasOlder;
     chat.oldestId = d.oldestId || chat.oldestId;
     toChat({ type: "patch", sessionId: chat.id, upsert: older.map(serializeItem), remove: [], hasOlder: chat.hasOlder });
     renderDetailIfOpen();
-  } catch (_) { /* the page asks again when it scrolls up */ }
-  chat.loadingOlder = false;
+  } catch {
+    if (S.chat !== chat) return;
+    chat.olderFailed = true;
+    toChat({ type: "olderFailed", sessionId: chat.id });
+  } finally {
+    chat.loadingOlder = undefined;
+    if (S.chat === chat) changed();
+  }
 }
 
 // ---- What the composer does ---------------------------------------------------------------------
@@ -235,7 +284,6 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
   let artifacts: Record<string, unknown>[] = [];
   let progress: Record<string, unknown> | null = null;
   let liveSummary: Record<string, unknown> | null = null;
-  let unread = false;
 
   try {
     const page = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(newId)}?limit=80`);
@@ -256,7 +304,6 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
     artifacts = s.artifacts || [];
     progress = s.progress || null;
     liveSummary = s.liveSummary || null;
-    unread = (s.unreadAt || 0) > (s.readAt || 0);
   } catch (_) {
     nextChat = {
       id: newId,
@@ -288,6 +335,7 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
       type: "setSession",
       sessionId: newId,
       promotedFrom,
+      unreadBoundary: readBoundary(nextChat.state),
       loading: false,
       hasOlder: nextChat.hasOlder,
       items: items(nextChat),
@@ -299,7 +347,6 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
     if (S.detail?.open && S.detail.sessionId === from) {
       openAgentDetail(newId, S.detail.tab);
     }
-    if (unread) api("POST", `/v1/sessions/${encodeURIComponent(newId)}/read`, {}).catch(() => {});
   } else if (oldChat && localItem) {
     oldChat.items.delete(localItem.id);
   }
@@ -348,9 +395,9 @@ export async function send(text: string, queue: boolean): Promise<boolean> {
     if (chat && S.chat === chat) {
       chat.items.delete(localItem.id);
       const upsert: Record<string, unknown>[] = [];
-      if (it && !chat.items.has(it.id)) {
-        chat.items.set(it.id, it);
-        upsert.push(serializeItem(it));
+      if (it) {
+        if (!chat.items.has(it.id)) upsert.push(serializeItem(it));
+        updateChat(chat, target => { if (!target.items.has(it.id)) target.items.set(it.id, it); });
       }
       toChat({ type: "patch", sessionId: r.id, upsert, remove: [localItem.id] });
     }
