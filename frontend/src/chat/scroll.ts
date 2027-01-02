@@ -3,7 +3,7 @@
 import { installFileDropForwarder } from "./drop";
 import { createComposerState } from "./composer-state";
 import { L as LBase } from "./format";
-import { cardFold, layoutDocTop, motionMs, readerFoldAnchor, type FoldAnchor, type PinState } from "./motion";
+import { captureAnchor, cardFold, motionMs, pinMovement, readerFoldAnchor, type FoldAnchor, type PinState } from "./motion";
 import { createWheelTracker } from "./wheel";
 import type { AppState, DockState, ProgressRow } from "./types";
 
@@ -237,19 +237,20 @@ export function createScrollController(deps: ScrollDeps) {
     if (anchors.length) {
       const readingFold = !stickToBottom && folds.size > 0;
       if (readingFold) anchors[0] = destination ?? readerFoldAnchor(anchors, folds);
-      pin = { anchors: anchors.map((el) => ({ el, top: layoutDocTop(el) })), y: window.scrollY, readingFold };
+      pin = { anchors: anchors.map((el) => captureAnchor(el, stickToBottom)), y: window.scrollY, readingFold };
     }
   }
 
   function holdPin(now: number, lost: boolean): void {
-    // Keyboard layout can defer bottom following, but only the reader should interrupt a fold pin.
-    if (!pin || touching || (!lost && (pin.readingFold ? readerScrolling(now) : settling(now)))) return;
-    const anchor = pin.anchors.find((a) => a.el.isConnected && !a.el.classList.contains("leaving") && !a.el.classList.contains("kept"));
-    if (!anchor) return;
-    const docTop = layoutDocTop(anchor.el);
-    const moved = stickToBottom && foldAnchor?.el === anchor.el
-      ? docTop - foldAnchor.top - pin.y
-      : docTop - anchor.top;
+    if (!pin) return;
+    // Never undo native input that has moved ahead of its scroll event.
+    // Shrinkage can clamp scrollY to the new end before we restore the pin.
+    const clamped = window.scrollY < pin.y && window.scrollY >= contentHeight() - innerHeight - 1;
+    const reading = !stickToBottom && !pin.readingFold && (window.scrollY === pin.y || clamped);
+    const busy = pin.readingFold ? readerScrolling(now) : settling(now);
+    if (!reading && (touching || (!lost && busy))) return;
+    const moved = pinMovement(pin, stickToBottom, foldAnchor);
+    if (moved === undefined) return;
     const short = pin.y + moved - (document.documentElement.scrollHeight - window.innerHeight);
     if (short > 0.5 && !folds.size && floorHeight() > 0) {
       const n = contentHeight();

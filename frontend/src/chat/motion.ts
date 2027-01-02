@@ -4,6 +4,7 @@ import type { AppState } from "./types";
 export interface PinAnchor {
   el: HTMLElement;
   top: number;
+  height?: number;
 }
 
 export interface PinState {
@@ -92,6 +93,23 @@ export function layoutDocTop(el: HTMLElement): number {
     return parent.getBoundingClientRect().top + window.scrollY + el.offsetTop;
   }
   return el.getBoundingClientRect().top + window.scrollY;
+}
+
+// A tail card can grow without moving its top. Track its lower edge so
+// hydration stays in view, while new messages and dock changes keep their glide.
+export function captureAnchor(el: HTMLElement, bottom: boolean): PinAnchor {
+  const type = el.dataset.blockType;
+  const trackHeight = bottom && (type === "widget" || type === "card" || type === "outputs");
+  return { el, top: layoutDocTop(el), height: trackHeight ? el.offsetHeight : undefined };
+}
+
+export function pinMovement(pin: PinState, bottom: boolean, fold: FoldAnchor | null): number | undefined {
+  const anchor = pin.anchors.find(({ el }) => el.isConnected && !el.classList.contains("leaving") && !el.classList.contains("kept"));
+  if (!anchor) return;
+  const top = layoutDocTop(anchor.el);
+  if (bottom && fold?.el === anchor.el) return top - fold.top - pin.y;
+  const growth = bottom && anchor.height !== undefined ? anchor.el.offsetHeight - anchor.height : 0;
+  return top - anchor.top + growth;
 }
 
 export function anchorAbove(el: HTMLElement, anchor: HTMLElement | null): boolean {
