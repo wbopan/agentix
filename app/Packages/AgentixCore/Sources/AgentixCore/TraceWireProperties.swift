@@ -452,14 +452,6 @@ public enum TraceWireProperties {
                     ["arguments", "channel"], ["arguments", "seqs"],
                     ["arguments", "since"], ["response", "result"],
                 ]
-            case "node_exec":
-                return [
-                    ["arguments", "Arguments", "node_id"], ["arguments", "Arguments", "command"],
-                    ["arguments", "node_id"], ["arguments", "command"],
-                    ["response", "result", "exit_code"], ["response", "result", "stdout"],
-                    ["response", "result", "stderr"], ["response", "result", "log"],
-                    ["response", "result"], ["response", "error"],
-                ]
             case "spawn", "swarm":
                 return [
                     ["arguments", "Arguments", "id"], ["arguments", "Arguments", "channel"],
