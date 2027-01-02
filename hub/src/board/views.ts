@@ -73,7 +73,8 @@ export function peersOf(b: Board, sessionOrName: string): PeerAgent[] {
   if (!agg.size) return [];
   const peerNames = [...agg.keys()];
   const agentRows = b.all(
-    `SELECT *, ${WORK} FROM agents WHERE name IN (SELECT value FROM json_each(?))`,
+    `SELECT name, display_name, brief_title, session_id, archived_at, look, machine, working, spawned_by, ${WORK}
+     FROM agents WHERE name IN (SELECT value FROM json_each(?))`,
     JSON.stringify(peerNames),
   );
   const out: PeerAgent[] = [];
@@ -130,6 +131,19 @@ export function activeSessionForRetired(b: Board, sid: string): { agent: string;
   const a = b.agent(String(row.agent));
   if (!a?.session_id || String(a.session_id) === sid) return null;
   return { agent: String(a.name), sessionId: String(a.session_id) };
+}
+
+/** The mention picker needs history aliases and last output, but no scheduling or turn payloads. */
+export function mentionList(b: Board): Row[] {
+  const retired = b.retiredByAgent();
+  const home = b.link.homeAgent?.();
+  return b.all(`SELECT name, display_name, brief_title, session_id, pin, spawned_by, archived_at,
+      machine, working, ${WORK} FROM agents ORDER BY channel, created`).map(a => ({
+    ...(a.name === home && { is_home: true }),
+    name: a.name, display_name: a.display_name, brief_title: a.brief_title, session_id: a.session_id,
+    pin: a.pin || "none", retired: retired[a.name] ?? [], spawned_by: a.spawned_by,
+    last_work: a.last_work, archived_at: a.archived_at, state: b.state(a),
+  }));
 }
 
 export function list(b: Board): Row[] {

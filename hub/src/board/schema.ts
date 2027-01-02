@@ -137,6 +137,8 @@ CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, silent INTEGER NOT NULL DEFAULT 0, channel_only INTEGER NOT NULL DEFAULT 0, chat_batch INTEGER NOT NULL DEFAULT 0, decision_id TEXT);
 CREATE INDEX IF NOT EXISTS posts_channel ON posts (channel, n);
 CREATE INDEX IF NOT EXISTS posts_sender ON posts (sender);
+-- Peer co-participation needs only these columns and the implicit seq (rowid).
+CREATE INDEX IF NOT EXISTS posts_peers ON posts (channel, sender, ts);
 CREATE TABLE IF NOT EXISTS mentions (name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (name, seq)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS mentions_seq ON mentions (seq, name);
 CREATE TABLE IF NOT EXISTS subscriptions (agent TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', since INTEGER NOT NULL, chat_after INTEGER NOT NULL DEFAULT 0, chat_since INTEGER NOT NULL DEFAULT 0, chat_only INTEGER NOT NULL DEFAULT 0, spawn_user INTEGER NOT NULL DEFAULT 0, once INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, wakes TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (agent, channel, sender)) WITHOUT ROWID;

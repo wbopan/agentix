@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { ValidatedSessionList } from "@agentix/protocol";
 import { testHub } from "./node-host";
 import { seedHistory } from "./history-fixtures";
@@ -97,4 +97,32 @@ it("joins a short first page and older page without losing or duplicating items"
   const older = await (await get("/v1/sessions/chat?limit=80&before=" + first.oldest_id)).json();
   expect(older.has_older).toBe(false);
   expect([...older.session.items, ...first.session.items]).toEqual(items);
+});
+
+it("reads only pinned history for the sidebar and keeps unpinned agents in the directory", async () => {
+  const { hub, get } = await setup();
+  hub.board.sql.exec(`INSERT INTO agents(name,token,channel,session_id,machine,cwd,engine,model,delivered,created,pin)
+    VALUES ('beta','other','beta','other','local','~','codex','default',0,2,'none')`);
+  for (const id of ["chat", "other"]) {
+    seedHistory(hub.board.sql, { id, machine: "local", summary: { id, title: "Imported " + id }, detail: { id }, items: [] });
+  }
+  const all = vi.spyOn(hub.archive, "allSummaries");
+  const list = await (await get("/v1/sessions")).json();
+  expect(list.sessions.map((row: { title: string }) => row.title)).toEqual(["Imported chat"]);
+  expect(list.agents).toEqual({ chat: "alpha", other: "beta" });
+  expect(all).not.toHaveBeenCalled();
+});
+
+it("projects mention rows without constructing the full agent list", async () => {
+  const { hub, get } = await setup();
+  hub.board.sql.exec("INSERT INTO retired(session,machine,at,agent) VALUES ('old','local',10,'alpha')");
+  hub.board.sql.exec(`INSERT INTO steps(agent,step,role,text,ts) VALUES
+    ('alpha',1,'assistant','answer',1200), ('alpha',2,'user','input',2400)`);
+  const full = vi.spyOn(hub.board, "list");
+  const rows = await (await get("/api/agents?view=mentions")).json();
+  expect(rows).toEqual([{
+    name: "alpha", display_name: "", brief_title: "", session_id: "chat", pin: "toplevel",
+    retired: ["old"], spawned_by: null, last_work: 1.2, archived_at: 0, state: "offline",
+  }]);
+  expect(full).not.toHaveBeenCalled();
 });

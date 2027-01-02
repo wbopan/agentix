@@ -2787,6 +2787,11 @@ describe("auto-resume on restart", () => {
       "EXPLAIN QUERY PLAN SELECT m.name AS peer, max(p.ts) AS ts FROM posts p JOIN mentions m ON m.seq = p.seq WHERE p.sender = ? GROUP BY m.name",
     ).all("lead");
     expect(JSON.stringify(planMentions)).toContain("mentions_seq");
+    const participants = db.prepare(
+      `EXPLAIN QUERY PLAN SELECT sender AS peer, max(ts) AS ts FROM posts
+       WHERE channel IN (SELECT value FROM json_each(?)) AND sender NOT IN (?, ?, ?) GROUP BY sender`,
+    ).all('["proj"]', "lead", "user", "system");
+    expect(JSON.stringify(participants)).toContain("COVERING INDEX posts_peers");
 
     const planLastStep = db.prepare(
       "EXPLAIN QUERY PLAN SELECT ts FROM steps WHERE agent = ? ORDER BY step DESC LIMIT 1",

@@ -74,10 +74,6 @@ export function buildSessionList(h: Hub, list: Row | null, head: number): Row {
       if (id && !summaryById.has(id)) summaryById.set(id, row);
     }
   }
-  for (const [id, sum] of h.archive.allSummaries()) {
-    if (!h.local?.hasTranscript(id)) summaryById.set(id, sum);
-  }
-
   const home = h.appState.homeAgent();
   const pinned = h.board.pinnedAgents();
   const markers = manualUnread(h);
@@ -92,7 +88,9 @@ export function buildSessionList(h: Hub, list: Row | null, head: number): Row {
   for (const a of pinned) {
     const sid = a.session_id ? String(a.session_id) : "";
     if (!sid) continue;
-    const base = summaryById.get(sid) ?? h.local?.summary(sid) ?? {};
+    // Only pins render summaries. A restored session wins over a local directory placeholder.
+    const imported = h.local?.hasTranscript(sid) ? null : h.archive.summary(sid);
+    const base = imported ?? summaryById.get(sid) ?? h.local?.summary(sid) ?? {};
     let look: Row = {};
     try { look = JSON.parse(String(a.look || "{}")); } catch { /* empty */ }
     const pin = String(a.pin || "none");

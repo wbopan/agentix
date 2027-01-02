@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { etagMatches } from "../artifacts";
+import { mentionList } from "../board/views";
 import { answerDecision, liveDecision } from "../board/decisions";
 import { DecisionAnswer, api as wire, parseOr } from "@agentix/protocol";
 import { takeArchiveReply } from "../board/lifecycle";
@@ -373,9 +374,7 @@ export async function api(h: Hub, request: Request, parts: string[], url: URL): 
       return json(h.board.machines());
     case "GET agents":
       if (url.searchParams.get("view") === "mentions") {
-        return snapshot(request, h.board.list().map(({
-          is_home, name, display_name, brief_title, session_id, pin, retired, spawned_by, last_work, archived_at, state,
-        }) => ({ is_home, name, display_name, brief_title, session_id, pin, retired, spawned_by, last_work, archived_at, state })));
+        return snapshot(request, mentionList(h.board));
       }
       return json(h.board.list());
     case "GET agents/*":
