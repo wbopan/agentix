@@ -465,7 +465,9 @@ final class InspectorTests: XCTestCase {
     func testAutomationLabelsExcludeIdentifiersAndLiteralCron() throws {
         let local = try XCTUnwrap(TimeZone(identifier: "UTC"))
         XCTAssertEqual(RoutineScheduleFormat.displayCadence("30 9 * * 1-5", zone: "America/Los_Angeles", local: local),
-                       "Weekdays at 09:30 America/Los_Angeles")
+                       "Weekdays at 09:30 Pacific Time")
+        XCTAssertEqual(RoutineScheduleFormat.displayCadence("30 9 * * 1-5", zone: "UTC", local: local),
+                       "Weekdays at 09:30")
         for expression in ["", "0 9 15 * *", "*/7 * * * *", "0 */5 * * *"] {
             XCTAssertEqual(RoutineScheduleFormat.displayCadence(expression, zone: "UTC"), "Custom schedule")
         }
@@ -474,6 +476,18 @@ final class InspectorTests: XCTestCase {
                        "Check builds")
         XCTAssertEqual(try trigger("r_sample", fields: #","title":" ","text":"0 8 * * *","cron":"0 8 * * *""#).displayTitle,
                        "Routine")
+    }
+
+    func testScheduleWithTimezoneCannotBecomeTheAutomationTitleOrDescription() throws {
+        let fields = #","cron":"30 9 * * 1-5","timezone":"America/Los_Angeles","text":"30  9 * * 1-5 America/Los_Angeles""#
+        let trigger = try trigger("r_example", fields: fields)
+        XCTAssertEqual(trigger.displayTitle, "Routine")
+        XCTAssertNil(trigger.displayDetail)
+        XCTAssertEqual(trigger.cron, "30 9 * * 1-5")
+        XCTAssertEqual(trigger.timezone, "America/Los_Angeles")
+        let titled = try self.trigger("r_example", fields: fields + #","title":"Review pending changes""#)
+        XCTAssertEqual(titled.displayTitle, "Review pending changes")
+        XCTAssertNil(titled.displayDetail)
     }
 
     func testCommandMetadataAndDiagnosticPreserveTheOriginalStreams() {

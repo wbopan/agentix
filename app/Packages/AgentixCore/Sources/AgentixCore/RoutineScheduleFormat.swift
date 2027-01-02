@@ -6,19 +6,26 @@ public enum RoutineScheduleFormat {
     /// Keep the exact expression available to callers copying the schedule. The
     /// human-facing label must not imply a regular interval for irregular expressions.
     public static func displayCadence(_ cron: String, zone: String? = nil, local: TimeZone = .current) -> String {
-        description(cron, zone: zone, local: local, fallback: "Custom schedule")
+        let suffix = zone.flatMap { value -> String? in
+            guard !value.isEmpty else { return nil }
+            guard let timeZone = TimeZone(identifier: value) else { return " " + value }
+            guard timeZone != local else { return nil }
+            // Use a year-round name for recurring schedules, even when the next run observes DST.
+            let name = timeZone.localizedName(for: .generic, locale: Locale(identifier: "en_US"))
+            return " " + (value.contains("/") ? name ?? value : value)
+        } ?? ""
+        return description(cron, suffix: suffix, fallback: "Custom schedule")
     }
 
     public static func cadence(_ cron: String, zone: String? = nil, local: TimeZone = .current) -> String {
-        description(cron, zone: zone, local: local, fallback: nil)
-    }
-
-    private static func description(_ cron: String, zone: String?, local: TimeZone, fallback custom: String?) -> String {
-        let parts = cron.split(whereSeparator: \.isWhitespace).map(String.init)
         let suffix = zone.flatMap { value in
             value.isEmpty || TimeZone(identifier: value) == local ? nil : " " + value
         } ?? ""
-        let fallback = custom ?? (cron + suffix)
+        return description(cron, suffix: suffix, fallback: cron + suffix)
+    }
+
+    private static func description(_ cron: String, suffix: String, fallback: String) -> String {
+        let parts = cron.split(whereSeparator: \.isWhitespace).map(String.init)
         guard parts.count == 5, parts[2] == "*", parts[3] == "*" else { return fallback }
         let minute = parts[0], hour = parts[1], day = parts[4].lowercased()
         func number(_ s: String, limit: Int) -> Int? {
@@ -89,7 +96,13 @@ public struct AutomationTrigger: Decodable, Identifiable, Sendable, Equatable {
 
     private func label(_ value: String?) -> String? {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !value.isEmpty, value != id, value != cron else { return nil }
+              !value.isEmpty, value != id else { return nil }
+        if let cron {
+            let fields = value.split(whereSeparator: \.isWhitespace)
+            let schedule = cron.split(whereSeparator: \.isWhitespace)
+            if fields == schedule { return nil }
+            if let timezone, fields == schedule + [timezone[...]] { return nil }
+        }
         return value
     }
 
