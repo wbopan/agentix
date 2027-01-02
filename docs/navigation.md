@@ -28,7 +28,8 @@ to load another batch of earlier messages.
 If an older transcript renderer cannot jump to that ID, the app offers text matches.
 
 Use **Find in Chat** in the chat header or ⇧⌘F to search the active
-transcript. On an iPhone, hold the chat title to open the menu.
+transcript. On an iPhone, hold the chat title to open the menu. In the right
+pane or drawer, hold or right-click the member's title to search just that chat.
 The shortcut also works in text documents and PDFs. On a PDF, select **Find in File** from
 the title menu. The current match is highlighted separately from any passage
 selected for a reply. ⌘E starts with the selection. ⌘G and
@@ -107,6 +108,9 @@ a transcript only after it receives audio, so an empty recording fails the test.
 `testDraftRecoveryAndExpansion` and
 `testNavigationLinksAndFind` exercise the composer across a restart, check
 that Find stays below the system bars, and open chat and settings links.
-With a renderer that supports Search Earlier, `testFindEarlierAndLinkToOldReply`
-checks that the first reply starts outside the initial page, can be found
-after loading earlier messages, and opens directly from a cold launch.
+With a renderer that reports match counts, `testFindInMemberFromTitle` opens
+an unpinned member from a message, holds the title and checks that only the
+member's transcript is searched. With Search Earlier support,
+`testFindEarlierAndLinkToOldReply` checks that the first reply starts outside
+the initial page, can be found after loading earlier messages, and opens
+directly from a cold launch.

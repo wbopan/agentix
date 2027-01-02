@@ -51,8 +51,8 @@ struct ChatHeaderMoreButton: View {
 /// A conversation's header: the agent's avatar beside a plain title label in the toolbar row (used
 /// as the main chat title on iPhone/iPad/Mac and for worker titles in the right pane and iPhone
 /// drawer). `glassCapsule: true` frames it in a Liquid Glass capsule, the style of the main chat
-/// title and the right pane's worker title. On iPhone the capsule also takes a long press for
-/// `AgentMenu` (`longPressMenu`), keeping the narrow 3-item navigation bar uncrowded.
+/// title and the right pane's worker title. A long press or secondary click opens the
+/// chat menu in the pane and drawer, where there is no separate More Actions button.
 struct ChatHeader: View {
     let title: String
     var conversationID: String? = nil
@@ -73,7 +73,7 @@ struct ChatHeader: View {
     var fontSize: CGFloat? = nil
     /// Frames the title in the Liquid Glass capsule of its neighbors in the bar.
     var glassCapsule = false
-    var longPressMenu = false
+    var longPressMenu = true
 #if os(macOS)
     /// The pointer is over the capsule, which then fills light gray: white would not show on the
     /// white header bar.
@@ -99,40 +99,45 @@ struct ChatHeader: View {
         .frame(height: height)
 
         if let onTap {
-            let button = Button(action: onTap) {
-                Group {
-                    if glassCapsule {
+            let label = Group {
+                if glassCapsule {
 #if os(macOS)
-                        content
-                            .glassControl(.capsule, tint: hovering ? Color(.tertiarySystemFill) : nil)
-                            .onHover { hovering = $0 }
-                            .animation(Motion.quick, value: hovering)
+                    content
+                        .glassControl(.capsule, tint: hovering ? Color(.tertiarySystemFill) : nil)
+                        .onHover { hovering = $0 }
+                        .animation(Motion.quick, value: hovering)
 #else
-                        content
-                            .glassControl(.capsule)
+                    content.glassControl(.capsule)
 #endif
-                    } else {
-                        content
-                            .hitArea(.rect)
+                } else {
+                    content.hitArea(.rect)
+                }
+            }
+            Group {
+                if longPressMenu, let conversationID, !conversationID.hasPrefix("new-") {
+#if os(iOS)
+                    // Give one control both gestures. A separate context menu can
+                    // dismiss during a long press in the iPad pane's glass bar.
+                    Menu {
+                        AgentMenu(id: conversationID, inChat: true)
+                    } label: {
+                        label
+                    } primaryAction: {
+                        onTap()
                     }
+                    .modifier(QuietMenu())
+#else
+                    Button(action: onTap) { label }
+                        .contextMenu { AgentMenu(id: conversationID, inChat: true) }
+#endif
+                } else {
+                    Button(action: onTap) { label }
                 }
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(.isHeader)
             .accessibilityLabel(title)
             .accessibilityHint("Open agent details")
-
-            if longPressMenu, let conversationID, !conversationID.hasPrefix("new-") {
-#if os(iOS)
-                button
-                    .contentShape(.contextMenuPreview, Capsule())
-                    .contextMenu { AgentMenu(id: conversationID, inChat: true) }
-#else
-                button.contextMenu { AgentMenu(id: conversationID, inChat: true) }
-#endif
-            } else {
-                button
-            }
         } else {
             content
                 .allowsHitTesting(false)

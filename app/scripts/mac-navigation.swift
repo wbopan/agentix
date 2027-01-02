@@ -662,6 +662,13 @@ struct NavigationCheck {
         one.pane = .member("peer")
         one.keys.paneFocused = false
         precondition(one.activeFinder === one.rootHost.finder)
+        let memberMenu = AgentMenu.items(id: "peer", model: model, nav: one, inChat: true)
+        guard let find = memberMenu.navigation.first(where: { $0.title == "Find in Chat" }) else {
+            preconditionFailure("The member menu cannot search its transcript")
+        }
+        find.perform()
+        precondition(one.keys.paneFocused && rightHost.finder.visible && !one.rootHost.finder.visible)
+        rightHost.finder.close()
         one.open("second")
         one.goBackMain()
         precondition(one.current == "first" && two.current == "second" && !two.canGoBackMain)

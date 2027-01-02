@@ -1249,6 +1249,7 @@ struct ChatView: View {
                         height: PaneSafariBar.circleSize,
                         fontSize: MacChatHeaderBar.titleSize,
                         glassCapsule: !sessionID.hasPrefix("new-"),
+                        longPressMenu: false,
                         onTap: openAgentDetail
                     )
                 }
