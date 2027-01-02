@@ -64,12 +64,6 @@ html[data-platform="ios"]:not([data-phone="1"]) {
    stages (no jump at 560 px or 820 px), and cap at 640 px above 704 px stages.
    Mirrors ComposerColumnLayout.macSidePadding. */
 html[data-platform="mac"] {
-  --r-card: 18px;
-  --r-bubble: 16px;
-  --r-media: 12px;
-  --r-block: 12px;
-  --r-tile: 10px;
-  --r-row: 8px;
   --pad-x: 32px;
   --stage-pad-x: clamp(var(--pad-x), 8vw, 80px);
   --read-w: var(--read-w-mac);

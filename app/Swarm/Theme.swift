@@ -96,12 +96,10 @@ extension PlatformColor {
 /// Never write a literal radius or animation in a view: `scripts/design-lint.js` fails on one.
 /// The rules for using them are in DESIGN.md.
 ///
-/// Corner radii, split by platform: iOS keeps generous touch radii (`card: 24`, `bubble: 22`),
-/// while macOS uses tighter desktop geometry (`card: 18`, `bubble: 16`, `well: 8`). A shape inside
-/// another, inset by d, takes the outer radius minus d so nested corners stay concentric.
+/// Corner radii, unified across iOS, iPadOS, and macOS (`card: 24`, `bubble: 22`, `well: 22`).
+/// A shape inside another, inset by d, takes the outer radius minus d so nested corners stay concentric.
 enum Corner {
-#if !os(macOS)
-    /// Cards that span a column: sheets' cards, checklists, question cards (`--r-card`).
+    /// Cards that span a column: sheets' cards, Command Center, checklists, question cards (`--r-card`).
     static let card: CGFloat = 24
     /// Message bubbles and send-flight previews (`--r-bubble`).
     static let bubble: CGFloat = 22
@@ -111,26 +109,10 @@ enum Corner {
     static let tile: CGFloat = 12
     /// List rows and small frames (`--r-row`).
     static let row: CGFloat = 10
-    /// Grouped list containers in Overview (`Files`, `References`): Settings-style 22 pt card on iOS.
+    /// Grouped list containers in Overview (`Files`, `References`).
     static let well: CGFloat = 22
     /// Tiny marks and icons beside text (`--r-mark`).
     static let mark: CGFloat = 5
-#else
-    /// Cards that span a column: sheets' cards, Command Center, question cards (`--r-card`).
-    static let card: CGFloat = 18
-    /// Message bubbles and send-flight previews (`--r-bubble`).
-    static let bubble: CGFloat = 16
-    /// Blocks in a reply: code, tables, images (`--r-block`).
-    static let block: CGFloat = 12
-    /// Controls and thumbnails inside a card, 8 pt in from its edge (`--r-tile`).
-    static let tile: CGFloat = 10
-    /// List rows and small frames (`--r-row`).
-    static let row: CGFloat = 8
-    /// Recessed grouped wells in Overview (`Files`, `References`): crisp 8 pt desktop well on macOS.
-    static let well: CGFloat = 8
-    /// Tiny marks and icons beside text (`--r-mark`).
-    static let mark: CGFloat = 5
-#endif
 
     /// An app-style icon square of side `size` (plugin icons, Settings' colored squares).
     static func icon(_ size: CGFloat) -> CGFloat { size * 0.25 }

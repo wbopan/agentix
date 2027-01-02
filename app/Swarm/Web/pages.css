@@ -691,10 +691,6 @@ body.narrow .chev-pad { width: 13px; flex: none; }
   body.mem:not(.narrow) .col-list,
   body.mem:not(.narrow) .col-detail,
   .mcard { -webkit-mask-box-image: var(--sq-22); }
-  html[data-platform="mac"] body.tools:not(.narrow) .col-detail,
-  html[data-platform="mac"] body.mem:not(.narrow) .col-list,
-  html[data-platform="mac"] body.mem:not(.narrow) .col-detail,
-  html[data-platform="mac"] .mcard { -webkit-mask-box-image: var(--sq-18); }
   .box { box-shadow: none; border: 0 solid; -webkit-mask-box-image: var(--sq-10); border-image: var(--sqb-ring-line-10); }
   body.narrow .grp, body.narrow .mcard, body.tools.narrow .tcard, body.narrow .ecard, body.narrow .atile { -webkit-mask-box-image: var(--sq-22); }
   body.narrow .ent { -webkit-mask-box-image: var(--sq-10); }

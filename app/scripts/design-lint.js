@@ -478,15 +478,15 @@ if (fs.existsSync(tokensPath) && fs.existsSync(themePath)) {
   const swiftLet = (re, src = swift) => { const m = re.exec(src); return m && +m[1]; };
   const macCssBlock = /html\[data-platform="mac"\]\s*\{([^}]*)\}/.exec(css)?.[1] || "";
   const cornerBlock = /enum Corner\s*\{([\s\S]*?)static func icon/.exec(swift)?.[1] || swift;
-  const cornerParts = cornerBlock.split(/#if !os\(macOS\)|#else|#endif/);
-  const iosCornerSrc = cornerParts.length >= 3 ? cornerParts[1] : cornerBlock;
-  const macCornerSrc = cornerParts.length >= 3 ? cornerParts[2] : cornerBlock;
+  for (const m of macCssBlock.matchAll(/--(r-[a-z-]+)\s*:/g)) {
+    problems.push(`tokens: Mac tokens.css must not override --${m[1]} (corner radii stay unified across iOS and Mac per DESIGN.md)`);
+  }
+  if (/#if\b/.test(cornerBlock)) {
+    problems.push("tokens: Corner in Theme.swift must stay unified across platforms (no #if platform split per DESIGN.md)");
+  }
   for (const k of ["card", "bubble", "block", "tile", "row", "mark"]) {
-    const a = cssVar(`r-${k}`), b = swiftLet(new RegExp(`static let ${k}: CGFloat = ([\\d.]+)`), iosCornerSrc);
-    if (a !== b) problems.push(`tokens: iOS --r-${k} is ${a}, Corner.${k} is ${b}`);
-    const ma = cssVar(`r-${k}`, macCssBlock) ?? a;
-    const mb = swiftLet(new RegExp(`static let ${k}: CGFloat = ([\\d.]+)`), macCornerSrc);
-    if (ma !== mb) problems.push(`tokens: Mac --r-${k} is ${ma}, Corner.${k} is ${mb}`);
+    const a = cssVar(`r-${k}`), b = swiftLet(new RegExp(`static let ${k}: CGFloat = ([\\d.]+)`), cornerBlock);
+    if (a !== b) problems.push(`tokens: --r-${k} is ${a}, Corner.${k} is ${b}`);
   }
   for (const [k, n] of [["quick", "quick"], ["standard", "standard"], ["slow", "slow"], ["leave", "leave"], ["arrive", "arrive"]]) {
     const a = cssVar(`t-${k}`), b = swiftLet(new RegExp(`static let ${n} = Animation\\.\\w+\\(duration: ([\\d.]+)`));
