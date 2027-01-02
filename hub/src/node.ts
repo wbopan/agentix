@@ -17,6 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { WebSocketServer } from "ws";
 import { ensureAlarm, restoreAlarm, sqlOver } from "./node-db";
 import { localCards } from "./local-cards";
+import { MemoryWatcher } from "./memory-watcher";
 import { Hub } from "./hub";
 import { etagMatches } from "./artifacts";
 import { reply } from "./node-reply";
@@ -261,6 +262,8 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     const local = options.local;
     server.once("listening", () => {
       attach(hub, local);
+      hub.memoryWatcher = new MemoryWatcher(hub);
+      hub.memoryWatcher.reconcile();
       storage.restoreAlarm();
     });
   }
@@ -270,6 +273,8 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     token,
     hub,
     async close(signal = "SIGTERM") {
+      hub.memoryWatcher?.close();
+      hub.memoryWatcher = undefined;
       const stopped = new Promise<void>((done) => server.close(() => done()));
       const disconnected = new Promise<void>((done) => sockets.close(() => done()));
       for (const client of sockets.clients) client.close(1001, "Going Away");

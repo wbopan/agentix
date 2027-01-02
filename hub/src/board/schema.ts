@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS ci_watches (
   agent TEXT NOT NULL, repo TEXT NOT NULL, target TEXT NOT NULL, sha TEXT NOT NULL,
   event TEXT NOT NULL, ids TEXT NOT NULL, pending TEXT NOT NULL, failure_only INTEGER NOT NULL, expires INTEGER NOT NULL,
   PRIMARY KEY (agent, repo, target));
+CREATE TABLE IF NOT EXISTS memory_receipts (id TEXT PRIMARY KEY, receipt TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ci_receipts (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ci_receipts_expiry ON ci_receipts (expires);
 `;

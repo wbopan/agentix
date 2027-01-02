@@ -21,7 +21,7 @@ process. Use `journalctl --user -u agentix-hub` on Linux or `~/.agentix/logs/hub
 Before returning to manual launch, stop and disable the service with
 `systemctl --user disable --now agentix-hub` or
 `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/org.agentix.hub.plist`.
-Move the unloaded plist out of LaunchAgents before the next login. Include the watch service if enabled.
+Move the unloaded plist out of LaunchAgents before the next login.
 The manual launcher refuses to change the configuration or stop engines while a service owns the installation.
 
 Without a service manager, use `runtime/install.sh --manager none`, then run `runtime/keep.sh local`.
@@ -31,8 +31,21 @@ Without a service manager, use `runtime/install.sh --manager none`, then run `ru
 The installer supports one Hub with embedded engines. Before upgrading, stop and disable
 both services. Move the old `agentix-runner.service` or `org.agentix.runner.plist` out of the service
 directory before running the installer. It refuses to replace a split installation while that file exists.
-Keep the data directories intact. Regenerate any optional watch service with `--watch-memory`.
+Keep the data directories intact.
 The separate Hub and runner service commands no longer start.
+
+### Retire the standalone memory watcher
+
+Both the launcher and the Hub service schedule memory scans. The installer accepts the old
+`--watch-memory` flag for compatibility and no longer generates a second service.
+
+If you previously enabled one, run `systemctl --user disable --now agentix-watch` on Linux or
+`launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/org.agentix.watch.plist` on macOS.
+Move the unloaded plist out of LaunchAgents. Stop any foreground `runtime/keep.sh watch` supervisor too.
+Keep `~/.local/state/memory-maintainer/` intact. While another watcher holds `watch.lock`, the Hub
+skips its scan and retries the lock a minute later, resuming from the same pending batch.
+If the old service exits after posting to the upgraded Hub, the Hub checks the saved batch
+against its delivery receipt before adding newer messages.
 
 ## Run the single-process Hub in the foreground
 
@@ -212,15 +225,18 @@ Keep missing outcomes separate from recorded misses. A refused or failed steer p
 ## Optional maintenance
 
 - Start the [memory maintainer](memory.md) on this runner with both its agent ID and channel set to
-  `memory-maintainer`. After it has scheduled its next Dream in that channel, add `--watch-memory` to
-  the install command. The watcher checks saved user messages once a minute.
+  `memory-maintainer`. The Hub automatically checks saved messages once a minute while the agent is
+  available and **Update from conversations** is enabled. Reviews use the agent’s coding engine quota.
+  Turning scans off preserves the cursor and pending batch for catch-up. It leaves separate subscriptions
+  and scheduled Dream passes alone.
   It sends counts, last activity and uncommitted or external Wiki changes (skipping the maintainer's own commits)
   after ten messages or twelve quiet minutes.
   It waits for a scheduled wake and an `idle` or `ready` maintainer. An unread reply
-  (`ready`) does not block catch-up. Upgrade the Hub before the watcher so the `agents` channel
-  listing includes `status` and `self_wake` in `_meta["agentix/agents"]` by agent ID.
-  The watcher keeps pending work until the board confirms
-  delivery. Inspect `~/.local/state/memory-maintainer/watch.json` or run
+  (`ready`) does not block catch-up. The maintainer's enabled recurring routine with the exact
+  message `Daily Dream` and a future run qualifies, as does an existing scheduled post to itself.
+  Labels, peer reminders and unrelated routines do not qualify.
+  The Hub checks eligibility again when accepting a batch. It stores the receipt with the post
+  so a restart after delivery can recover the same receipt without waking the agent twice. Inspect `~/.local/state/memory-maintainer/watch.json` or run
   `python3 runtime/watch_memory.py --preview` without writing state or posting.
 - Preview idle worktrees with `python3 runtime/wt_cleanup.py --dry-run --json`. Omitting
   `--dry-run` removes clean, pushed worktrees idle for at least seven days. Dirty or unpushed

@@ -1,3 +1,4 @@
+import type { MemoryWatcher } from "../memory-watcher";
 import type { EventFeed } from "../feed";
 import type { AttachmentStore } from "../disk-bucket";
 import { type LocalEngine, HubMessage, type BoardMessage, PoliciesConfig, policyDefaults } from "@agentix/protocol";
@@ -29,11 +30,16 @@ export interface HubStorage {
 
 export class Hub {
   local?: LocalEngine;
+  memoryWatcher?: MemoryWatcher;
 
   readonly feeds = new Set<EventFeed>();
 
   dispatch(engine: LocalEngine, message: object): void {
-    engine.dispatch(HubMessage.parse(message));
+    const parsed = HubMessage.parse(message);
+    engine.dispatch(parsed);
+    if (parsed.type === "names" || (parsed.type === "config" && parsed.name === "policies")) {
+      this.memoryWatcher?.reconcile();
+    }
   }
 
   board: Board;
@@ -156,6 +162,7 @@ export class Hub {
       },
       onDecisionChanged: id => this.broadcastEvent({ type: "decision", id }),
       onPinsChanged: () => {
+        this.memoryWatcher?.reconcile(); // Reopening a thread may leave its directory entry unchanged.
         this.broadcastEvent({ type: "pins" });
       },
     }, Date.now);

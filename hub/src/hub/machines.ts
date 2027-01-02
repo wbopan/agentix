@@ -15,6 +15,7 @@ import * as relay from "./relay";
  *  `POST /v1/configs/import` ({configs: {name: body}}) writes an export back. */
 export async function configsApi(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
   const name = parts[1];
+  const runtime = () => name === "policies" ? { memoryWatcherState: h.memoryWatcher?.state ?? "unavailable" } : {};
   if (request.method === "GET" && !name) {
     return json(url.searchParams.get("export") ? { configs: h.configs.export() } : { configs: h.configs.list() });
   }
@@ -26,7 +27,7 @@ export async function configsApi(h: Hub, request: Request, parts: string[], url:
   }
   if (request.method === "GET" && name && parts.length === 2) {
     const file = h.configs.get(name);
-    return file ? json({ ...file, ...(name === "policies" ? { defaults: policyDefaults } : {}), status: h.configs.status(name) }) : json({ error: `no config named ${name}` }, 404);
+    return file ? json({ ...file, ...runtime(), ...(name === "policies" ? { defaults: policyDefaults } : {}), status: h.configs.status(name) }) : json({ error: `no config named ${name}` }, 404);
   }
   if (request.method === "GET" && name && parts[2] === "history") return json({ history: h.configs.history(name) });
   if (request.method === "GET" && name && parts[2] === "status") return json(h.configs.status(name));
@@ -43,7 +44,7 @@ export async function configsApi(h: Hub, request: Request, parts: string[], url:
     try {
       const file = h.configs.put(name, body.body, "app", typeof body.version === "number" ? body.version : undefined);
       if (file.version !== before) h.configChanged(file);
-      return json(file);
+      return json({ ...file, ...runtime() });
     } catch (e) {
       if (e instanceof Conflict) return json({ error: e.message, current: h.configs.get(name) }, 409);
       throw e;

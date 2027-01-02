@@ -111,6 +111,22 @@ final class SettingsData {
     var instructionsError: String?
     var policies: SettingsPolicies = .empty
     var policiesDefaults: SettingsPolicies?
+    var memoryWatcherState: String?
+    var memoryWatcherAvailable: Bool {
+        policiesBackendAvailable && memoryWatcherState != nil && memoryWatcherState != "unavailable"
+    }
+    var memoryWatcherStatus: String {
+        switch memoryWatcherState {
+        case "unavailable": return "No scans are running. This preference applies when @memory-maintainer is available."
+        case "disabled": return "Conversation scans are off."
+        case "starting": return "Starting conversation scans."
+        case "waiting": return "Scanning. Ask @memory-maintainer to schedule its Daily Dream routine to receive batches."
+        case "legacy": return "Another watcher holds the lock. The Hub is on standby."
+        case "error": return "The last scan failed. The Hub will retry."
+        case "active": return "The Hub scans for new messages every minute."
+        default: return "Watcher status is unavailable."
+        }
+    }
     var policiesVersion: Int = 0
     var policiesBackendAvailable = false
     var resettingEgressGuard = false
@@ -209,6 +225,21 @@ final class SettingsData {
         }
     }
 
+    // Availability can change without a policy revision, for example when
+    // the maintainer schedules its first Dream while this pane is visible.
+    func refreshWatcherStatus(_ api: API) async {
+        while !Task.isCancelled, api.scope == scope, api.scope == API.serverScope, memoryWatcherState != nil {
+            do {
+                try await Task.sleep(for: .seconds(memoryWatcherState == "starting" ? 1 : 15))
+                let snapshot = try await api.policies()
+                guard !Task.isCancelled, api.scope == scope, api.scope == API.serverScope else { return }
+                if snapshot.version == policiesVersion && !isFlushingPolicies {
+                    memoryWatcherState = snapshot.memoryWatcherState
+                }
+            } catch { return }
+        }
+    }
+
     private func loadPolicies(_ model: AppModel, api: API, refresh: Bool) async {
         guard api.scope == API.serverScope else { return }
         // Avoid racing a passive/pull-to-refresh load against an in-flight PUT flush.
@@ -225,6 +256,7 @@ final class SettingsData {
             policiesVersion = env.version
             confirmedPolicies = env.body
             policiesDefaults = env.defaults
+            memoryWatcherState = env.memoryWatcherState
             policiesBackendAvailable = true
             if pendingPolicyMutations.isEmpty {
                 policies = env.body
@@ -272,6 +304,7 @@ final class SettingsData {
         confirmedPolicies = .empty
         pendingPolicyMutations.removeAll()
         policiesDefaults = nil
+        memoryWatcherState = nil
         policiesVersion = 0
         policiesBackendAvailable = false
     }
@@ -306,6 +339,7 @@ final class SettingsData {
                 guard scope == API.serverScope else { return }
                 confirmedPolicies = saved.body
                 policiesVersion = saved.version
+                memoryWatcherState = saved.memoryWatcherState
                 if let d = saved.defaults { policiesDefaults = d }
                 if pendingPolicyMutations.isEmpty {
                     policies = saved.body
@@ -578,6 +612,10 @@ final class SettingsData {
                 || model.meta?.steering == false
             return queue ? "Queue" : "Steer"
         case "memory-watcher":
+            guard memoryWatcherAvailable else { return "Unavailable" }
+            if memoryWatcherState == "error" { return "Retrying" }
+            if memoryWatcherState == "legacy" { return "Standby" }
+            if memoryWatcherState == "waiting" { return "Waiting for Dream" }
             return p.effectiveMemoryWatcherEnabled(defaults: d)
                 ? "\(p.effectiveMemoryWatcherMessages(defaults: d)) msgs / \(p.effectiveMemoryWatcherQuietMinutes(defaults: d))m"
                 : "Off"

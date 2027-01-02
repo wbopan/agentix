@@ -63,7 +63,7 @@ export function Onboarding() {
 
   return <section className="setup" aria-label="First run">
     <strong>Welcome to Agentix</strong>
-    <p>Get help connecting repositories and setting up memory, or start chatting below.</p>
+    <p>Connect repositories and set up memory, or skip setup to chat. Optional automatic memory updates use your coding engine’s quota.</p>
     {error && <p role="alert">{error} <button onClick={() => { setError(""); setAttempt(n => n + 1); }}>Refresh</button></p>}
     {setup.setup_error && <p role="alert">{setup.setup_error}</p>}
     {!setup.engines.length && <p>Sign in to Claude Code, Codex or Antigravity, run <code>./agentix up</code> and reload.</p>}

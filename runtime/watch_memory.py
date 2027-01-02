@@ -59,10 +59,38 @@ def messages(sid, since):
         before = next_page
 
 
-def scan(state, now, quiet=QUIET):
-    names = json.loads(BOARD.read_text())["agents"]
-    if TARGET not in names.values():
-        raise RuntimeError("maintainer is not on this runner")
+def scan(state, now, quiet=QUIET, preview=False):
+    try:
+        directory = json.loads(BOARD.read_text())
+    except FileNotFoundError:
+        return False
+    # "agents" retains transcript bindings across recycle. The current directory
+    # can already contain the maintainer before its first transcript is saved.
+    names = directory["agents"]
+    if TARGET not in directory.get("names", names.values()):
+        return False
+    # The directory also retains archived sessions. A legacy service uses
+    # the same Hub eligibility check as a managed scan before writing state.
+    batch_id = None
+    if not preview:
+        sending = state.get("sending")
+        previous = "legacy" if state.get("pending") else None
+        if sending:
+            previous = sending["data"]["memory_batch_id"]
+        listing = board("agents", memory_scan=True, memory_previous=previous)
+        memory = listing.get("_meta", {}).get("agentix/memory", {})
+        batch_id = memory.get("batch_id")
+        if memory.get("available") is not True or not batch_id:
+            return False
+        # The Hub has retired the previous request. Only clear a batch that
+        # committed before that point, keeping seen IDs for the overlap scan.
+        if memory.get("delivered") is True:
+            if sending:
+                finish(state, sending, now)
+            else:
+                state.update(pending={}, posted=now)
+        elif sending:
+            del state["sending"]
     # Overlap scans for late transcript writes and multiple messages in one second.
     since = state.get("through", now - quiet) - 2 * INTERVAL
     seen = {k: t for k, t in state.get("seen", {}).items() if t >= since}
@@ -80,6 +108,7 @@ def scan(state, now, quiet=QUIET):
                 batch["count"] += 1
                 batch["last"] = max(batch["last"], ts)
     state.update(through=now, seen=seen)
+    return True if preview else batch_id
 
 
 def _is_md_path(path: str) -> bool:
@@ -305,14 +334,24 @@ def board(tool, **args):
 
 def deliver(data):
     # Names and titles can contain status and timer text. Use only the Hub's channel metadata.
-    listing = board("agents", channel=TARGET, all=True)
+    listing = board("agents", channel=TARGET, all=True, memory_batch_id=data.get("memory_batch_id"))
     record = listing.get("_meta", {}).get("agentix/agents", {}).get(TARGET)
     if record is None:
         raise RuntimeError("cannot confirm maintainer status")
-    # "ready" is an unread reply. Kill clears the Dream timer, so require a self-wake.
-    if record.get("status") not in ("idle", "ready") or record.get("self_wake") is not True:
+    # Kill clears both self-posts and the recurring Dream.
+    dream = listing["_meta"].get("agentix/memory", {}).get("dream_routine") is True
+    if record.get("status") not in ("idle", "ready") or not (record.get("self_wake") is True or dream):
         return False
+    # The user can turn updates off while a scan or status lookup is in flight.
+    if not watcher_policy()[0]:
+        return False
+    return submit(data)
+
+
+def submit(data):
     receipt = board("post", **data)["text"]
+    if receipt == "Memory batch deferred.":
+        return False
     if not receipt.startswith(f"Posted {TARGET}#") or not any(
             f"@{TARGET} {status}" in receipt for status in ("was idle", "is working", "is offline")):
         raise RuntimeError("no delivery receipt for memory batch")
@@ -348,16 +387,29 @@ def watcher_policy():
     return enabled, size, quiet
 
 
+def finish(state, sending, now):
+    del state["sending"]
+    state.update(pending={}, wiki=sending["wiki"], posted=now)
+    if sending["head"]:
+        state["wiki_head"] = sending["head"]
+    else:
+        state.pop("wiki_head", None)
+
+
 def tick(preview=False):
     enabled, size, quiet = watcher_policy()
     if not enabled:
         if preview:
             print(json.dumps({"due": False, "disabled": True}))
-        return
+        return False
     path = STATE / "watch.json"
     state = json.loads(path.read_text()) if path.exists() else {}
     now = int(time.time())
-    scan(state, now, quiet)
+    batch_id = scan(state, now, quiet, preview)
+    if not batch_id:
+        if preview:
+            print(json.dumps({"due": False, "unavailable": True}))
+        return False
     pending = state["pending"]
     if "wiki" not in state:
         head = wiki_head()
@@ -373,13 +425,16 @@ def tick(preview=False):
         current_head = wiki_head()
         current = snapshot()
         changes = wiki_changes(state["wiki"], current, state.get("wiki_head"), current_head)
-        if deliver(payload(pending, state["wiki"], current, changes=changes)):
-            state.update(pending={}, wiki=current, posted=now)
-            if current_head:
-                state["wiki_head"] = current_head
-            else:
-                state.pop("wiki_head", None)
-            save_json_atomic(path, state)
+        data = payload(pending, state["wiki"], current, changes=changes)
+        data["memory_batch_id"] = batch_id
+        sending = state["sending"] = {"data": data, "wiki": current, "head": current_head}
+        save_json_atomic(path, state)
+        if deliver(data):
+            finish(state, sending, now)
+        else:
+            del state["sending"]
+        save_json_atomic(path, state)
+    return True
 
 
 def main():
@@ -391,10 +446,16 @@ def main():
         return tick(True)
     STATE.mkdir(parents=True, exist_ok=True)
     with (STATE / "watch.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if args.once else 0))
+        except BlockingIOError:
+            # A previous installation may still run the standalone daemon.
+            raise SystemExit(75)
         while True:
-            tick()
+            scanned = tick()
             if args.once:
+                if not scanned:
+                    print("skipped")
                 return
             time.sleep(INTERVAL)
 

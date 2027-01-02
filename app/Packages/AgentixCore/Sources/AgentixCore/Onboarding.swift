@@ -83,7 +83,7 @@ public enum OnboardingGoal: String, CaseIterable, Identifiable, Codable, Sendabl
     public var subtitle: String {
         switch self {
         case .repos: "Clone or register repositories into ~/projects"
-        case .memory: "Seed your profile and start memory-maintainer"
+        case .memory: "Set up your profile. Automatic reviews use your coding engine’s quota."
         case .remote: "Configure Tailscale or Cloudflare tunnel"
         case .sandbox: "Review Seatbelt, bubblewrap, and models"
         }

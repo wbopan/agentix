@@ -79,7 +79,7 @@ class MemoryBatchTest(unittest.TestCase):
         with mock.patch.object(watch_memory, "board", return_value={"text": text}) as board:
             with self.assertRaisesRegex(RuntimeError, "cannot confirm maintainer status"):
                 watch_memory.deliver({})
-            board.assert_called_once_with("agents", channel="memory-maintainer", all=True)
+            board.assert_called_once_with("agents", channel="memory-maintainer", all=True, memory_batch_id=None)
 
     def test_policy_limits(self):
         pending = {"one": {"count": 2, "last": 100}}
@@ -407,11 +407,12 @@ class WikiSelfFilterTest(unittest.TestCase):
             h0 = _init_wiki_repo(wiki)
             delivered = []
 
-            def fake_scan(state, now, quiet):
+            def fake_scan(state, now, quiet, preview):
                 self.assertEqual(quiet, QUIET)
                 if not state.get("pending"):
                     state["pending"] = {"alpha": {"count": SIZE, "last": now}}
                 state["through"] = now
+                return True
 
             with mock.patch.object(watch_memory, "WIKI", wiki), \
                  mock.patch.object(watch_memory, "STATE", state_dir), \

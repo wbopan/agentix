@@ -1555,6 +1555,7 @@ test("first-run setup opens the chosen engine and stays dismissed on return", as
   try {
     await page.goto(fresh.url + "/?token=" + encodeURIComponent(fresh.token));
     const setup = page.getByRole("region", { name: "First run" });
+    await expect(setup).toContainText("automatic memory updates use your coding engine’s quota");
     await setup.getByLabel("Name").fill("Ada");
     await setup.getByLabel("Replies").selectOption("zh");
     await setup.getByLabel("Engine").selectOption("codex");
