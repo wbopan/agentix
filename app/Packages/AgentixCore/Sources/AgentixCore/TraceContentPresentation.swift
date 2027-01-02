@@ -295,7 +295,12 @@ public enum TraceContentPresentation {
 extension TraceContentPresentation {
     public struct Command: Sendable {
         public let source: String
-        public let location: String?
+        public let node: String?
+        public let directory: String?
+        public var location: String? {
+            let fields = [node, directory].compactMap { $0 }.filter { !$0.isEmpty }
+            return fields.isEmpty ? nil : fields.joined(separator: "  ")
+        }
         public let exit: Int?
         public let stdout: String
         public let stderr: String
@@ -310,8 +315,30 @@ extension TraceContentPresentation {
         public var added: Int { lines.count { if case .addition = $0 { true } else { false } } }
         public var removed: Int { lines.count { if case .removal = $0 { true } else { false } } }
 
+        /// Preview actual changes, even when the patch starts with a long unchanged prefix.
+        /// Include both sides of a replacement when one side would fill the preview.
+        public var preview: [Line] {
+            let changed = lines.lazy.filter { line in
+                switch line {
+                case .addition, .removal: true
+                default: false
+                }
+            }
+            var result = Array(changed.prefix(6))
+            if result.count == 6, let first = result.first {
+                let other = changed.first { line in
+                    switch (first, line) {
+                    case (.addition, .removal), (.removal, .addition): true
+                    default: false
+                    }
+                }
+                if let other, !result.contains(other) { result[5] = other }
+            }
+            return result
+        }
+
         /// Keep blank lines, including a change to/from an empty file. Bound the quadratic
-        /// worst case for entirely different files; the original values remain in Fields.
+        /// worst case for entirely different files; the original values remain in Raw.
         static func replacement(from old: String, to new: String) -> [Line]? {
             let before = splitLines(old), after = splitLines(new)
             guard before.count + after.count <= 2_000 else { return nil }
@@ -452,6 +479,22 @@ extension TraceContentPresentation {
         return PaneTab.normalizedFilePath(directory + "/" + path)
     }
 
+    public static func diagnostic(_ text: String) -> String {
+        let lines = text.split(whereSeparator: \.isNewline)
+        let firstError = lines.first { line in
+            line.localizedCaseInsensitiveContains("error:") || line.localizedCaseInsensitiveContains("fatal:")
+        }
+        let selected = firstError ?? lines.first { !$0.allSatisfy(\.isWhitespace) }
+        return selected.map { String($0.prefix(480)).trimmingCharacters(in: .whitespaces) } ?? ""
+    }
+
+    /// Responses for a previous session or a replaced item cannot decorate a new row.
+    public static func matchesPreview(_ preview: Item, full: Item) -> Bool {
+        preview.id == full.id && preview.ord == full.ord && preview.ts == full.ts &&
+        preview.kind == full.kind && preview.tool?.name == full.tool?.name &&
+        preview.tool?.status == full.tool?.status && full.live != true && preview.live != true
+    }
+
     public enum Overview: Sendable {
         case prose(title: String?, audience: String?, body: String)
         case command(Command)
@@ -492,9 +535,8 @@ extension TraceContentPresentation {
             let output = remote?.stdout ?? tool.output ?? ""
             let stderr = remote?.stderr ?? ""
             let exit = remote?.exit ?? tool.exit
-            let location = [string("node_id"), string("workdir", "cwd", "Cwd", "working_directory") ?? tool.cwd]
-                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  ")
-            return .command(Command(source: command, location: location.isEmpty ? nil : location,
+            let directory = string("workdir", "cwd", "Cwd", "working_directory") ?? tool.cwd
+            return .command(Command(source: command, node: string("node_id"), directory: directory,
                                     exit: exit, stdout: output, stderr: stderr))
         case .edits:
             let path = string("file_path", "Path", "path", "TargetFile")
@@ -507,7 +549,7 @@ extension TraceContentPresentation {
                 let patch: String
                 if key == "exec" {
                     // A wrapper's command may just be a filename. Only inspect a single,
-                    // uninterpolated, literal patch. Leave dynamic programs in Fields.
+                    // uninterpolated, literal patch. Leave dynamic programs in Raw.
                     guard let literal = Edit.literalPatch(source) else { return nil }
                     patch = literal
                 } else {

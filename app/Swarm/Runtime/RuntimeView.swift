@@ -64,9 +64,6 @@ struct EnvironmentView: View {
                     case "automations":
                         RuntimeAutomationsView(store: automations)
                     default:
-                        RuntimeAutomationCounts(store: automations) {
-                            tabSelection.wrappedValue = "automations"
-                        }
                         RuntimeUsageView(store: store, compact: compact)
                     }
                 }
@@ -168,10 +165,8 @@ struct EnvironmentView: View {
         case "automations":
             await automations.load(model)
         default:
-            async let counts: Void = automations.load(model)
             await runtime.loadUsage(api: api)
             if !Task.isCancelled, runtime === store, runtime.plugins == nil { await runtime.loadPlugins(api: api) }
-            await counts
         }
     }
 }

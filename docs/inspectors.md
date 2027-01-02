@@ -17,30 +17,34 @@ It appears even for a single paused routine. Upcoming runs are grouped by local 
 
 ## Agent Detail
 
-Select the agent's icon or activity in chat. While a turn is running, select its status
-to return to the live step. Stop asks for confirmation. If a turn failed, **Jump to error**
-opens its last error. The ring shows context usage. The bell opens background tasks,
-check-ins, subscriptions and automations. When the bell is hidden, choose **Triggers**
-from the menu.
+Select the agent's icon or activity in chat to see a single stream grouped by turn.
+Thoughts and replies stay visible. Select a group of four or more successful reads
+or searches to expand it in place. Edits show a short preview of the requested changes.
+**Errors only** appears when the loaded history contains failures. Select it again
+to return to all steps.
 
-The upper chart shows context consumption. **R** marks recycling and **C** marks
-compaction. The lower bars show model calls, including calls without a metered price.
-Older runners may only report cost. When telemetry is unavailable, **Steps** counts
-only the loaded history. Select an interval to find the corresponding step. Red marks
-prioritize errors. Some commands report an exit code only in the full result. Opening
-the step adds any such failure to **Errors** and the timeline for this inspection.
-Load earlier turns if the selected interval predates the visible history.
+Use **More** to search, filter by tool type or jump between turns. Press ⌘F to search
+loaded steps directly. During a run, **Jump to Live** returns to the latest activity
+and **Stop** asks for confirmation. The bell opens background tasks, check-ins,
+subscriptions and automations. On narrow screens without active triggers, choose
+**Triggers** from the menu.
 
-Use the filters or press ⌘F to search loaded steps. A run of four or more successful
-reads or searches can be expanded in place. Selecting a step opens **Overview**,
-which shows the message, command output, error or edit when available. Select a file
-link to open its current source. A whole-file write shows the requested content when
-the previous version is unknown. Edit counts describe the requested lines.
-A turn total appears only when all successful edits have enough detail.
-**Fields** groups the request and response. **Raw** shows the full step loaded by the
-app, including timestamps, arguments and original output strings. The copy button
-copies that step as JSON, or the grouped values when viewing **Fields**.
-If a full step cannot be loaded, use **Retry** to fetch it again.
+Select the context ring to see token usage and activity. **R** marks recycling and
+**C** marks compaction. The lower bars show model calls or, when call counts are
+unavailable, only the steps in the loaded history. Red marks show errors. Select an
+interval and choose **View step** or **View error** to locate a step. Load earlier
+turns if the interval predates the visible history.
+
+Select a step to open the inspector on the right or push a detail page on a phone.
+The sidebar button closes the inspector. **Formatted** shows the message, console,
+edit or structured fields. Select a file link to open its current source. A whole-file
+write shows the requested content when the previous version is unknown. Some commands
+report an exit code only in the full result. Opening one adds any failure to the error
+count and timeline for this inspection.
+
+**Raw** shows the full step loaded by the app, including timestamps, arguments and
+original output strings. The copy button copies the step as JSON in either view.
+If the app cannot load the full step, choose **Retry**.
 
 ## Runtime
 
@@ -49,8 +53,9 @@ fraction of a five-hour or weekly window left at sample time. A bar ending befor
 means less quota remains than time. Select an agent to open its conversation.
 
 **Automations** lists routines and webhooks for unarchived agents. Select the title to
-see the exact schedule, identifiers and latest outcome. Use the menu to pause or resume
-a trigger or run a routine once. A pending routine cannot run again until it finishes.
+see the full description. Irregular schedules are labeled **Custom schedule**.
+Use the menu to copy an ID or exact schedule, pause or resume a trigger, or run
+a routine once. A pending routine cannot run again until it finishes.
 If a change cannot be confirmed, refresh before trying it again. See
 [Private triggers](how-it-works.md#private-triggers) for delivery and failure handling.
 

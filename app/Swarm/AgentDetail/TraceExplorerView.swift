@@ -6,12 +6,11 @@ import AppKit
 import UIKit
 #endif
 
-// MARK: - Grouped Inset Turn Cards & Turn Pager
+// MARK: - Single-column trace and optional step inspector
 
 struct TraceJump: Identifiable {
     enum Destination {
         case live
-        case step(String)
         case slot(Range<Double>, near: Double, errorsOnly: Bool)
     }
     let id = UUID()
@@ -32,7 +31,8 @@ struct TraceExplorerView: View {
     var jump: TraceJump?
     var openFile: ((String) -> Void)?
 
-    @State private var filter: TraceFilter = .all
+    @Binding var filter: TraceFilter
+    @Binding var showControls: Bool
     @State private var query = ""
     @State private var searching = false
     @FocusState private var searchFocused: Bool
@@ -61,7 +61,9 @@ struct TraceExplorerView: View {
 
     private var detail: SessionDetail? { model.details[id] }
     private var working: Bool { detail?.state.working ?? false }
-    private var layout: TraceLayoutResult {
+    let layout: TraceLayoutResult
+
+    private var refreshedLayout: TraceLayoutResult {
         let raw = detail?.items ?? []
         let items = failures?.applying(to: raw, session: id, generation: model.serverGeneration) ?? raw
         return TraceLayout.build(from: items, working: working)
@@ -74,19 +76,12 @@ struct TraceExplorerView: View {
 
     var body: some View {
         let built = layout
-        let all = built.visibleItems + built.pendingItems
-        let errors = all.filter(TraceFilter.isError).count
         let visibleItems = filtering ? built.visibleItems.filter { filter.matches($0, query: query) } : built.visibleItems
         let pendingItems = filtering ? built.pendingItems.filter { filter.matches($0, query: query) } : built.pendingItems
         let matchIDs = Set(visibleItems.map(\.id))
         let turns = filtering ? built.turns.filter { turn in turn.steps.contains { matchIDs.contains($0.id) } } : built.turns
         let traceItems = built.traceItems
         let turnsByItem = built.turnsByItem
-        let activeRunning = TraceLayout.activeRunningItem(
-            in: traceItems,
-            working: working,
-            isWaitingTool: StepText.waits
-        )
         let hasOlder = detail?.hasOlder == true
         let entryDescriptors: [TraceRowLayout.EntryDescriptor] = built.entries.compactMap { entry in
             switch entry {
@@ -109,11 +104,10 @@ struct TraceExplorerView: View {
                                               readOnlyIDs: readOnly, expandedRuns: expandedRuns)
         let bottomRowID = TraceRowLayout.bottomTargetID(in: flatRows)
 
-        let allSelectable = visibleItems + pendingItems
-        let selectedItem: Item? = allSelectable.first(where: { $0.id == selectedItemID })
-            ?? (filtering ? nil : activeRunning)
-            ?? visibleItems.last
-            ?? pendingItems.last
+        let selectedItem = selectedItemID.flatMap { selected in
+            matchIDs.contains(selected) || pendingItems.contains(where: { $0.id == selected })
+                ? built.itemsByID[selected] : nil
+        }
         let currentTurnIndex: Int = {
             guard !turns.isEmpty else { return 0 }
             if let tid = activeTurnID, let idx = turns.firstIndex(where: { $0.id == tid }) {
@@ -124,10 +118,9 @@ struct TraceExplorerView: View {
             }
             return turns.count - 1
         }()
-        let currentTurn: TraceTurn? = turns.indices.contains(currentTurnIndex) ? turns[currentTurnIndex] : nil
 
         explorerContent(
-            errors: errors,
+            errors: showControls ? built.errorCount : 0,
             flatRows: flatRows,
             bottomRowID: bottomRowID,
             hasOlder: hasOlder,
@@ -138,11 +131,17 @@ struct TraceExplorerView: View {
             eventsByID: built.eventsByID,
             itemsByID: built.itemsByID,
             selectedItem: selectedItem,
-            currentTurnIndex: currentTurnIndex,
-            currentTurn: currentTurn
+            currentTurnIndex: currentTurnIndex
         )
         .background {
             Group {
+                if !showControls {
+                    Button("Find in Steps") {
+                        showControls = true
+                        searching = true
+                    }
+                    .keyboardShortcut("f", modifiers: .command)
+                }
                 Button("Previous Turn") {
                     jumpToTurn(turns: turns, index: currentTurnIndex - 1)
                 }
@@ -154,6 +153,16 @@ struct TraceExplorerView: View {
                 .keyboardShortcut("]", modifiers: .command)
             }
             .hidden()
+        }
+        .onChange(of: showControls) { _, visible in
+            if !visible {
+                query = ""
+                searching = false
+                if filter != .errors { filter = .all }
+            }
+        }
+        .onChange(of: filter) { _, _ in
+            if pendingScroll == nil { changeFilter() }
         }
         .onChange(of: id) { _, _ in
             resetFilters()
@@ -169,18 +178,17 @@ struct TraceExplorerView: View {
             earlierSlot = nil
         }
         .onChange(of: traceItems.last?.id) { _, newLast in
-            guard !filtering, working, autoFollowLive, let newLast else { return }
-            if splitMode { selectedItemID = newLast }
+            guard !filtering, working, autoFollowLive, newLast != nil else { return }
             activeTurnID = turns.last?.id
         }
         .onChange(of: jump?.id) { _, _ in
             if !splitMode { selectedItemID = nil }
-            if let jump { navigate(jump, built: built, active: activeRunning) }
+            if let jump { navigate(jump, built: built) }
             else { earlierSlot = nil }
         }
     }
 
-    private func navigate(_ jump: TraceJump, built: TraceLayoutResult, active: Item? = nil) {
+    private func navigate(_ jump: TraceJump, built: TraceLayoutResult) {
         earlierSlot = nil
         liveFollowTask?.cancel()
         let target: String
@@ -189,10 +197,9 @@ struct TraceExplorerView: View {
             resetFilters()
             autoFollowLive = true
             activeTurnID = built.turns.last?.id
-            selectedItemID = splitMode ? (active ?? built.visibleItems.last)?.id : nil
+            selectedItemID = nil
             pendingScroll = .live
             return
-        case .step(let id): target = id
         case .slot(let range, let timestamp, let errorsOnly):
             guard let item = TraceActivity.target(in: built.visibleItems, range: range, near: timestamp,
                                                    errorsOnly: errorsOnly) else {
@@ -233,17 +240,18 @@ struct TraceExplorerView: View {
         eventsByID: [String: Item],
         itemsByID: [String: Item],
         selectedItem: Item?,
-        currentTurnIndex: Int,
-        currentTurn: TraceTurn?
+        currentTurnIndex: Int
     ) -> some View {
         let stepList = VStack(spacing: 0) {
-            turnPagerBar(turns: turns, currentIndex: currentTurnIndex)
-            TraceFilterBar(
-                filter: Binding(get: { filter }, set: { changeFilter(); filter = $0 }),
-                query: Binding(get: { query }, set: { changeFilter(); query = $0 }),
-                searching: $searching, focused: $searchFocused, errors: errors
-            )
-            Rectangle().fill(Color.cardHairline).frame(height: 0.5)
+            if showControls {
+                turnPagerBar(turns: turns, currentIndex: currentTurnIndex)
+                TraceFilterBar(
+                    filter: $filter,
+                    query: Binding(get: { query }, set: { changeFilter(); query = $0 }),
+                    searching: $searching, focused: $searchFocused, errors: errors
+                )
+                Divider()
+            }
             turnsScrollView(
                 flatRows: flatRows,
                 bottomRowID: bottomRowID,
@@ -252,31 +260,28 @@ struct TraceExplorerView: View {
                 turnsByID: turnsByID,
                 eventsByID: eventsByID,
                 itemsByID: itemsByID,
-                currentTurn: currentTurn,
                 activeSelectionID: splitMode ? selectedItem?.id : selectedItemID
             )
         }
         if splitMode {
-            HStack(spacing: 0) {
-                stepList.frame(minWidth: ui(310), idealWidth: ui(440), maxWidth: ui(540), maxHeight: .infinity)
-                Rectangle()
-                    .fill(Color.cardHairline)
-                    .frame(width: 0.5)
-
-                Group {
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                HStack(spacing: 0) {
+                    stepList.frame(maxWidth: .infinity, maxHeight: .infinity)
                     if let active = selectedItem {
                         TraceItemReader(
-                            item: active,
-                            turn: turnsByItem[active.id],
-                            sessionID: id,
-                            embedded: true,
-                            openFile: openFile
+                            item: active, turn: turnsByItem[active.id], sessionID: id,
+                            embedded: true, openFile: openFile,
+                            close: { selectedItemID = nil }
                         )
-                    } else {
-                        ContentUnavailableView(filtering ? "No Matching Steps" : "No Steps Yet", systemImage: filtering ? "magnifyingglass" : "list.bullet.indent")
+                        .id(active.id)
+                        .frame(width: min(width * 0.54, max(340, width * 0.42)))
+                        .overlay(alignment: .leading) { Divider() }
+                        .transition(.edgeSlide(.trailing, reduceMotion: reduceMotion))
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(reduceMotion ? nil : Motion.standard, value: selectedItem != nil)
+                .clipped()
             }
         } else {
             stepList
@@ -291,11 +296,7 @@ struct TraceExplorerView: View {
         activeTurnID = target.id
         earlierSlot = nil
         pendingScroll = .turn(target.id)
-        if splitMode, let pick = target.steps.last(where: { filter.matches($0, query: query) }) {
-            selectedItemID = pick.id
-        } else {
-            selectedItemID = nil
-        }
+        selectedItemID = nil
     }
 
     private func turnPagerBar(turns: [TraceTurn], currentIndex: Int) -> some View {
@@ -391,7 +392,6 @@ struct TraceExplorerView: View {
         turnsByID: [String: TraceTurn],
         eventsByID: [String: Item],
         itemsByID: [String: Item],
-        currentTurn: TraceTurn?,
         activeSelectionID: String?
     ) -> some View {
         ScrollViewReader { proxy in
@@ -413,18 +413,19 @@ struct TraceExplorerView: View {
                                 turnsByID: turnsByID,
                                 eventsByID: eventsByID,
                                 itemsByID: itemsByID,
-                                currentTurn: currentTurn,
                                 activeSelectionID: activeSelectionID
                             )
                             .id(row.id)
                         }
                     }
                 }
-                .padding(.horizontal, 12)
+                .frame(maxWidth: 800)
+                .padding(.horizontal, splitMode ? 24 : 14)
+                .frame(maxWidth: .infinity)
             }
             .contentMargins(.vertical, 12, for: .scrollContent)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .background(Color(.secondarySystemBackground).opacity(0.65))
+            .background(Color.paper)
             .task(id: "\(id)|\(bottomRowID ?? "")") {
                 guard !didInitialScroll, let target = bottomRowID else { return }
                 didInitialScroll = true
@@ -483,7 +484,6 @@ struct TraceExplorerView: View {
         turnsByID: [String: TraceTurn],
         eventsByID: [String: Item],
         itemsByID: [String: Item],
-        currentTurn: TraceTurn?,
         activeSelectionID: String?
     ) -> some View {
         switch row.kind {
@@ -495,20 +495,20 @@ struct TraceExplorerView: View {
         case .turnHeader(let turnID):
             if let turn = turnsByID[turnID] {
                 turnHeaderRow(turn: turn)
-                    .padding(.top, row.hasTopGap ? 14 : 0)
-                    .padding(.bottom, 5)
+                    .padding(.top, row.hasTopGap ? 24 : 8)
+                    .padding(.bottom, 8)
             }
-        case .step(let turnID, let itemID, let slice):
+        case .step(let turnID, let itemID, _):
             if let turn = turnsByID[turnID], let item = itemsByID[itemID] {
                 let isSelected = item.id == activeSelectionID
-                let isCurrent = currentTurn?.id == turn.id
                 let content = stepRow(item, turn: turn, isSelected: isSelected)
                 Group {
                     if splitMode {
                         Button {
                             selectedItemID = item.id
                             activeTurnID = turn.id
-                            autoFollowLive = turn.isLatest && (item.id == turn.steps.last?.id)
+                            autoFollowLive = false
+                            pendingScroll = .step(item.id)
                         } label: {
                             content
                         }
@@ -521,9 +521,9 @@ struct TraceExplorerView: View {
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
-                .modifier(TurnCardSliceChrome(slice: slice, isCurrent: isCurrent))
+                .padding(.vertical, 4)
             }
-        case .exploration(let turnID, let ids, let expanded, let slice):
+        case .exploration(_, let ids, let expanded, _):
             if let first = ids.first {
                 let selected = !expanded && activeSelectionID.map(ids.contains) == true
                 Button {
@@ -536,6 +536,11 @@ struct TraceExplorerView: View {
                             .font(.system(size: 10, weight: .semibold))
                             .frame(width: 18)
                         Text("\(ids.count) reads and searches")
+                        if splitMode, let detail = itemsByID[first]?.tool?.detail {
+                            Text(verbatim: literalPreview(detail))
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .lineLimit(1).foregroundStyle(.secondary)
+                        }
                         Spacer()
                         if let start = itemsByID[first]?.ts, let last = ids.last,
                            let end = itemsByID[last]?.ts, end > start {
@@ -551,18 +556,15 @@ struct TraceExplorerView: View {
                 .buttonStyle(.plain)
                 .background(selected ? Color.pillFill : Color.clear)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .modifier(TurnCardSliceChrome(slice: slice, isCurrent: currentTurn?.id == turnID))
+                .padding(.vertical, 4)
             }
-        case .thinkingFrontier(let turnID, let slice):
-            if let turn = turnsByID[turnID] {
-                thinkingFrontierRow
-                    .modifier(TurnCardSliceChrome(slice: slice, isCurrent: currentTurn?.id == turn.id))
-            }
+        case .thinkingFrontier:
+            thinkingFrontierRow
         case .pendingHeader:
             pendingHeaderRow(items: pendingItems)
                 .padding(.top, row.hasTopGap ? 14 : 0)
                 .padding(.bottom, 5)
-        case .pendingItem(let itemID, let slice):
+        case .pendingItem(let itemID, _):
             if let item = itemsByID[itemID] {
                 let isSelected = splitMode && item.id == activeSelectionID
                 let content = pendingRow(item, isSelected: isSelected)
@@ -582,7 +584,7 @@ struct TraceExplorerView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .modifier(TurnCardSliceChrome(slice: slice, isCurrent: false))
+                .padding(.vertical, 4)
             }
         }
     }
@@ -597,7 +599,7 @@ struct TraceExplorerView: View {
                     await model.loadOlder(id)
                     loadingOlder = false
                     if let earlierSlot {
-                        navigate(earlierSlot, built: layout)
+                        navigate(earlierSlot, built: refreshedLayout)
                     }
                 }
             } label: {
@@ -644,51 +646,27 @@ struct TraceExplorerView: View {
     }
 
     private func turnHeaderRow(turn: TraceTurn) -> some View {
-        let origin = turnOriginLabel(turn)
-
-        return HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Text("Turn \(turn.number)")
-                if !origin.isEmpty {
-                    Text(origin)
+        let count = turn.steps.filter(TraceFilter.isError).count
+        return VStack(spacing: 9) {
+            HStack(spacing: 7) {
+                Text("TURN \(turn.number)").fontWeight(.semibold)
+                if !turn.isUserTriggered { Text(turnOriginLabel(turn)).lineLimit(1) }
+                Spacer(minLength: 4)
+                if let ts = turn.startTs { Text(clockHM(ts)) }
+                if !turn.isRunning, let seconds = turn.durationSeconds {
+                    Text(StepText.duration(seconds))
                 }
-            }
-            .font(.ui(size: 10.5, weight: .semibold))
-            .foregroundStyle(Color.ink2)
-            .lineLimit(1)
-
-            Spacer(minLength: 6)
-
-            HStack(spacing: 6) {
-                if turn.steps.last?.kind == "error" {
-                    Text("Failed").foregroundStyle(Color.red)
-                } else if turn.steps.contains(where: TraceFilter.isError) {
-                    Image(systemName: "exclamationmark.circle").foregroundStyle(Color.red)
-                        .accessibilityLabel("Contains errors")
+                if count > 0 {
+                    Text(count == 1 ? "1 error" : "\(count) errors").foregroundStyle(Color.red)
                 } else if let last = turn.steps.last, TraceWireProperties.displayName(for: last) == "no_reply_needed" {
                     Text("Silent")
                 }
-                if !turn.isRunning, let edits = TraceContentPresentation.editCounts(for: turn.steps) {
-                    HStack(spacing: 3) {
-                        Text("+\(edits.added)").foregroundStyle(Color.green)
-                        Text("−\(edits.removed)").foregroundStyle(Color.red)
-                    }
-                    .help("Lines in successful edit requests")
-                }
-                if !turn.isRunning, let duration = turn.durationSeconds {
-                    Text(StepText.duration(duration))
-                }
-                Text("\(turn.steps.count) \(turn.steps.count == 1 ? "step" : "steps")")
-                if let ts = turn.startTs {
-                    Text(clockHM(ts))
-                }
             }
-            .font(.ui(size: 10.5))
+            .font(.ui(size: 12))
             .monospacedDigit()
             .foregroundStyle(Color.ink2)
-            .lineLimit(1)
+            Divider()
         }
-        .padding(.horizontal, 6)
     }
 
     private func pendingHeaderRow(items: [Item]) -> some View {
@@ -781,99 +759,44 @@ struct TraceExplorerView: View {
 
     private func stepRow(_ item: Item, turn: TraceTurn, isSelected: Bool) -> some View {
         let role = stepVisualRole(item, turnRunning: turn.isRunning)
-        let isAnchor = role == .user || role == .peer || role == .reply || role == .live
-        let isMid = !isAnchor && turn.steps.count > 1
-        let isRunning = role == .live
-        let parts = stepRowParts(item, role: role, running: isRunning)
-        let rowHeight: CGFloat = splitMode ? 39 : 42
-
-        let rowFill: Color = {
-            if isSelected && splitMode { return Color.pillFill }
+        let parts = stepRowParts(item, role: role, running: role == .live)
+        return Group {
             switch role {
-            case .user: return Color(platform: PlatformColor.userBubbleBg).opacity(0.78)
-            case .reply: return Color.bubble.opacity(0.8)
-            case .peer: return Color.bubble.opacity(0.45)
-            case .live: return Color.accentColor.opacity(0.08)
-            case .error: return Color.red.opacity(0.09)
-            case .tool, .thought: return Color.clear
-            }
-        }()
-
-        let rowStroke: Color = {
-            if isSelected {
-                if !splitMode { return Color.accentColor.opacity(0.65) }
-                if role == .user { return Color.accentColor.opacity(0.45) }
-                if role == .live { return Color.accentColor.opacity(0.35) }
-                return Color.line.opacity(0.7)
-            }
-            return Color.clear
-        }()
-
-        let rowCorner: CGFloat = (role == .user || role == .reply) ? Corner.tile : Corner.row
-
-        return HStack(spacing: 9) {
-            stepRowIcon(item, role: role)
-                .frame(width: 18, height: 18)
-
-            HStack(spacing: 6) {
-                if !parts.act.isEmpty {
-                    model.agentText(parts.act, size: 12.5)
-                        .font(.ui(size: 12.5, weight: role == .thought ? .regular : .medium))
-                        .foregroundStyle(role == .error ? Color.red : (role == .thought ? Color.ink2 : Color.primary))
-                        .agentSpans()
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                }
-                if !parts.detail.isEmpty {
-                    if parts.detailMono {
-                        Text(parts.detail)
-                            .font(.system(size: 11.4, design: .monospaced))
-                            .foregroundStyle(Color.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    } else {
-                        let detailColor: Color = role == .user
-                            ? Color(platform: PlatformColor.userBubbleInk)
-                            : (role == .reply ? Color.primary : Color.ink2)
-                        model.agentText(parts.detail, size: 12.5)
-                            .agentSpans()
-                            .font(.ui(size: 12.5, weight: role == .user ? .medium : .regular))
-                            .italic(role == .thought)
-                            .foregroundStyle(detailColor)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+            case .user, .reply, .thought, .peer:
+                TraceProseRow(item: item, session: id, user: role == .user,
+                              peer: role == .peer, fallback: parts.detail)
+            case .error:
+                TraceToolPreview(item: item, session: id, selected: isSelected)
+            case .live, .tool:
+                if role == .tool, TraceFilter.category(item) == .edits {
+                    TraceToolPreview(item: item, session: id, selected: isSelected)
+                } else {
+                    HStack(spacing: 8) {
+                        stepRowIcon(item, role: role).frame(width: 18)
+                        Text(verbatim: parts.act)
+                            .font(.ui(size: 12.5, weight: .medium)).lineLimit(1)
+                        if !parts.detail.isEmpty {
+                            Text(verbatim: parts.detail)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer(minLength: 0)
+                        stepRowMeta(item, role: role)
                     }
+                    .foregroundStyle(Color.ink2)
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: splitMode ? 30 : 42)
                 }
             }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-            stepRowMeta(item, role: role)
-
-            if !splitMode {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Color(.tertiaryLabel))
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay {
+            if isSelected {
+                RoundedRectangle(cornerRadius: Corner.tile)
+                    .strokeBorder(Color.accentColor.opacity(0.55), lineWidth: 1)
             }
         }
-        .padding(.horizontal, 10)
-        .frame(height: rowHeight)
-        .background(rowFill, in: .rect(cornerRadius: rowCorner))
-        .overlay(
-            RoundedRectangle(cornerRadius: rowCorner, style: .continuous)
-                .strokeBorder(rowStroke, lineWidth: isSelected ? 0.8 : 0)
-        )
-        .padding(.leading, isMid ? 14 : 0)
-        .overlay(alignment: .leading) {
-            if isMid {
-                Rectangle()
-                    .fill(Color.cardHairline)
-                    .frame(width: 1)
-                    .padding(.leading, 13)
-                    .padding(.vertical, -2)
-            }
-        }
-        .padding(.bottom, (role == .user || role == .peer) ? 3 : 0)
-        .padding(.top, (role == .reply || role == .live) ? 3 : 0)
         .contentShape(.rect)
     }
 
@@ -1024,39 +947,5 @@ struct TraceExplorerView: View {
         let parts = stepRowParts(first, role: role, running: role == .live)
         let combined = [parts.act, parts.detail].filter { !$0.isEmpty }.joined(separator: " ")
         return String(combined.prefix(42))
-    }
-}
-
-/// Paints a single flattened row's slice of a grouped inset turn card (rounded top, straight
-/// middle, rounded bottom, or full single-row card) so `LazyVStack` stays lazily virtualized
-/// per step with pixel-exact continuous corners and no horizontal seams.
-private struct TurnCardSliceChrome: ViewModifier {
-    let slice: TraceCardSlice
-    let isCurrent: Bool
-
-    func body(content: Content) -> some View {
-        let topRadius: CGFloat = slice.isFirst ? Corner.block : 0
-        let bottomRadius: CGFloat = slice.isLast ? Corner.block : 0
-        let strokeColor = isCurrent ? Color.line.opacity(0.65) : Color.cardHairline
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: topRadius,
-            bottomLeadingRadius: bottomRadius,
-            bottomTrailingRadius: bottomRadius,
-            topTrailingRadius: topRadius,
-            style: .continuous
-        )
-        content
-            .padding(.horizontal, 7)
-            .padding(.top, slice.isFirst ? 6 : 1)
-            .padding(.bottom, slice.isLast ? 6 : 1)
-            .background(Color.paper, in: shape)
-            .overlay {
-                shape
-                    .strokeBorder(strokeColor, lineWidth: 0.5)
-                    .padding(.top, slice.isFirst ? 0 : -1)
-                    .padding(.bottom, slice.isLast ? 0 : -1)
-                    .clipped()
-                    .allowsHitTesting(false)
-            }
     }
 }

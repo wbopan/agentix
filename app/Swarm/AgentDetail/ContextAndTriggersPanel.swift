@@ -70,32 +70,33 @@ struct ContextRingButton: View {
         let fillColor = nearLimit ? Color.orange : Color.primary.opacity(dark ? 0.88 : 0.84)
 
         Button(action: action) {
-            ZStack {
-                if info == nil && infoLoadFailed {
+            HStack(spacing: 6) {
+                ZStack {
+                    if info == nil && infoLoadFailed {
+                        Circle()
+                            .stroke(trackColor, style: StrokeStyle(lineWidth: 2.0, dash: [2.5, 2.5]))
+                    } else {
+                        Circle()
+                            .stroke(trackColor, lineWidth: 2.3)
+                    }
                     Circle()
-                        .stroke(trackColor, style: StrokeStyle(lineWidth: 2.0, dash: [2.5, 2.5]))
-                } else {
-                    Circle()
-                        .stroke(trackColor, lineWidth: 2.3)
+                        .trim(from: 0, to: visualTrim)
+                        .stroke(fillColor, style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .opacity(visualTrim > 0 ? 1 : 0)
                 }
-                Circle()
-                    .trim(from: 0, to: visualTrim)
-                    .stroke(fillColor, style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .opacity(visualTrim > 0 ? 1 : 0)
-            }
-            .frame(width: ringSize, height: ringSize)
-            .frame(width: ModalMetrics.buttonSize, height: ModalMetrics.buttonSize)
-            .glassControl(.circle)
-            .overlay {
-                if nearLimit {
-                    Circle()
-                        .strokeBorder(Color.orange.opacity(dark ? 0.34 : 0.28), lineWidth: 1)
+                .frame(width: ringSize, height: ringSize)
+                if let percent {
+                    Text("\(percent)%")
+                        .font(.ui(size: 12, weight: .medium)).monospacedDigit()
                 }
             }
+            .padding(.horizontal, 9)
+            .frame(height: ModalMetrics.buttonSize)
+            .glassControl(.capsule)
         }
         .buttonStyle(.plain)
-        .contentShape(.circle)
+        .contentShape(.capsule)
         .padHoverHighlight()
         .accessibilityLabel(accessibilityText)
         .help(tooltipText)
@@ -154,26 +155,6 @@ struct ContextUsagePanel: View {
         let totalIn = t.input + t.cached
         guard totalIn > 0 || t.output > 0 else { return nil }
         return "\(compact(totalIn)) in, \(compact(t.output)) out"
-    }
-
-    private var primarySpend: (label: String, value: String) {
-        if let t72 = info?.timeline72h {
-            return ("24h Spend", money(t72.spend24h, estimated: t72.estimated))
-        }
-        if let c48 = info?.cost48h {
-            return ("48h Spend", money(c48.total, estimated: c48.estimated))
-        }
-        if let c = info?.cost {
-            return ("Total Spend", money(c.total, estimated: c.estimated))
-        }
-        return ("24h Spend", "–")
-    }
-
-    private var spend72hValue: String {
-        if let t72 = info?.timeline72h {
-            return money(t72.spend72h, estimated: t72.estimated)
-        }
-        return "–"
     }
 
     private var cacheHitPercent: String {
@@ -316,8 +297,7 @@ struct ContextUsagePanel: View {
     }
 
     private var usageSection: some View {
-        let primary = primarySpend
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Usage")
                     .font(.ui(size: 12, weight: .semibold))
@@ -337,11 +317,6 @@ struct ContextUsagePanel: View {
                 Text(cacheHitPercent).fontWeight(.semibold)
             }
             .font(.ui(size: 13)).monospacedDigit()
-            HStack(spacing: 12) {
-                Text("\(primary.label) \(primary.value)")
-                if info?.timeline72h != nil { Text("72h Spend \(spend72hValue)") }
-            }
-            .font(.ui(size: 11)).monospacedDigit().foregroundStyle(Color.ink2)
         }
     }
 }

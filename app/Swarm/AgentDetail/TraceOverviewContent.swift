@@ -42,7 +42,7 @@ struct TraceOverviewContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if TraceFilter.isError(item), item.kind != "error" {
+            if separateFailure != nil {
                 Label(item.local == "failed" ? "Not sent" : "Tool failed", systemImage: "exclamationmark.circle")
                     .font(.ui(size: 13, weight: .medium))
                     .foregroundStyle(Color.red)
@@ -64,25 +64,7 @@ struct TraceOverviewContent: View {
                     Text("#\(seq)").font(.ui(size: 11)).foregroundStyle(Color.ink2)
                 }
             case .command(let command):
-                if let location = command.location {
-                    Text(location).font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(Color.ink2).textSelection(.enabled)
-                }
-                TraceOutputBlock(label: "Command", text: command.source)
-                if let code = command.exit {
-                    Text("Exit \(code)")
-                        .font(.ui(size: 12, weight: .medium)).monospacedDigit()
-                        .foregroundStyle(code == 0 ? Color.green : Color.red)
-                        .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(Color.pillFill, in: Capsule())
-                }
-                if !command.stderr.isEmpty {
-                    TraceOutputBlock(label: "Standard error", text: command.stderr, preferTail: true)
-                }
-                if !command.stdout.isEmpty {
-                    TraceOutputBlock(label: "Output", text: command.stdout,
-                                     preferTail: TraceFilter.isError(item) || (command.exit ?? 0) != 0)
-                }
+                TraceConsole(command: command, failed: TraceFilter.isError(item), duration: item.tool?.secs)
             case .write(let path, let content):
                 fileLabel(path).font(.ui(size: 13, weight: .medium))
                 TraceOutputBlock(label: "Requested content", text: content)
@@ -196,7 +178,7 @@ private struct TraceDiffView: View {
                         .font(.ui(size: 12))
                         .padding(8)
                 } else {
-                    line(edit.lines[row.index])
+                    TraceDiffLine(line: edit.lines[row.index], compact: false).textSelection(.enabled)
                 }
             }
         }
@@ -204,7 +186,13 @@ private struct TraceDiffView: View {
         .clipShape(.rect(cornerRadius: Corner.row))
     }
 
-    private func line(_ line: Line) -> some View {
+}
+
+struct TraceDiffLine: View {
+    let line: TraceContentPresentation.Edit.Line
+    let compact: Bool
+
+    var body: some View {
         let (text, color): (String, Color) = switch line {
         case .addition(let s): ("+ " + s, .green)
         case .removal(let s): ("- " + s, .red)
@@ -213,10 +201,117 @@ private struct TraceDiffView: View {
         }
         return Text(verbatim: text)
             .font(.system(size: 12, design: .monospaced))
-            .textSelection(.enabled)
+            .lineLimit(compact ? 1 : nil)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8)
             .padding(.vertical, 2)
             .background(color.opacity(0.12))
+    }
+}
+
+private struct TraceConsole: View {
+    let command: TraceContentPresentation.Command
+    let failed: Bool
+    let duration: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text("$").foregroundStyle(.secondary)
+                Text(verbatim: command.source).textSelection(.enabled)
+            }
+            .font(.system(size: 12, weight: .medium, design: .monospaced))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Color.bubble)
+            .contextMenu {
+                Button("Copy Command") { Pasteboard.string = command.source; Haptics.copied() }
+            }
+            if !command.stdout.isEmpty {
+                TraceConsoleStream(text: command.stdout, name: "stdout", tail: failed)
+            }
+            if !command.stderr.isEmpty {
+                TraceConsoleStream(text: command.stderr, name: "stderr", tail: failed)
+            }
+            if command.exit != nil || failed || duration != nil {
+                Divider()
+                HStack {
+                    if let code = command.exit {
+                        Text("Exit \(code)").foregroundStyle(code == 0 ? Color.ink2 : Color.red)
+                    } else if failed {
+                        Text("Failed").foregroundStyle(Color.red)
+                    }
+                    Spacer()
+                    if let duration { Text(StepText.duration(duration)).foregroundStyle(Color.ink2) }
+                }
+                .font(.ui(size: 12, weight: .medium)).monospacedDigit()
+                .padding(10)
+                .background(Color.bubble)
+            }
+        }
+        .background(Color.paper)
+        .clipShape(.rect(cornerRadius: Corner.tile))
+        .overlay(RoundedRectangle(cornerRadius: Corner.tile).strokeBorder(Color.cardHairline, lineWidth: 1))
+    }
+}
+
+private struct TraceConsoleStream: View {
+    let text: String
+    let name: String
+    let tail: Bool
+    @State private var expanded = false
+    @State private var swapped = false
+
+    var body: some View {
+        let count = TraceContentPresentation.logicalLineCount(of: text)
+        let long = count > 80 || text.utf8.count > 12_000
+        let end = tail != swapped
+        let cropped = long && !expanded
+        let chunk = cropped ? String(end ? text.suffix(8_000) : text.prefix(8_000)) : text
+        let lines = chunk.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let rows = cropped ? (end ? lines.suffix(48) : lines.prefix(48)) : lines[...]
+        VStack(alignment: .leading, spacing: 0) {
+            Divider()
+            HStack {
+                Text(name).foregroundStyle(Color.ink2)
+                Spacer()
+                if long {
+                    if !expanded { Button(end ? "Start" : "End") { swapped.toggle() } }
+                    Button(expanded ? "Less" : "Show all") { expanded.toggle() }
+                }
+                Button {
+                    Pasteboard.string = text
+                    Haptics.copied()
+                } label: {
+                    Image(systemName: "doc.on.doc").frame(width: 24, height: 24).hitArea(.circle)
+                }
+                .accessibilityLabel("Copy \(name)")
+            }
+            .buttonStyle(.borderless)
+            .font(.ui(size: 11))
+            .padding(.horizontal, 10)
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(rows.indices, id: \.self) { index in
+                    let line = String(rows[index])
+                    let diagnostic = line.localizedCaseInsensitiveContains("error:")
+                    let warning = line.localizedCaseInsensitiveContains("warning:")
+                    let tint: Color = diagnostic ? .red : warning ? .orange : .clear
+                    HStack(alignment: .firstTextBaseline, spacing: 9) {
+                        if !cropped {
+                            Text("\(index + 1)").foregroundStyle(.secondary)
+                                .frame(minWidth: 18, alignment: .trailing)
+                        }
+                        Text(verbatim: line).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 2)
+                    .background(tint.opacity(0.08))
+                    .overlay(alignment: .leading) { Rectangle().fill(tint).frame(width: 2) }
+                }
+            }
+            .padding(.bottom, 10)
+        }
     }
 }

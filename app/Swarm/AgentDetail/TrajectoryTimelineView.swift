@@ -93,46 +93,32 @@ struct TrajectoryTimelineView: View {
         let end = max(t72?.end ?? act48?.end ?? nowFallback, liveItems.compactMap(\.ts).max() ?? 0)
         let targetGran = window.autoGranularity
 
-        // Use calls even on unmetered plans. Older runners may only report cost.
+        // Prefer a coarser call series over an uncalibrated monetary estimate.
         let rawStart: Double
         let bucketSec: Double
-        let rawSpend: [Double]
         let rawCalls: [Int]?
 
-        if targetGran == .m1, (t72?.calls1m?.isEmpty == false || t72?.spend1m?.isEmpty == false), let st1 = t72?.spend1mStart {
-            rawStart = st1
+        if targetGran == .m1, let calls = t72?.calls1m, !calls.isEmpty, let start = t72?.spend1mStart {
+            rawStart = start
             bucketSec = 60
-            rawSpend = t72?.spend1m ?? []
-            rawCalls = t72?.calls1m
-        } else if (targetGran == .m5 || targetGran == .m1),
-                  (t72?.calls5m?.isEmpty == false || t72?.spend5m?.isEmpty == false), let st5 = t72?.spend5mStart {
-            rawStart = st5
+            rawCalls = calls
+        } else if targetGran == .m5 || targetGran == .m1,
+                  let calls = t72?.calls5m, !calls.isEmpty, let start = t72?.spend5mStart {
+            rawStart = start
             bucketSec = 300
-            rawSpend = t72?.spend5m ?? []
-            rawCalls = t72?.calls5m
-        } else if targetGran != .h1,
-                  (t72?.calls15m?.isEmpty == false || t72?.spend15m?.isEmpty == false), let st15 = t72?.fineStart {
-            rawStart = st15
+            rawCalls = calls
+        } else if targetGran != .h1, let calls = t72?.calls15m, !calls.isEmpty, let start = t72?.fineStart {
+            rawStart = start
             bucketSec = max(60, t72?.fineBucketSeconds ?? 900)
-            rawSpend = t72?.spend15m ?? []
-            rawCalls = t72?.calls15m
-        } else if let t72, !t72.hourlySpend.isEmpty || t72.hourlyCalls?.isEmpty == false {
+            rawCalls = calls
+        } else if let t72, let calls = t72.hourlyCalls, !calls.isEmpty {
             rawStart = t72.start
             bucketSec = max(60, t72.bucketSeconds)
-            rawSpend = t72.hourlySpend
-            rawCalls = t72.hourlyCalls
-        } else if let act48, let buckets = info?.cost48h?.buckets, !buckets.isEmpty {
-            rawStart = act48.start
-            // The legacy buckets span the entire sample. Splitting them would invent
-            // activity in hours for which the runner did not report any.
-            bucketSec = max(60, (act48.end - rawStart) / Double(buckets.count))
-            rawSpend = buckets
-            rawCalls = nil
+            rawCalls = calls
         } else {
             let count = max(1, Int((window.seconds / targetGran.seconds).rounded()))
             rawStart = floor(end / targetGran.seconds) * targetGran.seconds - Double(count - 1) * targetGran.seconds
             bucketSec = targetGran.seconds
-            rawSpend = []
             rawCalls = nil
         }
 
@@ -146,11 +132,11 @@ struct TrajectoryTimelineView: View {
         let points = rawSeries.map { TimelineContextPoint(ts: $0.0, frac: min(1.0, Double($0.1) / Double(ceiling))) }
 
         let visibleSlots = max(1, Int((window.seconds / bucketSec).rounded()))
-        let activity = TraceActivity(start: rawStart, seconds: bucketSec, spend: rawSpend, calls: rawCalls,
+        let activity = TraceActivity(start: rawStart, seconds: bucketSec, spend: [], calls: rawCalls,
                                      dots: t72?.callDots ?? [], items: liveItems,
                                      loadedStepSlots: visibleSlots, liveEnd: effectiveEnd)
         let peak = activity.bars.dropFirst(max(0, activity.slotCount - visibleSlots)).max() ?? 0
-        let earlier = t72?.hourlyCalls?.contains(where: { $0 > 0 }) ?? ((t72?.spend72h ?? rawSpend.reduce(0, +)) > 0)
+        let earlier = t72?.hourlyCalls?.contains(where: { $0 > 0 }) ?? false
         return TrajectorySnapshot(
             start: rawStart,
             end: effectiveEnd,
@@ -229,16 +215,7 @@ struct TrajectoryTimelineView: View {
 
                 Spacer(minLength: 6)
 
-                if let readout = selectedReadout(snap) {
-                    Text(readout)
-                        .font(.ui(size: 11, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(dark ? 0.16 : 0.10), in: .rect(cornerRadius: Corner.mark))
-                        .lineLimit(1)
-                } else if info == nil {
+                if info == nil {
                     if infoLoadFailed, let onRetryInfo {
                         Button(action: onRetryInfo) {
                             Text("Retry timeline")
@@ -350,12 +327,6 @@ struct TrajectoryTimelineView: View {
                                 withAnimation(reduceMotion ? nil : Motion.quick) {
                                     selectedSlotIdx = next
                                 }
-                                if next != nil {
-                                    let start = snap.start + Double(idx) * snap.bucketSeconds
-                                    let error = snap.activity.firstError[idx]
-                                    onSelect?(TraceJump(.slot(start..<(start + snap.bucketSeconds),
-                                                              near: error ?? ts, errorsOnly: error != nil)))
-                                }
                             }
                         }
                         .defaultScrollAnchor(.trailing, for: .initialOffset)
@@ -379,6 +350,21 @@ struct TrajectoryTimelineView: View {
             }
             .frame(height: canvasHeight)
             .help("R: session recycled, C: context compacted. Red marks show errors.")
+            if let idx = selectedSlotIdx, let readout = selectedReadout(snap) {
+                HStack {
+                    Text(readout).monospacedDigit().foregroundStyle(Color.ink2)
+                    Spacer(minLength: 4)
+                    let start = snap.start + Double(idx) * snap.bucketSeconds
+                    let range = start..<(start + snap.bucketSeconds)
+                    let error = snap.activity.firstError[idx]
+                    let near = error ?? start
+                    Button(error == nil ? "View step" : "View error") {
+                        onSelect?(TraceJump(.slot(range, near: near, errorsOnly: error != nil)))
+                    }
+                    .buttonStyle(.borderless)
+                }
+                .font(.ui(size: 12))
+            }
         }
         .onChange(of: snap.start) { _, _ in selectedSlotIdx = nil }
         .onChange(of: window) { _, _ in

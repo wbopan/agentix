@@ -46,131 +46,46 @@ extension AgentFacts {
     }
 }
 
-struct TraceStatusStrip: View {
-    @Environment(AppModel.self) private var model
-    let id: String
-    let state: AgentState
-    let items: [Item]
-    let nextWake: Double?
-    let jump: (Item?) -> Void
-    let openQuestion: () -> Void
-    @State private var confirming = false
-    @State private var stopping = false
-    @State private var stopFailed = false
-    @State private var stopTurn: StopTarget?
+extension AgentState {
+    var traceLabel: String {
+        switch self {
+        case .working: "Working"
+        case .speaking: "Responding"
+        case .asking: "Waiting for you"
+        case .idle: "Idle"
+        }
+    }
+}
 
-    private struct StopTarget: Equatable {
+/// Keep the confirmation anchored to the menu's host after the menu dismisses.
+@MainActor @Observable
+final class TraceStop {
+    struct Target: Equatable {
         let id: String
         let opener: String
         let generation: Int
     }
 
-    private func target(_ opener: Item?) -> StopTarget? {
-        guard let state = model.details[id]?.state, state.working, !state.waitingOnYou, state.question == nil,
-              !model.archivedSessions.contains(id), state.canSend != false, state.offline != true,
-              let opener else { return nil }
-        return StopTarget(id: id, opener: opener.id, generation: model.serverGeneration)
+    var pending: Target?
+    var stopping = false
+    var failed = false
+
+    func target(_ id: String, model: AppModel) -> Target? {
+        guard let detail = model.details[id], detail.state.working, !detail.state.waitingOnYou,
+              detail.state.question == nil, !model.archivedSessions.contains(id),
+              detail.state.canSend != false, detail.state.offline != true,
+              let opener = TraceLayout.latestTurnOpener(in: detail.items) else { return nil }
+        return Target(id: id, opener: opener.id, generation: model.serverGeneration)
     }
 
-    var body: some View {
-        let detail = model.details[id]
-        let working = detail?.state.working == true
-        let last = working ? nil : TraceLayout.latestStep(in: items)
-        let active = TraceLayout.activeRunningItem(in: items, working: working, isWaitingTool: StepText.waits)
-        let turn = TraceLayout.latestTurnOpener(in: items)
-        let key = target(turn)
-        VStack(spacing: 0) {
-            if state == .asking || detail?.state.waitingOnYou == true || detail?.state.question != nil {
-                Button(action: openQuestion) {
-                    HStack {
-                        Image(systemName: "questionmark.circle").foregroundStyle(Color.orange)
-                        Text("Waiting for your answer")
-                        Spacer()
-                        Text("Open chat").foregroundStyle(Color.accentColor)
-                    }
-                    .contentShape(.rect)
-                }
-            } else if working {
-                HStack(spacing: 8) {
-                    Button { jump(active) } label: {
-                        HStack(spacing: 6) {
-                            NativeSpinner(size: 11)
-                            Text(phase(active)).lineLimit(1)
-                            if let ts = active?.ts ?? turn?.ts, ts > 0 {
-                                TimelineView(.periodic(from: .now, by: 1)) { context in
-                                    Text(StepText.duration(max(0.1, context.date.timeIntervalSince1970 - ts)))
-                                        .monospacedDigit()
-                                        .foregroundStyle(Color.ink2)
-                                }
-                                .fixedSize()
-                            }
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    if let key {
-                        Button(stopping ? "Stopping…" : stopFailed ? "Retry stop" : "Stop") {
-                            stopTurn = key
-                            confirming = true
-                        }
-                        .foregroundStyle(stopFailed ? Color.red : Color.ink2)
-                        .disabled(stopping)
-                        .confirmationDialog("Stop this turn?", isPresented: $confirming, titleVisibility: .visible) {
-                            Button("Stop", role: .destructive) { stop() }
-                        }
-                    }
-                }
-            } else if let last, TraceFilter.isError(last), last.local == nil {
-                Button { jump(last) } label: {
-                    HStack {
-                        Image(systemName: "exclamationmark.circle").foregroundStyle(Color.red)
-                        Text(last.kind == "error" ? "Turn failed" : "Last tool failed")
-                        if let code = TraceWireProperties.failureDetail(for: last).exit, code != 0 {
-                            Text("Exit \(code)").foregroundStyle(Color.ink2)
-                        }
-                        Spacer()
-                        Text("Jump to error").foregroundStyle(Color.accentColor)
-                    }
-                    .contentShape(.rect)
-                }
-            } else if let nextWake, nextWake > Date.now.timeIntervalSince1970 {
-                Label("Next wake \(Date(timeIntervalSince1970: nextWake).formatted(date: .abbreviated, time: .shortened))",
-                      systemImage: "clock")
-                    .foregroundStyle(Color.ink2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .font(.ui(size: 12, weight: .medium))
-        .lineLimit(1)
-        .buttonStyle(.plain)
-        .padding(.horizontal, ui(18))
-        .padding(.bottom, 6)
-        .onChange(of: key) { _, _ in
-            confirming = false
-            stopTurn = nil
-            stopping = false
-            stopFailed = false
-        }
-    }
-
-    private func phase(_ active: Item?) -> String {
-        guard let active else { return "Working" }
-        switch active.kind {
-        case "thought": return "Thinking"
-        case "agent", "commentary": return "Responding"
-        default: return StepText.inspectorLine(active, running: true)
-        }
-    }
-
-    private func stop() {
-        guard let pending = stopTurn else { return }
+    func stop(_ request: Target, model: AppModel) async {
+        guard !stopping, target(request.id, model: model) == request else { return }
         stopping = true
         Haptics.interrupt()
-        Task {
-            guard let items = model.details[id]?.items,
-                  target(TraceLayout.latestTurnOpener(in: items)) == pending else { stopping = false; return }
-            let sent = await model.cancel(id)
-            guard model.serverGeneration == pending.generation, pending == stopTurn else { return }
-            if !sent { stopping = false; stopFailed = true; Haptics.error() }
-        }
+        let sent = await model.cancel(request.id)
+        guard target(request.id, model: model) == request else { return }
+        stopping = sent
+        failed = !sent
+        if failed { Haptics.error() }
     }
 }

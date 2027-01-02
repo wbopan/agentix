@@ -128,6 +128,7 @@ final class InspectorTests: XCTestCase {
         index.record(full, for: preview, session: "one", generation: 1)
         let items = index.applying(to: original, session: "one", generation: 1)
         let layout = TraceLayout.build(from: items, working: false)
+        XCTAssertEqual(layout.errorCount, 1)
         XCTAssertEqual(layout.visibleItems.filter { TraceFilter.errors.matches($0) }.map(\.id), ["s2"])
         let last = try XCTUnwrap(TraceLayout.latestStep(in: items))
         XCTAssertTrue(TraceFilter.errors.matches(last, query: "Exit 2"))
@@ -459,6 +460,56 @@ final class InspectorTests: XCTestCase {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let json = #"{"id":"\#(id)","agent":"\#(agent)","enabled":\#(enabled)\#(fields)}"#
         return try decoder.decode(AutomationTrigger.self, from: Data(json.utf8))
+    }
+
+    func testAutomationLabelsExcludeIdentifiersAndLiteralCron() throws {
+        let local = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        XCTAssertEqual(RoutineScheduleFormat.displayCadence("30 9 * * 1-5", zone: "America/Los_Angeles", local: local),
+                       "Weekdays at 09:30 America/Los_Angeles")
+        for expression in ["", "0 9 15 * *", "*/7 * * * *", "0 */5 * * *"] {
+            XCTAssertEqual(RoutineScheduleFormat.displayCadence(expression, zone: "UTC"), "Custom schedule")
+        }
+        XCTAssertEqual(try trigger("h_sample").displayTitle, "Webhook")
+        XCTAssertEqual(try trigger("r_sample", fields: #","title":"r_sample","text":"Check builds""#).displayTitle,
+                       "Check builds")
+        XCTAssertEqual(try trigger("r_sample", fields: #","title":" ","text":"0 8 * * *","cron":"0 8 * * *""#).displayTitle,
+                       "Routine")
+    }
+
+    func testCommandMetadataAndDiagnosticPreserveTheOriginalStreams() {
+        let output = #"{"stdout":"ready","stderr":"Compiling\nfile.swift:4: error: failed\nfatal: stopped","exit_code":2}"#
+        let step = tool("node_exec", #"{"command":"swift test","node_id":"host","workdir":"/work path"}"#, output: output)
+        guard case .command(let command) = TraceContentPresentation.overview(for: step) else { return XCTFail() }
+        XCTAssertEqual(command.node, "host")
+        XCTAssertEqual(command.directory, "/work path")
+        XCTAssertEqual(command.exit, 2)
+        XCTAssertEqual(command.stdout, "ready")
+        XCTAssertEqual(TraceContentPresentation.diagnostic(command.stderr), "file.swift:4: error: failed")
+        XCTAssertEqual(TraceContentPresentation.diagnostic("\n  \n first\nsecond"), "first")
+        XCTAssertEqual(step.tool?.output, output)
+    }
+
+    func testInlinePreviewIncludesBothSidesOfLongChanges() {
+        let edit = TraceContentPresentation.Edit(path: "File.swift", lines:
+            Array(repeating: .context("same"), count: 12) +
+            Array(repeating: .removal("before"), count: 10) + [.addition("after")])
+        XCTAssertEqual(edit.preview.count, 6)
+        XCTAssertEqual(edit.preview.first, .removal("before"))
+        XCTAssertEqual(edit.preview.last, .addition("after"))
+        XCTAssertEqual(edit.removed, 10)
+        XCTAssertEqual(edit.added, 1)
+    }
+
+    func testAbbreviatedThoughtAcceptsOnlyItsOwnCompletedResult() {
+        let preview = Item(id: "step", ord: 4, kind: "thought", text: "Beginning…", ts: 100)
+        var full = preview
+        full.text = "Beginning\n\nEnd"
+        XCTAssertTrue(TraceContentPresentation.matchesPreview(preview, full: full))
+        full.live = true
+        XCTAssertFalse(TraceContentPresentation.matchesPreview(preview, full: full))
+        full.live = false
+        full.ts = 101
+        XCTAssertFalse(TraceContentPresentation.matchesPreview(preview, full: full))
     }
 
     func testAutomationActionsRespectPendingExpiredAndPausedStates() throws {

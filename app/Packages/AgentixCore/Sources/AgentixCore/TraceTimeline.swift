@@ -60,6 +60,10 @@ public struct TraceTurn: Identifiable, Sendable {
 }
 
 public struct TraceLayoutResult: Sendable {
+    public var errorCount: Int {
+        visibleItems.count(where: TraceFilter.isError) + pendingItems.count(where: TraceFilter.isError)
+    }
+
     public let entries: [TraceEntry]
     public let turns: [TraceTurn]
     public let visibleItems: [Item]
@@ -276,15 +280,14 @@ public final class TraceFailureIndex {
     public func record(_ full: Item, for preview: Item, session: String, generation: Int) {
         guard preview.kind == "tool", preview.local == nil, preview.live != true,
               let tool = preview.tool, !tool.running, tool.output == nil, tool.exit == nil,
-              full.id == preview.id, full.kind == preview.kind, full.ord == preview.ord, full.ts == preview.ts,
-              full.live != true, full.tool?.name == tool.name, full.tool?.status == tool.status else { return }
+              TraceContentPresentation.matchesPreview(preview, full: full) else { return }
         let key = Key(generation: generation, session: session, step: preview.id)
         let detail = TraceWireProperties.failureDetail(for: full)
         guard let exit = detail.exit, exit != 0 else {
             if failures[key] != nil { failures[key] = nil }
             return
         }
-        failures[key] = Failure(preview: preview, exit: exit, message: String(detail.message.prefix(240)))
+        failures[key] = Failure(preview: preview, exit: exit, message: String(TraceContentPresentation.diagnostic(detail.message).prefix(240)))
     }
 
     /// Use a presentation copy. The session cache and the raw step stay unchanged.

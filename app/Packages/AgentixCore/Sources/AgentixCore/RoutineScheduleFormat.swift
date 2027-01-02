@@ -3,12 +3,22 @@ import Foundation
 /// Only describe schedules whose semantics can be preserved. In particular, a step that
 /// doesn't divide its field resets at the next boundary rather than continuing uniformly.
 public enum RoutineScheduleFormat {
+    /// Keep the exact expression available to callers copying the schedule. The
+    /// human-facing label must not imply a regular interval for irregular expressions.
+    public static func displayCadence(_ cron: String, zone: String? = nil, local: TimeZone = .current) -> String {
+        description(cron, zone: zone, local: local, fallback: "Custom schedule")
+    }
+
     public static func cadence(_ cron: String, zone: String? = nil, local: TimeZone = .current) -> String {
+        description(cron, zone: zone, local: local, fallback: nil)
+    }
+
+    private static func description(_ cron: String, zone: String?, local: TimeZone, fallback custom: String?) -> String {
         let parts = cron.split(whereSeparator: \.isWhitespace).map(String.init)
         let suffix = zone.flatMap { value in
             value.isEmpty || TimeZone(identifier: value) == local ? nil : " " + value
         } ?? ""
-        let fallback = cron + suffix
+        let fallback = custom ?? (cron + suffix)
         guard parts.count == 5, parts[2] == "*", parts[3] == "*" else { return fallback }
         let minute = parts[0], hour = parts[1], day = parts[4].lowercased()
         func number(_ s: String, limit: Int) -> Int? {
@@ -76,6 +86,21 @@ public struct AutomationTrigger: Decodable, Identifiable, Sendable, Equatable {
     public let windowCount: Int?
     public let windowStart: Double?
     public let consecutiveFailures: Int?
+
+    private func label(_ value: String?) -> String? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty, value != id, value != cron else { return nil }
+        return value
+    }
+
+    public var displayTitle: String {
+        label(title) ?? label(text) ?? (routine ? "Routine" : "Webhook")
+    }
+
+    public var displayDetail: String? {
+        guard let text = label(text), text != displayTitle else { return nil }
+        return text
+    }
 
     public var routine: Bool { id.hasPrefix("r_") }
     public var pending: Bool { lastStatus == "pending" }

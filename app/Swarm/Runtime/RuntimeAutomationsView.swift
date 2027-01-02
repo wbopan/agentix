@@ -110,51 +110,6 @@ struct AutomationRefreshStatus: View {
     }
 }
 
-/// Counts and the list share the same snapshot, scope and archive rules.
-struct RuntimeAutomationCounts: View {
-    @Environment(AppModel.self) private var model
-    let store: AutomationStore
-    let open: () -> Void
-
-    var body: some View {
-        if store.failure != nil {
-            AutomationRefreshStatus(store: store)
-        } else if store.fetched != nil, model.loadedOnce || store.items.isEmpty || !model.boardIDs.isEmpty {
-            let items = store.visible(in: model)
-            Button(action: open) {
-                HStack {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 16) { counts(items) }
-                        VStack(alignment: .leading, spacing: 4) { counts(items) }
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption)
-                }
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .font(.subheadline)
-            .foregroundStyle(Color.ink2)
-            .padding(.horizontal, 4)
-            .accessibilityHint("Show automations")
-        }
-    }
-
-    @ViewBuilder
-    private func counts(_ items: [AutomationTrigger]) -> some View {
-        let routines = items.filter { $0.routine && !$0.ended(at: .now) }
-        let hooks = items.filter { !$0.routine }
-        let enabled = routines.filter(\.enabled).count
-        // A one-off schedule is disabled as soon as it fires, before its result arrives.
-        let pending = routines.filter { !$0.enabled && $0.pending }.count
-        let paused = routines.count - enabled - pending
-        let active = hooks.filter(\.enabled).count
-        let suffix = pending > 0 ? ", \(pending) pending" : ""
-        Text("Routines  \(enabled) active, \(paused) paused\(suffix)")
-        Text("Webhooks  \(active) active, \(hooks.count - active) paused")
-    }
-}
-
 struct AutomationRow: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
@@ -165,13 +120,9 @@ struct AutomationRow: View {
     var onChange: (() -> Void)?
     @State private var expanded = false
 
-    private var title: String {
-        if let title = trigger.title, !title.isEmpty { return title }
-        if let text = trigger.text, !text.isEmpty { return text }
-        return (trigger.routine ? "Routine " : "Webhook ") + String(trigger.id.prefix(10))
-    }
+    private var title: String { trigger.displayTitle }
     private var cadence: String? {
-        if let cron = trigger.cron { return RoutineScheduleFormat.cadence(cron, zone: trigger.timezone) }
+        if let cron = trigger.cron { return RoutineScheduleFormat.displayCadence(cron, zone: trigger.timezone) }
         if let at = trigger.at { return "Once, " + stamp(at) }
         return nil
     }
@@ -242,17 +193,13 @@ struct AutomationRow: View {
                     Text(trigger.lastReceivedAt.map { "Received " + stamp($0) } ?? "No events yet")
                 }
                 if expanded {
-                    if let text = trigger.text, !text.isEmpty, text != title {
+                    if let text = trigger.displayDetail {
                         model.agentText(text, size: 12.5).agentSpans()
                             .textSelection(.enabled)
                     }
                     if let count = trigger.windowCount, let start = trigger.windowStart, start > 0 {
                         Text("Events since \(stamp(start)): \(count)")
                     }
-                    Text(verbatim: [trigger.id, trigger.cron, trigger.timezone, trigger.lastStatus, trigger.lastEventId]
-                        .compactMap { $0 }.joined(separator: "\n"))
-                        .font(.system(size: 11, design: .monospaced))
-                        .textSelection(.enabled)
                 }
             }
             .font(.ui(size: 11.5))
@@ -272,6 +219,15 @@ struct AutomationRow: View {
                     if !trigger.tripped {
                         Button(trigger.enabled ? "Pause" : "Resume") { perform(trigger.enabled ? .pause : .resume) }
                             .disabled(trigger.path(for: trigger.enabled ? .pause : .resume, now: .now) == nil)
+                    }
+                    if let cron = trigger.cron {
+                        Button("Copy Schedule") {
+                            Pasteboard.string = [cron, trigger.timezone].compactMap { $0 }.joined(separator: " ")
+                            Haptics.copied()
+                        }
+                    }
+                    if let event = trigger.lastEventId {
+                        Button("Copy Last Event ID") { Pasteboard.string = event; Haptics.copied() }
                     }
                     Button("Copy ID") { Pasteboard.string = trigger.id; Haptics.copied() }
                 } label: {

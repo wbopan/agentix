@@ -21,7 +21,7 @@ func boundedInboxPreview(_ body: String, maxChars: Int = 240) -> String {
 }
 
 /// Prepare only what the reader opens. In particular, a long shell result should not be
-/// decoded and flattened to populate an invisible Fields tab, or diffed on every resize.
+/// decoded and flattened to populate invisible fields or diffed on every resize.
 @MainActor
 private final class PreparedTraceItem {
     let item: Item
@@ -29,7 +29,6 @@ private final class PreparedTraceItem {
     lazy var overview = TraceContentPresentation.overview(for: item, stripInbox: StepText.inbox)
     lazy var fields = TraceWireProperties.partition(item: item, stripInbox: StepText.inbox)
     lazy var raw = TraceWireProperties.itemJSON(for: item)
-    lazy var fieldsJSON = TraceWireProperties.rawJSONString(for: item, stripInbox: StepText.inbox)
 }
 
 extension StepText {
@@ -57,10 +56,10 @@ struct TraceItemReader: View {
     let sessionID: String
     let embedded: Bool
     var openFile: ((String) -> Void)?
+    var close: (() -> Void)?
 
     private enum ViewMode: String, CaseIterable, Identifiable {
-        case overview = "Overview"
-        case fields = "Fields"
+        case formatted = "Formatted"
         case raw = "Raw"
         var id: String { rawValue }
     }
@@ -91,7 +90,7 @@ struct TraceItemReader: View {
     @State private var requestID: UUID?
     @State private var incomplete = false
     @State private var retry = 0
-    @State private var mode: ViewMode = .overview
+    @State private var mode: ViewMode = .formatted
     @State private var showMoreFields = false
     @State private var expandedIDs: Set<String> = []
     @State private var copied = false
@@ -175,7 +174,7 @@ struct TraceItemReader: View {
                         .background(Color.bubble.opacity(0.65), in: .rect(cornerRadius: Corner.row))
                         .padding(.horizontal, embedded ? 18 : 16)
                         .padding(.vertical, 12)
-                } else if mode == .overview, let presentation = prepared.overview {
+                } else if let presentation = prepared.overview {
                     TraceOverviewContent(
                         item: current, content: presentation, openFile: openFile,
                         directory: current.tool?.cwd ?? model.details[sessionID]?.state.cwd ?? model.summary(sessionID)?.cwd
@@ -183,6 +182,7 @@ struct TraceItemReader: View {
                         .padding(.horizontal, embedded ? 18 : 16)
                         .padding(.vertical, 14)
                         .id(current.id)
+                    metadata(current, overview: presentation)
                 } else {
                     let partitioned = prepared.fields
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -235,6 +235,7 @@ struct TraceItemReader: View {
                     }
                     .padding(.horizontal, embedded ? 18 : 16)
                     .padding(.vertical, 6)
+                    metadata(current, overview: nil)
                 }
             }
             .id(current.id)
@@ -247,7 +248,7 @@ struct TraceItemReader: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color.paper)
+        .background(embedded ? Color.toolsCanvas : Color.paper)
         .navigationTitle(embedded ? "" : displayTitle)
         .toolbar {
             if !embedded {
@@ -259,7 +260,7 @@ struct TraceItemReader: View {
         }
         .onChange(of: current, initial: true) { _, _ in cached = prepared }
         .onChange(of: source) { _, _ in
-            mode = .overview
+            mode = .formatted
             fullItem = nil
             incomplete = false
             copied = false
@@ -289,36 +290,101 @@ struct TraceItemReader: View {
     }
 
     private func desktopHeader(current: Item) -> some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                if isLive { NativeSpinner(size: 11) }
-                Text(displayTitle)
-                    .font(.ui(size: 13, weight: .semibold))
-                    .foregroundStyle(isError ? Color.red : Color.primary)
-                    .lineLimit(1)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                stepTitle(current)
+                Spacer(minLength: 4)
+                inspectorControls(current)
             }
-            .layoutPriority(1)
-
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 7) {
-                    if let ts = current.ts, ts > 0 { Text(clockHMS(ts)) }
-                    if let secs = current.tool?.secs, secs >= 0 { Text(StepText.duration(secs)) }
-                }
-                Color.clear.frame(width: 0, height: 0)
+            VStack(alignment: .leading, spacing: 6) {
+                stepTitle(current)
+                inspectorControls(current)
             }
-            .font(.ui(size: 11))
-            .monospacedDigit()
-            .foregroundStyle(Color.ink2)
-            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Color.paper)
+    }
 
-            Spacer(minLength: 8)
+    private func stepTitle(_ current: Item) -> some View {
+        HStack(spacing: 7) {
+            if isLive { NativeSpinner(size: 11) }
+            Text(displayTitle)
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(Color.primary).lineLimit(1).truncationMode(.middle)
+            if let ts = current.ts, ts > 0 { Text(clockHMS(ts)).fixedSize() }
+            if let secs = current.tool?.secs, secs >= 0 { Text(StepText.duration(secs)).fixedSize() }
+            if let exit = TraceWireProperties.failureDetail(for: current).exit {
+                Text("Exit \(exit)").fontWeight(.medium)
+                    .foregroundStyle(exit == 0 ? Color.ink2 : Color.red).fixedSize()
+            } else if isError {
+                Text("Failed").foregroundStyle(Color.red)
+            }
+        }
+        .font(.ui(size: 11.5))
+        .foregroundStyle(Color.ink2)
+        .monospacedDigit()
+    }
 
+    private func inspectorControls(_ current: Item) -> some View {
+        HStack(spacing: 6) {
             modeToggle
             copyButton(current)
+            if let close {
+                Button(action: close) {
+                    Image(systemName: "sidebar.right")
+                        .frame(width: 26, height: 26)
+                        .hitArea(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Hide Inspector")
+                .help("Hide Inspector")
+            }
         }
-        .padding(.horizontal, ui(18))
-        .frame(height: ui(39))
-        .background(Color.paper)
+        .fixedSize()
+    }
+
+    private func metadata(_ current: Item, overview: TraceContentPresentation.Overview?) -> some View {
+        let detail = model.details[sessionID]
+        let owner = turn ?? detail.flatMap {
+            TraceLayout.build(from: $0.items, working: $0.state.working).turnsByItem[current.id]
+        }
+        let command: TraceContentPresentation.Command? = {
+            if case .command(let command) = overview { return command }
+            return nil
+        }()
+        let directory = command?.directory ?? current.tool?.cwd ?? detail?.state.cwd ?? model.summary(sessionID)?.cwd
+        let node = command?.node ?? API.machine(of: sessionID)
+        return VStack(alignment: .leading, spacing: 0) {
+            if let directory { metadataRow("Working directory", directory) }
+            if let node { metadataRow("Node", node) }
+            if let owner, let index = owner.steps.firstIndex(where: { $0.id == current.id }) {
+                metadataRow("Step", "Turn \(owner.number), \(index + 1) of \(owner.steps.count)")
+            }
+            if let command, current.tool?.output != nil {
+                let sizes = "\(command.stderr.utf8.count) B stderr, \(command.stdout.utf8.count) B stdout"
+                metadataRow("Output size", sizes)
+            } else if let output = current.tool?.output {
+                metadataRow("Output size", "\(output.utf8.count) B")
+            }
+        }
+        .padding(.horizontal, embedded ? 18 : 16)
+        .padding(.vertical, 12)
+    }
+
+    private func metadataRow(_ key: String, _ value: String) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(key).font(.ui(size: 12)).foregroundStyle(Color.ink2).fixedSize()
+                Spacer(minLength: 0)
+                Text(verbatim: value)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .multilineTextAlignment(.trailing).textSelection(.enabled)
+            }
+            .padding(.vertical, 9)
+            Divider()
+        }
     }
 
     private func phoneMetaSubbar(current: Item) -> some View {
@@ -353,34 +419,20 @@ struct TraceItemReader: View {
     }
 
     private var modeToggle: some View {
-        HStack(spacing: 1) {
-            ForEach(ViewMode.allCases) { opt in
-                let active = mode == opt
-                Button {
-                    withAnimation(reduceMotion ? nil : Motion.quick) { mode = opt }
-                } label: {
-                    Text(opt.rawValue)
-                        .lineLimit(1)
-                        .font(.ui(size: 10.5, weight: active ? .semibold : .medium))
-                        .foregroundStyle(active ? Color.primary : Color.ink2)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2.5)
-                        .background(active ? Color.paper : Color.clear, in: .rect(cornerRadius: Corner.mark))
-                        .hitArea(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(active ? .isSelected : [])
+        Picker("View", selection: $mode) {
+            ForEach(ViewMode.allCases) { option in
+                Text(option.rawValue).tag(option)
             }
         }
-        .padding(2)
-        .fixedSize(horizontal: true, vertical: false)
-        .background(Color.pillFill, in: .rect(cornerRadius: Corner.row))
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .fixedSize()
     }
 
     private func copyButton(_ current: Item) -> some View {
         Button {
             let prepared = cached.flatMap { $0.item == current ? $0 : nil } ?? PreparedTraceItem(current)
-            Pasteboard.string = mode == .fields ? prepared.fieldsJSON : prepared.raw
+            Pasteboard.string = prepared.raw
             Haptics.copied()
             withAnimation(reduceMotion ? nil : Motion.standard) { copied = true }
             Task {
@@ -390,14 +442,14 @@ struct TraceItemReader: View {
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(copied ? Color.green : Color.ink2)
+                .foregroundStyle(copied ? Color.accentColor : Color.ink2)
                 .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                 .frame(width: 26, height: 26)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(mode == .fields ? "Copy fields as JSON" : "Copy step as JSON")
-        .help(mode == .fields ? "Copy fields as JSON" : "Copy step as JSON")
+        .accessibilityLabel("Copy step as JSON")
+        .help("Copy step as JSON")
     }
 
     @ViewBuilder
@@ -574,7 +626,7 @@ struct TraceItemReader: View {
             Text(String(n))
                 .font(.system(size: 12, weight: isExit ? .semibold : .regular, design: .monospaced))
                 .monospacedDigit()
-                .foregroundStyle(isExit ? (n == 0 ? Color.green : Color.red) : Color.tokNumber)
+                .foregroundStyle(isExit ? (n == 0 ? Color.ink2 : Color.red) : Color.tokNumber)
                 .textSelection(.enabled)
         case .double(let d):
             Text(String(d))
