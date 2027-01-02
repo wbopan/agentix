@@ -231,7 +231,7 @@ final class SwarmWebView: WKWebView {
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
         guard canReplySelection else { return }
-        var items: [NSMenuItem] = [MenuAction.item("Reply", symbol: "arrowshape.turn.up.left") { [weak self] in
+        var items: [NSMenuItem] = [MenuAction.item("Reply".localized, symbol: "arrowshape.turn.up.left") { [weak self] in
             self?.onReplySelection?()
         }]
         for action in selectionActions {

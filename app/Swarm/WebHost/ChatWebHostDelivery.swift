@@ -22,43 +22,43 @@ extension ChatWebHost {
         case "http", "https":
             // An outside link already opens in the browser, so it has no second "Open in Browser".
             items = [
-                UIAction(title: "Open", image: UIImage(systemName: "safari")) { [weak self] _ in
+                UIAction(title: "Open".localized, image: UIImage(systemName: "safari")) { [weak self] _ in
                     guard let self else { return }
                     if let onAction { onAction(.openLink(url: url)) } else { PlatformApp.open(url) }
                 },
             ]
             if LinkRoute.opensInApp(url) {
-                items.append(UIAction(title: "Open in Browser", image: UIImage(systemName: "arrow.up.right.square")) { _ in
+                items.append(UIAction(title: "Open in Browser".localized, image: UIImage(systemName: "arrow.up.right.square")) { _ in
                     PlatformApp.open(url)
                 })
             }
             items += [
-                UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { _ in
+                UIAction(title: "Copy Link".localized, image: UIImage(systemName: "link")) { _ in
                     Pasteboard.copy(url)
                 },
-                UIAction(title: "Share…", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
+                UIAction(title: "Share…".localized, image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
                     self?.share(url)
                 },
             ]
         case "mailto":
             let address = String(url.absoluteString.dropFirst("mailto:".count)).components(separatedBy: "?")[0]
             items = [
-                UIAction(title: "New Mail", image: UIImage(systemName: "envelope")) { _ in PlatformApp.open(url) },
-                UIAction(title: "Copy Address", image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIAction(title: "New Mail".localized, image: UIImage(systemName: "envelope")) { _ in PlatformApp.open(url) },
+                UIAction(title: "Copy Address".localized, image: UIImage(systemName: "doc.on.doc")) { _ in
                     Pasteboard.string = address.removingPercentEncoding ?? address
                 },
             ]
         default:
             // file://, sidecar:// and the like: the page knows how to open them, so open means a tap.
             let copy = scheme == "file"
-                ? UIAction(title: "Copy Path", image: UIImage(systemName: "doc.on.doc")) { _ in
+                ? UIAction(title: "Copy Path".localized, image: UIImage(systemName: "doc.on.doc")) { _ in
                     Pasteboard.string = url.path(percentEncoded: false)
                 }
-                : UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { _ in
+                : UIAction(title: "Copy Link".localized, image: UIImage(systemName: "link")) { _ in
                     Pasteboard.string = url.absoluteString
                 }
             items = [
-                UIAction(title: "Open", image: UIImage(systemName: "arrow.up.forward.app")) { [weak self] _ in
+                UIAction(title: "Open".localized, image: UIImage(systemName: "arrow.up.forward.app")) { [weak self] _ in
                     self?.clickLink(url)
                 },
                 copy,

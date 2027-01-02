@@ -248,7 +248,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         plusButton.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: m.plusSymbol, weight: .regular)), for: .normal)
         plusButton.tintColor = .label
         plusButton.isPointerInteractionEnabled = true
-        plusButton.accessibilityLabel = "Add photos or files"
+        plusButton.accessibilityLabel = "Add photos or files".localized
         plusButton.showsMenuAsPrimaryAction = true
         plusButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
             done(self?.plusMenuItems() ?? [])
@@ -257,7 +257,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         toolbar.addSubview(plusButton)
 
         chipButton.addTarget(self, action: #selector(chipTapped), for: .touchUpInside)
-        chipButton.accessibilityLabel = "Model and effort"
+        chipButton.accessibilityLabel = "Model and effort".localized
         toolbar.addSubview(chipButton)
 
         progressButton.isHidden = true
@@ -297,9 +297,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
         voiceBar.isHidden = true
         content.addSubview(voiceBar)
-        voiceCancel.accessibilityLabel = "Cancel voice input"
-        voiceStop.accessibilityLabel = "Stop recording"
-        voiceSend.accessibilityLabel = "Stop and send"
+        voiceCancel.accessibilityLabel = "Cancel voice input".localized
+        voiceStop.accessibilityLabel = "Stop recording".localized
+        voiceSend.accessibilityLabel = "Stop and send".localized
         // The app's accent itself: `.tintColor` here would resolve against the button's own white tint
         // and draw a white circle under a white arrow.
         voiceSend.fill = Self.accent
@@ -1189,7 +1189,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             preferredStyle: .alert
         )
         alert.addTextField { field in
-            field.placeholder = "Reply"
+            field.placeholder = "Reply".localized
             field.text = ann.note
             field.clearButtonMode = .whileEditing
         }
@@ -1198,11 +1198,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                 self?.onEvent?(.previewImages(urls: ["swarm://draft/\(attID)"], index: 0))
             })
         }
-        alert.addAction(UIAlertAction(title: "Remove", style: .destructive) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: "Remove".localized, style: .destructive) { [weak self] _ in
             self?.removeAnnotation(id: id)
         })
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: "Cancel".localized, style: .cancel))
+        alert.addAction(UIAlertAction(title: "Save".localized, style: .default) { [weak self] _ in
             let nextNote = alert.textFields?.first?.text ?? ""
             self?.updateAnnotationNote(id: id, note: nextNote)
         })
@@ -1377,10 +1377,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         Motion.setVisible(continueButton, visible: nextContinue, offsetY: 0, scale: 0.86, animated: canAnimate)
         Motion.setVisible(actionButton, visible: nextAction, offsetY: 0, scale: 0.86, animated: canAnimate)
         switch kind {
-        case .send: actionButton.show(.send, label: "Send", animated: canAnimate)
-        case .stop: actionButton.show(.stop, label: "Stop", animated: canAnimate)
+        case .send: actionButton.show(.send, label: "Send".localized, animated: canAnimate)
+        case .stop: actionButton.show(.stop, label: "Stop".localized, animated: canAnimate)
         case .stopping: actionButton.show(.spinner(onAccent: false), label: "Stopping".localized, animated: canAnimate)
-        case .voice: actionButton.show(.voice, label: "Voice input", animated: canAnimate)
+        case .voice: actionButton.show(.voice, label: "Voice input".localized, animated: canAnimate)
         case .continueTurn: break
         }
         actionButton.isEnabled = kind == .send || kind == .stop || kind == .voice
@@ -1425,8 +1425,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     private func plusMenuItems() -> [UIMenuElement] {
         var items: [UIMenuElement] = [
-            UIAction(title: "Photos", image: UIImage(systemName: "photo")) { [weak self] _ in self?.onEvent?(.pickPhotos) },
-            UIAction(title: "Files", image: UIImage(systemName: "paperclip")) { [weak self] _ in self?.onEvent?(.pickFiles) },
+            UIAction(title: "Photos".localized, image: UIImage(systemName: "photo")) { [weak self] _ in self?.onEvent?(.pickPhotos) },
+            UIAction(title: "Files".localized, image: UIImage(systemName: "paperclip")) { [weak self] _ in self?.onEvent?(.pickFiles) },
         ]
         let inputs = VoiceInputDeviceManager.shared
         inputs.refresh()
@@ -1436,13 +1436,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             let choices = sources.map { uid, title in
                 UIAction(title: title, state: selected == uid ? .on : .off) { _ in inputs.select(uid: uid) }
             }
-            items.append(UIMenu(title: "Microphone", image: UIImage(systemName: "mic"), children: choices))
+            items.append(UIMenu(title: "Microphone".localized, image: UIImage(systemName: "mic"), children: choices))
         }
         let quote = quoteSectionHeight
         let visibleText = fieldHeightCache - quote
         let canExpand = !textView.text.isEmpty && min(textView.contentSize.height, textHeightLimit(expanded: true, quote: quote)) > visibleText + 1
         if expandedDraft || canExpand {
-            items.append(UIAction(title: expandedDraft ? "Collapse Composer" : "Expand Composer",
+            items.append(UIAction(title: expandedDraft ? "Collapse Composer".localized : "Expand Composer".localized,
                                   image: UIImage(systemName: expandedDraft ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")) { [weak self] _ in
                 guard let self else { return }
                 self.expandedDraft.toggle()
@@ -1450,13 +1450,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             })
         }
         if actionKind != .voice {
-            items.append(UIAction(title: "Voice input", image: UIImage(systemName: "waveform")) { [weak self] _ in
+            items.append(UIAction(title: "Voice input".localized, image: UIImage(systemName: "waveform")) { [weak self] _ in
                 self?.startVoice(hold: false, at: nil)
             })
         }
         if config.hasModels, let chip = config.chip {
             let subtitle = chip.effort.isEmpty ? chip.title : chip.title + " " + chip.effort
-            let model = UIAction(title: "Model", subtitle: subtitle, image: UIImage(systemName: chip.symbol)) { [weak self] _ in
+            let model = UIAction(title: "Model".localized, subtitle: subtitle, image: UIImage(systemName: chip.symbol)) { [weak self] _ in
                 guard let self else { return }
                 self.onEvent?(.modelPicker(self.panel.frame))
             }
@@ -1732,7 +1732,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         })
         remove.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
         remove.tintColor = .secondaryLabel
-        remove.accessibilityLabel = "Remove \(att.attachment.name)"
+        remove.accessibilityLabel = String(localized: "Remove \(att.attachment.name)")
         remove.frame = CGRect(x: tile.frame.maxX - 22, y: tile.frame.minY - 4, width: 26, height: 26)
         remove.addInteraction(UIPointerInteraction(delegate: CirclePointerDelegate.shared))
         container.addSubview(remove)
@@ -3044,7 +3044,7 @@ private final class AnnotationChipView: UIView {
         )
         dismissButton.tintColor = .tertiaryLabel
         dismissButton.isPointerInteractionEnabled = true
-        dismissButton.accessibilityLabel = "Remove annotation"
+        dismissButton.accessibilityLabel = "Remove annotation".localized
         dismissButton.accessibilityIdentifier = "composer-quote-dismiss"
         dismissButton.addTarget(self, action: #selector(dismissTapped), for: .touchUpInside)
         addSubview(dismissButton)
@@ -3220,7 +3220,7 @@ extension ComposerView: UIContextMenuInteractionDelegate, UIDragInteractionDeleg
                 },
             ]
             if isImage {
-                actions.append(UIAction(title: "Copy Image", image: UIImage(systemName: "doc.on.doc")) { _ in
+                actions.append(UIAction(title: "Copy Image".localized, image: UIImage(systemName: "doc.on.doc")) { _ in
                     if let img = UIImage(data: entry.attachment.data) ?? entry.thumb {
                         Pasteboard.copy(img)
                         Haptics.copied()
@@ -3229,12 +3229,12 @@ extension ComposerView: UIContextMenuInteractionDelegate, UIDragInteractionDeleg
             } else if entry.attachment.data.count <= 2_000_000,
                       let text = String(data: entry.attachment.data, encoding: .utf8),
                       !text.isEmpty {
-                actions.append(UIAction(title: "Copy Text", image: UIImage(systemName: "doc.on.doc")) { _ in
+                actions.append(UIAction(title: "Copy Text".localized, image: UIImage(systemName: "doc.on.doc")) { _ in
                     Pasteboard.string = text
                     Haptics.copied()
                 })
             }
-            actions.append(UIAction(title: "Share…", image: UIImage(systemName: "square.and.arrow.up")) { _ in
+            actions.append(UIAction(title: "Share…".localized, image: UIImage(systemName: "square.and.arrow.up")) { _ in
                 self?.shareDraftAttachment(id: attachmentID, sourceView: sourceView)
             })
             actions.append(UIAction(

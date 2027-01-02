@@ -508,7 +508,7 @@ private struct InlineReplyTextField: NSViewRepresentable {
         tv.textContainer?.containerSize = NSSize(width: tv.bounds.width, height: CGFloat.greatestFiniteMagnitude)
         tv.textContainer?.lineFragmentPadding = 0
         _ = tv.layoutManager
-        tv.setAccessibilityLabel("Reply")
+        tv.setAccessibilityLabel("Reply".localized)
         tv.applyReplyStyle(fontSize: fontSize, controlHeight: controlHeight)
         sync(tv, with: context.coordinator)
         scroll.documentView = tv
@@ -1005,7 +1005,7 @@ private struct InlineReplyTextField: UIViewRepresentable {
         tv.smartQuotesType = .no
         tv.smartDashesType = .no
         tv.writingToolsBehavior = .none
-        tv.accessibilityLabel = "Reply"
+        tv.accessibilityLabel = "Reply".localized
         tv.accessibilityIdentifier = "inline-reply-input"
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tv.setContentHuggingPriority(.defaultLow, for: .horizontal)

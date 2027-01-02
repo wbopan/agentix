@@ -849,7 +849,7 @@ struct ZoomableImageView: UIViewRepresentable {
             guard let image else { return nil }
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 var actions: [UIAction] = [
-                    UIAction(title: "Copy Image", image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIAction(title: "Copy Image".localized, image: UIImage(systemName: "doc.on.doc")) { _ in
                         if let onCopy = self?.onCopy {
                             onCopy()
                         } else {
@@ -859,7 +859,7 @@ struct ZoomableImageView: UIViewRepresentable {
                     },
                 ]
                 if let onSelectRegion = self?.onSelectRegion {
-                    actions.append(UIAction(title: "Select Region", image: UIImage(systemName: "viewfinder")) { _ in
+                    actions.append(UIAction(title: "Select Region".localized, image: UIImage(systemName: "viewfinder")) { _ in
                         onSelectRegion()
                     })
                 }

@@ -1980,7 +1980,7 @@ struct KeyboardHost: ViewModifier {
                 DraftReviewSheet(session: request.session).environment(model)
             }
             .iconPicker($keys.picking)
-            .textPrompt("Rename", isPresented: Binding(get: { keys.renaming != nil }, set: { if !$0 { keys.renaming = nil } }),
+            .textPrompt("Rename".localized, isPresented: Binding(get: { keys.renaming != nil }, set: { if !$0 { keys.renaming = nil } }),
                         text: $name, placeholder: "Name") {
                 let title = name.trimmingCharacters(in: .whitespaces)
                 if let id = keys.renaming { Task { await model.organize(id, ["title": title]) } }

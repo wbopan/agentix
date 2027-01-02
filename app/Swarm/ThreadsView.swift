@@ -712,8 +712,8 @@ private struct AttentionJump: View {
                     .glassControl(.circle)
             }
             .buttonStyle(.plain)
-            .help(title)
-            .accessibilityLabel(title)
+            .help(title.localized)
+            .accessibilityLabel(title.localized)
         }
     }
 }
@@ -747,7 +747,7 @@ private struct SidebarFoot: View {
         }
         .buttonStyle(.plain)
         .padHoverHighlight()
-        .accessibilityLabel(label)
+        .accessibilityLabel(label.localized)
     }
 }
 

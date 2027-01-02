@@ -823,7 +823,7 @@ private struct RawFold: View {
                 .hitArea(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(title)
+            .accessibilityLabel(title.localized)
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             FoldReveal(isExpanded: open) {
                 CodeBlock(code: json, lang: "json")

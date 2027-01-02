@@ -283,7 +283,7 @@ final class ComposerDownButton: UIControl {
         addInteraction(UIPointerInteraction(delegate: CirclePointerDelegate.shared))
         isAccessibilityElement = true
         accessibilityTraits = .button
-        accessibilityLabel = "Back to bottom"
+        accessibilityLabel = "Back to bottom".localized
     }
 
     @available(*, unavailable)

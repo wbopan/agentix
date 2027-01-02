@@ -61,6 +61,9 @@ function checkApp() {
   const strings = JSON.parse(read("app/Swarm/Localizable.xcstrings")).strings;
   const tags = OTHERS.map((lang) => (lang === "zh" ? "zh-Hans" : lang));
   const count = (s) => (s.match(/%@/g) ?? []).length;
+  // AppKit and UIKit take a String and never look it up.
+  const plain = new RegExp(String.raw`(?:MenuAction\.item\(|(?:NSMenuItem|UIAction|UIMenu|UIAlertAction|UIAlertController)\(title: |\.textPrompt\(|setAccessibilityLabel\(|(?:accessibilityLabel|placeholder|toolTip) = )${literal}(?!\.localized)`, "g");
+  for (const [, key] of text.matchAll(plain)) if (/[A-Za-z]{2}/.test(key.replace(/\\\([^()]*\)/g, ""))) problems.push(`app/Swarm: ${JSON.stringify(key)} needs .localized`);
   for (const key of shown) if (!strings[key]) problems.push(`app/Swarm/Localizable.xcstrings: missing ${JSON.stringify(key)}`);
   for (const [key, entry] of Object.entries(strings)) {
     if (!literals.has(key)) problems.push(`app/Swarm/Localizable.xcstrings: nothing uses ${JSON.stringify(key)}`);
