@@ -1,7 +1,7 @@
 import SwiftUI
 
 private extension RuntimePluginCheck {
-    var resultLabel: String { ok ? "Healthy" : RuntimeFormat.checkFailure(error) }
+    var resultLabel: String { (ok ? "Healthy" : RuntimeFormat.checkFailure(error)).localized }
 }
 
 /// Native Runtime > Plugins view: call-ordered plugin table/list with 7-day sparklines, failure
@@ -360,7 +360,7 @@ struct RuntimePluginDetailCards: View {
                 HStack(spacing: 8) {
                     Image(systemName: failed ? "exclamationmark.circle" : (plugin.enabled && ck?.ok == true ? "checkmark.circle" : "minus.circle"))
                         .foregroundStyle(failed ? Color.red : Color.ink2)
-                    Text(word)
+                    Text(word.localized)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(failed ? Color.red : Color.primary)
                     Spacer(minLength: 4)
