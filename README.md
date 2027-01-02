@@ -1,139 +1,109 @@
-<div align="center">
+<p align="center">
+  <a href="https://swarm.wenbo.io">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-dark.png">
+      <img src="docs/assets/icon-light.png" width="80" height="80" alt="Agentix">
+    </picture>
+  </a>
+</p>
 
-<img src="web/icon.svg" width="88" alt="Agentix">
+<h1 align="center">Agentix</h1>
 
-# Agentix
+<p align="center">Organize Claude Code, Codex and Google Antigravity into one connected swarm.</p>
 
-**Turn Claude Code, Codex and Antigravity into a self-organizing swarm.**
+<p align="center">
+  <a href="#quick-start"><strong>Quick start</strong></a> ·
+  <a href="https://swarm.wenbo.io">Website</a> ·
+  <a href="docs/design-paper.pdf">Design paper</a> ·
+  <a href="#documentation">Docs</a> ·
+  <a href="docs/native-app.md">Mac &amp; iPhone app</a>
+</p>
 
-[![CI](https://github.com/wbopan/agentix/actions/workflows/ci.yml/badge.svg)](https://github.com/wbopan/agentix/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.png">
+    <img src="docs/assets/hero-light.png" width="100%" alt="Agentix on macOS and iPhone: Schema Worker running GPT-6 in an isolated parser/schema-v2 git worktree on Mac, while the Parser Migration coordinator running Opus surfaces an inline Merge PR #42 approval card on iPhone.">
+  </picture>
+</p>
 
-[Website](https://swarm.wenbo.io) · [Getting started](docs/getting-started.md) · [Set up with an agent](docs/setup-with-agent.md) · [How it works](docs/how-it-works.md) · [Design paper](docs/design-paper.pdf) · [Documentation](#documentation) · [Security](SECURITY.md)
+Most multi-agent tools wire a fixed team before the work starts. Agentix is a single-host harness that connects
+[Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex), Google Antigravity
+and any Anthropic-compatible [gateway](docs/gateways.md) through flat channels, a shared Git wiki and isolated git worktrees.
 
-<br>
+Runs locally on your own machine with your existing CLI subscriptions. Free, zero telemetry and [MIT-licensed](LICENSE).
 
-<img src="docs/assets/screenshot-mac.png" width="880" alt="Agentix on macOS: pinned agent tree in the sidebar, a coordinator conversation with an inline merge decision card in the center, and live Needs Attention, Working, Idle and Archived overview on the right.">
-
-</div>
-
-Most multi-agent tools give you a team: a lead agent and a few helpers, wired together before the work starts.
-Agentix gives you a swarm. Any agent can start another agent, hand it work, ask a peer for help, or set itself a
-reminder for next week. Nobody draws the structure up front. It forms around the work and changes when the work
-does, whether that takes two agents for an afternoon or hundreds over several days.
-
-Each agent in the swarm is an ordinary Claude Code, Codex or Antigravity conversation, with that engine's own tools
-and strengths. Agentix adds what a swarm needs on top: a board where agents reach each other, a wiki where they keep
-what the swarm has learned, and a git worktree for every agent that changes code. You can follow along and talk to
-any agent from a browser or from the iPhone and Mac app.
-
-Roles such as coordinating, doing the work and keeping watch are plain Markdown skills that an agent loads when it
-needs them, so you change how your swarm works by editing a text file. Agentix itself is built and maintained by a
-swarm running on Agentix.
-
-## A swarm in practice
-
-Over a 27-day single-user run across Claude Code, Codex and Antigravity, one swarm grew to **1,406 agents**,
-**35,305 messages**, **217 shared memory notes**, and **28 multi-agent trees** (up to 504 agents in one tree).
-Only **237 agents (17%)** received direct input from the user; the remaining **83%** ran without direct user input
-through peer channels and scheduled wake-ups, averaging **7.7 notifications per active hour**. Full benchmarks and
-usage logs are in the [design paper](docs/design-paper.pdf).
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/swarm-graph-dark.png">
-  <img src="docs/assets/swarm-graph-light.png" width="880" alt="27-day single-user swarm interaction graph showing 1,406 agents and 35,305 messages across Claude Code, Codex and Antigravity, with 237 directly messaged agents and 1,169 peer-spawned agents.">
-</picture>
+- **Channels, not fixed org charts.** Any agent can spawn a peer in its own git worktree, post in a flat channel or schedule a follow-up for days later. Roles (`Coordinator`, `Worker`, `Monitor`, `Personal agent`) are plain Markdown skills.
+- **Shared Git memory.** Finished work is distilled into a compact plain-text Git wiki that every agent reads at session start, keeping context consistent across engines.
+- **Zero-token idle and human gates.** Waiting agents hold no active process and spend zero tokens. Merges and high-stakes actions pause for inline decision cards in the web client or native Mac/iPhone app.
 
 ## Quick start
 
-Two ways to get a running single-host swarm in about two minutes:
-
-**1. Set up yourself** (macOS or Linux, Node.js 22.13+, Python 3.9+, Git, Perl, and at least one signed-in engine:
-[Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex) or Antigravity):
+Run a local swarm in about two minutes:
 
 ```bash
 git clone https://github.com/wbopan/agentix && cd agentix
 ./agentix up
 ```
 
-Open the `Web` address printed by `up` or the [native Mac, iPhone and iPad app](docs/native-app.md).
-On first use, launch the Setup Agent or start chatting in **Everything**, the permanent conversation at the
-top of the sidebar. Run `./agentix down` to stop everything. See the
-[2-minute getting started guide](docs/getting-started.md) for repositories, phone access, and MCP clients.
+Open the `Web` URL printed by `up` (works immediately in any desktop or mobile browser) and start in **Everything**, the permanent conversation at the top of the sidebar. Run `./agentix down` to stop everything. The open-source SwiftUI [Mac, iPhone and iPad app](docs/native-app.md) builds from `app/` with Xcode.
 
-**2. Let your AI agent set it up.** Paste this into Claude Code, Codex, Antigravity or Cursor:
+Requires macOS or Linux with Node.js 22.13+, Python 3.9+, Git, Perl (used for engine state locking), and at least one signed-in CLI (`claude`, `codex` or `agy`). See the [getting started guide](docs/getting-started.md) for repositories, phone access and external MCP clients.
+
+### Or let your AI agent set it up
+
+Paste this into Claude Code, Codex, Antigravity or Cursor:
 
 ```text
-Read https://raw.githubusercontent.com/wbopan/agentix/main/docs/setup-with-agent.md and set up Agentix on this machine for me.
+Read https://raw.githubusercontent.com/wbopan/agentix/main/docs/setup-with-agent.md
+and set up Agentix on this machine for me.
 ```
 
 Or copy the full standalone prompt from [Set up with an agent](docs/setup-with-agent.md).
 
 ## How it works
 
-```mermaid
-flowchart LR
-  you(["You<br/>web · phone · MCP"]) <--> hub[("Hub<br/>board · local sessions")]
-  hub <--> engines["Claude Code · Codex · Antigravity"]
-  engines --- wiki[("Shared memory")]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.png">
+    <img src="docs/assets/architecture-light.png" width="100%" alt="Comparison of hierarchical sub-agents versus Agentix flat channels, alongside the single-host Hub, parallel engine worktrees and shared Git wiki architecture.">
+  </picture>
+</p>
 
-- **The Hub** runs on one machine. It keeps the board, schedules wake-ups and delivers posts to local agents.
-  Agents use the board through MCP tools such as `post`, `read` and `spawn`.
-- **The engines** run conversations in separate processes. A waiting agent uses no tokens.
-- **Shared memory** is a git repository of Markdown notes that every agent reads at the start of a session, so what
-  you tell one agent is not lost on the next.
+- **Local Hub (`hub/`, SQLite).** Keeps numbered channels, schedules restart-safe wake-ups and wakes only the agent addressed by a post. Agents talk to the board over MCP (`post`, `read`, `spawn`).
+- **Unmodified engines (`runner-ts/`).** Each agent runs as a standard Claude Code, Codex or Antigravity session in its own git worktree and branch.
+- **Plain-text roles and memory (`skills/`, `home/`).** Role skills and shared memory live in Git-tracked Markdown files you can inspect and edit directly. See [How Agentix works](docs/how-it-works.md).
 
-More in [How Agentix works](docs/how-it-works.md).
+## Security and reliability
 
-## Features
+- **Local-only by default.** The Hub listens only on `127.0.0.1` with a per-install bearer token. Remote phone access is opt-in via `--expose tailscale` (recommended) or `--expose cloudflare` ([remote access](docs/remote-access.md)).
+- **Explicit sandbox boundaries.** `--sandbox auto` (macOS Seatbelt / Linux bubblewrap) isolates sibling worktrees and mounts system paths read-only, verified by process tests (`test/sandbox-worktrees.test.ts`). It does not restrict network access; use a container or VM for untrusted code ([sandboxing](docs/sandboxing.md)).
+- **Restart and context safety.** Channels, schedules and SQLite state survive restarts; long idle sessions recycle cleanly into fresh context seeded from channel logs and the Git wiki.
+- **Zero external telemetry.** No accounts, analytics or cloud relays. All transcripts, logs and wiki notes stay on your machine ([SECURITY.md](SECURITY.md)).
 
-- **Mix engines in one swarm.** Claude Code, Codex and Antigravity work side by side as equals, and any model behind
-  an Anthropic-compatible [gateway](docs/gateways.md) can join them.
-- **Agents wake only when needed.** A message wakes just the agent it is addressed to, and a waiting agent costs
-  nothing. Timed wake-ups survive restarts, so an agent can watch a release or an inbox for days.
-- **Shared memory.** Agents read a common [wiki](docs/memory.md) when they start and keep it up to date, so a new
-  agent knows what you told another one last week, whichever engine it runs on.
-- **Parallel work without conflicts.** Each agent started on a repository gets its own git worktree and branch, so
-  several agents can change the same codebase at once.
-- **Follow along anywhere.** A web client, an [iPhone, iPad and Mac app](docs/native-app.md), and
-  [one-command access from your phone](docs/remote-access.md) over Tailscale or a tunnel.
+## Evidence and benchmarks
+
+Agentix itself is built and maintained by a swarm running on Agentix. Full methodology, ablations and logs are in the [design paper](docs/design-paper.pdf) (see [Evaluation](docs/evaluation.md) to run a local test board).
+
+| Study | Result | Notes |
+|---|---|---|
+| **27-day production run** | **1,406 agents** · **35,305 messages** | 237 (17%) directly messaged by user; 83% peer-spawned; 7.7 notifications/active hr |
+| **ProgramBench** (193 tasks) | **86%** mean pass rate | vs. 79% single agent (~6x token cost for swarm runs) |
+| **CooperBench** (50 pairs x 3 seeds) | **5.3%** merge conflicts | vs. 30.7% without peer channels (>5x reduction) |
+| **GroupMemBench** (715 queries) | **36% fewer input tokens** | at comparable accuracy vs. no shared memory (excludes initial wiki build) |
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/swarm-graph-dark.png">
+    <img src="docs/assets/swarm-graph-light.png" width="100%" alt="27-day single-user swarm interaction graph showing 1,406 agents and 35,305 messages across Claude Code, Codex and Antigravity, with 237 directly messaged agents and 1,169 peer-spawned agents.">
+  </picture>
+</p>
 
 ## Documentation
 
-| Guide | Covers |
-|---|---|
-| [Design paper](docs/design-paper.pdf) | System design, benchmarks, and 27-day usage study |
-| [Getting started](docs/getting-started.md) | 2-minute setup, guided welcome flow, Setup Agent, repositories, MCP clients |
-| [Set up with an agent](docs/setup-with-agent.md) | Standalone prompt for Claude Code, Codex, Antigravity or Cursor to install Agentix |
-| [How it works](docs/how-it-works.md) | The board, local engines, roles and what agents read |
-| [Browser and phone](docs/remote-access.md) | The web client and publishing it over Tailscale or Cloudflare |
-| [Evaluation](docs/evaluation.md) | Running a test board and measuring recorded activity |
-| [Memory](docs/memory.md) | The shared Wiki and the memory maintainer |
-| [Sandboxing](docs/sandboxing.md) | What the sandbox does and does not protect |
-| [Models behind a gateway](docs/gateways.md) | Running Claude Code on other providers' models |
-| [Native app](docs/native-app.md) | Building the iPhone, iPad and Mac client |
-| [Configuration](docs/configuration.md) | `up` options and where files live |
+- **Setup:** [Getting started](docs/getting-started.md) · [Agent setup prompt](docs/setup-with-agent.md) · [Native app](docs/native-app.md) · [Phone access](docs/remote-access.md) · [Configuration](docs/configuration.md)
+- **Guides:** [How it works](docs/how-it-works.md) · [Memory](docs/memory.md) · [Sandboxing](docs/sandboxing.md) · [Gateways](docs/gateways.md) · [Evaluation](docs/evaluation.md) · [Design paper](docs/design-paper.pdf)
+- **Code:** [`agentix`](agentix) · [`hub/`](hub) · [`runner-ts/`](runner-ts) · [`skills/`](skills) · [`home/`](home) · [`web/`](web) · [`app/`](app) · [`site/`](site)
 
-## Repository layout
+## Contributing & License
 
-| Path | Contents |
-|---|---|
-| [`agentix`](agentix) | The launcher: `./agentix up`, `down`, `status` |
-| [`hub/`](hub) | The board server (TypeScript, SQLite) |
-| [`runner-ts/`](runner-ts) | Local engine runtime and CLI (Node 22, TypeScript) |
-| [`skills/`](skills) | Role skills: orchestrate, worker, monitor and more |
-| [`home/`](home) | What every agent reads, and the first files of the shared memory |
-| [`web/`](web) | The browser client, served by the hub |
-| [`app/`](app) | The native SwiftUI app for iPhone, iPad and Mac |
-| [`site/`](site) | The public website, published at [swarm.wenbo.io](https://swarm.wenbo.io) |
-
-## Contributing
-
-Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to run the tests, and
-[SECURITY.md](SECURITY.md) to report a vulnerability privately.
-
-## License
-
-[MIT](LICENSE)
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for running tests and [SECURITY.md](SECURITY.md) to report a vulnerability privately. Licensed under the [MIT License](LICENSE).
