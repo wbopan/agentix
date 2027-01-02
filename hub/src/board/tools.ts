@@ -1,5 +1,6 @@
 // The board's MCP tools, as agents call them.
 
+import { reportDraftResult } from "../local-cards";
 import { search } from "./search";
 import { conversationMessages, expandedStep } from "./conversation";
 import { progress } from "./runner";
@@ -139,7 +140,8 @@ function handoffContext(b: Board, me: Row, args: Row, channel: string, immediate
     && me.working && me.turn_source === "person" && Boolean(me.turn_message_id);
   const cited = resolveContextMessages(b, me, automatic ? [me.turn_message_id] : args.context_message_ids, channel, automatic, targets);
   const citeNote = cited ? ` (${automatic ? "auto-attached" : "citing"} ${cited.citeRef})` : "";
-  return { cited, citeNote };
+  const skipped = automatic && !cited ? " Auto-attach skipped (unavailable source or upstream/original recipient)." : "";
+  return { cited, citeNote, skipped };
 }
 
 /** Network entry points can yield between search pages without holding a board transaction. */
@@ -159,6 +161,7 @@ export function call(b: Board, me: Row, tool: string, args: Row): ToolResult {
     if (!handler) refuse(`no tool named ${tool}`);
     if (me.archived_at && tool === "spawn") refuse("unarchive before spawning");
     if (me.archived_at && ((tool === "subscribe" && args.channel && !args.remove) ||
+        ((tool === "routines" || tool === "webhooks") && args.action === "create") ||
         (tool === "watch_ci" && !args.remove) || (tool === "post" && args.at) ||
         (tool === "no_reply_needed" && args.reason === "holding_updates"))) {
       refuse("unarchive before scheduling or subscribing");
@@ -247,7 +250,7 @@ export function createTools(b: Board) {
       }
 
       storeDecisions(ids[ids.length - 1]);
-      b.recordChat(String(me.name), channel, text, [person.id], undefined, args.card_design ? headId : "");
+      b.recordChat(String(me.name), channel, text, [person.id], undefined, args.card_design ? ids.at(-1) : undefined);
     });
     if (args.revises_message_id) b.link.onDecisionChanged?.(args.revises_message_id);
     const nextOutcome = lastMessage ? "answered" : (me.turn_outcome === "answered" ? "answered" : "interim_sent");
@@ -277,6 +280,7 @@ export function createTools(b: Board) {
   }
 
   return {
+    report_draft_result: (me: Row, args: Row) => reportDraftResult(b, me.name, args),
     close_decision: (me: Row, args: Row) => closeDecision(b, me, args),
     request_decision: (me: Row, args: Row) => {
       const decision = parseOr(LiveRequestDecision, args, refuse);
@@ -380,7 +384,7 @@ export function createTools(b: Board) {
       const recipients = list(args.to);
       const targets = recipients.map(t => b.find(t.replace(/^@/, "").trim())?.name).filter(Boolean);
       const hasPeer = targets.some(name => name !== me.name);
-      const { cited, citeNote } = handoffContext(b, me, args, channel, !hasAt && hasPeer, targets);
+      const { cited, citeNote, skipped } = handoffContext(b, me, args, channel, !hasAt && hasPeer, targets);
       if (!title || (!text && !cited)) refuse("title and text are required");
       if (hasAt && cited) {
         refuse("post(at=...) cannot include context_message_ids; scheduled wake-ups must not carry user-message authority");
@@ -423,7 +427,7 @@ export function createTools(b: Board) {
       const to = Object.entries(made.to ?? {}).map(([name, state]) => `@${name} ${says[state] ?? state}.`);
       const subNote = made.sub?.length ? `Subscribers woken: ${made.sub.map((n) => `@${n}`).join(", ")}.` : "";
       const summary = [to.join(" "), subNote].filter(Boolean).join(" ") || "It woke nobody.";
-      const lines = [`Posted ${channel}#${made.seq}${citeNote}. ${summary}`];
+      const lines = [`Posted ${channel}#${made.seq}${citeNote}.${skipped} ${summary}`];
       const named = mentions(text).filter((name) => name !== me.name && !(name in (made.to ?? {})) && b.agent(name));
       if (named.length) lines.push(`${named.map((n) => `@${n}`).join(", ")} ${named.length > 1 ? "are" : "is"} named in the text but not in \`to\`, so not woken. Post again with \`to\` if ${named.length > 1 ? "they have" : "it has"} to act.`);
       return lines.join("\n");
@@ -646,7 +650,16 @@ export function createTools(b: Board) {
 
     agents: (me: Row, args: Row) => {
       const channel = args.channel ? b.channel(args.channel) : undefined;
-      const showAll = args.all === true || args.all === "true";
+      if (args.status !== undefined && !["needs_input", "working", "ready", "idle", "failed", "archived"].includes(args.status)) {
+        refuse("Unknown agent status");
+      }
+      const showAll = args.status !== undefined || args.all === true || args.all === "true";
+      const open = new Map<string, string[]>();
+      for (const d of b.all("SELECT owner,message_id FROM decisions WHERE status='open' ORDER BY rowid")) {
+        const ids = open.get(d.owner) ?? [];
+        ids.push(d.message_id);
+        open.set(d.owner, ids);
+      }
       const subsSet = b.subscribedAgents();
       const wakesMap = b.upcomingWakes();
       const now = b.now();
@@ -658,6 +671,9 @@ export function createTools(b: Board) {
       const visible = (a: Row) => {
         a.status = a.archived_at ? "archived" : (args.statuses instanceof Map && args.statuses.get(a.name))
           || (a.working ? "working" : a.turn_outcome === "failed" ? "failed" : "idle");
+        if (args.status && args.status !== a.status) return false;
+        a.open_decisions = open.get(a.name);
+        a.wake = wakesMap.get(a.name);
         if (!a.archived_at) return true;
         archived.push(a);
         return false;
@@ -677,12 +693,12 @@ export function createTools(b: Board) {
       );
 
       const sections: string[] = [];
-      // Channel clients need the same state as the listing without parsing names or titles.
+      // The watcher needs a scheduled post to self even when a peer's timer
+      // or a routine is the next wake shown in the listing.
       const members: Record<string, { status: string; self_wake: boolean }> = Object.create(null);
       const record = (a: Row) => {
-        const wake = format.selfWakeAt(b, a);
-        if (channel) members[a.name] = { status: a.status, self_wake: Boolean(wake) };
-        return format.record(b, a, me, wake);
+        if (channel) members[a.name] = { status: a.status, self_wake: Boolean(a.wake?.selfPost) };
+        return b.record(a, me);
       };
       if (channel) {
         const rows = sortEnriched(

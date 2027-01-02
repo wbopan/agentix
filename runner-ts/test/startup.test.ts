@@ -83,6 +83,39 @@ it("keeps the local Hub responsive while loading 835 titles", async () => {
   });
 });
 
+it("refreshes model defaults per account on the next session list", async () => {
+  const f = setup();
+  const projects = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"));
+  mkdirSync(projects, { recursive: true });
+  const accounts = ["claude-code", "claude-alpha", "claude-alpha", "claude-bravo"];
+  const sessions = accounts.map((account, i) => {
+    const id = "chat-" + i;
+    writeFileSync(join(projects, id + ".jsonl"), '{"type":"user","message":{"content":"hello"}}\n');
+    return [id, { account, cwd: f.home }];
+  });
+  writeFileSync(join(f.state, "claude.json"), JSON.stringify(Object.fromEntries(sessions)));
+  writeFileSync(join(f.state, "claude-models.json"), JSON.stringify({
+    models: [{ id: "sonnet@medium", name: "Sonnet" }], model: "sonnet@medium",
+  }));
+  const select = (id: string) => {
+    const gateway = { base_url: "https://gateway.example.test/v1", model: "sample" };
+    const path = join(f.state, "claude-accounts.json");
+    writeFileSync(path + ".next", JSON.stringify([{ id: "claude-code" }, { id, gateway }]));
+    renameSync(path + ".next", path);
+  };
+  const models = async (base: string) => {
+    const res = await fetch(base + "/v1/sessions");
+    expect(res.status).toBe(200);
+    const { sessions } = await res.json() as { sessions: { id: string; model: string }[] };
+    return sessions.sort((a, b) => a.id.localeCompare(b.id)).map(s => s.model);
+  };
+  select("claude-alpha");
+  const { base } = await f.runner();
+  expect(await models(base)).toEqual(["sonnet@medium", "opus@high", "opus@high", "sonnet@medium"]);
+  select("claude-bravo");
+  expect(await models(base)).toEqual(["sonnet@medium", "sonnet@medium", "sonnet@medium", "opus@high"]);
+});
+
 async function expectStartupReset(base: string) {
   // The initial SSE reset follows a complete load. No earlier list event
   // should expose just the sessions that happened to finish first.

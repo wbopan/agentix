@@ -51,6 +51,20 @@ export const BOARD_LIVE_FRESH_MS = 1_500;
 export const BOARD_LIVE_WAIT_MS = 1_500;
 export const BOARD_LIVE_STALE_MAX_MS = 30_000;
 
+// A manual marker belongs to the session, independent of runner read and
+// notification watermarks. An older in-flight read cannot erase a newer mark.
+export function manualUnread(h: Hub): Map<string, number> {
+  return new Map(h.board.all("SELECT session, marked_at FROM manual_unread").map(r => [r.session, r.marked_at]));
+}
+
+export function markUnread(h: Hub, id: string) {
+  if (!h.board.bySession(id) && !h.local?.hasTranscript(id) && !h.archive.owner(id)) return json({ error: "Unknown session" }, 404);
+  h.board.sql.exec("INSERT OR REPLACE INTO manual_unread(session,marked_at,revision) VALUES(?,?,?)",
+    id, h.board.now(), crypto.randomUUID());
+  h.broadcastEvent({ type: "list" });
+  return json({ ok: true, session_id: id, manual_unread: true });
+}
+
 /** Builds the sidebar session list from Board's authoritative pin tree, enriched with live runner summaries and imported history. */
 export function buildSessionList(h: Hub, list: Row | null, head: number): Row {
   const summaryById = new Map<string, Row>();
@@ -66,6 +80,7 @@ export function buildSessionList(h: Hub, list: Row | null, head: number): Row {
 
   const home = h.appState.homeAgent();
   const pinned = h.board.pinnedAgents();
+  const markers = manualUnread(h);
   const subsSet = h.board.subscribedAgents();
   const wakesMap = h.board.upcomingWakes();
   const idsBySession = h.board.idsBySession();
@@ -100,6 +115,7 @@ export function buildSessionList(h: Hub, list: Row | null, head: number): Row {
       waiting_on_you: waitingOnYou,
       updated,
       sort_at: sortAt,
+      manual_unread: markers.has(sid),
       unread_at: Number(base.unread_at) || 0,
       read_at: Number(base.read_at) || 0,
       preview: String(base.preview ?? a.brief_title ?? ""),
@@ -110,7 +126,7 @@ export function buildSessionList(h: Hub, list: Row | null, head: number): Row {
       pin_order: pinOrder,
       pin_folded: pinFolded,
       has_subs: subsSet.has(String(a.name)),
-      next_wake: wakesMap.get(String(a.name))?.at ?? base.next_wake ?? null,
+      next_wake: wakesMap.get(String(a.name))?.at ?? null,
     };
     flatSessions.push(row);
     if (pin === "toplevel") {
@@ -219,8 +235,10 @@ export async function sessionPeers(h: Hub, id: string): Promise<PeerAgent[]> {
     }
   }
 
+  const markers = manualUnread(h);
   for (const p of peers) {
     if (!p.session || p.archived_at) continue;
+    if (markers.has(p.session)) p.manual_unread = true;
     if (askingSet.has(p.session)) {
       p.state = "asking";
       p.pose = "asking";
@@ -509,7 +527,7 @@ export async function sessionDetail(h: Hub, request: Request, sid: string, url: 
         seq: 0,
         has_older: items.length > 0 ? hasOlder : false,
         oldest_id: items.length > 0 ? String(items[0].id) : null,
-        session: shell,
+        session: { ...shell, manual_unread: !!h.board.one("SELECT 1 FROM manual_unread WHERE session=?", sid) },
       });
     }
   }
@@ -525,11 +543,13 @@ export async function sessionDetail(h: Hub, request: Request, sid: string, url: 
   const needsOfflineArtifacts = !machineHdr && Boolean(h.env.STATE);
   const lineage = limit === 1 ? [] : h.board.retiredLineage(sid);
 
-  if (!needsOfflineArtifacts && lineage.length === 0) return response;
+  const marked = !!h.board.one("SELECT 1 FROM manual_unread WHERE session=?", sid);
+  if (!marked && !needsOfflineArtifacts && lineage.length === 0) return response;
 
   const page = await objectOf(response);
   if (!page?.session) return json(page ?? {}, response.status);
 
+  if (marked) page.session.manual_unread = true;
   if (needsOfflineArtifacts) {
     const arts = await h.artifacts.listArtifacts(sid, artifactKeysFor(h, sid));
     if (arts.length) page.session.artifacts = arts;

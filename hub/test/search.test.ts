@@ -78,6 +78,27 @@ it("repairs derived search drift and follows edits, recent activity and recycled
   }
   expect(JSON.parse(await call("search_conversations", { query: "weekly", include_current: true, limit: 2 })))
     .toMatchObject([{ source_id: "work#2100" }, { source_id: "work#2099" }]);
+  // The MCP tool identifies partial matches. HTTP search stays literal.
+  const partial = { query: "weekly report missing", include_current: true, source: "post", limit: 1 };
+  expect(await search(partial.query)).toEqual([]);
+  expect(JSON.parse(await call("search_conversations", partial))).toMatchObject([
+    { source_id: "work#2100", matched_terms: ["weekly", "report"], partial: true },
+  ]);
+  expect(JSON.parse(await call("search_conversations", { ...partial, query: "旧记 missing", source: "transcript" })))
+    .toMatchObject([{ id: "past", matched_terms: ["旧记"] }]);
+  expect(JSON.parse(await call("search_conversations", { ...partial, channel: "elsewhere" }))).toEqual([]);
+  db.exec(`UPDATE sessions SET summary=json_set(summary,'$.title','weekly') WHERE id='past'`);
+  expect(JSON.parse(await call("search_conversations", {
+    query: partial.query, include_current: true, limit: 1,
+  }))).toMatchObject([{ source_id: "work#2100", matched_terms: ["weekly", "report"] }]);
+  await call("request_decision", { question: "Plan?", options: [{ label: "Orchard" }, { label: "Grove" }],
+    attached_outputs: [{ kind: "file", title: "Appendix", ref: "~/gardening.pdf" }] });
+  await call("post_widget", { text: "Review", widget: { type: "draft", channel: "Email",
+    recipient: "Nursery", subject: "Seedlings", body: "privateletter" } });
+  for (const q of ["Orchard", "Appendix", "gardening", "Nursery", "Seedlings"]) {
+    expect(await search(q, "&source=body")).toMatchObject([{ id: "current", source: "message" }]);
+  }
+  expect(await search("privateletter", "&source=body")).toEqual([]);
   const keys = () => db.prepare("SELECT doc,key FROM search_keys ORDER BY doc").all();
   const before = keys();
   await host.close();

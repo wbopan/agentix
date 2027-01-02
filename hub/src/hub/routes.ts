@@ -204,7 +204,22 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
         forwardUrl.searchParams.set("also", sameMachine.join(","));
       }
     }
-    const response = await sessions.one(h, request, parts[1], forwardUrl, copied);
+    const marker = request.method === "POST" && parts[0] === "sessions" && parts.length === 3;
+    if (marker && parts[2] === "unread") return sessions.markUnread(h, parts[1]);
+    const revision = marker && parts[2] === "read"
+      ? h.board.one("SELECT revision FROM manual_unread WHERE session=?", parts[1])?.revision : null;
+    let response = await sessions.one(h, request, parts[1], forwardUrl, copied);
+    // A pinned board session can exist before the local engine writes its
+    // first transcript. In that case the Hub owns the only read marker.
+    if (revision && response.status === 404 && h.local && !h.local.hasTranscript(parts[1])
+        && !h.archive.owner(parts[1]) && h.board.bySession(parts[1])?.machine === h.local.machine) {
+      void response.body?.cancel();
+      response = json({ ok: true, session_id: parts[1] });
+    }
+    if (revision && response.ok) {
+      h.board.sql.exec("DELETE FROM manual_unread WHERE session=? AND revision=?", parts[1], revision);
+      h.broadcastEvent({ type: "list" });
+    }
     if (request.method === "GET" && parts[0] === "sessions" && parts.length === 3 && parts[2] === "info" && response.ok) {
       const info = await objectOf(response);
       if (info) {

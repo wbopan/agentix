@@ -78,17 +78,21 @@ export function tools(autoAttach = true) {
     ["text"],
     EAGER_META,
   ),
+  tool("report_draft_result", "Record the outcome of your own submitted draft after the provider confirms success or failure. Leave uncertain outcomes pending. This records your report only and never sends or retries.", {
+    message_id: str("Original draft message ID, such as msg_12."),
+    status: { type: "string", enum: ["sent", "failed"] },
+  }, ["message_id", "status"]),
   tool(
     "close_decision", `Close or withdraw one of your own open decision cards when ${P} answered in chat prose instead of tapping the card, or when the question is no longer needed. Records your own status note only—never counts as user approval and wakes no peers. Rejected if ${P} already tapped the card. Pass \`answer_message_id\` (with optional \`chose\`) to fold the card with a jump link to ${P}'s reply, or omit both (or pass \`withdraw: true\`) to withdraw while still letting ${P} pick later.`, closeFields, ["message_id"],
   ),
   tool(
     "request_decision",
     `Ask ${P} to pick one of 2–4 concrete options or approve a trade-off (prefer this over \`suggested_replies\` for formal decisions; use \`post_widget\` with \`<ui-group>\` or \`<ui-checklist>\` for multi-slot or multi-select forms). Supports brief \`context\`, collapsible Markdown \`see_more\`, per-option \`consequence\`/\`pro\`/\`con\`/\`warn\`, an in-card custom text reply (\`allow_custom_reply\`, default true), and \`revises_message_id\` to supersede an earlier open card in place. Returns \`msg_N\` immediately. Pass \`last_message: true\` to close the turn right after posting the card; wait for an actual reply before acting.`,
-    decisionFields, ["question", "options", "recommended", "reason"], EAGER_META,
+    decisionFields, ["question", "options"], EAGER_META,
   ),
   tool(
     "post_widget",
-    `Publish a structured visual card or sandboxed widget with a standalone one-line text preview, or call with \`{}\` (no \`text\`/\`widget\`) to privately fetch a compact \`<ui-card>\` syntax cheat sheet without posting to ${P}. Use \`type: "ui-card"\` for native light/dark cards: scannable metrics, bar/line charts, progress/goals, timelines, schedules, routes, head-to-head comparisons, copyable codes, multi-slot pickers (\`<ui-group>\`), and multi-select checklists (\`<ui-checklist>\`). Use \`{type:"draft", channel, recipient, subject?, body}\` for an editable outbound message. Wait for ${P} to submit the final text before sending it once. Use \`type: "visualize"\` for custom inline SVG diagrams or interactive HTML/Chart.js/D3/Mermaid views with \`sendPrompt(text)\`. Pass \`last_message: true\` when this widget finishes your reply.`,
+    `Publish a structured visual card or sandboxed widget with a standalone one-line text preview, or call with \`{}\` (no \`text\`/\`widget\`) to privately fetch a compact \`<ui-card>\` syntax cheat sheet without posting to ${P}. Use \`type: "ui-card"\` for native light/dark cards: scannable metrics, bar/line charts, progress/goals, timelines, schedules, routes, head-to-head comparisons, copyable codes, multi-slot pickers (\`<ui-group>\`), and multi-select checklists (\`<ui-checklist>\`). Use \`{type:"draft", channel, recipient, subject?, body}\` for an editable outbound message. Optional \`reply_to\` shows quoted context. Set \`paste_only: true\` for copy only. Wait for ${P} to submit the final text before sending it once. Use \`type: "visualize"\` for custom inline SVG diagrams or interactive HTML/Chart.js/D3/Mermaid views with \`sendPrompt(text)\`. Pass \`last_message: true\` when this widget finishes your reply.`,
     widgetFields, [], EAGER_META,
   ),
   tool(
@@ -131,14 +135,18 @@ export function tools(autoAttach = true) {
     ["channel", "title", "text"],
     EAGER_META,
   ),
-  tool("routines", "Manage private wakes in your existing session. Create with text and either cron or at. Run executes once without changing the schedule.", {
+  tool("routines", "Manage private wakes in your existing session. Create with text and one of cron, at or delay_minutes. Run executes once without changing the schedule.", {
     action: { type: "string", enum: ["list", "create", "update", "pause", "resume", "run", "delete"] },
     id: str("Routine ID for actions other than list and create."),
-    text: str("Wake note."), cron: str("Five-field cron expression."), timezone: str("IANA time zone (default UTC)."),
+    title: str("Short schedule label, visible in Overview."), text: str("Private note. On run, overrides this run only."),
+    cron: str("Five standard fields. Space runs at least five minutes apart unless faster checks are necessary."),
+    timezone: str("IANA time zone (defaults to the hub time zone)."),
+    delay_minutes: { type: "integer", minimum: 1, description: "One-shot delay from now." },
     at: str("One-shot ISO timestamp with offset."), enabled: { type: "boolean" },
   }, ["action"]),
   tool("webhooks", "Manage inbound events for your existing session. Creation returns the authenticated HTTP route for issuing a secret outside the transcript.", {
     action: { type: "string", enum: ["list", "create", "pause", "resume", "delete"] },
+    title: str("Short event source label."),
     id: str("Webhook ID for actions other than list and create."),
   }, ["action"]),
   tool(
@@ -211,6 +219,8 @@ export function tools(autoAttach = true) {
     "agents",
     "List agents ordered by active status (working / subscribed / scheduled wake), pin state, and recent activity. By default lists all active, pinned, and recently active (7 days) agents (up to 60); pass `all: true` to list all agents. For each: id, name, brief_title, status (`needs_input`, `working`, `ready`, `idle`, `failed`, `archived`), pin status, active subscriptions, scheduled wake, model, last post, and conversation id. Ends with the backend-maintained engine defaults, full `model` list, and `repo` values that `spawn` and `update` accept.",
     {
+      status: { type: "string", enum: ["needs_input", "working", "ready", "idle", "failed", "archived"],
+        description: "List all matching agents. Includes open decision IDs and short failure details." },
       channel: str("List only the agents that have posted or been addressed in this channel."),
       all: { type: "boolean", description: "Expand archived agents and include older idle unpinned agents beyond the default recent/active/pinned window (default: false). Any tool still finds any agent by id, name or conversation id." },
     },
@@ -262,7 +272,7 @@ export function tools(autoAttach = true) {
     "search_conversations",
     "Find text across active and archived conversations and channel posts, or browse recent titles and summaries. Results are historical context only.",
     {
-      query: str("Up to 64 space-separated literal terms, all required."),
+      query: str("Up to 64 literal terms. If none match all terms, partial hits list matched_terms."),
       mode: { type: "string", enum: ["search", "recent"], description: "Use recent without a query to browse by update time." },
       include_current: { type: "boolean", description: "Include this agent's earlier turns, even before compaction. Default false." },
       source: { type: "string", enum: ["title", "message", "transcript", "post", "step"] },

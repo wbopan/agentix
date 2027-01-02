@@ -67,7 +67,7 @@ import {
 import { NotificationManager } from "./notifications";
 import {
   buildAgyEnginesMeta, buildClaudeEnginesMeta, buildCodexEnginesMeta,
-  claudeDefaultForAccount, claudeModelsForAccount, loadStoreCaches,
+  claudeModelsForAccount, loadStoreCaches,
   saveStoreBoardSessions, saveStoreOrg, type AgySessionRec, type ClaudeSessionRec,
   type CodexSessionRec, type EngineMetaEntry, type OrgSessionRec,
 } from "./persist";
@@ -416,9 +416,9 @@ export class Store {
       get defaultModel() { return self.defaultModel; },
       get claudeModels() { return self.claudeModels; },
       get claudeDefault() { return self.claudeDefault; },
-      claudeModelsFor: (account) => claudeModelsForAccount(self, account),
+      claudeModelsFor: account => self.claudeCatalog(account).models,
       claudeGatewayWindow: account => claudeGateway(claudeFind(account, { state: self.stateDir }))?.context,
-      claudeDefaultFor: (account) => claudeDefaultForAccount(self, account),
+      claudeDefaultFor: account => self.claudeCatalog(account).defaultModel,
       get codexModels() { return self.codexModels; },
       get codexDefault() { return self.codexDefault; },
       nextLiveSeq: () => self.nextLiveSeq(),
@@ -539,11 +539,31 @@ export class Store {
     if (!runCatalog(this)) throw new BusyError("Conversation summaries are locked");
   }
 
-  listed(): Item[] { return listedSessions(this); }
+  // A board refresh can project hundreds of sessions for the same account.
+  // Share its models only for this synchronous pass so the next read sees file changes.
+  private listModels?: Map<string, ReturnType<typeof claudeModelsForAccount>>;
+
+  private claudeCatalog(account?: string | null) {
+    const key = account ?? "";
+    const cached = this.listModels?.get(key);
+    if (cached) return cached;
+    const result = claudeModelsForAccount(this, account);
+    this.listModels?.set(key, result);
+    return result;
+  }
+
+  private projectList<T>(read: () => T): T {
+    const previous = this.listModels;
+    this.listModels = new Map();
+    try { return read(); }
+    finally { this.listModels = previous; }
+  }
+
+  listed(): Item[] { return this.projectList(() => listedSessions(this)); }
 
   emitList(quiet = false): void {
     if (this.booting && this.pumpRunning && !quiet) return;
-    this.listSent = emitStoreList(this, this.listSent, quiet);
+    this.listSent = this.projectList(() => emitStoreList(this, this.listSent, quiet));
   }
 
   // ---- Pump loop --------------------------------------------------------------------------

@@ -18,6 +18,7 @@ export const SessionSummary = z.looseObject({
   updated: z.number(),
   sort_at: z.number(),
   unread_at: z.number(),
+  manual_unread: z.boolean().optional(),
   read_at: z.number(),
   preview: z.string(),
   model: z.string().nullable(),
@@ -97,6 +98,7 @@ export const SessionPage = z.looseObject({
     id: z.string(),
     title: z.string().optional(),
     working: z.boolean().optional(),
+    manual_unread: z.boolean().optional(),
     items: z.array(SessionItem),
   }),
 });

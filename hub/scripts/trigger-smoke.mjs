@@ -2,7 +2,7 @@
 // Inject engine outcomes at the embedded engine boundary. Takes up to a minute.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
+import { on, once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,11 +52,14 @@ async function wake() {
   return m;
 }
 async function check(frame) {
+  // A turn can emit the next wake and its acknowledgement in the same IPC
+  // read. Queue both before sending so a one-shot listener cannot miss the ack.
+  const replies = on(child, "message", { signal: deadline, close: ["exit"] });
   child.send(frame);
-  while (true) {
-    const [reply] = await once(child, "message", { signal: deadline });
+  for await (const [reply] of replies) {
     if (reply.type === "processed") return;
   }
+  throw new Error("Hub exited before acknowledging the runner frame");
 }
 const agents = () => db.prepare("SELECT name,session_id FROM agents ORDER BY name").all();
 try {
@@ -120,7 +123,14 @@ try {
   assert.equal((await post(1, 200)).duplicate, true);
   const retry = await wake();
   assert.equal(retry.text, event.text);
-  assert.equal(JSON.parse(db.prepare("SELECT taken FROM agents WHERE name='observer'").get().taken).trigger_id, hook.id);
+  // Dispatch can reach the parent over IPC before the Hub commits the turn.
+  // Check deduplication during the retry and wait for that request before reading SQLite.
+  assert.equal((await post(1, 200)).duplicate, true);
+  const active = db.prepare("SELECT working, turn, taken FROM agents WHERE name='observer'").get();
+  assert.equal(active.working, 1);
+  assert.equal(active.turn, retry.turn);
+  assert.equal(JSON.parse(active.taken).trigger_id, hook.id);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM inbox WHERE trigger_id=?").get(hook.id).n, 0);
   console.log("undelivered hook after restart: same trigger, same private input, duplicate suppressed");
   for (let i = 2; i <= 10; i++) await post(i, 202);
   assert.equal((await post(1, 200)).duplicate, true);

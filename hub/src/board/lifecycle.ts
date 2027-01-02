@@ -68,6 +68,7 @@ function clearWork(b: Board, current: Row, archiving: boolean) {
   const subs = Number(b.one("SELECT count(*) AS n FROM subscriptions WHERE agent = ?", current.name)?.n) || 0;
   const later = Number(b.one("SELECT count(*) AS n FROM later WHERE sender = ?", current.name)?.n) || 0;
   const inbox = Number(b.one("SELECT count(*) AS n FROM inbox WHERE agent = ?", current.name)?.n) || 0;
+  b.sql.exec("DELETE FROM inbox WHERE trigger_id IN (SELECT 'alert:' || id FROM routines WHERE agent=?)", current.name);
   b.sql.exec("UPDATE routines SET enabled=0, next_run_at=NULL, last_status=CASE WHEN last_status='pending' THEN 'cancelled' ELSE last_status END WHERE agent=?", current.name);
   b.sql.exec("UPDATE webhooks SET enabled=0 WHERE agent=?", current.name);
   b.sql.exec("DELETE FROM ci_watches WHERE agent = ?", current.name);
@@ -89,6 +90,12 @@ function clearWork(b: Board, current: Row, archiving: boolean) {
     AND NOT EXISTS (SELECT 1 FROM agents WHERE archived_at = 0 AND name != ?
       AND coalesce(nullif(channel, ''), name) = ?)`, channel, current.name, channel);
   b.sql.exec("DELETE FROM later WHERE sender = ?", current.name);
+  // A draft removed from the queue was never given to its sender. A dispatched
+  // draft may already have been sent, so leave that outcome to the owner.
+  if (inbox) b.sql.exec(`UPDATE draft_receipts SET status='cancelled' WHERE id IN (
+    SELECT d.id FROM draft_delivery d JOIN user_messages u ON u.id=d.id
+    JOIN inbox i ON i.message_id=d.message_ref AND i.agent=u.agent
+    WHERE i.agent=? AND d.status='sending')`, current.name);
   b.sql.exec("DELETE FROM inbox WHERE agent = ?", current.name);
   // Keep another sender's scheduled post and other recipients, but do not let a
   // pre-archive timer wake this agent after it has reopened.

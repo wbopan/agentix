@@ -4,7 +4,6 @@
 import { type EngineInfo } from "@agentix/protocol";
 import { agyAccounts } from "../engines/agy";
 import { claudeAccount, claudeAccounts, claudeFamily, claudeGateway, gatewayModel, gatewayModels } from "../engines/claude";
-import { type Item } from "../transcript/shape";
 import { CODEX_DEFAULT_MODEL, codexAccounts, codexCuratedModels } from "../engines/codex";
 import { modelId } from "../engines/common";
 import { readJson, writeJsonAtomic } from "../env/fsx";
@@ -166,14 +165,11 @@ export interface EngineMetaEntry {
   model: string | null;
 }
 
-export function claudeModelsForAccount(store: Store, account?: string | null): Item[] | null {
+export function claudeModelsForAccount(store: Store, account?: string | null) {
   const acc = claudeAccount(account, { state: store.stateDir });
-  return claudeGateway(acc) ? gatewayModels(acc) : store.claudeModels;
-}
-
-export function claudeDefaultForAccount(store: Store, account?: string | null): string | null {
-  const acc = claudeAccount(account, { state: store.stateDir });
-  return claudeGateway(acc) ? gatewayModel(null) : store.claudeDefault;
+  return claudeGateway(acc)
+    ? { models: gatewayModels(acc), defaultModel: gatewayModel(null) }
+    : { models: store.claudeModels, defaultModel: store.claudeDefault };
 }
 
 export function buildClaudeEnginesMeta(store: Store): EngineMetaEntry[] {

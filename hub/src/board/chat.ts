@@ -41,15 +41,20 @@ export function nextChat(b: Board, name: string, subs: Row[], pending: Set<numbe
   }
   if (!batches.size) return [];
   const ids = [...batches].sort((a, b) => a - b).slice(0, PAGE);
-  const rows = b.all("SELECT * FROM posts WHERE chat_batch > 0 AND chat_batch IN (SELECT value FROM json_each(?))", JSON.stringify(ids))
+  // Older chat posts stored their decision id in the title. Join this exact
+  // delivery so an unreleased card from a newer turn cannot leak into it.
+  const rows = b.all(`SELECT p.*, d.message_id AS open_decision FROM posts p
+      LEFT JOIN decisions d ON d.message_id=coalesce(p.decision_id,p.title) AND d.owner=p.sender AND d.status='open'
+      WHERE p.chat_batch>0 AND p.chat_batch IN (SELECT value FROM json_each(?)) ORDER BY p.seq`, JSON.stringify(ids))
     .filter(p => pending.has(p.seq) || eligible.some(s => matchesChat(s, p)));
-  // Only surface IDs attached to this delivery. A newer turn may still be private.
+  const seen = new Set<string>();
   for (const row of rows) {
-    if (!/^msg_[1-9]\d*$/.test(row.title)) continue;
-    if (b.one("SELECT 1 FROM decisions WHERE message_id=? AND owner=? AND status='open'", row.title, row.sender)) {
-      row.open_decision = row.title;
-    }
     row.title = "";
+    if (seen.has(row.sender)) continue;
+    seen.add(row.sender);
+    row.user_chat_at = b.one(`SELECT p.ts FROM mentions m JOIN posts p ON p.seq=m.seq
+      WHERE m.name=? AND p.sender=? AND p.channel=? ORDER BY m.seq DESC LIMIT 1`,
+      row.sender, person.id, row.channel)?.ts;
   }
   return rows;
 }

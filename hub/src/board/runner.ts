@@ -1,7 +1,8 @@
 // What runners report: hello, sessions, steps and the end of turns, and resuming turns a restart cut short.
 
 import type { HubMessage, BoardMessage, Hello, OwnEnd, TurnEnd } from "@agentix/protocol";
-import { activeTrigger, finishTrigger, retryableTrigger } from "./triggers";
+import { carryUnread } from "./recycle";
+import { activeTrigger, finishTrigger, reportToSpawner, retryableTrigger } from "./triggers";
 import type { Board } from "./board";
 import { buildReplyGateBounce, extractSentAtMessageId, stripHiddenBlocks } from "../messages";
 import { cut, person, say } from "../text";
@@ -32,8 +33,9 @@ export function maybeNudgeUnclosedTurn(b: Board, a: Row, stop: string): boolean 
   const lastErr = String(a.turn_last_send_err || "").trim();
   const kind = lastErr ? "reply_errored" : outcome === "interim_sent" ? "interim_sent" : "silent_turn";
   const bounce = buildReplyGateBounce(kind, person.name, lastErr);
-  // Clear `taken` before sending the bounce so an undelivered bounce never rewinds already-consumed posts/inbox.
-  b.sql.exec("UPDATE agents SET taken = NULL WHERE name = ?", a.name);
+  // The original input is consumed. Carry only its failure routing into the
+  // board reminder, including private events that must still notify the spawner.
+  const reminderSource = source === "self" && reportToSpawner(a) ? "board" : source;
   const sent = b.link.send(String(a.machine), {
     type: "send", agent: a.name, turn: Number(a.turn) + 1, engine: a.engine, cwd: a.cwd, model: a.model,
     ...(a.repo ? { repo: a.repo } : {}),
@@ -41,8 +43,8 @@ export function maybeNudgeUnclosedTurn(b: Board, a: Row, stop: string): boolean 
   });
   if (!sent) return false;
   b.sql.exec(
-    "UPDATE agents SET working = 1, turn = turn + 1, stopped_at = 0, taken = NULL, closed_turn = 0, closed_at = NULL, turn_nudge_count = ?, turn_last_send_err = '' WHERE name = ?",
-    nudges + 1, a.name,
+    "UPDATE agents SET working = 1, turn = turn + 1, stopped_at = 0, taken = NULL, closed_turn = 0, closed_at = NULL, turn_nudge_count = ?, turn_last_send_err = '', turn_source = ?, turn_targets = ? WHERE name = ?",
+    nudges + 1, reminderSource, a.turn_targets, a.name,
   );
   b.step(String(a.name), "system", null, bounce, null);
   return true;
@@ -79,6 +81,14 @@ export function parseResumes(raw: unknown, now: number): number[] {
 
 export function restoreTaken(b: Board, agent: string, raw: unknown): void {
   const t = JSON.parse(String(raw));
+  // Preserve only the restart notice and its delivery context. The original
+  // input may have triggered external actions before the interruption.
+  if (t.resume) {
+    const { text, trigger, ...context } = t.resume;
+    b.sql.exec("INSERT INTO inbox (agent, text, ts, private_wake, trigger_id, resume) VALUES (?, ?, ?, 1, ?, ?)",
+      agent, text, b.now(), trigger, JSON.stringify(context));
+    return;
+  }
   b.sql.exec("UPDATE agents SET delivered = ? WHERE name = ?", t.delivered, agent);
   if (t.chatIds?.length) {
     const pending = new Set<number>(JSON.parse(b.agent(agent)!.pending_chat));
@@ -119,15 +129,14 @@ export function resumeNotice(reason: "runner_restart" | "agy_restart", attempt: 
   );
 }
 
-/** Handles a turn cut short by a runner/machine restart or an engine (`agy restarted`) crash.
- *  Manually stopped turns are never resumed; exceeding AUTO_RESUME_MAX within AUTO_RESUME_WINDOW
- *  stops auto-resuming, records a visible error, and bounces back only to `turn_targets`. */
+/** Retain the trigger only while resuming an interrupted turn. Otherwise a
+ *  subsequent direct chat could overwrite its cancellation or failure. */
 export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart" | "agy_restart"): boolean {
   b.sql.exec("UPDATE agents SET working = 0, stopped_at = 0, turn_message_id = '' WHERE name = ?", a.name);
   if (Number(a.stopped_at) > 0) {
     finishTrigger(b, activeTrigger(a), "cancelled");
     b.finishChat(a.name);
-    b.sql.exec("UPDATE agents SET turn_targets = '[]' WHERE name = ?", a.name);
+    b.sql.exec("UPDATE agents SET taken = NULL, turn_targets = '[]', turn_outcome = 'stopped' WHERE name = ?", a.name);
     return false;
   }
   const now = b.now();
@@ -135,7 +144,7 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
   const limit = b.policies.autoResumeMax;
   if (recent.length >= limit) {
     finishTrigger(b, activeTrigger(a), "interrupted");
-    b.sql.exec("UPDATE agents SET turn_outcome = 'failed', resumes = ? WHERE name = ?", JSON.stringify(recent), a.name);
+    b.sql.exec("UPDATE agents SET taken = NULL, turn_outcome = 'failed', resumes = ? WHERE name = ?", JSON.stringify(recent), a.name);
     const why = reason === "agy_restart" ? say("引擎进程重启", "an engine restart") : say("机器或服务重启", "a machine or service restart");
     const msg = limit === 0 ? say(
       `回合因${why}中断，自动续跑已关闭。请检查当前进度后手动继续。`,
@@ -202,7 +211,7 @@ export function acceptDirectInput(b: Board, reserved: ReservedUserChat, item?: R
 function startOwnTurn(b: Board, a: Row, messageId = ""): void {
   const keepStop = Number(a.stopped_at) > 0 && b.now() - Number(a.stopped_at) < STOP_GRACE;
   b.sql.exec(
-    "UPDATE agents SET working = 2, turn_message_id = ?, stopped_at = ?, closed_turn = 0, closed_at = NULL, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person' WHERE name = ?",
+    "UPDATE agents SET working = 2, last_error = '', turn_message_id = ?, stopped_at = ?, closed_turn = 0, closed_at = NULL, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person' WHERE name = ?",
     messageId, keepStop ? a.stopped_at : 0, a.name,
   );
 }
@@ -297,6 +306,9 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
     if (reply && (m.type === "own_end" || (m.type === "turn_end" && m.turn === a.turn))) reply.closed = true;
     return;
   }
+  // A direct turn reuses the last board turn number. Check ownership before
+  // dispatching even a session-only frame, so a replay cannot open or end it.
+  if (m.type === "turn_end" && (a.working !== 1 || m.turn !== a.turn)) return;
   if (!m.agent) {
     if (m.type === "own_end") {
       if (!a.working) return b.finishChat(a.name);
@@ -311,11 +323,13 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       } else {
         b.sql.exec("UPDATE agents SET working = 0, turn_message_id = '', stopped_at = 0, retries = 0, retry_at = 0, taken = NULL, turn_targets = '[]', recycle_pending = '' WHERE name = ?", a.name);
         recordTurnStats(b, String(a.name), m);
-        const fresh = b.agent(a.name)!;
         if (m.stop !== "error" && m.stop !== "cancelled") {
-          nudged = maybeNudgeUnclosedTurn(b, fresh, String(m.stop ?? "end_turn"));
+          nudged = maybeNudgeUnclosedTurn(b, a, String(m.stop ?? "end_turn"));
         } else {
           b.sql.exec("UPDATE agents SET turn_outcome = ? WHERE name = ?", m.stop === "cancelled" ? "stopped" : "failed", a.name);
+          if (m.stop === "error") {
+            b.bounceError(a, `@${a.name}'s turn failed`, `@${a.name}'s turn failed: ${cut(String(m.error ?? "unknown error"), 300)}`);
+          }
         }
       }
       if (!nudged) {
@@ -357,6 +371,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
         "UPDATE agents SET session_id = ?, context_used = 0, local_busy = 0, recycle_pending = '', messaging_active = 1 WHERE name = ?",
         m.session_id, a.name,
       );
+      if (a.session_id === recycledFrom) carryUnread(b, recycledFrom, m.session_id);
       b.step(a.name, "system", null, summary, `recycle:${recycledFrom}:${b.now()}`);
     } else {
       b.sql.exec(
@@ -434,14 +449,13 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       b.sql.exec("UPDATE agents SET turn_outcome = 'pending' WHERE name = ?", a.name);
     }
   } else if (m.type === "turn_end") {
-    if (m.turn !== a.turn) return;
     let retrying = false;
     if (m.stop === "cancelled") b.finishChat(a.name);
     const trigger = activeTrigger(a);
     // Routine delivery failures count toward the breaker. Accepted events and
     // breaker notices still need delivery when the runner refused the turn.
     if (m.stop === "error" && m.undelivered && a.taken && (!trigger || retryableTrigger(b, trigger))) {
-      b.sql.exec("UPDATE agents SET working = 0, turn_message_id = '', stopped_at = 0, recycle_pending = '' WHERE name = ?", a.name);
+      b.sql.exec("UPDATE agents SET working = 0, taken = NULL, turn_message_id = '', stopped_at = 0, recycle_pending = '' WHERE name = ?", a.name);
       restoreTaken(b, a.name, a.taken);
       const retries = Number(a.retries) + 1;
       const error = cut(String(m.error ?? "unknown error"), 300);
@@ -490,9 +504,8 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
     } else {
       b.sql.exec("UPDATE agents SET working = 0, turn_message_id = '', stopped_at = 0, taken = NULL, turn_targets = '[]', recycle_pending = '' WHERE name = ?", a.name);
       recordTurnStats(b, String(a.name), m);
-      const fresh = b.agent(a.name)!;
       if (m.stop !== "cancelled") {
-        const nudged = maybeNudgeUnclosedTurn(b, fresh, String(m.stop ?? "end_turn"));
+        const nudged = maybeNudgeUnclosedTurn(b, a, String(m.stop ?? "end_turn"));
         if (nudged) return;
         b.finishChat(a.name);
       } else {

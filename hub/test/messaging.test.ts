@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { Board, closedTurnError } from "../src/board";
 import { acceptDirectInput } from "../src/board/runner";
 import { normalizeSuggestedReplies as validateSuggestedReplies } from "@agentix/protocol";
-import { extractSentAtMessageId, splitMessageBubbles, stripHiddenBlocks } from "../src/messages";
+import { buildReplyGateBounce, extractSentAtMessageId, splitMessageBubbles, stripHiddenBlocks } from "../src/messages";
 import { isVisiblePageItem } from "../src/archive";
 import { seedHistory } from "./history-fixtures";
 import { testHub } from "./node-host";
@@ -736,6 +736,8 @@ it("publishes open IDs at turn end, protects ownership and records closures sile
   expect(t.board.agent("child")?.working).toBe(0);
   expect(t.sent.at(-1)).toMatchObject({ agent: "lead", text: expect.stringContaining("Open decision: msg_2") });
   expect(t.sent.at(-1).text).not.toContain("msg_1");
+  expect(t.board.all("SELECT title FROM posts WHERE sender='child' AND chat_batch>0")).toEqual([{ title: "" }, { title: "" }]);
+  expect(t.call("lead", "agents").text).toContain("open_decision: msg_2");
   for (const ids of [["msg_1"], ["msg_2", "msg_2"], ["msg_2", "msg_999"]]) {
     expect(t.call("lead", "send_message", { text: "Review", decision_ids: ids }).isError).toBe(true);
   }
@@ -752,4 +754,23 @@ it("publishes open IDs at turn end, protects ownership and records closures sile
   expect(t.call("child", "close_decision", { message_id: "msg_2" }).isError).toBe(false);
   expect(t.board.head("child")).toBe(n);
   expect(t.sent).toHaveLength(before);
+});
+
+it("publishes neutral cards with supporting files and all reply gate exits", () => {
+  const t = setup();
+  startAgent(t.board, { name: "lead", text: "Compare", model: "claude-code/opus" });
+  const output = { kind: "file", ref: "~/report.pdf", title: "Report" };
+  const args = { question: "Which?", options: [{ label: "模".repeat(35) }, { label: "B" }], attached_outputs: [output] };
+  expect(tools().find(tool => tool.name === "request_decision")!.inputSchema.required).toEqual(["question", "options"]);
+  expect(t.call("lead", "request_decision", { ...args, recommended: 0 }).text).toContain("reason");
+  expect(t.call("lead", "request_decision", { ...args, last_message: true, notify: false }).isError).toBe(false);
+  const [message] = t.board.userMessages("lead");
+  expect(message.attached_outputs).toEqual([output]);
+  expect(message.card_design).not.toHaveProperty("pick_button_id");
+  expect(message.notify).toBe(false);
+  for (const kind of ["silent_turn", "interim_sent", "reply_errored"] as const) {
+    const bounce = buildReplyGateBounce(kind, "User", "Invalid action");
+    for (const name of ["send_message", "request_decision", "post_widget"]) expect(bounce).toContain(name + "(last_message=true)");
+    if (kind === "reply_errored") expect(bounce).toContain("Invalid action");
+  }
 });

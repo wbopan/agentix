@@ -11,7 +11,7 @@
 // - session/cancel (notification) ends the running prompt with stopReason "cancelled".
 // - FAKE_LOG: optional file path to append every received JSON-RPC method+params as JSONL.
 // - FAKE_AGY_APPEND=1: advertises _meta.antigravity.systemPrompt.append = true in agentCapabilities.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const out = (m) => process.stdout.write(JSON.stringify(m) + "\n");
@@ -34,6 +34,14 @@ const update = (sessionId, upd) => out({ jsonrpc: "2.0", method: "session/update
 async function prompt(id, params) {
   const sid = params.sessionId;
   const text = (params.prompt || []).map((b) => b.text || "").join("");
+  if (text.includes("READ_FIXTURE") && process.env.FAKE_READ_FILE) {
+    const path = process.env.FAKE_READ_FILE;
+    update(sid, { sessionUpdate: "tool_call", toolCallId: "read", status: "in_progress",
+      title: "Read", kind: "read", rawInput: { file_path: path } });
+    const body = readFileSync(path, "utf8");
+    update(sid, { sessionUpdate: "tool_call_update", toolCallId: "read", status: "completed",
+      content: [{ type: "content", content: { type: "text", text: body } }] });
+  }
   // AGY transfers the outstanding RPC to the newest immediate input. A failed
   // generation can leave that RPC pending even after the terminal SQLite step.
   if (text.startsWith("AGY_HOLD")) {

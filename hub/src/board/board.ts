@@ -55,21 +55,12 @@ export class Board {
     return new Set(this.all("SELECT agent FROM subscriptions UNION SELECT agent FROM ci_watches WHERE expires>?", this.now()).map((r) => String(r.agent)));
   }
 
-  /** Earliest upcoming scheduled wake (unix seconds + title) per recipient agent name. */
-  upcomingWakes(): Map<string, { at: number; title: string }> {
-    const wakes = new Map<string, { at: number; title: string }>();
-    for (const row of this.all("SELECT recipients, at, title FROM later WHERE at > ? ORDER BY at", this.now())) {
-      let recipients: string[] = [];
-      try { recipients = JSON.parse(String(row.recipients)); } catch { continue; }
-      for (const raw of recipients) {
-        const cleaned = String(raw).replace(/^@/, "").trim();
-        const name = this.find(cleaned)?.name ?? cleaned;
-        if (name && !wakes.has(name)) {
-          wakes.set(name, { at: Math.round(Number(row.at) / 1000), title: String(row.title ?? "").trim() });
-        }
-      }
-    }
-    return wakes;
+  resolveRecipients(to: string[]): string[] {
+    return to.map(t => t.replace(/^@/, "").trim()).filter(Boolean).map(t => this.find(t)?.name ?? t);
+  }
+
+  upcomingWakes(rows = triggers.scheduledRows(this)) {
+    return triggers.upcomingWakes(rows);
   }
 
   agent(name: string): Row | undefined { return this.one("SELECT * FROM agents WHERE name = ?", name); }
@@ -186,15 +177,16 @@ export class Board {
   /** Appends a post and wakes whoever it is addressed to, and whoever subscribes to it. An @name in the text
    *  calls nobody. Channel-only posts skip broadcast and wildcard subscriptions, including on replay.
    *  Returns its number in the channel, each addressee's state before waking, and any subscribers woken. */
-  post(sender: string, channel: string, title: string, text: string, to: string[], self = false, cited?: ResolvedContext, delivery: "normal" | "silent" | "channel" = "normal"): { seq: number; to?: Record<string, string>; sub?: string[] } {
+  post(sender: string, channel: string, title: string, text: string, to: string[], self = false, cited?: ResolvedContext, delivery: "normal" | "silent" | "channel" | "direct" = "normal"): { seq: number; to?: Record<string, string>; sub?: string[] } {
     const n = this.head(channel) + 1;
     const channelOnly = delivery === "channel";
+    const directOnly = delivery === "direct";
     const citeText = cited?.cite ?? "";
     const citeRef = cited?.citeRef ?? "";
     const citeItems = cited?.items?.length ? JSON.stringify(cited.items) : "";
     const seq: number = this.one(
       "INSERT INTO posts (channel, n, sender, title, text, cite, cite_ref, cite_items, ts, silent, channel_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
-      channel, n, sender, title, text, citeText, citeRef, citeItems, this.now(), delivery === "silent" ? 1 : 0, channelOnly ? 1 : 0,
+      channel, n, sender, title, text, citeText, citeRef, citeItems, this.now(), delivery === "silent" || directOnly ? 1 : 0, channelOnly ? 1 : 0,
     )!.seq;
     if (cited) {
       for (const item of cited.items) {
@@ -206,9 +198,9 @@ export class Board {
     if (delivery === "silent") return { seq: n };
     const states: Record<string, string> = {};
     const wake: string[] = [];
-    const ids = to.map((t) => t.replace(/^@/, "").trim()).filter(Boolean).map((t) => this.find(t)?.name ?? t);
+    const ids = this.resolveRecipients(to);
     const explicit = new Set(ids);
-    if (!channelOnly && ablation.has("broadcast")) {
+    if (!directOnly && !channelOnly && ablation.has("broadcast")) {
       for (const r of this.all("SELECT agent FROM seen WHERE channel = ? AND agent NOT IN (?, ?) ORDER BY agent", channel, sender, person.id)) ids.push(String(r.agent));
     }
     for (const name of new Set(ids)) {
@@ -225,7 +217,7 @@ export class Board {
     }
     const timer = self && wake.length === 1 && wake[0] === sender;
     if (timer) this.sql.exec("UPDATE posts SET silent = 1 WHERE seq = ?", seq);
-    const subWake = timer ? [] : this.matchingSubscribers(channel, sender, new Set([sender, ...wake]), channelOnly);
+    const subWake = timer || directOnly ? [] : this.matchingSubscribers(channel, sender, new Set([sender, ...wake]), channelOnly);
     // Defer only the wake for an ordinary report to the automatic follower. Another trigger
     // can still deliver this direct mention immediately. Cited user requests always wake now.
     if (!self && !cited && wake.length) {
@@ -245,13 +237,13 @@ export class Board {
 
   /** Records a user <-> agent dialogue turn in the agent's channel. The user's direct messages never wake the target
    *  agent again (it already received the message natively), but do wake matching subscribers. Returns `channel#n`. */
-  recordChat(sender: string, channel: string, text: string, to: string[], skipWake?: string, title = ""): string {
+  recordChat(sender: string, channel: string, text: string, to: string[], skipWake?: string, decisionId?: string): string {
     const trimmed = text.trim();
     if (!trimmed || !channel) return "";
     const n = this.head(channel) + 1;
     const seq: number = this.one(
-      "INSERT INTO posts (channel, n, sender, title, text, ts, chat_batch) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING seq",
-      channel, n, sender, title, trimmed, this.now(), sender === person.id ? 0 : -1,
+      "INSERT INTO posts (channel, n, sender, decision_id, text, ts, chat_batch) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING seq",
+      channel, n, sender, decisionId ?? null, trimmed, this.now(), sender === person.id ? 0 : -1,
     )!.seq;
     if (sender !== person.id) this.sql.exec("UPDATE agents SET last_post = ? WHERE name = ?", seq, sender);
     this.touch(sender, channel);
@@ -404,14 +396,14 @@ export class Board {
     }
   }
 
-  /** Bounces a turn failure strictly back to the `(channel, sender)` pairs whose direct `@` post triggered this turn. */
+  /** Prefer direct senders. An otherwise unattended failure goes to the active spawner. */
   bounceError(a: Row, title: string, text: string): void {
     let targets: TurnTarget[] = [];
     try {
       const parsed = JSON.parse(String(a.turn_targets || "[]"));
       if (Array.isArray(parsed)) targets = parsed;
     } catch { targets = []; }
-    this.sql.exec("UPDATE agents SET turn_targets = '[]' WHERE name = ?", a.name);
+    this.sql.exec("UPDATE agents SET turn_targets = '[]', last_error = ? WHERE name = ?", text.slice(0, 600), a.name);
     const wake = releaseChat(this, a.name);
     const byChannel = new Map<string, Set<string>>();
     for (const t of targets) {
@@ -421,8 +413,13 @@ export class Board {
       if (!byChannel.has(ch)) byChannel.set(ch, new Set());
       byChannel.get(ch)!.add(sender);
     }
+    const parent = a.spawned_by;
+    if (!byChannel.size && triggers.reportToSpawner(a) && parent && parent !== a.name && parent !== SYSTEM && parent !== person.id
+        && this.agent(parent)?.archived_at === 0) {
+      byChannel.set(this.chatChannel(a), new Set([parent]));
+    }
     for (const [ch, senders] of byChannel) {
-      if (senders.size) this.post(SYSTEM, ch, title, text, [...senders]);
+      if (senders.size) this.post(SYSTEM, ch, title, text, [...senders], false, undefined, "direct");
     }
     for (const name of wake) this.pump(name);
   }
@@ -460,12 +457,10 @@ export class Board {
     if (!a || a.archived_at || a.working || this.userRecycling.has(name) || !this.link.connected(a.machine)) return;
     // Backing off after an undelivered turn: due() sends it again when the time comes.
     if (Number(a.retry_at) > this.now()) return;
-    const { direct, privateWake, ciWake } = triggers.inputs(this, name);
+    const { direct, privateWake, ciWake, resume, retryId } = triggers.inputs(this, a);
     // An agent moved to another engine has no conversation there yet: its first turn starts with the handoff.
     const handoff = a.session_id ? null : this.one("SELECT text FROM steps WHERE agent = ? AND key LIKE 'move:%' AND step = (SELECT max(step) FROM steps WHERE agent = ?)", name, name)?.text as string | undefined;
-    // A turn cut short by a restart: resume it before anything new arrives.
-    const resumed = handoff || !a.session_id ? undefined : this.one("SELECT text FROM steps WHERE agent = ? AND key LIKE 'resume:%' AND step = (SELECT max(step) FROM steps WHERE agent = ?)", name, name)?.text as string | undefined;
-    const intro = handoff ? recycle.handoff(this, a, handoff) : resumed;
+    const intro = handoff ? recycle.handoff(this, a, handoff) : resume?.text;
     let text: string;
     let delivered: number = a.delivered;
     const prevSubs = this.subsOf(name);
@@ -473,8 +468,7 @@ export class Board {
     const pending = new Set<number>(JSON.parse(a.pending_chat));
     let chatIds: number[] = [];
     let subUpdates: { channel: string; sender: string; remove?: boolean; since?: number; chatSince?: number; wakes?: string }[] = [];
-    // null means preserve existing turn_targets (when auto-resuming an interrupted turn).
-    let turnTargets: TurnTarget[] | null = [];
+    const turnTargets: TurnTarget[] = [];
     let turnSource = "board";
     let directIsSystem = false;
     let directMessageId = "";
@@ -485,11 +479,14 @@ export class Board {
     let fallbackText = "";
     if (intro) {
       text = intro;
-      turnSource = resumed ? String(a.turn_source || "board") : "board";
-      if (resumed) turnTargets = null;
+      turnSource = resume?.source || "board";
     } else if (direct.length) {
       text = direct.map((d) => d.text).join("\n\n");
-      if (privateWake) text = wakeHeader(name, "self") + text;
+      if (privateWake) {
+        const id = direct[0].trigger_id;
+        const kind = id.startsWith("r_") ? "routine" : id.startsWith("h_") ? "webhook" : id.startsWith("alert:") ? "alert" : "self";
+        text = wakeHeader(name, kind) + text;
+      }
       directIsSystem = privateWake || direct.every((d) => this.isSystemInput(String(d.text)));
       const msgIds = direct.map((d) => String(d.message_id || "").trim()).filter(Boolean);
       directMessageId = msgIds.length ? msgIds[msgIds.length - 1] : "";
@@ -515,16 +512,20 @@ export class Board {
       const due = this.duePosts(name, Number(a.delivered) || 0, prevSubs);
       const chat = nextChat(this, name, prevSubs, pending);
       chatIds = chat.map(p => p.seq);
-      if (!due.length && !chat.length) return;
+      if (!due.length && !chat.length) {
+        // A queued trigger may have been deleted during delivery backoff.
+        if (a.retries) this.sql.exec("UPDATE agents SET retries=0, retry_at=0, turn_outcome='stopped' WHERE name=?", name);
+        return;
+      }
       const batch = due.slice(0, PAGE);
       if (batch.length) delivered = Math.max(delivered, batch[batch.length - 1].seq);
       batch.push(...chat);
       batch.sort((x, y) => x.seq - y.seq);
       for (const channel of new Set(batch.map((p) => p.channel))) this.touch(name, channel);
-      const isSubOnly = batch.every((p) => !p.is_direct);
+      const addressed = batch.filter(p => p.is_direct);
+      const isSubOnly = !addressed.length;
       const seenTarget = new Set<string>();
-      for (const p of batch) {
-        if (!p.is_direct) continue;
+      for (const p of addressed) {
         const sender = String(p.sender ?? "");
         const ch = String(p.channel ?? "");
         if (!ch || !sender || sender === name || sender === person.id || sender === SYSTEM) continue;
@@ -570,15 +571,18 @@ export class Board {
       const selfWake = batch.every((p) => p.sender === name);
       const personSubOnly = !selfWake && batch.every((p) => p.sender === person.id);
       const peerSubOnly = !selfWake && !personSubOnly && isSubOnly;
-      const latestCitation = !selfWake && batch.filter(p => p.is_direct && String(p.cite ?? "").trim()).at(-1);
+      const latestCitation = !selfWake && addressed.filter(p => String(p.cite ?? "").trim()).at(-1);
       const hasCitedHuman = Boolean(latestCitation);
       if (latestCitation) {
         // Only inherit the last user item. The handoff rechecks its path and reads the original post.
         const ref = format.parseCiteItems(latestCitation).filter(item => item.from === person.id).at(-1)?.ref;
         if (ref && this.one("SELECT 1 FROM post_citations WHERE ref = ? AND seq = ?", ref, latestCitation.seq)) triggerId = ref;
       }
-      turnSource = hasCitedHuman ? "person" : selfWake ? "self" : (personSubOnly || peerSubOnly) ? "sub" : "board";
-      const isBackgroundWake = turnSource === "board" || turnSource === "self" || turnSource === "sub";
+      // Subscriptions bundled with a timer or system report add no requester.
+      if (hasCitedHuman) turnSource = "person";
+      else if (isSubOnly) turnSource = "sub";
+      else if (!turnTargets.length) turnSource = addressed.some(p => p.sender === SYSTEM) ? "system" : "self";
+      const isBackgroundWake = turnSource === "board" || turnSource === "self" || turnSource === "sub" || turnSource === "system";
       const isUserWake = turnSource === "person";
       const idleMs = recycle.idleDurationMs(this, a, now);
       if (
@@ -602,7 +606,7 @@ export class Board {
         fallbackText = text;
       }
     }
-    const trigger = resumed ? triggers.activeTrigger(a) : !intro && direct[0]?.trigger_id;
+    const trigger = resume ? resume.trigger : !intro && direct[0]?.trigger_id;
     if (trigger && (!a.session_id || home.reserved(this, a))) return;
     const sendText = triggerRecycle
       ? (wrapRecycleHandoff
@@ -610,7 +614,7 @@ export class Board {
         : `${recycle.handoff(this, a, recycleSummary, { silent: true })}\n\n---\n\n${text}`)
       : text;
     // The `fresh` ablation: work from the board starts on a new conversation (the runner reports its id as usual).
-    const fresh = !trigger && ablation.has("fresh") && !resumed && !(direct.length && !directIsSystem && !intro);
+    const fresh = !trigger && ablation.has("fresh") && !resume && !(direct.length && !directIsSystem && !intro);
     const firstHome = home.reserved(this, a);
     const homeInstruction = firstHome && home.homeRole();
     const startNewSession = fresh || triggerRecycle || !a.session_id || firstHome;
@@ -623,7 +627,7 @@ export class Board {
       ...(directMessageId ? { message_id: directMessageId } : {}),
       ...(triggerRecycle && a.session_id ? { recycle_from: a.session_id, fallback_text: fallbackText } : {}),
       ...(startNewSession && a.display_name ? { title: a.display_name } : {}),
-      by: resumed ? "runner" : direct.length && !directIsSystem && !intro ? null : "board",
+      by: resume ? "runner" : direct.length && !directIsSystem && !intro ? null : "board",
     });
     if (!sent && trigger && !intro) triggers.deliveryFailed(this, direct[0]);
     if (!sent) return;
@@ -632,6 +636,7 @@ export class Board {
       this.sql.exec("UPDATE agents SET recycle_pending = ? WHERE name = ?", recycleSummary, name);
     }
     const taken = {
+      resume,
       ...(trigger ? { trigger_id: trigger } : {}),
       delivered: a.delivered,
       subs: takenSubs,
@@ -643,8 +648,8 @@ export class Board {
       for (const id of chatIds) pending.delete(id);
       this.sql.exec("UPDATE agents SET pending_chat = ? WHERE name = ?", JSON.stringify([...pending]), name);
     }
-    if (intro) {}  // what was due stays due: it comes in the next turn
-    else if (direct.length) this.sql.exec("DELETE FROM inbox WHERE agent = ? AND id IN (SELECT value FROM json_each(?))", name, JSON.stringify(direct.map(d => d.id)));
+    if (retryId) this.sql.exec("DELETE FROM inbox WHERE id=?", retryId);
+    else if (!intro && direct.length) this.sql.exec("DELETE FROM inbox WHERE agent = ? AND id IN (SELECT value FROM json_each(?))", name, JSON.stringify(direct.map(d => d.id)));
     else {
       for (const u of subUpdates) {
         if (u.remove) this.sql.exec("DELETE FROM subscriptions WHERE agent = ? AND channel = ? AND sender = ?", name, u.channel, u.sender);
@@ -653,8 +658,8 @@ export class Board {
       }
     }
     this.sql.exec(
-      "UPDATE agents SET working = 1, turn = turn + 1, delivered = ?, stopped_at = 0, closed_turn = 0, closed_at = NULL, turn_targets = ?, turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ?, turn_message_id = ? WHERE name = ?",
-      delivered, turnTargets === null ? a.turn_targets : JSON.stringify(turnTargets), turnSource, resumed ? a.turn_message_id : triggerId, name,
+      "UPDATE agents SET working = 1, turn = turn + 1, last_error = '', delivered = ?, stopped_at = 0, closed_turn = 0, closed_at = NULL, turn_targets = ?, turn_outcome = 'pending', turn_nudge_count = ?, turn_last_send_err = '', turn_source = ?, turn_message_id = ? WHERE name = ?",
+      delivered, resume?.targets ?? JSON.stringify(turnTargets), resume?.nudges ?? 0, turnSource, resume?.message ?? triggerId, name,
     );
     const resend = Number(a.retries) > 0 && this.one("SELECT text FROM steps WHERE agent = ? AND role = 'user' ORDER BY step DESC LIMIT 1", name)?.text === text;
     if (!resend) this.step(name, "user", null, text, null);

@@ -12,6 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import { loadOverlay, overlay, resetOverlay } from "../src/overlay";
+import { claudeTool } from "../src/engines/jsonl-session";
+import { applyPolicies } from "../src/policies";
 import { Store } from "../src/store/index";
 import { onAcpNotify, sendMessage } from "../src/store/turns";
 import { ClaudeSession } from "../src/engines/claude-session";
@@ -200,6 +202,36 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
       if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
     }
     store.telemetry.close();
+  });
+
+  it.each(["request_decision", "post_widget"])("routes %s through input alerts without overriding silence or presence", name => {
+    for (const mode of ["normal", "quiet", "visible", "standard"]) {
+      const dir = makeTemp();
+      const store = new Store({ stateDir: join(dir, "state"), agyDir: join(dir, "agy"), readOnly: true });
+      const sid = "00000000-0000-4000-8000-000000000447";
+      const ts = Date.now() / 1000;
+      store.claude[sid] = { cwd: dir, created: ts };
+      store.boardNotify.set(sid, true);
+      const s = store.get(sid);
+      const decision = name === "request_decision";
+      const args = decision ? { question: "Which?", options: [{ label: "X" }, { label: "Y" }] }
+        : { text: "Review", widget: { type: "draft", channel: "Email", recipient: "Team", body: "Private message" } };
+      const tool = claudeTool("mcp__agentix__" + name, { ...args, last_message: true, notify: mode !== "quiet" }, 3, "Sent msg_1.");
+      s.steps.set(1, { kind: 14, status: 3, size: 1, items: [{ id: "u", kind: "user", text: "hi", step: 1, ts: ts - 2 }] });
+      s.steps.set(2, { kind: 132, status: 3, size: 1, items: [{ id: "r", kind: "tool", tool, step: 2, ts }] });
+      s.stepsVer++;
+      if (mode === "visible") store.notifications.updatePresence("device", sid, true);
+      try {
+        applyPolicies({ timeSensitiveQuestions: mode !== "standard" });
+        store.notifications.process(false, 100);
+        const alerts = store.notifications.process(false, 110)[0].filter(j => j.kind === "alert");
+        if (mode === "quiet" || mode === "visible") expect(alerts).toEqual([]);
+        else expect(alerts).toMatchObject([{
+          category: "SWARM_QUESTION", message_id: "msg_1", interruption_level: mode === "standard" ? "active" : "time-sensitive",
+          subtitle: decision ? "Needs your decision" : "Draft ready", body: decision ? "Which?" : "Team: Review",
+        }]);
+      } finally { applyPolicies({}); store.telemetry.close(); }
+    }
   });
 
   it("never dispatches an alert for a silent progress update when work stops", () => {

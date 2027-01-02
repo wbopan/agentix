@@ -114,6 +114,8 @@ export const TriggerCommand = z.strictObject({
   id: z.string().min(1).optional(),
   agent: z.string().trim().min(1).optional(),
   text: z.string().trim().min(1).max(16000).optional(),
+  title: z.string().trim().min(1).max(100).regex(/^[^\r\n]+$/).optional(),
+  delay_minutes: z.int().positive().optional(),
   cron: z.string().trim().min(1).max(256).optional(),
   at: z.union([z.iso.datetime({ offset: true }), z.int().positive()]).optional(),
   timezone: z.string().trim().min(1).max(100).optional(),

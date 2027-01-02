@@ -2,6 +2,7 @@
 
 import { reserved } from "./home";
 import type { Board } from "./board";
+import { scheduledRecipients } from "./triggers";
 import { ablation } from "../ablation";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
 import { person, sameEngineFamily, say, stamp } from "../text";
@@ -60,10 +61,7 @@ export function boardSnapshot(b: Board, a: Row): string {
   }
 
   const armedWakes = b.all("SELECT channel, title, sender, recipients, at, replace_key, private_wake FROM later WHERE at > ? ORDER BY at", now)
-    .filter((w) => {
-      if (String(w.sender) === name) return true;
-      try { return JSON.parse(String(w.recipients || "[]")).includes(name); } catch { return false; }
-    })
+    .filter(w => w.sender === name || scheduledRecipients(b, w.recipients).has(name))
     .slice(0, 8);
   if (armedWakes.length) {
     const lines = armedWakes.map((w) => {
@@ -76,6 +74,26 @@ export function boardSnapshot(b: Board, a: Row): string {
     parts.push(`## Armed scheduled wakes (still pending)\n${lines.join("\n")}`);
   }
 
+  const routines = b.all(`SELECT id,title,cron,timezone,next_run_at,consecutive_failures
+    FROM routines WHERE agent=? AND enabled=1 ORDER BY next_run_at LIMIT 12`, name);
+  const hooks = b.all("SELECT id,title,last_received_at FROM webhooks WHERE agent=? AND enabled=1 ORDER BY id LIMIT 12", name);
+  const active = [
+    ...routines.map(r => `- ${r.id} ${r.title} (${r.cron || "once"}, ${r.timezone}, next ${new Date(r.next_run_at).toISOString()}, failures ${r.consecutive_failures})`),
+    ...hooks.map(h => `- ${h.id} ${h.title} (last event: ${h.last_received_at ? new Date(h.last_received_at).toISOString() : "none"})`),
+  ];
+  if (active.length) parts.push("## Active routines and webhooks\n" + active.join("\n"));
+
+  const decisions = b.all(`SELECT d.owner,d.message_id,substr(u.text,1,140) AS question
+    FROM decisions d JOIN agents a ON a.name=d.owner JOIN user_messages u ON u.id=d.message_id
+    WHERE d.status='open' AND (a.name=? OR (a.spawned_by=? AND a.archived_at=0))
+    ORDER BY (a.name=?) DESC,u.seq DESC LIMIT 12`, name, name, name);
+  if (decisions.length) parts.push("## Open decisions\n" + decisions.map(d =>
+    `- @${d.owner} ${d.message_id}: ${JSON.stringify(d.question)}`).join("\n"));
+  const drafts = b.all(`SELECT u.id FROM user_messages u WHERE u.agent=? AND u.widget!=''
+    AND CASE WHEN json_valid(u.widget) THEN json_extract(u.widget,'$.type') END='draft'
+    AND NOT EXISTS (SELECT 1 FROM draft_receipts r WHERE r.id=u.id) ORDER BY u.seq DESC LIMIT 12`, name);
+  if (drafts.length) parts.push("## Drafts awaiting user action\n" + drafts.map(d => d.id).join(", "));
+
   const subsSet = b.subscribedAgents();
   const wakesMap = b.upcomingWakes();
   const owned = b.all("SELECT * FROM agents WHERE name != ? AND (pin = ? OR spawned_by = ?)", name, name, name)
@@ -86,7 +104,7 @@ export function boardSnapshot(b: Board, a: Row): string {
     const peerLines = owned.map((p) => {
       const wake = wakesMap.get(String(p.name));
       const pinTag = String(p.pin || "none") !== "none" ? `, pin:${p.pin}` : "";
-      return `- @${p.name} (${b.state(p)}, ${p.engine}/${p.model}${pinTag}): ${p.brief_title || p.display_name || "no title"}${wake ? ` [wake ${stamp(wake.at)}]` : ""}`;
+      return `- @${p.name} (${b.state(p)}, ${p.engine}/${p.model}${pinTag}): ${p.brief_title || p.display_name || "no title"}${wake ? ` [wake ${stamp(wake.at * 1000)} UTC+8]` : ""}`;
     });
     parts.push(`## Active & pinned peers\n${peerLines.join("\n")}`);
   }
@@ -367,6 +385,13 @@ export function formatUpdateRecycleResult(b: Board, me: Row, agentName: string, 
   return `Updated ${agentName}: ${parts.join("; ")}.\n\n${b.record(b.agent(agentName)!, me)}`;
 }
 
+/** Keep a reminder attached to the conversation when its engine session is replaced.
+ *  A mark already made on the new session takes precedence. */
+export function carryUnread(b: Board, oldSid: string, newSid: string): void {
+  b.sql.exec("UPDATE OR IGNORE manual_unread SET session=? WHERE session=?", newSid, oldSid);
+  b.sql.exec("DELETE FROM manual_unread WHERE session=?", oldSid);
+}
+
 /** Commits a completed hub-initiated recycle once the runner has created `newSid`. */
 export function commitUserRecycle(
   b: Board,
@@ -388,6 +413,7 @@ export function commitUserRecycle(
     "UPDATE agents SET session_id = ?, context_used = 0, local_busy = 0, recycle_pending = '', messaging_active = 1, working = 2, stopped_at = 0, closed_turn = 0, closed_at = NULL, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ?, turn_message_id = ? WHERE name = ?",
     newSid, turnSource, messageId, agentName,
   );
+  carryUnread(b, oldSid, newSid);
   b.step(agentName, "system", null, summary, `recycle:${oldSid}:${b.now()}`);
   b.dress(a, machine, newSid);
   if (a.display_name) b.retitle(agentName);

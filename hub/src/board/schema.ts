@@ -19,6 +19,12 @@ CREATE INDEX IF NOT EXISTS ci_receipts_expiry ON ci_receipts (expires);
 
 // Defer references to messages until commit.
 const FEATURE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS manual_unread (session TEXT PRIMARY KEY, marked_at INTEGER NOT NULL, revision TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS draft_receipts (id TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS draft_delivery (
+  id TEXT PRIMARY KEY REFERENCES draft_receipts(id) ON DELETE CASCADE,
+  message_ref TEXT NOT NULL, subject TEXT,
+  status TEXT NOT NULL DEFAULT 'sending' CHECK(status IN ('sending','sent','failed')));
 CREATE TABLE IF NOT EXISTS decisions (
   message_id TEXT NOT NULL PRIMARY KEY REFERENCES user_messages(id) DEFERRABLE INITIALLY DEFERRED,
   owner TEXT NOT NULL REFERENCES agents(name),
@@ -34,7 +40,7 @@ CREATE TABLE IF NOT EXISTS decision_projections (
 CREATE INDEX IF NOT EXISTS projections_source ON decision_projections(decision_id);
 CREATE TABLE IF NOT EXISTS routines (
   id TEXT NOT NULL PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(name), text TEXT NOT NULL,
-  cron TEXT, at INTEGER, timezone TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '', cron TEXT, at INTEGER, timezone TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
   consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_failures >= 0),
   last_run_at INTEGER, last_status TEXT, next_run_at INTEGER,
@@ -43,7 +49,7 @@ CREATE INDEX IF NOT EXISTS routines_agent ON routines(agent);
 CREATE INDEX IF NOT EXISTS routines_due ON routines(next_run_at) WHERE enabled=1;
 CREATE TABLE IF NOT EXISTS webhooks (
   id TEXT NOT NULL PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(name),
-  token TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(32)))),
+  title TEXT NOT NULL DEFAULT '', token TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(32)))),
   enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
   last_event_id TEXT, last_received_at INTEGER, window_start INTEGER,
   window_count INTEGER NOT NULL DEFAULT 0 CHECK(window_count >= 0));
@@ -90,6 +96,7 @@ CREATE TABLE IF NOT EXISTS agents (
   pin_order REAL NOT NULL DEFAULT 0,
   pin_folded INTEGER NOT NULL DEFAULT 0,
   turn_targets TEXT NOT NULL DEFAULT '[]',
+  last_error TEXT NOT NULL DEFAULT '',
   turn_outcome TEXT NOT NULL DEFAULT 'idle',
   turn_nudge_count INTEGER NOT NULL DEFAULT 0,
   turn_last_send_err TEXT NOT NULL DEFAULT '',
@@ -126,7 +133,7 @@ CREATE TABLE IF NOT EXISTS user_messages (
 CREATE INDEX IF NOT EXISTS user_messages_agent ON user_messages (agent, seq);
 CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq);
 CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, silent INTEGER NOT NULL DEFAULT 0, channel_only INTEGER NOT NULL DEFAULT 0, chat_batch INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, silent INTEGER NOT NULL DEFAULT 0, channel_only INTEGER NOT NULL DEFAULT 0, chat_batch INTEGER NOT NULL DEFAULT 0, decision_id TEXT);
 CREATE INDEX IF NOT EXISTS posts_channel ON posts (channel, n);
 CREATE INDEX IF NOT EXISTS posts_sender ON posts (sender);
 CREATE TABLE IF NOT EXISTS mentions (name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (name, seq)) WITHOUT ROWID;
@@ -135,7 +142,10 @@ CREATE TABLE IF NOT EXISTS subscriptions (agent TEXT NOT NULL, channel TEXT NOT 
 CREATE INDEX IF NOT EXISTS subscriptions_channel ON subscriptions (channel, sender);
 CREATE TABLE IF NOT EXISTS steps (agent TEXT NOT NULL, step INTEGER NOT NULL, role TEXT NOT NULL, tool TEXT, text TEXT NOT NULL, ts INTEGER NOT NULL, key TEXT, tool_io TEXT, turn_start INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (agent, step)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS steps_key ON steps (agent, key) WHERE key IS NOT NULL;
-CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, text TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, private_wake INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS inbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, text TEXT NOT NULL,
+  message_id TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, private_wake INTEGER NOT NULL DEFAULT 0,
+  trigger_id TEXT NOT NULL DEFAULT '', resume TEXT);
 CREATE TABLE IF NOT EXISTS seen (agent TEXT NOT NULL, channel TEXT NOT NULL, PRIMARY KEY (agent, channel)) WITHOUT ROWID;
 -- Posts written for later (the post tool's at), sent by due() when their time comes.
 CREATE TABLE IF NOT EXISTS later (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, recipients TEXT NOT NULL, at INTEGER NOT NULL, replace_key TEXT, private_wake INTEGER NOT NULL DEFAULT 0);
@@ -182,6 +192,7 @@ export function migrate(sql: Sql, now = Date.now()): void {
       return false;
     }
   };
+  addCol("agents", "last_error", "TEXT NOT NULL DEFAULT ''");
   addCol("agents", "turn_outcome", "TEXT NOT NULL DEFAULT 'idle'");
   addCol("agents", "turn_nudge_count", "INTEGER NOT NULL DEFAULT 0");
   addCol("agents", "turn_last_send_err", "TEXT NOT NULL DEFAULT ''");
@@ -198,6 +209,7 @@ export function migrate(sql: Sql, now = Date.now()): void {
   addCol("agents", "recycle_pending", "TEXT NOT NULL DEFAULT ''");
   addCol("machines", "caps", "TEXT NOT NULL DEFAULT '{}'");
   addCol("user_messages", "widget", "TEXT NOT NULL DEFAULT ''");
+  addCol("posts", "decision_id", "TEXT");
   addCol("posts", "cite_items", "TEXT NOT NULL DEFAULT ''");
   // Index historical structured citations, including any written during a rollback.
   // Free-form legacy quotes and peer-authored context cannot grant forwarding rights.
@@ -231,8 +243,11 @@ export function migrate(sql: Sql, now = Date.now()): void {
   addCol("later", "replace_key", "TEXT");
   addCol("later", "private_wake", "INTEGER NOT NULL DEFAULT 0");
   sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS later_key ON later (sender, replace_key)");
+  addCol("routines", "title", "TEXT NOT NULL DEFAULT ''");
+  addCol("webhooks", "title", "TEXT NOT NULL DEFAULT ''");
   addCol("webhooks", "last_status", "TEXT");
   addCol("inbox", "trigger_id", "TEXT NOT NULL DEFAULT ''");
+  addCol("inbox", "resume", "TEXT");
   addCol("inbox", "private_wake", "INTEGER NOT NULL DEFAULT 0");
   addCol("inbox", "message_id", "TEXT NOT NULL DEFAULT ''");
   sql.exec("CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq)");

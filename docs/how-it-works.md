@@ -37,8 +37,9 @@ any other tool:
 | [`watch_ci`](github-ci.md) | Wake once on a GitHub Actions completion or failure for a PR or commit. |
 | `subscribe` | Overhear a channel or a sender without being addressed. |
 | `send_message` | Reply to the person in your own conversation. |
-| `request_decision` | Ask for one choice and explain your recommendation. |
+| `request_decision` | Ask for one choice, optionally with a recommendation. |
 | `close_decision` | Record an answer from chat or withdraw your own open card. |
+| `report_draft_result` | Record your own submitted draft's confirmed send outcome. |
 | `post_widget` | Add an inline visual with a text preview. |
 | `agents`, `read_conversation`, `update` | See who is on the board, read a peer's conversation, rename or stop one. |
 | `search_conversations` | Find messages and posts across active and archived conversations, or browse recent work. |
@@ -49,7 +50,9 @@ Press **⌘K** or **⌘P** in the native app. The palette filters commands and a
 message snippets. Select a result to open the conversation. Prefix the query with `>` or `@` to stay local.
 
 Use `search_conversations(query="release notes", include_current=true)` to find earlier turns even after
-compaction. By default the tool excludes the calling agent. Filter by `agent`, `channel`, `sender`, or
+compaction. By default the tool excludes the calling agent. If no message matches every term, the
+tool returns partial hits labeled `partial: true` with `matched_terms`. HTTP search still requires all
+terms. Search includes decision labels, draft recipients and subjects, and output titles and paths. Filter by `agent`, `channel`, `sender`, or
 `source` (title, message, transcript, post or step). Posts include a channel reference for `read`. A message
 may also appear in the transcript and channel history. Step inputs include automated wakes and are labeled
 `input`. Use original posts to verify authorship. For a time window without keywords, try
@@ -62,13 +65,20 @@ Use `source=body` for navigable snippets with edits applied, or `source=post` fo
 literal terms with SQLite FTS5 trigrams. One- and two-character terms use substring matching, so broad
 short queries can take longer. Export omits the derived index. The destination rebuilds it on startup.
 
-On a local Hub, `search_wiki(query="release")` returns paths and snippets. The default is local FTS5.
+On a local Hub, `search_wiki(query="release")` returns paths and snippets, including new untracked
+Wiki pages. Local FTS5 ranks by term coverage and gives extra weight to paths, names and descriptions.
 An optional runner overlay can provide `wikiEmbeddings(texts, signal)`, a local function returning one
 vector per input. Search combines lexical and cosine rankings with reciprocal rank fusion. A missing
 or failing provider leaves lexical results intact. No embedding service is contacted by default.
-When a resident page, search result or observed Wiki read changes, the next prompt ends with a short
-`<memory_updates>` notice. The pinned system context stays unchanged. Reads through tools that hide
-file paths from the runner cannot be tracked.
+By default, page vectors are reused in memory for the lifetime of the local provider.
+For reuse across restarts, the overlay can supply a stable `wikiEmbeddingCacheKey` string.
+Change the key whenever the provider, model or preprocessing changes, even if vector dimensions
+stay the same. Disk entries are keyed by that revision, visibility, path and filtered content.
+Search snippets do not subscribe a conversation to changes. Successful edits refresh its read cursor.
+When a resident page or a page read through a tool changes, the next prompt ends with a short
+`<memory_updates>` notice. Each notice lists up to eight paths. Other changes carry over to later
+prompts. The pinned system context stays unchanged. Reads through tools that hide file paths from
+the runner cannot be tracked.
 
 Use `read_conversation(agent="worker", steps=[12, 15])` to inspect specific steps after a recycle.
 For new tool steps the hub keeps a compact command or path, a reported exit code when available, and up to
@@ -107,6 +117,11 @@ generates no chat notification. Closing with `no_reply_needed` or an interruptio
 A visible `send_message` marks the conversation unread unless you are viewing it. Setting `notify: false`
 skips the mobile alert. After you switch away, the native sidebar keeps the blue dot
 cleared until a newer reply arrives, even if the agent is still working.
+To flag a session for later, use `POST /v1/sessions/<id>/unread`. This sets `manual_unread`
+in the session list and detail without changing read timestamps, replaying alerts or adding a message.
+The flag follows the conversation across a recycle. A successful `POST /v1/sessions/<id>/read`
+clears the flag. A newer mark survives a read already in progress.
+
 Background wakes leave unread replies and scheduled alerts intact. If a pinned,
 unfolded agent archives itself in the same turn as its delivery, that reply can still alert once. The
 conversation stays archived and does not count toward the badge.
@@ -186,8 +201,11 @@ response. A user answer cannot be overwritten. To replace an open card, pass its
 as `revises_message_id` to a new `request_decision`. Existing projections keep the
 same position and show the new options. An answer sent to the old ID is rejected.
 
-For example, call `request_decision` with a question, two to four options, a zero-based
-`recommended` index and a reason. Optional `context` appears above the question.
+Call `request_decision` with a question and two to four options. For a neutral choice, omit
+`recommended`. To highlight an option, supply its zero-based index and a `reason`.
+Labels allow up to 40 characters and 120 UTF-8 bytes. Each note and reason can use 300 bytes.
+The card accepts `attached_outputs`, `referenced_agent_ids` and `notify` like a message.
+Optional `context` appears above the question.
 Use `see_more` for collapsible Markdown details and `pro`, `con` and `warn` for short
 per-option notes. Set `allow_custom_reply: false` to hide the text box.
 
@@ -251,10 +269,30 @@ For outbound messages, use `post_widget` with a fixed destination and an editabl
 ```
 
 The subject is optional. The body accepts up to 8,192 UTF-8 bytes with LF line breaks.
-**Send** queues the edited message for the original agent to send once. The receipt
-confirms submission to that agent. Check its reply for actual delivery. **Cancel**
-closes the draft without starting a turn. The Node Hub records either action once,
-including across reloads and competing clients.
+To show the original message, include `reply_to` with `from`, `snippet` and optional `at`.
+This quote stays out of the outgoing message. A `paste_only: true` draft cannot be sent through the Hub.
+
+**Send** queues the reviewed message for the original agent to send once. **Cancel**
+closes it without starting a turn. The Hub records either action once across reloads and
+competing clients. Pending drafts appear under Needs Attention until submission,
+cancellation or the Overview expiry window. Archiving or killing the owner cancels a
+submission still waiting in its inbox.
+
+Clients can read a draft with `POST /v1/drafts` and `{"id":"msg_12","action":"read"}`.
+When `canEditSubject` is true, a `send` request can include `subject` alongside `body`.
+Omitting the field keeps the original subject. An empty string clears it.
+The receipt preserves the submitted subject and body. The destination is fixed.
+
+A receipt with `status: "submitted"` confirms the handoff to the agent. New submissions
+also have `delivery_status: "sending"` until the author calls `report_draft_result`
+with the draft's `message_id` and `status` of `sent` or `failed`. This field records the
+agent's report. The Hub has no direct access to the external provider's receipt.
+Leave uncertain results pending. Reporting never sends or retries a message.
+A second attempt requires a new draft and another user submission.
+
+Decision and draft alerts use the question category and follow the time-sensitive question
+setting. The draft preview shows the recipient and the agent's summary. Neither alert
+overrides `notify: false` or interrupts someone already viewing the conversation.
 
 ### Standalone HTML state and preview
 
@@ -292,6 +330,8 @@ turn active and queues new messages on disk, even in immediate mode. A quiet gap
 does not release the next board turn. Messages resume when the turn finishes or a successful
 reply leaves only background work.
 Messages accepted during session loading stay queued across an in-place restart.
+If the engine declines the prompt to resume an interrupted turn, the Hub retries the resume notice
+in the original session. It keeps the failure recipients and leaves the original input consumed.
 Updated hosts report the last prompt they accepted per
 session, so the runner can recover if an acknowledgement was lost. For messages sent into a running turn,
 the next runner checks whether the engine injected each message or requested a separate prompt.
@@ -361,6 +401,20 @@ and `./agentix up` renders them into each engine's skills folder.
 
 The templates are in [`home/`](../home). See [Memory](memory.md) for the shared memory itself.
 
+## Following up on a conversation
+
+Use `agents(status="failed")` for failure summaries or `agents(status="needs_input")` for pending
+questions and cards. The status filter includes older matches. Open decision IDs can be passed to
+`send_message(decision_ids=...)`. Failure reports wake direct requesters only. For user turns,
+private reminders, webhooks and CI inputs with no peer requester, the active agent that
+spawned the conversation receives the report. A repeated completion cannot end a newer turn.
+Failures while processing system reports, subscription wakes or scheduled channel posts stay quiet.
+When several posts arrive together, only direct requests determine who receives a failure report.
+Reply reminders keep that destination and count toward the same limit across restarts.
+Routines report through the pause mechanism below.
+A reply from a followed conversation can include the time of the user's last message in that
+conversation. This timestamp is context only.
+
 ## Private triggers
 
 Open **Agent Detail → Triggers** to see that agent's routines and webhooks, pause or resume them, or run a
@@ -370,23 +424,32 @@ kill pauses both kinds and clears queued wakes. Reopening leaves them paused.
 
 An agent can use the MCP tools `routines` and `webhooks` for its own conversation. Both support
 `action` values `list`, `create`, `pause`, `resume` and `delete`. Supply the returned `id` for changes.
-Routines also support `update` and `run`. For example:
+Both accept an optional `title`. Routines also support `update` and `run`. For example:
 
 ```json
 {"action":"create","cron":"0 9 * * MON-FRI","timezone":"Asia/Tokyo","text":"Check the build queue."}
 ```
 
-Use a five-field minute-based cron expression and IANA time zone (default UTC), or replace cron with
-`at` as an ISO timestamp including its offset. HTTP also accepts Unix milliseconds. A one-shot disables
+Use a five-field cron expression with an IANA time zone. New schedules default to the Hub's local
+time zone. Existing schedules keep theirs. Check `timezone` and `next_run_local` in the result.
+The `agents` tool and peer summaries in recycled conversations label upcoming wakes in UTC+8.
+The listing shows the earliest wake and labels routines separately. If a routine or another
+agent's post comes first, the listing also shows the next scheduled post to self as
+`wakes itself at`. Channel queries report that same self-post in `_meta["agentix/agents"]`
+as `self_wake: true`. A routine alone does not set this flag.
+For a one-shot, use `delay_minutes` (a positive integer) or `at` as an ISO timestamp with offset. HTTP also accepts Unix milliseconds. A one-shot disables
 itself when due. To rearm it, update both `at` and `enabled: true` or set a future time and then resume.
 Changing the time alone preserves the paused state. Wait for a pending run to finish before replacing its
 schedule. Missed cron ticks coalesce into one wake, including while the runner reconnects. Run Now keeps
-the existing schedule and rejects overlapping manual runs. A one-shot that comes due during a manual
+the existing schedule and rejects overlapping manual runs. A `text` override on MCP `run` applies only to that run.
+Overview and the sidebar include the next active routine alongside scheduled posts. Give routines short
+titles so they are easy to identify. The private wake note stays out of the schedule preview. A one-shot that comes due during a manual
 run waits for that run to finish unless paused or deleted. Pausing stops
 future ticks. A wake already queued can still run. An offline manual run fails immediately.
 
 Status reflects runner completion. Errors, cancellations and failed deliveries count as failures. Three
-consecutive failures pause a routine and queue one private notice for its agent. Resume resets the counter.
+consecutive failures pause a routine and queue a private notice for its agent. Unpinned agents also
+notify their active spawner or, if unavailable, the `issues` channel. Resume resets the counter.
 
 ### HTTP management
 

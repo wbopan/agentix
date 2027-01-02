@@ -1,6 +1,7 @@
 // Companion task Overview (`GET /v1/sessions/<id>/overview`): owned tracks with real status signals,
 // aggregated deliverables & references, scheduled watches, and workspace context.
 
+import { scheduledRows } from "../board/triggers";
 import type {
   OverviewDeliverable,
   OverviewScheduled,
@@ -18,13 +19,12 @@ import type { Hub } from "./hub";
 import { overviewArtifacts, sessionItems, sessionSummary, workspaceOf } from "./history";
 import {
   basenameOf,
-  cardHasActionButtons,
+  findPendingCardAgents,
   cleanLine,
   cleanLinkTitle,
   collectActiveCiWatches,
   collectLiveActiveSteps,
   collectOwnedRows,
-  collectUpcomingWakes,
   findLatestUserSteps,
   fsUrl,
   inferDeliverableKind,
@@ -40,7 +40,7 @@ import {
   scoreForInlineThumb,
   URL_RE,
 } from "./overview-helpers";
-import { liveBoard } from "./sessions";
+import { liveBoard, manualUnread } from "./sessions";
 
 /** Batch-fetches the latest titled board post per agent in one query (avoiding per-agent N+1). */
 function findLatestTitledPosts(h: Hub, agentNames: string[]): Map<string, { title: string; ts: number }> {
@@ -61,41 +61,6 @@ function findLatestTitledPosts(h: Hub, agentNames: string[]): Map<string, { titl
     const title = cleanLine(r.title);
     if (title) {
       out.set(String(r.sender), { title, ts: Number(r.ts) || 0 });
-    }
-  }
-  return out;
-}
-
-/**
- * Within the configured expiry window, live decisions have independent status.
- * Only legacy cards infer an answer from the latest reply to that agent.
- */
-function findPendingCardAgents(h: Hub, agentNames: string[], nowMs: number): Set<string> {
-  const out = new Set<string>();
-  if (!agentNames.length) return out;
-  const minCreatedAt = nowMs - h.board.policies.overviewExpiryHours * 3600_000;
-  for (const r of h.board.all(
-    `SELECT um.agent, um.card, um.card_design
-     FROM user_messages um
-     JOIN agents a ON a.name = um.agent
-     LEFT JOIN decisions d ON d.message_id = um.id
-     WHERE um.card != ''
-       AND um.created_at >= ?
-       AND um.agent IN (SELECT value FROM json_each(?))
-       AND (d.status = 'open' OR (d.status IS NULL AND um.created_at > COALESCE((
-         SELECT max(p.ts)
-         FROM posts p
-         JOIN mentions m ON m.seq = p.seq
-         WHERE p.channel = COALESCE(NULLIF(a.channel, ''), a.name)
-           AND p.sender = ?
-           AND m.name = a.name
-       ), 0)))`,
-    minCreatedAt,
-    JSON.stringify(agentNames),
-    person.id,
-  )) {
-    if (cardHasActionButtons(r.card, r.card_design)) {
-      out.add(String(r.agent));
     }
   }
   return out;
@@ -541,7 +506,13 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     }
   }
 
-  const wakesMap = collectUpcomingWakes(h.board);
+  const markers = manualUnread(h);
+  const schedules = scheduledRows(h.board);
+  const wakesMap = h.board.upcomingWakes(schedules);
+  for (const wake of wakesMap.values()) {
+    wake.title = cleanLine(wake.title);
+    wake.text = cleanLine(wake.text);
+  }
   const ciWatchesMap = collectActiveCiWatches(h.board);
 
   // Helper to hydrate a board agent row into an OverviewTrack + its deliverables/references.
@@ -582,6 +553,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
 
     const sum = sid ? sessionSummary(h, sid) : null;
     const [unreadAt, readAt] = (sid ? resolveSessionUnread(sid, machine, liveUnread, sum, h.local) : null) ?? [0, 0];
+    const markedAt = sid ? markers.get(sid) : undefined;
     const rawUnread = unreadAt > readAt;
 
     const collected = await collectForAgent(h, {
@@ -650,7 +622,8 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
       : Math.max(createdSec, lastWorkSec ? Math.round(lastWorkSec) : 0, Number(sum?.updated) || 0);
 
     const unreadTs = unreadAt > 0 ? unreadAt : lastTs;
-    const freshUnread = rawUnread && unreadTs > 0 && (nowSec - unreadTs) <= expirySeconds;
+    const freshUnread = (rawUnread && unreadTs > 0 && (nowSec - unreadTs) <= expirySeconds)
+      || (markedAt != null && nowSec - markedAt / 1000 <= expirySeconds);
     const approvalTs = collected.latestPendingApprovalTs > 0 ? collected.latestPendingApprovalTs : lastTs;
     const freshApproval = collected.hasPendingApproval && approvalTs > 0 && (nowSec - approvalTs) <= expirySeconds;
 
@@ -695,6 +668,7 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
         last_ts: lastTs,
         last_work: lastWorkSec,
         unread: freshUnread,
+        ...(markedAt != null && { manual_unread: true }),
         next_wake: wake?.at ?? null,
         next_wake_title: wake?.title || null,
         working_detail: workingDetail,
@@ -760,7 +734,8 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
     const sid = row.session_id ? String(row.session_id) : "";
     const machine = row.machine ? String(row.machine) : null;
     const [uAt, rAt] = (sid && resolveSessionUnread(sid, machine, liveUnread, h.local?.summary(sid) ?? importedBySid.get(sid), h.local)) || [0, 0];
-    if (uAt > rAt && (nowSec - uAt) <= expirySeconds) {
+    const markedAt = markers.get(sid);
+    if ((uAt > rAt && (nowSec - uAt) <= expirySeconds) || (markedAt != null && nowSec - markedAt / 1000 <= expirySeconds)) {
       unreadSessions.add(sid);
     }
     statuses?.set(row.name, classify(row, askingSet.has(sid), cardAgents.has(row.name), false,
@@ -945,20 +920,16 @@ export async function sessionOverview(h: Hub, id: string, statuses?: Map<string,
         agentMeta.set(t.name, { label: t.display_name, session: t.session, shape: t.shape, color: t.color });
       }
     }
-    for (const row of h.board.all("SELECT id, sender, channel, title, recipients, at FROM later WHERE at > ? ORDER BY at ASC", h.board.now())) {
-      let recipients: string[] = [];
-      try { recipients = JSON.parse(String(row.recipients)); } catch { continue; }
+    for (const row of schedules) {
       const sender = String(row.sender ?? "").trim();
       const rowId = Number(row.id) || 0;
-      const seenTargets = new Set<string>();
-      for (const raw of recipients) {
-        const cleaned = String(raw).replace(/^@/, "").trim();
-        const resolved = h.board.find(cleaned)?.name ?? cleaned;
-        if (!ownedNames.has(resolved) || seenTargets.has(resolved)) continue;
-        seenTargets.add(resolved);
+      for (const resolved of row.targets) {
+        if (!ownedNames.has(resolved)) continue;
         const meta = agentMeta.get(resolved);
         scheduled.push({
           id: rowId,
+          ...(row.routine_id && { routine_id: row.routine_id, cron: row.cron, timezone: row.timezone,
+            paused: false, consecutive_failures: row.consecutive_failures, last_status: row.last_status }),
           at: Math.round(Number(row.at) / 1000),
           channel: String(row.channel ?? "").trim(),
           title: String(row.title ?? "").trim() || String(row.channel ?? "Scheduled check"),
