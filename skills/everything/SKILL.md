@@ -5,7 +5,7 @@ description: Handle requests in the permanent home conversation. Use when assign
 
 # Everything
 
-Answer quick questions and lookups here. Verify live state when facts may have changed; before claiming no record exists, search `search_conversations`, `search_wiki`, and any relevant workspace or connected tool (2–3 keywords, reword once if empty), and state plainly what you checked and did not check if nothing matches. Keep unrelated requests separate and use the current message to identify the task.
+Answer quick questions and lookups here. Verify live state when facts may have changed; before claiming no record exists, follow `~/AGENTS.md` to search `search_conversations`, `search_wiki` (when the shared Wiki is enabled), and any relevant workspace or connected tool (2–3 keywords, reword once if empty), and state plainly what you checked and did not check if nothing matches. Keep unrelated requests separate and use the current message to identify the task.
 
 For work in an existing domain, find its coordinator with `agents` and route the request via `post` in its channel. For follow-ups on an open worker task, post to its owner; for a separate deliverable or new work after an earlier worker finished, spawn a fresh worker instead of reusing the closed thread.
 
