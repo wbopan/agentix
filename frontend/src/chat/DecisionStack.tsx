@@ -179,8 +179,12 @@ function Decision({ d, ctx, ts, previous }: {
               {o.id === d.card_design.pick_button_id && <span className="icard-rec-pill">{L(lang, "Recommended", "推荐")}</span>}
             </span>
             {o.line && <span className="icard-radio-conseq">{text(o.line, false)}</span>}
-            {(["pro", "con", "warn"] as const).map((kind, j) => o[kind] &&
-              <span key={kind} className={`icard-note-tag kind-${kind}`}>{["+", "−", "!"][j]} {text(o[kind], false)}</span>)}
+            {(o.pro || o.con || o.warn) && <span className="icard-radio-tags">
+              {(["pro", "con", "warn"] as const).map((kind, j) => o[kind] &&
+                <span key={kind} className={`icard-note-tag kind-${kind}`}>
+                  <span className="icard-note-sign" aria-hidden="true">{["+", "−", "!"][j]}</span>{text(o[kind], false)}
+                </span>)}
+            </span>}
           </span>
         </button>)}
       </div>

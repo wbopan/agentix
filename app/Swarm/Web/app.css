@@ -2994,20 +2994,35 @@ html[data-platform="mac"] .icard-btn {
 }
 .icard-radio-tags {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
   margin-top: 2px;
 }
 .icard-note-tag {
-  font-size: calc(var(--font-sub) - 1.5px);
+  font-size: calc(var(--font-sub) - 1px);
+  line-height: 1.4;
+  color: var(--ink2);
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  white-space: normal;
+}
+.icard-note-sign {
+  color: var(--ink-quiet);
+  margin-right: 4px;
+  font-weight: 500;
+}
+.icard-note-tag.kind-warn {
+  margin-top: 2px;
   padding: 1.5px 6px;
   border-radius: var(--r-mark);
-  background: var(--icard-btn);
-  color: var(--ink2);
+  background: var(--warn-soft);
+  color: var(--warn-ink);
 }
-.icard-note-tag.kind-pro { background: var(--ok-soft); color: var(--ok-ink); }
-.icard-note-tag.kind-con { background: var(--danger-soft); color: var(--danger); }
-.icard-note-tag.kind-warn { background: var(--warn-soft); color: var(--warn-ink); }
+.icard-note-tag.kind-warn .icard-note-sign {
+  color: inherit;
+}
 
 .icard-chips {
   display: flex;
@@ -6264,7 +6279,7 @@ mark.fv-find-hit.cur {
 .decision-stack { width: 100%; max-width: 460px; display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
 .live-decision { overflow-wrap: anywhere; }
 .live-decision .decision-question { font-weight: 600; }
-.live-decision .icard-note-tag { align-self: flex-start; white-space: normal; }
+.live-decision .icard-note-tag { align-self: flex-start; }
 .live-decision summary, .live-decision button { cursor: pointer; }
 .live-decision textarea {
   flex: 1; min-width: 0; padding: 8px; border-radius: var(--r-row); resize: vertical;
