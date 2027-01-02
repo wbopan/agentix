@@ -6,7 +6,7 @@ description: >-
 
 # Sandboxed Visual Widgets (`visualize`)
 
-Use `post_widget` with `widget: { type: "visualize", widget_code: "..." }` and a standalone one-line `text` verdict (outcome + whether action is needed) when a custom diagram, chart, or interactive control communicates faster than prose or `<ui-card>`. Pass `last_message: true` when the widget finishes your reply.
+Use `post_widget` with `widget: { type: "visualize", widget_code: "..." }` and a standalone one-line plain-text `text` verdict (concrete outcome, plus required user action if any; no filler openers) when a custom diagram, chart, or interactive control communicates faster than prose or `<ui-card>`. Pass `last_message: true` when the widget finishes your reply.
 
 Choose the right surface: `request_decision` for formal choices; `post_widget` with `widget: { type: "draft", channel, recipient, subject?, body }` for editable outbound messages, `widget: { type: "ui-card", widget_code }` (`{{prefix}}ui-cards` or `post_widget({})`) for standard figures, goals, timelines, routes, schedules, and lists, or `widget: { type: "visualize", widget_code }` for custom SVG diagrams or interactive HTML/Chart.js/D3/Mermaid views (always paired with top-level `text`).
 
