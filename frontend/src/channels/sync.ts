@@ -5,6 +5,7 @@
 // bottom or right at the end), so the first and last posts can both become current. The post on the
 // line is current; moving one panel moves the other to put the same post on its line.
 import { get } from "../shared/page-bridge";
+import { setDocumentTheme, watchSystemThemeTransitions } from "../shared/theme-switch";
 import {
   announce, C, computeFold, ensureLooks, graphIds, idsOf, loadChannels, loadPosts, personParam, POSTS, RANGES, rcv, S, saveC, snd, type Post,
 } from "./data";
@@ -311,7 +312,8 @@ export function setForce(k: "repel" | "link" | "size", v: number) {
   G.alpha = Math.max(G.alpha, 0.6); run();
 }
 
-export function applyTheme(t: string) { document.documentElement.dataset.theme = t === "dark" ? "dark" : "light"; restyleLinks(); }
+export function applyTheme(t: string) { setDocumentTheme(t === "dark" ? "dark" : "light"); restyleLinks(); }
+watchSystemThemeTransitions();
 
 // Newer posts every 20 seconds; the panels stay where they are unless they were at the end.
 async function refresh() {

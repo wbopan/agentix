@@ -151,6 +151,7 @@ const SVG_RAMP_CSS = SVG_RAMPS.map((r) => (
 
 const WIDGET_BASE_CSS =
   `*,*::before,*::after{box-sizing:border-box;}` +
+  `:root.theme-switching,:root.theme-switching *,:root.theme-switching *::before,:root.theme-switching *::after{transition:none!important;}` +
   `html,body{margin:0;padding:0;background:transparent;color:var(--text-primary);font-family:var(--font-sans);font-size:14px;line-height:1.55;overflow-x:hidden;height:auto!important;min-height:0!important;-webkit-font-smoothing:antialiased;}` +
   `body{padding:2px 0;}` +
   `h1,h2,h3{margin:0 0 8px;color:var(--text-primary);font-weight:500;line-height:1.3;}` +
@@ -221,11 +222,13 @@ export function buildWidgetSandboxedHtml(
     `var d=e&&e.data;if(!d||typeof d!=="object")return;` +
     `if(d.type==="swarm-theme"){` +
     `var mode=d.theme==="dark"?"dark":"light";` +
+    `root.classList.add("theme-switching");` +
     `root.dataset.mode=mode;` +
     `root.classList.toggle("light",mode==="light");` +
     `root.style.colorScheme=mode;` +
     `var nextVars=d.widgetVars||d.vars;` +
     `if(nextVars){for(var k in nextVars){if(Object.prototype.hasOwnProperty.call(nextVars,k))root.style.setProperty(k,nextVars[k]);}}` +
+    `void root.offsetHeight;root.classList.remove("theme-switching");` +
     `window.dispatchEvent(new CustomEvent("themechange",{detail:{theme:mode}}));` +
     `}});` +
     `var lastH=0,raf=0,pt=0;` +

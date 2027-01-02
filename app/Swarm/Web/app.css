@@ -5225,13 +5225,9 @@ html[data-platform="mac"] {
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  transition: background-color var(--t-standard) ease, border-color var(--t-standard) ease, box-shadow var(--t-standard) ease;
 }
 .live-area:not(.working-capsule) .live-shell {
   display: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .live-shell { transition: none; }
 }
 .live-area.working-capsule .live-shell {
   width: fit-content;
@@ -5246,7 +5242,7 @@ html[data-platform="mac"] {
   user-select: none;
   -webkit-user-select: none;
   --badge-under: var(--agent-bubble);
-  transition: background-color var(--t-standard) ease, transform var(--t-quick) var(--ease-out-soft);
+  transition: transform var(--t-quick) var(--ease-out-soft);
 }
 .live-area.working-capsule .live-shell:active {
   transform: scale(0.985);
