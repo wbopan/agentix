@@ -1,5 +1,5 @@
-description: Read before changing macOS trackpad swipe navigation, PDFView/scroll edge gating, sheet media previews, FileViewer reuse, pinned/unpinned agent click routing, pane focus, or iPadOS drag interactions.
-updated: 2027-01-01
+description: Read before changing macOS trackpad swipe navigation, PDFView/scroll edge gating, sheet media previews, FileViewer reuse, pinned/unpinned agent click routing, member-header Find menus, pane focus, or iPadOS drag interactions.
+updated: 2027-01-02
 
 # Navigation History, Trackpad Swipes, and Pane Focus
 
@@ -31,6 +31,7 @@ updated: 2027-01-01
   - Resign the previous chat's first responder on column switch, gate `ChatView.task` auto-focus on `handlesCommands`, and do not let `Shortcuts.swift` unconditionally reset focus on main-chat change (else keyboard shortcuts keep firing in the old column). Capture and call the owning window's `nav` directly when dismissing Agent Detail sheets instead of posting a global notification, track `lastMainChat` independently of Back/Forward history direction, and route both `FileViewer` and `ArtifactPaneView` through `nav.open`.
 - **Do not clear `nav.paneFocused` unconditionally in `ChatView.onDisappear`**: navigating back inside the right pane (member chat -> Overview) destroys the member `ChatView` while the right pane stays open, causing an immediate `Cmd+]` Forward to jump the main column. Only clear `paneFocused` when `!nav.isRightPaneVisible` (PR #119).
 - **Maintain `paneHistories` in `!split` (iPhone / iPad compact) right drawers**: skipping `recordPaneHistory` when `!split` leaves compact right drawers with empty history so `Cmd+]` after `Cmd+[` falls through to `goForwardMain`, silently switching the underlying main chat. Keep `paneHistories` synced in fallback branches of `goBackPane` too (PR #119).
+- **Member-chat headers must keep Find menu wiring (`ChatHeader.swift`, `PaneSafariBar.swift`, `MembersView.swift`, PR #279)**: Once `Find in Chat` lives in the header menu instead of sidebar rows (`AgentMenu.swift` hides it when `inChat == false`), right-pane and compact-drawer member chats have no `ChatView` More toolbar—leaving touch users without Find if `ChatHeader` disables its menu by default or callers omit `onFind`/tap callbacks. Keep the member-header menu enabled by default and test through the actual header view (a direct `inChat: true` menu harness misses unwired views).
 
 ## iPadOS pointer and drag interactions (`MediaPreviewSheet.swift`)
 
