@@ -101,6 +101,42 @@ describe("App default pin", () => {
     return { hub, board, add, organize, tree };
   }
 
+  it("keeps a temporary sidebar row out of top-level operations and respects its real host's fold", async () => {
+    const { hub, board, add, organize, tree } = setup();
+    add("root");
+    await organize("root", { pin: "toplevel" });
+    const starting = board.adopt("cloud", {}).name;
+    board.setPin(starting, "toplevel");
+    board.setPinFolded(starting, true);
+    const temp = add("temp");
+    await organize("temp", { pin: starting });
+    expect((await tree()).flat()).toContain("temp");
+    const list = await (await hub.fetch(new Request("https://hub.test/v1/sessions"))).json();
+    expect(list.sessions).toContainEqual(expect.objectContaining({ id: "temp", pin: starting, pin_host_notifiable: false }));
+    expect(board.notifiable(board.agent(temp))).toBe(false);
+    expect(() => board.setPin(board.bySession("root")!.name, temp)).toThrow(/not pinned at top level/);
+    const reorder = await hub.fetch(new Request("https://hub.test/v1/pins/reorder", {
+      method: "POST", body: JSON.stringify({ host: "toplevel", order: ["temp", "root"] }),
+    }));
+    expect(reorder.status).toBe(400);
+    expect(board.agent(temp)!.pin).toBe(starting);
+    board.setPinFolded(starting, false);
+    const expanded = await (await hub.fetch(new Request("https://hub.test/v1/sessions"))).json();
+    expect(expanded.sessions).toContainEqual(expect.objectContaining({ id: "temp", pin: starting, pin_host_notifiable: true }));
+  });
+
+  it("does not use an archived host with a stale pin", async () => {
+    const { board, add, organize, tree } = setup();
+    const old = add("old");
+    await organize("old", { pin: "toplevel" });
+    board.sql.exec("UPDATE agents SET archived_at = 1 WHERE name = ?", old);
+    const target = add("target", old);
+    expect(() => board.setPin(target, old)).toThrow(/not pinned at top level/);
+    await organize("target");
+    expect(board.agent(target)!.pin).toBe("toplevel");
+    expect(await tree()).toEqual([["target"]]);
+  });
+
   it("keeps pins visible when a stored host is a child, unpinned, missing or still starting", async () => {
     const { hub, board, add, organize, tree } = setup();
     const root = add("root");
@@ -117,7 +153,10 @@ describe("App default pin", () => {
     const response = await hub.fetch(new Request("https://hub.test/v1/sessions"));
     const list = await response.json();
     const pins = Object.fromEntries(list.sessions.map((s: {id: string; pin: string}) => [s.id, s.pin]));
-    expect(pins).toMatchObject({ child: root, nested: root, orphan: "toplevel", lost: "toplevel", pending: "toplevel" });
+    expect(pins).toMatchObject({ child: root, nested: child, orphan: loose, lost: "missing", pending: starting });
+    for (const id of ["nested", "lost", "orphan"]) {
+      expect(list.sessions).toContainEqual(expect.objectContaining({ id, pin_host_notifiable: false }));
+    }
     const groups = await tree();
     expect(groups.flat().sort()).toEqual(["child", "lost", "nested", "orphan", "pending", "root"]);
     expect(groups.find((group: string[]) => group[0] === "root").slice(1).sort()).toEqual(["child", "nested"]);

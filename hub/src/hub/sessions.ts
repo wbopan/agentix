@@ -80,8 +80,8 @@ export function buildSessionList(h: Hub, list: Row | null, head: number): Row {
 
   const home = h.appState.homeAgent();
   const pinned = h.board.pinnedAgents();
-  // Hosts can temporarily lack a session. Flatten legacy nesting for both sidebar
-  // representations without rewriting the board while a host starts or moves.
+  // Hosts can temporarily lack a session. Flatten only the display tree.
+  // Session rows retain the real parent for moves, ordering and notifications.
   const hosts = new Map(pinned.map(a => [a.name, a]));
   function sidebarPin(row: Row): string {
     let pin = row.pin;
@@ -110,7 +110,8 @@ export function buildSessionList(h: Hub, list: Row | null, head: number): Row {
     const base = summaryById.get(sid) ?? h.local?.summary(sid) ?? {};
     let look: Row = {};
     try { look = JSON.parse(String(a.look || "{}")); } catch { /* empty */ }
-    const pin = sidebarPin(a);
+    const pin = String(a.pin);
+    const displayPin = sidebarPin(a);
     const pinOrder = Number(a.pin_order) || 0;
     const pinFolded = pin === "toplevel" ? Boolean(a.pin_folded) : false;
     const updated = Number(base.updated) || Math.round((Number(a.created) || 0) / 1000);
@@ -138,18 +139,19 @@ export function buildSessionList(h: Hub, list: Row | null, head: number): Row {
       shape: base.shape ?? look.shape ?? null,
       color: base.color ?? look.color ?? null,
       pin,
+      ...(pin !== displayPin && { pin_host_notifiable: h.board.notifiable(a) }),
       pin_order: pinOrder,
       pin_folded: pinFolded,
       has_subs: subsSet.has(String(a.name)),
       next_wake: wakesMap.get(String(a.name))?.at ?? null,
     };
     flatSessions.push(row);
-    if (pin === "toplevel") {
+    if (displayPin === "toplevel") {
       topMeta.push({ agent: String(a.name), session: sid, pin_order: pinOrder, pin_folded: pinFolded, children: [] });
-    } else if (pin !== "none") {
-      const arr = byHost.get(pin) ?? [];
+    } else {
+      const arr = byHost.get(displayPin) ?? [];
       arr.push({ agent: String(a.name), session: sid, pin_order: pinOrder });
-      byHost.set(pin, arr);
+      byHost.set(displayPin, arr);
     }
   }
 

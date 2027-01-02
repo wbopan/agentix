@@ -18,7 +18,7 @@ export function resolvePinTarget(b: Board, selfName: string, rawTarget: unknown)
   const host = b.existing(cleaned);
   if (host.name === b.link.homeAgent?.()) return "toplevel";
   if (host.name === selfName) refuse("an agent cannot be pinned under itself");
-  if (host.pin !== "toplevel") {
+  if (host.archived_at || host.pin !== "toplevel") {
     refuse(`${host.name} is not pinned at top level; only top-level pinned agents can host children (max 1 nesting level)`);
   }
   return String(host.name);
@@ -29,12 +29,12 @@ export function resolvePinTarget(b: Board, selfName: string, rawTarget: unknown)
 export function pinByCreator(b: Board, a: Row): Row {
   if (a.pin !== "none") return a;
   const creator = a.spawned_by ? b.agent(a.spawned_by) : undefined;
-  if (creator?.session_id && creator.pin === "toplevel" && creator.name !== b.link.homeAgent?.()) {
+  if (creator?.session_id && !creator.archived_at && creator.pin === "toplevel" && creator.name !== b.link.homeAgent?.()) {
     return b.setPin(a.name, creator.name).agent;
   }
-  if (creator?.session_id && creator.pin !== "none" && creator.pin !== "toplevel") {
+  if (creator?.session_id && !creator.archived_at && creator.pin !== "none" && creator.pin !== "toplevel") {
     const host = b.agent(creator.pin);
-    if (host?.session_id && host.pin === "toplevel") {
+    if (host?.session_id && !host.archived_at && host.pin === "toplevel") {
       // Only two levels: insert immediately after the creator in its group.
       const rows = b.all("SELECT name, pin_order FROM agents WHERE pin = ? ORDER BY pin_order, name", host.name);
       const index = rows.findIndex(r => r.name === creator.name) + 1;
@@ -117,10 +117,10 @@ export function reorderPins(b: Board, host: unknown, order: unknown): { host: st
     resolvedHost = "toplevel";
   } else {
     const h = b.existing(rawHost);
-    if (h.pin !== "toplevel") refuse(`${h.name} is not pinned at top level`);
+    if (h.archived_at || h.pin !== "toplevel") refuse(`${h.name} is not pinned at top level`);
     resolvedHost = String(h.name);
   }
-  const members = b.all("SELECT name, session_id FROM agents WHERE pin = ? AND name != ? ORDER BY pin_order ASC, name ASC", resolvedHost, b.link.homeAgent?.() ?? "");
+  const members = b.all("SELECT name, session_id FROM agents WHERE pin = ? AND archived_at = 0 AND name != ? ORDER BY pin_order ASC, name ASC", resolvedHost, b.link.homeAgent?.() ?? "");
   const memberNames = new Set(members.map((m) => String(m.name)));
   const wanted = Array.isArray(order) ? order : [];
   const ordered: string[] = [];
@@ -128,6 +128,9 @@ export function reorderPins(b: Board, host: unknown, order: unknown): { host: st
   for (const ref of wanted) {
     const found = b.find(ref);
     const n = found ? String(found.name) : "";
+    if (found && n !== b.link.homeAgent?.() && !memberNames.has(n)) {
+      refuse(`${n} is not pinned in this group`);
+    }
     if (n && memberNames.has(n) && !seen.has(n)) {
       seen.add(n);
       ordered.push(n);
@@ -165,11 +168,11 @@ export function setPinFolded(b: Board, name: string, folded: boolean): Row {
 
 /** Whether an agent is eligible for APNs pushes and app badge count (pinned & unfolded). */
 export function notifiable(b: Board, a: Row | undefined): boolean {
-  if (!a) return false;
+  if (!a || a.archived_at) return false;
   if (a.pin === "toplevel") return true;
   if (a.pin && a.pin !== "none") {
     const host = b.agent(String(a.pin));
-    return b.policies.notifyChildren && Boolean(host && host.pin === "toplevel" && !host.pin_folded);
+    return b.policies.notifyChildren && Boolean(host && !host.archived_at && host.pin === "toplevel" && !host.pin_folded);
   }
   return false;
 }
@@ -183,7 +186,7 @@ export function notifiableBySession(b: Board, sid: string | undefined): boolean 
 /** All pinned agents (`toplevel` first, then children), ordered by `pin_order ASC, name ASC`. */
 export function pinnedAgents(b: Board): Row[] {
   return b.all(
-    `SELECT * FROM agents WHERE pin != 'none'
+    `SELECT * FROM agents WHERE pin != 'none' AND archived_at = 0
      ORDER BY CASE WHEN name = ? THEN 0 WHEN pin = 'toplevel' THEN 1 ELSE 2 END, pin_order ASC, name ASC`,
     b.link.homeAgent?.() ?? "",
   );

@@ -42,9 +42,14 @@ struct SidebarFoldsTests {
         let groups = F.groups(rows, homeID: "home", agentIDs: ["r": "root"], sessionsByName: ["child": "c"])
         #expect(groups.roots.map(\.id) == ["r", "orphan", "lost", "a", "b", "direct"])
         #expect(groups.hostByChild == ["c": "r", "nested": "r"])
+        #expect(groups.displayOnly == ["nested", "orphan", "lost", "a", "b", "direct"])
+        #expect(groups.movable.map(\.id) == ["r"])
+        #expect(groups.directHosts == ["c": "r"])
         let restored = F.groups(rows + [row("missing", "toplevel")], homeID: "home",
                                 agentIDs: ["r": "root"], sessionsByName: ["child": "c"])
         #expect(restored.hostByChild["lost"] == "missing")
+        #expect(restored.directHosts["lost"] == "missing")
+        #expect(!restored.displayOnly.contains("lost"))
         #expect(!restored.roots.contains { $0.id == "lost" })
     }
 

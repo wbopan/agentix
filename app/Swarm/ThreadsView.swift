@@ -65,8 +65,8 @@ struct ThreadsView: View {
         var out: [RenderedRow] = []
         let searching = searchingNow
         if searching && scope != .all { return [] }
-        for host in model.topLevelPins {
-            let kids = model.pinnedChildren(of: host.id)
+        for host in model.sidebarRoots {
+            let kids = model.sidebarChildren[host.id] ?? []
             if searching {
                 let hostMatches = matchesQuery(host)
                 let matchingKids = kids.filter(matchesQuery)
@@ -352,7 +352,7 @@ struct ThreadsView: View {
         hostOfSelection: String?,
         editing: Bool
     ) -> some View {
-        let tree = model.pinTree(rows: rows.map(\.treeRow))
+        let tree = model.pinTree(rows: rows.filter { !model.displayOnlyPins.contains($0.id) }.map(\.treeRow))
         let core = List {
             Section {
                 if let home = model.homeSession {
@@ -385,6 +385,7 @@ struct ThreadsView: View {
             if !rows.isEmpty {
                 Section {
                     ForEach(rows) { entry in
+                        let movable = !model.displayOnlyPins.contains(entry.id)
                         Group {
                             switch entry.treeRow {
                             case .top:
@@ -430,7 +431,7 @@ struct ThreadsView: View {
                                 guard !searchingNow else { return }
                                 nav.commitPinMove(drop, in: tree, model: model)
                             }
-                        ), searching: searchingNow, editing: editing))
+                        ), allowsMoves: !searchingNow && movable, editing: editing))
                         .modifier(RowChrome(sidebar: sidebar))
                         .swipeActions(edge: .trailing) {
                             if !editing && !entry.session.isSubagent {
@@ -527,14 +528,14 @@ struct ThreadsView: View {
 private struct PinRowChrome: ViewModifier {
     @Environment(AppModel.self) private var model
     let surface: PinSurface
-    let searching: Bool
+    let allowsMoves: Bool
     let editing: Bool
 
     func body(content: Content) -> some View {
         HStack(spacing: 0) {
             content
 #if os(iOS)
-            if editing {
+            if editing && allowsMoves {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: RowMetrics.reorderGripSize, weight: .medium))
                     .foregroundStyle(Color(.tertiaryLabel))
@@ -544,12 +545,12 @@ private struct PinRowChrome: ViewModifier {
 #endif
         }
         .contextMenu {
-            if !editing { AgentMenu(id: surface.id, pinRow: searching ? nil : surface) }
+            if !editing { AgentMenu(id: surface.id, pinRow: allowsMoves ? surface : nil) }
         }
-        .accessibilityActions { if !searching { surface.moveButtons } }
+        .accessibilityActions { if allowsMoves { surface.moveButtons } }
 #if os(macOS)
         .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
-            guard !searching else { return .ignored }
+            guard allowsMoves else { return .ignored }
             if key.modifiers == .option && (key.key == .upArrow || key.key == .downArrow),
                let drop = surface.tree.adjacentMove(surface.id, by: key.key == .upArrow ? -1 : 1) {
                 surface.commit(drop)
@@ -561,10 +562,10 @@ private struct PinRowChrome: ViewModifier {
             Task { await model.setFolded(surface.id, folded: key.key == .leftArrow) }
             return .handled
         }
-        .modifier(MacPinDragTarget(surface: surface, enabled: !searching))
+        .modifier(MacPinDragTarget(surface: surface, enabled: allowsMoves))
 #else
         .background {
-            if editing && !searching { surface }
+            if editing && allowsMoves { surface }
         }
 #endif
         .overlay {

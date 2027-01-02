@@ -57,6 +57,10 @@ final class AppModel {
         sessions.first { $0.isHome == true || (homeAgent != nil && boardIDs[$0.id] == homeAgent) }
     }
     var homeSessionID: String? { homeSession?.id }
+    /// The rendered list also includes pins whose stored parent cannot currently host them.
+    private(set) var sidebarRoots: [SessionSummary] = []
+    private(set) var sidebarChildren: [String: [SessionSummary]] = [:]
+    private(set) var displayOnlyPins: Set<String> = []
     /// Movable top-level pins in manual order.
     private(set) var topLevelPins: [SessionSummary] = []
     /// Children pinned under each top-level host session id, in manual `pin_order` order.
@@ -148,21 +152,30 @@ final class AppModel {
         for old in was where !now.contains(old.id) { listed[old.id] = nil }
         for s in sessions { listed[s.id] = s }
 
-        let (roots, hostMap) = SidebarFolds.groups(
+        let groups = SidebarFolds.groups(
             sessions, homeID: homeSessionID, agentIDs: boardIDs, sessionsByName: boardSessionsByName
         )
-        let tops = roots.sorted(by: pinSort)
+        let roots = groups.roots.sorted(by: pinSort)
+        let tops = groups.movable.sorted(by: pinSort)
+        let hostMap = groups.directHosts
         var kids: [String: [SessionSummary]] = [:]
         for s in sessions {
-            guard let hostID = hostMap[s.id] else { continue }
+            guard let hostID = groups.hostByChild[s.id] else { continue }
             kids[hostID, default: []].append(s)
         }
         for hostID in kids.keys {
             kids[hostID]?.sort(by: pinSort)
         }
 
+        if sidebarRoots != roots { sidebarRoots = roots }
+        if sidebarChildren != kids { sidebarChildren = kids }
+        if displayOnlyPins != groups.displayOnly { displayOnlyPins = groups.displayOnly }
+        let direct = kids.compactMapValues { rows -> [SessionSummary]? in
+            let movable = rows.filter { hostMap[$0.id] != nil }
+            return movable.isEmpty ? nil : movable
+        }
         if topLevelPins != tops { topLevelPins = tops }
-        if childrenByHostID != kids { childrenByHostID = kids }
+        if childrenByHostID != direct { childrenByHostID = direct }
         if hostByChildID != hostMap { hostByChildID = hostMap }
     }
 
@@ -351,6 +364,7 @@ final class AppModel {
     /// Unpinned (`none`) and children under a folded host never notify and never count toward badge.
     func isNotifiable(_ s: SessionSummary) -> Bool {
         if s.isPinnedTopLevel { return true }
+        if displayOnlyPins.contains(s.id) { return s.pinHostNotifiable == true }
         guard let hostID = hostByChildID[s.id], let host = listed.peek(hostID) else { return false }
         return host.isPinnedTopLevel && !host.isFolded
     }

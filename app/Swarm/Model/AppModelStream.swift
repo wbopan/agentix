@@ -151,7 +151,10 @@ extension AppModel {
                 if st.hasSubs == nil { st.hasSubs = existing.hasSubs }
             }
             st = optimistic.applyToSSEState(st, now: Date().timeIntervalSince1970)
-            let updatedSummary = applyingOptimisticRead(st.summary)
+            var updatedSummary = applyingOptimisticRead(st.summary)
+            if let row = listed.peek(st.id), row.pin == updatedSummary.pin {
+                updatedSummary.pinHostNotifiable = row.pinHostNotifiable
+            }
             st.readAt = updatedSummary.readAt
             if freshForDetail, let detail = details.peek(st.id) {
                 if detail.missingUpdate(st, receivedItems: itemsSinceState.remove(st.id) != nil,

@@ -10,7 +10,9 @@ If the creator is a child, the new pin appears immediately after it under
 the same top-level chat. Expand that group to see its children if folded.
 If the creator is unpinned, unavailable or Everything, the new pin goes
 at the top of the movable list. A pin with no visible host appears at
-the top level until its group is available again.
+the top level until its group is available again. These temporary rows
+keep their original notification settings. To use one as a group or
+reorder it, choose **Move to Top Level** first.
 
 ## Windows and history
 
