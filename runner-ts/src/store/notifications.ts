@@ -640,19 +640,13 @@ export class NotificationManager {
       }
 
       const { alert: latest, quiet } = this.latestSteps(s);
-      // A quiet reply advances the preview and unread cursor independently.
-      // It must neither supply alert text nor cancel a previous deferred reply.
+      // Quiet replies refresh the preview and sort order without changing
+      // either read watermark or replacing a deferred alert.
       if (quiet && quiet[0] > (st.quiet_step ?? 0) && quiet[0] > st.notified_step) {
         st.quiet_step = quiet[0];
         stateDirty = true;
         if (!boot && quiet[0] > maxUserStep && (!quiet[3] || wall - quiet[3] <= MAX_NOTIFY_AGE)) {
           st.sort_at = Math.max(st.sort_at, wall);
-          if (this.hasActiveViewer(s.id, wall)) {
-            st.read_at = Math.max(st.read_at, st.unread_at, st.sort_at);
-          } else {
-            // A user step and its reply can arrive in the same poll.
-            st.unread_at = Math.max(st.unread_at, st.sort_at, st.read_at + 0.001);
-          }
           listChanged = s.dirty = true;
         }
       }

@@ -58,6 +58,16 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await expect(body.locator("a time, code time, i")).toHaveCount(0);
     await expect(body).toContainText("<i>09:30 EDT</i>");
   });
+  test("quiet updates stay visible outside the New divider and read receipt", async ({ page }) => {
+    const reply = (ts: number, notify: boolean) => ({
+      id: "reply" + ts, ord: ts, ts, kind: "tool", tool: { name: "user_message", status: "done",
+        msg: { ids: ["msg_" + ts], bubbles: ["Update " + ts], notify } },
+    });
+    await open(page, { unreadBoundary: 99, items: [reply(100, false), reply(101, true), reply(102, false)] });
+    await expect(page.locator(".agent-body")).toHaveText(["Update 100", "Update 101", "Update 102"]);
+    await expect(page.locator(".unread-sep + *")).toContainText("Update 101");
+    await expect.poll(() => reads(page)).toEqual([{ action: "markReadReached", sessionId: "chat", ts: 101 }]);
+  });
   test("a long unread visit starts at New, holds until the tail and retains its marker", async ({ page }) => {
     await open(page, { unreadBoundary: 109 });
     const mark = page.locator(".unread-sep");
@@ -137,6 +147,35 @@ for (const browserName of ["chromium", "webkit"] as const) base.describe(browser
     await receive(page, { type: "command", name: "scrollToBottom" });
     await expect.poll(async () => (await overlap()).covered).toBe(false);
     await expect.poll(() => reads(page)).toEqual([{ action: "markReadReached", sessionId: "chat", ts: 124 }]);
+  });
+  for (const kind of ["text", "draft"]) test(`quiet ${kind} leaves the jump-to-latest badge unchanged while reading history`, async ({ page }) => {
+    const reply = (ts: number, notify: boolean, draft = false) => ({
+      id: "new" + ts, ts, ord: ts, kind: "tool", tool: { name: "user_message", status: "done",
+        msg: { ids: ["msg_" + ts], bubbles: ["Reply " + ts + ".\n\nA second paragraph."], notify,
+          widget: draft ? { type: "draft", channel: "Email", recipient: "Team", body: "Hello" } : undefined } },
+    });
+    await open(page, { readTracking: true, items: items.map(item => reply(item.ts, true)) });
+    await page.mouse.wheel(0, -920);
+    await page.waitForFunction(() => !window.SwarmChat!.getState!().stickToBottom);
+    const badge = () => page.evaluate(() => {
+      const state = window.__swarmSent.filter(m => m.action === "composerState").at(-1);
+      return { tail: state?.below, count: state?.belowUnreadCount, dividers: document.querySelectorAll(".unread-sep").length };
+    });
+    const append = async (ts: number, notify: boolean) => {
+      await receive(page, { type: "patch", sessionId: "chat", upsert: [reply(ts, notify, kind === "draft")] });
+      await expect(page.locator(`[data-block-id="new${ts}:${kind === "draft" ? "widget" : "b0"}"]`)).toBeAttached();
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    };
+    const clear = { tail: "", count: 0, dividers: 0 };
+    const unread = { tail: "unread", count: 1, dividers: 1 };
+    await expect.poll(badge).toEqual(clear);
+    await append(125, false);
+    expect(await badge()).toEqual(clear);
+    await append(126, true);
+    await expect.poll(badge).toEqual(unread);
+    await append(127, false);
+    expect(await badge()).toEqual(unread);
+    expect(await reads(page)).toEqual([]);
   });
   test("an already read chat tracks incoming replies without repositioning the reader", async ({ page }) => {
     await open(page, { readTracking: true });

@@ -702,6 +702,7 @@ it("authorizes progress on real inputs and emits only successful send receipts",
   expect(events()).toEqual(["held", "resume"]);
   t.call("lead", "send_message", { text: "working", notify: false });
   t.call("lead", "send_message", { text: "done", last_message: true });
+  expect(t.board.userMessages("lead").map(m => m.notify)).toEqual([false, true]);
   t.end("lead");
   t.board.say("lead", "[agentix] maintenance");
   expect(t.sent.at(-1).person_turn).toBeUndefined();

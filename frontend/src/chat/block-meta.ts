@@ -211,10 +211,14 @@ export function latestTurnFailed(appState: AppState, blocks: ChatBlock[]): boole
   return false;
 }
 
+export function isQuietReply(block: ChatBlock): boolean {
+  return !!block.explicit && block.item?.tool?.msg?.notify === false;
+}
+
 export function transcriptTailKey(appState: AppState, blocks: ChatBlock[]): string {
   for (let i = blocks.length - 1; i >= 0; i -= 1) {
     const b = blocks[i];
-    if (!b || b.type === "meta" || b.type === "user") continue;
+    if (!b || b.type === "meta" || b.type === "user" || isQuietReply(b)) continue;
     if (b.type === "agent") return `a:${b.id}:${(b.item && b.item.text ? b.item.text.length : 0)}`;
     if (b.type === "card") return `c:${b.id}`;
     if (b.type === "widget") return `w:${b.id}`;

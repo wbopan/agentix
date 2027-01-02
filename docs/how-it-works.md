@@ -114,9 +114,11 @@ to skip both subscriptions. Existing subscriptions stay in place. Your messages 
 agent replies immediately for `read` and delivers them together when the runner ends the turn. A turn without replies
 generates no chat notification. Closing with `no_reply_needed` or an interruption preserves replies already sent.
 
-A visible `send_message` marks the conversation unread unless you are viewing it. Setting `notify: false`
-skips the mobile alert. After you switch away, the native sidebar keeps the blue dot
-cleared until a newer reply arrives, even if the agent is still working.
+Interim `send_message` and `post_widget` updates are quiet by default. Final replies
+(`last_message: true`) and `request_decision` default to notifying. Set `notify` explicitly
+to override either default. Quiet updates refresh the preview and sort order without
+sending a mobile alert, moving the New divider or changing the unread state.
+A notifying reply marks the conversation unread unless you are viewing it.
 To flag a session for later, use `POST /v1/sessions/<id>/unread`. This sets `manual_unread`
 in the session list and detail without changing read timestamps, replaying alerts or adding a message.
 The flag follows the conversation across a recycle. A successful `POST /v1/sessions/<id>/read`

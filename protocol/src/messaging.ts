@@ -303,7 +303,7 @@ function decisionCard(d: z.output<typeof recordedInput>) {
   return {
     text: d.question, card: { blocks }, last_message: d.last_message,
     see_more: d.see_more, allow_custom_reply: d.allow_custom_reply, revises_message_id: d.revises_message_id,
-    referenced_agent_ids: d.referenced_agent_ids, attached_outputs: d.attached_outputs, notify: d.notify,
+    referenced_agent_ids: d.referenced_agent_ids, attached_outputs: d.attached_outputs, notify: d.notify ?? true,
     card_design: { layout: "decision", options, ...(d.recommended != null && { pick_button_id: options[d.recommended].id }) },
   };
 }

@@ -143,7 +143,7 @@ export function buildUserMessagePayload(
     suggested_replies: validateSuggestedReplies(a.suggested_replies),
     attached_outputs: normalizeAttachedOutputs(a.attached_outputs),
     last_message: Boolean(a.last_message),
-    notify: a.notify !== false,
+    notify: typeof a.notify === "boolean" ? a.notify : a.last_message === true,
   };
   if (Array.isArray(a.decision_ids) && a.decision_ids.length) payload.decision_ids = a.decision_ids.map(String);
   if (card !== null) payload.card = card;

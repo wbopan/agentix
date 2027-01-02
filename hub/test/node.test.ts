@@ -701,13 +701,15 @@ it("publishes non-terminal cards and widgets over MCP and restores them after re
     expect((await call("post_widget", { text: "x", widget, last_message: "true" })).isError).toBe(true);
     for (const [i, [tool, args]] of ([
       ["request_decision", decision], ["post_widget", { text: "A\n\nB", widget }],
-      ["post_widget", { text: "Details", widget: visual }], ["send_message", { text: dense.text }],
+      ["post_widget", { text: "Details", widget: visual, notify: true }], ["send_message", { text: dense.text }],
     ] as const).entries()) {
       const res = await call(tool, args);
       expect(res.isError, res.content[0].text).toBe(false);
       expect(res._meta).toBeUndefined();
       expect(res.content[0].text).toContain("Sent interim msg_" + (i + 1));
     }
+    expect(host.hub.board.all("SELECT notify FROM user_messages ORDER BY seq").map(row => row.notify))
+      .toEqual([1, 0, 1, 0]);
     const editFields = tools.find(t => t.name === "update_message")!.inputSchema.properties;
     expect(Object.keys(editFields)).toEqual(["message_id", "text"]);
     const edit = (message_id: string, args: object) => call("update_message", { message_id, ...args });
