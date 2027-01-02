@@ -294,6 +294,10 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
     private var remoteGeneration: Int?
     private var localGeneration: Int?
+#if os(macOS)
+    @ObservationIgnored private var localAlerts = LocalAlertLedger()
+    @ObservationIgnored private var localDelivery: Task<Void, Never>?
+#endif
     private var remoteEnabled: Bool {
         guard let model else { return false }
         return remoteGeneration == model.serverGeneration && !Telemetry.isBeta
@@ -308,6 +312,11 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         switch event.type {
         case "notification_mode":
             self.model = model
+#if os(macOS)
+            if localGeneration != model.serverGeneration || event.id != "off" {
+                localAlerts = LocalAlertLedger()
+            }
+#endif
             remoteGeneration = nil
             localGeneration = nil
             guard !Telemetry.isBeta, let topic = event.id else { return true }
@@ -323,8 +332,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         case "local_notification":
 #if os(macOS)
             if let json = event.notification, localGeneration == model.serverGeneration {
-                let generation = model.serverGeneration
-                Task { await presentLocal(json, generation: generation) }
+                enqueueLocal(json, generation: model.serverGeneration)
             }
 #endif
             return true
@@ -358,19 +366,23 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
 #if os(macOS)
-    private func presentLocal(_ json: String, generation: Int) async {
-        guard localGeneration == generation, model?.serverGeneration == generation,
-              let info = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+    private func enqueueLocal(_ json: String, generation: Int) {
+        guard let info = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
               let aps = info["aps"] as? [String: Any] else { return }
         let payload = NotificationPayload.parse(info)
+        // Invalidate synchronously, then serialize OS operations so a slow clear cannot remove a newer alert.
+        localAlerts.clear(expandedClearTargets(for: Set(payload.clearSessionIDs)))
+        let previous = localDelivery
         guard let alert = aps["alert"] as? [String: String] else {
-            _ = await handleSilentRemoteNotification(payload)
+            localDelivery = Task {
+                await previous?.value
+                guard localGeneration == generation, model?.serverGeneration == generation else { return }
+                _ = await handleSilentRemoteNotification(payload)
+            }
             return
         }
-        guard !presentationOptions(for: payload).isEmpty else { return }
-        await authorize()
-        guard localGeneration == generation, model?.serverGeneration == generation,
-              isAuthorizedForDisplay, !presentationOptions(for: payload).isEmpty else { return }
+        guard let id = localAlerts.reserve(session: payload.sessionID ?? "", step: payload.stepID,
+                                           request: payload.requestID) else { return }
         let content = UNMutableNotificationContent()
         content.title = alert["title"] ?? ""
         content.subtitle = alert["subtitle"] ?? ""
@@ -379,9 +391,25 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         content.categoryIdentifier = aps["category"] as? String ?? ""
         if aps["sound"] != nil { content.sound = .default }
         content.userInfo = info
-        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        do { try await UNUserNotificationCenter.current().add(request) }
-        catch { Telemetry.log("local_notification_failed", ["error": error.localizedDescription]) }
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        localDelivery = Task {
+            await previous?.value
+            guard localGeneration == generation, model?.serverGeneration == generation else { return }
+            defer { if localGeneration == generation { localAlerts.finish(id) } }
+            guard localAlerts.isPending(id), !presentationOptions(for: payload).isEmpty else { return }
+            await authorize()
+            guard localGeneration == generation, model?.serverGeneration == generation,
+                  localAlerts.isPending(id), isAuthorizedForDisplay,
+                  !presentationOptions(for: payload).isEmpty else { return }
+            let center = UNUserNotificationCenter.current()
+            do {
+                try await center.add(request)
+                if !localAlerts.isPending(id) {
+                    center.removePendingNotificationRequests(withIdentifiers: [id])
+                    center.removeDeliveredNotifications(withIdentifiers: [id])
+                }
+            } catch { Telemetry.log("local_notification_failed", ["error": error.localizedDescription]) }
+        }
     }
 #endif
 
@@ -531,6 +559,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     func clearDelivered(sessionIDs: Set<String>) {
         guard !sessionIDs.isEmpty else { return }
         let targets = expandedClearTargets(for: sessionIDs)
+#if os(macOS)
+        localAlerts.clear(targets)
+#endif
         Task {
             let center = UNUserNotificationCenter.current()
             let delivered = await center.deliveredNotifications()

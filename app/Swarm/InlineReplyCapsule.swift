@@ -27,6 +27,7 @@ final class InlineVoiceSession {
     }
     private(set) var finishMode = "stop"
     var errorMessage: String?
+    private(set) var listeningLabel = "Preparing microphone…"
 
     @ObservationIgnored var apiProvider: (() -> API?)?
     @ObservationIgnored var sessionIDProvider: (() -> String?)?
@@ -73,6 +74,7 @@ final class InlineVoiceSession {
         clearError()
         preText = currentText
         finishMode = "stop"
+        listeningLabel = "Preparing microphone…"
         phase = .recording
         Haptics.selection()
         ensureController().start(sessionId: sessionIDProvider?())
@@ -110,6 +112,10 @@ final class InlineVoiceSession {
 
     func handleEvent(_ msg: [String: Any]) {
         switch msg["kind"] as? String {
+        case "preparing":
+            listeningLabel = msg["text"] as? String ?? "Preparing microphone…"
+        case "ready":
+            listeningLabel = "Listening…"
         case "partial":
             guard phase != .idle else { return }
             let partial = (msg["text"] as? String) ?? ""
@@ -311,7 +317,7 @@ struct InlineReplyBar: View {
                     )
                     .allowsHitTesting(false)
                 let animateListening = !reduceMotion && !hasMarkedText
-                Text("Listening…")
+                Text(voice.listeningLabel)
                     .font(.ui(size: isTouch ? 14 : 13.5))
                     .foregroundStyle(Color.secondary)
                     .lineLimit(1)

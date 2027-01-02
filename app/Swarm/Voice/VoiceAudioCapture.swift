@@ -65,6 +65,7 @@ final class VoiceAudioCapture: @unchecked Sendable {
 
     func start(
         preferredDeviceUID: String,
+        onStarted: @escaping @Sendable () -> Void,
         onChunk: @escaping @Sendable (Data) -> Void,
         onLevel: @escaping @Sendable (Float) -> Void,
         onInterrupted: @escaping @Sendable () -> Void,
@@ -134,6 +135,10 @@ final class VoiceAudioCapture: @unchecked Sendable {
             do {
                 try self.startCapturePipeline(expectedGeneration: expectedGen)
                 self.installObservers(expectedGeneration: expectedGen)
+                self.lock.lock()
+                let ready = self.running && self.generation == expectedGen
+                self.lock.unlock()
+                if ready { onStarted() }
             } catch {
                 self.lock.lock()
                 let shouldReport = self.running && self.generation == expectedGen

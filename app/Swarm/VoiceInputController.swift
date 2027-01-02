@@ -47,7 +47,8 @@ final class VoiceInputController {
     private var recovering = false
     private var chunks: Int = 0
     private var apple: AppleDictation?
-    private var recordingDirectory: String?
+    private var startup = VoiceStartup()
+    private var directoryTask: Task<String?, Never>?
     private var latestPartialText: String = ""
 
     private var direct: VolcStream?
@@ -108,16 +109,14 @@ final class VoiceInputController {
         let context = VoiceProvider.context
         let language = VoiceProvider.language
         route = cloud ? "direct" : "apple"
+        deliver(["type": "voice", "kind": "preparing", "text": "Preparing microphone…"])
         createTask = Task { [weak self] in
             guard let self else { return }
             do {
-                var config: DirectASRConfig?
-                if cloud {
-                    config = try await DirectASRConfig.fetch(api: apiProvider(), sessionId: sessionId, allowContext: context)
-                } else {
+                if !cloud {
                     let stream = try await AppleDictation.prepare(language: language) { [weak self] in
                         guard let self, runToken == token else { return }
-                        deliver(["type": "voice", "kind": "partial", "text": "Downloading dictation files…"])
+                        deliver(["type": "voice", "kind": "preparing", "text": "Downloading dictation files…"])
                     } partial: { [weak self] text in
                         guard let self, runToken == token, !streamBroken else { return }
                         if firstPartialAt == nil { firstPartialAt = Date() }
@@ -126,7 +125,7 @@ final class VoiceInputController {
                     }
                     guard runToken == token else { stream.close(); return }
                     apple = stream
-                    deliver(["type": "voice", "kind": "partial", "text": ""])
+                    deliver(["type": "voice", "kind": "preparing", "text": "Preparing microphone…"])
                 }
                 guard runToken == token else { return }
                 let granted = await Self.requestMicrophonePermission()
@@ -141,18 +140,19 @@ final class VoiceInputController {
                 }
                 draftID = drafts.begin(chat: ephemeral ? "__inline-ephemeral__" : (sessionId ?? ""),
                                        cloud: cloud, context: context, language: language)
-                if let config {
+                beginCaptureAndStream(token: token)
+                if cloud {
+                    let config = try await DirectASRConfig.fetch(api: apiProvider(), sessionId: sessionId, allowContext: context)
+                    guard runToken == token, !streamBroken else { return }
                     let stream = VolcStream(config: config)
                     direct = stream
-                    recordingDirectory = config.recordingDir
+                    directoryTask = Task { config.recordingDir }
                     listenDirect(token: token, stream: stream)
                     stream.begin(start: config.start)
-                }
-                beginCaptureAndStream(token: token)
-                deliver(["type": "voice", "kind": "ready"])
-                if !cloud, !ephemeral, UserDefaults.standard.bool(forKey: Prefs.sendAudioAttachment) {
-                    let directory = try? await apiProvider()?.voiceRecordingDirectory()
-                    if runToken == token { recordingDirectory = directory }
+                    startup.flush { stream.send($0, last: $1) }
+                } else if !ephemeral, UserDefaults.standard.bool(forKey: Prefs.sendAudioAttachment) {
+                    let api = apiProvider()
+                    directoryTask = Task { try? await api?.voiceRecordingDirectory() }
                 }
             } catch {
                 fail(token: token, message: "Voice input unavailable: " + error.localizedDescription)
@@ -162,7 +162,10 @@ final class VoiceInputController {
 
     func finish(mode: FinishMode) {
         guard case .recording = phase else { return }
-        guard draftID != nil else { cancel(); return }
+        guard startup.microphoneReady else {
+            fail(token: runToken, message: "The microphone wasn’t ready. Wait for Listening before speaking.")
+            return
+        }
         let token = runToken
         let tail = capture.stop()
         stoppedAt = Date()
@@ -181,7 +184,7 @@ final class VoiceInputController {
         // stream is stuck: transcribe the file instead of sending whatever partial text there was.
         finishTimeoutTask?.cancel()
         finishTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(8))
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
             guard let self, self.runToken == token, case .finalizing = self.phase else { return }
             self.breakStream(token: token, reason: "finish_timeout")
         }
@@ -195,8 +198,10 @@ final class VoiceInputController {
                     self?.breakStream(token: token, reason: "apple final")
                 }
             }
+        } else if let direct {
+            direct.send(tail, last: true)
         } else {
-            direct?.send(tail, last: true)
+            startup.finish(tail)
         }
     }
 
@@ -251,6 +256,13 @@ final class VoiceInputController {
         let preferredUID = VoiceInputDeviceManager.shared.selectedUID
         capture.start(
             preferredDeviceUID: preferredUID,
+            onStarted: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.runToken == token, case .recording = self.phase else { return }
+                    self.startup.started()
+                    self.deliver(["type": "voice", "kind": "ready", "text": ""])
+                }
+            },
             onChunk: { [weak self] pcm in
                 Task { @MainActor [weak self] in
                     self?.enqueueChunk(token: token, pcm: pcm)
@@ -284,7 +296,8 @@ final class VoiceInputController {
         if let draftID { drafts.append(draftID, pcm) }
         guard !streamBroken else { return }
         chunks += 1
-        direct?.send(pcm)
+        if let direct { direct.send(pcm) }
+        else if apple == nil { startup.buffer(pcm) }
         do { try apple?.send(pcm) }
         catch { breakStream(token: token, reason: "apple audio") }
     }
@@ -338,11 +351,19 @@ final class VoiceInputController {
     /// have on the runner, and the audio follows (`VoiceDrafts.attach`).
     private func completeFinal(token: Int, text: String, mode: FinishMode) {
         guard runToken == token, !recovering else { return }
-        var audioPath: String?
-        if !ephemeral, !text.isEmpty, let id = draftID, let pcm = drafts.pcm(id) {
-            audioPath = VoiceDrafts.attach(api: apiProvider(), pcm: pcm, directory: recordingDirectory)
+        finishTimeoutTask?.cancel()
+        finishTimeoutTask = nil
+        guard !ephemeral, !text.isEmpty, UserDefaults.standard.bool(forKey: Prefs.sendAudioAttachment),
+              let id = draftID else {
+            deliverFinal(token: token, text: text, mode: mode)
+            return
         }
-        deliverFinal(token: token, text: text, mode: mode, audioPath: audioPath)
+        Task { [weak self, directoryTask] in
+            let directory = await directoryTask?.value
+            guard let self, runToken == token, !recovering else { return }
+            let path = drafts.pcm(id).flatMap { VoiceDrafts.attach(api: self.apiProvider(), pcm: $0, directory: directory) }
+            deliverFinal(token: token, text: text, mode: mode, audioPath: path)
+        }
     }
 
     private func deliverFinal(token: Int, text: String, mode: FinishMode, audioPath: String? = nil) {
@@ -358,7 +379,12 @@ final class VoiceInputController {
             "text": text,
             "mode": mode.rawValue,
         ]
-        if let audioPath { event["audioPath"] = audioPath }
+        if let audioPath {
+            event["audioPath"] = audioPath
+        } else if !ephemeral, !text.isEmpty, UserDefaults.standard.bool(forKey: Prefs.sendAudioAttachment) {
+            event["mode"] = "stop"
+            event["attachmentError"] = "Recording unavailable. Review the transcript before sending."
+        }
         if let id {
             if ephemeral || text.isEmpty {
                 drafts.remove(id)
@@ -462,7 +488,9 @@ final class VoiceInputController {
         phase = .idle
         draftID = nil
         direct = nil
-        recordingDirectory = nil
+        directoryTask?.cancel()
+        directoryTask = nil
+        startup = VoiceStartup()
         chatId = nil
         firstPartialAt = nil
         stoppedAt = nil
